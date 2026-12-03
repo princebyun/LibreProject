@@ -1,0 +1,78 @@
+package com.libreproject.core.data.db
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName = "recent_documents")
+data class RecentDocumentEntity(
+    @PrimaryKey val uriRaw: String,
+    val displayName: String,
+    val mimeType: String,
+    val familyName: String,
+    val lastOpenedEpochMillis: Long,
+    val fileSizeBytes: Long,
+    val isPinned: Boolean = false,
+)
+
+@Entity(tableName = "session_journals")
+data class SessionJournalEntity(
+    @PrimaryKey val sessionId: String,
+    val originUriRaw: String,
+    val workingFilePath: String,
+    val displayName: String,
+    val mimeType: String,
+    val state: String, // OPENING_IN_PROGRESS, ACTIVE, CLOSED_CLEAN
+    val originLastModifiedMillis: Long,
+    val lastCheckpointMillis: Long,
+    val hasUnflushedChanges: Boolean,
+)
+
+@Dao
+interface RecentDocumentDao {
+    @Query("SELECT * FROM recent_documents ORDER BY isPinned DESC, lastOpenedEpochMillis DESC")
+    fun observeAll(): Flow<List<RecentDocumentEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: RecentDocumentEntity)
+
+    @Query("UPDATE recent_documents SET isPinned = :pinned WHERE uriRaw = :uriRaw")
+    suspend fun setPinned(uriRaw: String, pinned: Boolean)
+
+    @Query("DELETE FROM recent_documents WHERE uriRaw = :uriRaw")
+    suspend fun deleteByUri(uriRaw: String)
+}
+
+@Dao
+interface SessionJournalDao {
+    @Query("SELECT * FROM session_journals WHERE originUriRaw = :originUriRaw AND state != 'CLOSED_CLEAN' ORDER BY lastCheckpointMillis DESC LIMIT 1")
+    suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity?
+
+    @Query("SELECT originUriRaw FROM session_journals WHERE state != 'CLOSED_CLEAN' AND hasUnflushedChanges = 1")
+    fun observePendingRecoveryUris(): Flow<List<String>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SessionJournalEntity)
+
+    @Query("UPDATE session_journals SET state = :state, lastCheckpointMillis = :timestamp, hasUnflushedChanges = :unflushed WHERE sessionId = :sessionId")
+    suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean)
+
+    @Query("DELETE FROM session_journals WHERE sessionId = :sessionId")
+    suspend fun delete(sessionId: String)
+}
+
+@Database(
+    entities = [RecentDocumentEntity::class, SessionJournalEntity::class],
+    version = 1,
+    exportSchema = false,
+)
+abstract class LibreDatabase : RoomDatabase() {
+    abstract fun recentDocumentDao(): RecentDocumentDao
+    abstract fun sessionJournalDao(): SessionJournalDao
+}

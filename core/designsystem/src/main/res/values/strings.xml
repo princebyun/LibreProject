@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_family_writer">Writer</string>
+    <string name="ds_family_calc">Calc</string>
+    <string name="ds_family_impress">Impress</string>
+    <string name="ds_family_draw">Draw</string>
+    <string name="ds_family_math">Math</string>
+    <string name="ds_family_base">Base</string>
+    <string name="ds_action_retry">다시 시도</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="base_loading">데이터베이스 아카이브 분석 중…</string>
+    <string name="base_error_title">.odb 파일을 열 수 없습니다</string>
+    <string name="base_section_engine">데이터베이스 엔진</string>
+    <string name="base_section_tables">테이블 스토리지</string>
+    <string name="base_section_queries">SQL 쿼리</string>
+    <string name="base_section_forms">내장 폼</string>
+    <string name="base_section_reports">리포트</string>
+    <string name="base_empty_items">항목 없음</string>
+    <string name="base_action_back">뒤로</string>
+</resources>

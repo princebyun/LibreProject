@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_loading_document">문서를 여는 중…</string>
+    <string name="editor_error_title">문서를 열 수 없습니다</string>
+    <string name="editor_action_back">뒤로</string>
+    <string name="editor_action_zoom_in">확대</string>
+    <string name="editor_action_zoom_out">축소</string>
+    <string name="editor_action_inspector">문서 속성</string>
+    <string name="editor_inspector_title">문서 탐색기 · 속성</string>
+    <string name="editor_inspector_engine_full">LibreOfficeKit Full Core</string>
+    <string name="editor_inspector_engine_embedded">Embedded C++20 Tile Preview (liblo-native-code.so 대기)</string>
+    <string name="editor_inspector_parts_header">페이지 · 시트 · 슬라이드 목록</string>
+    <string name="editor_password_title">암호로 보호된 문서</string>
+    <string name="editor_password_hint">비밀번호 입력</string>
+    <string name="editor_password_confirm">잠금 해제</string>
+    <string name="editor_recovery_notice">비정상 종료 전 작업 세션에서 자동 복구되었습니다.</string>
+    <string name="editor_zoom_percent">%1$d%%</string>
+</resources>

@@ -1,0 +1,60 @@
+package com.libreproject.core.data.di
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.DataStoreFactory
+import androidx.datastore.dataStoreFile
+import androidx.room.Room
+import com.libreproject.core.data.AndroidDocumentOriginConnector
+import com.libreproject.core.data.DocumentOriginConnector
+import com.libreproject.core.data.db.LibreDatabase
+import com.libreproject.core.data.db.RecentDocumentDao
+import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.data.prefs.UserPreferences
+import com.libreproject.core.data.prefs.UserPreferencesSerializer
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class DataBindingsModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindOriginConnector(impl: AndroidDocumentOriginConnector): DocumentOriginConnector
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DataProvidesModule {
+
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): LibreDatabase {
+        return Room.databaseBuilder(
+            context,
+            LibreDatabase::class.java,
+            "libre_project.db",
+        ).fallbackToDestructiveMigration(dropAllTables = true).build()
+    }
+
+    @Provides
+    fun provideRecentDocumentDao(db: LibreDatabase): RecentDocumentDao = db.recentDocumentDao()
+
+    @Provides
+    fun provideSessionJournalDao(db: LibreDatabase): SessionJournalDao = db.sessionJournalDao()
+
+    @Provides
+    @Singleton
+    fun provideUserPreferencesDataStore(@ApplicationContext context: Context): DataStore<UserPreferences> {
+        return DataStoreFactory.create(
+            serializer = UserPreferencesSerializer,
+            produceFile = { context.dataStoreFile("libre_user_preferences.json") },
+        )
+    }
+}

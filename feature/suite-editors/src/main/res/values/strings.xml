@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="suite_writer_page_indicator">페이지 %1$d / %2$d</string>
+    <string name="suite_calc_sheets_label">시트</string>
+    <string name="suite_impress_slides_label">슬라이드</string>
+    <string name="suite_draw_layers_label">페이지</string>
+    <string name="suite_math_formula_label">StarMath 수식 캔버스</string>
+    <string name="suite_prev_part">이전</string>
+    <string name="suite_next_part">다음</string>
+</resources>

@@ -1,0 +1,143 @@
+package com.libreproject.core.lok
+
+import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.TileKey
+import com.libreproject.core.model.TwipRect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+enum class LokCommandPriority(val rank: Int) {
+    /** Realtime input and visible viewport tiles. */
+    P0_REALTIME(0),
+
+    /** Interactive UNO formatting commands and JSDialog events. */
+    P1_UI_COMMAND(1),
+
+    /** Speculative prefetch tiles, thumbnails, and idle checkpoints. */
+    P2_BACKGROUND(2),
+}
+
+/**
+ * Serializes every LibreOfficeKit call onto a single dedicated native worker thread
+ * to honor LibreOffice's global SolarMutex without blocking the Android Main thread.
+ * Supports 3-tier priority ordering and instant cancellation of obsolete offscreen/zoom tiles.
+ */
+@Singleton
+class LokCommandDispatcher @Inject constructor() {
+
+    private val sequenceGen = AtomicLong(0L)
+    private val queue = PriorityBlockingQueue<QueuedTask<*>>()
+    private val running = AtomicBoolean(true)
+
+    private val workerThread = Thread({
+        while (running.get() || !queue.isEmpty()) {
+            val task = try {
+                queue.take()
+            } catch (_: InterruptedException) {
+                if (!running.get()) break else continue
+            }
+            if (task.cancelled.get()) {
+                continue
+            }
+            task.execute()
+        }
+    }, "LokNativeCommandThread").apply {
+        isDaemon = true
+        priority = Thread.NORM_PRIORITY + 1
+        start()
+    }
+
+    suspend fun <T> execute(
+        priority: LokCommandPriority,
+        tileTag: TileTaskTag? = null,
+        block: () -> T,
+    ): T {
+        val deferred = CompletableDeferred<T>()
+        val task = QueuedTask(
+            priority = priority,
+            sequence = sequenceGen.getAndIncrement(),
+            tileTag = tileTag,
+            deferred = deferred,
+            block = block,
+        )
+        deferred.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                task.cancelled.set(true)
+                queue.remove(task)
+            }
+        }
+        queue.offer(task)
+        return deferred.await()
+    }
+
+    /**
+     * Drops queued tile render requests for [sessionId] whose zoom differs from [keepZoomMilli]
+     * or whose twip rectangle no longer intersects [visibleBounds].
+     */
+    fun cancelPendingTiles(
+        sessionId: SessionId,
+        keepZoomMilli: Int,
+        visibleBounds: TwipRect,
+    ): Int {
+        var cancelledCount = 0
+        val iterator = queue.iterator()
+        while (iterator.hasNext()) {
+            val task = iterator.next()
+            val tag = task.tileTag ?: continue
+            if (tag.sessionId != sessionId) continue
+
+            val staleZoom = tag.tileKey.zoomMilli != keepZoomMilli
+            val offscreen = !visibleBounds.isEmpty && !tag.tileKey.tileTwipRect.intersects(visibleBounds)
+            if (staleZoom || offscreen) {
+                if (task.cancelled.compareAndSet(false, true)) {
+                    iterator.remove()
+                    task.deferred.cancel(CancellationException("Obsolete tile request dropped"))
+                    cancelledCount++
+                }
+            }
+        }
+        return cancelledCount
+    }
+
+    fun pendingCount(): Int = queue.size
+
+    fun shutdown() {
+        running.set(false)
+        workerThread.interrupt()
+    }
+
+    data class TileTaskTag(
+        val sessionId: SessionId,
+        val tileKey: TileKey,
+    )
+
+    private class QueuedTask<T>(
+        val priority: LokCommandPriority,
+        val sequence: Long,
+        val tileTag: TileTaskTag?,
+        val deferred: CompletableDeferred<T>,
+        val block: () -> T,
+    ) : Comparable<QueuedTask<*>> {
+        val cancelled = AtomicBoolean(false)
+
+        override fun compareTo(other: QueuedTask<*>): Int {
+            val prioCmp = priority.rank.compareTo(other.priority.rank)
+            return if (prioCmp != 0) prioCmp else sequence.compareTo(other.sequence)
+        }
+
+        fun execute() {
+            if (cancelled.get() || deferred.isCancelled) return
+            try {
+                val value = block()
+                deferred.complete(value)
+            } catch (t: Throwable) {
+                deferred.completeExceptionally(t)
+            }
+        }
+    }
+}

@@ -1,0 +1,106 @@
+package com.libreproject.core.designsystem
+
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.libreproject.core.model.DocumentFamily
+
+object LibreSpacing {
+    val xxs = 4.dp
+    val xs = 8.dp
+    val sm = 12.dp
+    val md = 16.dp
+    val lg = 24.dp
+    val xl = 32.dp
+}
+
+object DocumentFamilyTokens {
+    val WriterAccent = Color(0xFF1A6AC4)
+    val CalcAccent = Color(0xFF188038)
+    val ImpressAccent = Color(0xFFD9531E)
+    val DrawAccent = Color(0xFFB37400)
+    val MathAccent = Color(0xFF455A64)
+    val BaseAccent = Color(0xFF7B2CBF)
+
+    fun accentColor(family: DocumentFamily): Color = when (family) {
+        DocumentFamily.WRITER -> WriterAccent
+        DocumentFamily.CALC -> CalcAccent
+        DocumentFamily.IMPRESS -> ImpressAccent
+        DocumentFamily.DRAW -> DrawAccent
+        DocumentFamily.MATH -> MathAccent
+        DocumentFamily.BASE -> BaseAccent
+    }
+}
+
+private val LightColorScheme = lightColorScheme(
+    primary = Color(0xFF146C2E),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFA7F5B4),
+    onPrimaryContainer = Color(0xFF002109),
+    secondary = Color(0xFF3E6373),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFC2E8FB),
+    onSecondaryContainer = Color(0xFF001F29),
+    surface = Color(0xFFF8FAF6),
+    surfaceVariant = Color(0xFFE0E5DF),
+    onSurface = Color(0xFF191C19),
+    onSurfaceVariant = Color(0xFF424942),
+    outline = Color(0xFF727971),
+)
+
+private val DarkColorScheme = darkColorScheme(
+    primary = Color(0xFF8CD89A),
+    onPrimary = Color(0xFF003914),
+    primaryContainer = Color(0xFF005320),
+    onPrimaryContainer = Color(0xFFA7F5B4),
+    secondary = Color(0xFFA6CCDF),
+    onSecondary = Color(0xFF093543),
+    secondaryContainer = Color(0xFF254B5B),
+    onSecondaryContainer = Color(0xFFC2E8FB),
+    surface = Color(0xFF111411),
+    surfaceVariant = Color(0xFF3F4940),
+    onSurface = Color(0xFFE2E3DE),
+    onSurfaceVariant = Color(0xFFC2C9BF),
+    outline = Color(0xFF8C938B),
+)
+
+private val LibreTypography = Typography(
+    titleLarge = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+)
+
+@Composable
+fun LibreTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val colorScheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            val context = LocalContext.current
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = LibreTypography,
+        content = content,
+    )
+}

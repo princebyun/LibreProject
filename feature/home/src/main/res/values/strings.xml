@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_title">LibreProject</string>
+    <string name="home_subtitle">모바일 · 태블릿 통합 오피스</string>
+    <string name="home_action_open_file">기기 파일 열기</string>
+    <string name="home_section_create">새 문서 만들기</string>
+    <string name="home_section_recent">최근 문서</string>
+    <string name="home_search_placeholder">문서 이름 검색</string>
+    <string name="home_empty_recent_title">최근에 연 문서가 없습니다</string>
+    <string name="home_empty_recent_subtitle">기기에서 ODF · OOXML · PDF 파일을 열거나 위에서 새 문서를 만들어 시작하세요.</string>
+    <string name="home_badge_recovery">복구 대기</string>
+    <string name="home_action_pin">상단 고정</string>
+    <string name="home_action_unpin">고정 해제</string>
+    <string name="home_action_remove_recent">목록에서 제거</string>
+    <string name="home_error_create_failed">문서를 생성하지 못했습니다: %1$s</string>
+</resources>
