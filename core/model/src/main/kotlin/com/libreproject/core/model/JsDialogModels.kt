@@ -32,6 +32,10 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val orientation: Orientation,
         val children: List<JsWidgetNode>,
+        val title: String? = null,
+        val collapsible: Boolean = false,
+        val expanded: Boolean = true,
+        val columns: Int = 2,
     ) : JsWidgetNode
 
     data class TabControl(
@@ -48,6 +52,7 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val label: String,
         val unoCommand: String?,
+        val role: ButtonRole = ButtonRole.STANDARD,
     ) : JsWidgetNode
 
     data class FixedText(
@@ -63,6 +68,7 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val text: String,
         val placeholder: String?,
+        val multiline: Boolean = false,
     ) : JsWidgetNode
 
     data class SpinField(
@@ -82,6 +88,7 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val label: String,
         val checked: Boolean,
+        val style: CheckStyle = CheckStyle.CHECKBOX,
     ) : JsWidgetNode
 
     data class ComboOrList(
@@ -90,6 +97,7 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val entries: List<String>,
         val selectedIndex: Int,
+        val label: String? = null,
     ) : JsWidgetNode
 
     data class TreeList(
@@ -100,7 +108,18 @@ sealed interface JsWidgetNode {
         val rows: List<TreeRow>,
     ) : JsWidgetNode
 
+    data class ColorPicker(
+        override val id: String,
+        override val enabled: Boolean,
+        override val visible: Boolean,
+        val label: String,
+        val selectedColorHex: String,
+        val paletteHexColors: List<String> = DEFAULT_COLOR_PALETTE,
+    ) : JsWidgetNode
+
     enum class Orientation { HORIZONTAL, VERTICAL, GRID }
+    enum class CheckStyle { CHECKBOX, RADIO, SWITCH }
+    enum class ButtonRole { STANDARD, PRIMARY_OK, CANCEL }
 
     data class TabPage(
         val id: String,
@@ -113,5 +132,14 @@ sealed interface JsWidgetNode {
         val columns: List<String>,
         val selected: Boolean,
         val children: List<TreeRow>,
+        val expanded: Boolean = true,
     )
+
+    companion object {
+        val DEFAULT_COLOR_PALETTE: List<String> = listOf(
+            "#000000", "#424242", "#757575", "#BDBDBD", "#FFFFFF",
+            "#C62828", "#EF6C00", "#F9A825", "#2E7D32", "#00838F",
+            "#1565C0", "#283593", "#6A1B9A", "#AD1457", "#4E342E",
+        )
+    }
 }

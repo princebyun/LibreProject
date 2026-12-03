@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import android.hardware.HardwareBuffer
+import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.EditingContext
@@ -49,6 +50,18 @@ sealed interface LokCallbackEvent {
         override val sessionId: SessionId,
         override val viewId: ViewId,
         val payload: JsDialogPayload,
+    ) : LokCallbackEvent
+
+    data class CommentsUpdated(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val comments: List<DocumentComment>,
+    ) : LokCallbackEvent
+
+    data class SearchNotFound(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val query: String,
     ) : LokCallbackEvent
 
     data class DocumentSizeOrPartsChanged(

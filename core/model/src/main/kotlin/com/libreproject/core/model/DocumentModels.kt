@@ -144,12 +144,47 @@ value class UnoCommand(val command: String) {
         val BOLD = UnoCommand(".uno:Bold")
         val ITALIC = UnoCommand(".uno:Italic")
         val UNDERLINE = UnoCommand(".uno:Underline")
+        val STRIKEOUT = UnoCommand(".uno:Strikeout")
+        val CHAR_FONT_NAME = UnoCommand(".uno:CharFontName")
+        val FONT_HEIGHT = UnoCommand(".uno:FontHeight")
+        val LEFT_PARA = UnoCommand(".uno:LeftPara")
+        val CENTER_PARA = UnoCommand(".uno:CenterPara")
+        val RIGHT_PARA = UnoCommand(".uno:RightPara")
+        val JUSTIFY_PARA = UnoCommand(".uno:JustifyPara")
+        val DEFAULT_BULLET = UnoCommand(".uno:DefaultBullet")
+        val DEFAULT_NUMBERING = UnoCommand(".uno:DefaultNumbering")
         val UNDO = UnoCommand(".uno:Undo")
         val REDO = UnoCommand(".uno:Redo")
         val SAVE = UnoCommand(".uno:Save")
+        val MODIFIED_STATUS = UnoCommand(".uno:ModifiedStatus")
         val TRACK_CHANGES = UnoCommand(".uno:TrackChanges")
+        val SHOW_TRACKED_CHANGES = UnoCommand(".uno:ShowTrackedChanges")
+        val ACCEPT_TRACKED_CHANGE = UnoCommand(".uno:AcceptTrackedChange")
+        val REJECT_TRACKED_CHANGE = UnoCommand(".uno:RejectTrackedChange")
+        val ACCEPT_ALL_TRACKED_CHANGES = UnoCommand(".uno:AcceptAllTrackedChanges")
+        val REJECT_ALL_TRACKED_CHANGES = UnoCommand(".uno:RejectAllTrackedChanges")
+        val NEXT_TRACKED_CHANGE = UnoCommand(".uno:NextTrackedChange")
+        val PREVIOUS_TRACKED_CHANGE = UnoCommand(".uno:PreviousTrackedChange")
         val INSERT_ANNOTATION = UnoCommand(".uno:InsertAnnotation")
+        val REPLY_COMMENT = UnoCommand(".uno:ReplyComment")
+        val RESOLVE_COMMENT = UnoCommand(".uno:ResolveComment")
+        val DELETE_COMMENT = UnoCommand(".uno:DeleteComment")
         val COMPARE_DOCUMENTS = UnoCommand(".uno:CompareDocuments")
+        val EXECUTE_SEARCH = UnoCommand(".uno:ExecuteSearch")
+        val PARAGRAPH_DIALOG = UnoCommand(".uno:ParagraphDialog")
+        val PAGE_DIALOG = UnoCommand(".uno:PageDialog")
+        val INSERT_TABLE = UnoCommand(".uno:InsertTable")
+        val TABLE_DIALOG = UnoCommand(".uno:TableDialog")
+        val MERGE_CELLS = UnoCommand(".uno:MergeCells")
+        val SPLIT_CELL = UnoCommand(".uno:SplitCell")
+        val DESIGNER_DIALOG = UnoCommand(".uno:DesignerDialog")
+        val STYLE_APPLY = UnoCommand(".uno:StyleApply")
+        val INSERT_MULTI_INDEX = UnoCommand(".uno:InsertMultiIndex")
+        val INSERT_FOOTNOTE = UnoCommand(".uno:InsertFootnote")
+        val INSERT_ENDNOTE = UnoCommand(".uno:InsertEndnote")
+        val WORD_COUNT_DIALOG = UnoCommand(".uno:WordCountDialog")
+        val MAIL_MERGE_WIZARD = UnoCommand(".uno:MailMergeWizard")
+        val NAVIGATOR = UnoCommand(".uno:Navigator")
         val PAGE_UP = UnoCommand(".uno:PageUp")
         val PAGE_DOWN = UnoCommand(".uno:PageDown")
     }
@@ -199,15 +234,57 @@ data class RecentDocument(
     val hasPendingRecovery: Boolean = false,
 )
 
+enum class TextAlignment {
+    LEFT,
+    CENTER,
+    RIGHT,
+    JUSTIFY,
+}
+
 data class FormattingToolbarState(
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
     val isUnderline: Boolean = false,
+    val isStrikeout: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val fontName: String = "Liberation Sans",
     val fontSizePt: Float = 11f,
+    val alignment: TextAlignment = TextAlignment.LEFT,
+    val isBulletedList: Boolean = false,
+    val isNumberedList: Boolean = false,
 )
+
+enum class ExportFormat(
+    val extension: String,
+    val mimeType: String,
+    val lokFilterFormat: String,
+) {
+    ODT("odt", "application/vnd.oasis.opendocument.text", "odt"),
+    DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+    ODS("ods", "application/vnd.oasis.opendocument.spreadsheet", "ods"),
+    XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+    ODP("odp", "application/vnd.oasis.opendocument.presentation", "odp"),
+    PPTX("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+    PDF("pdf", "application/pdf", "pdf");
+
+    fun suggestedFileName(currentDisplayName: String): String {
+        val base = currentDisplayName.substringBeforeLast('.', currentDisplayName)
+            .ifBlank { "document" }
+        return "$base.$extension"
+    }
+
+    companion object {
+        fun supportedFor(family: DocumentFamily): List<ExportFormat> = when (family) {
+            DocumentFamily.WRITER -> listOf(ODT, DOCX, PDF)
+            DocumentFamily.CALC -> listOf(ODS, XLSX, PDF)
+            DocumentFamily.IMPRESS -> listOf(ODP, PPTX, PDF)
+            DocumentFamily.DRAW -> listOf(PDF)
+            DocumentFamily.MATH -> listOf(PDF)
+            DocumentFamily.BASE -> listOf(PDF)
+        }
+    }
+}
 
 enum class InspectorDeckType {
     PROPERTIES,
@@ -227,8 +304,29 @@ enum class SyncBadgeState {
 
 data class SearchBarState(
     val query: String = "",
+    val replaceQuery: String = "",
+    val isReplaceExpanded: Boolean = false,
+    val matchCase: Boolean = false,
+    val useRegex: Boolean = false,
     val matchCount: Int = 0,
     val activeMatchIndex: Int = 0,
+    val notFound: Boolean = false,
+)
+
+data class DocumentComment(
+    val id: String,
+    val author: String,
+    val dateTime: String,
+    val text: String,
+    val anchorRect: TwipRect? = null,
+    val parentId: String? = null,
+    val resolved: Boolean = false,
+)
+
+data class TrackChangesState(
+    val isRecording: Boolean = false,
+    val isShowingChanges: Boolean = true,
+    val lastComparedDocumentName: String? = null,
 )
 
 data class OdbArchiveSummary(

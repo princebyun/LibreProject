@@ -1,7 +1,13 @@
 package com.libreproject.feature.editorshell
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,22 +15,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -51,9 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.libreproject.core.canvas.DocumentTiledSurface
-import com.libreproject.core.canvas.ViewportController
 import com.libreproject.core.canvas.rememberViewportController
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreErrorState
@@ -65,13 +78,40 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.EngineRuntimeMode
+import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.InspectorDeckType
+import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.SyncBadgeState
+import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import com.libreproject.feature.suite.SuiteContextualBottomBar
+import com.libreproject.feature.suite.WriterFormattingBar
+import com.libreproject.feature.suite.writer.WriterFindReplaceBar
+import com.libreproject.feature.suite.writer.WriterInspectorDecks
+
+private data class SafExportRequest(
+    val format: ExportFormat,
+    val suggestedFileName: String,
+)
+
+private class CreateTypedDocumentContract : ActivityResultContract<SafExportRequest, Uri?>() {
+    override fun createIntent(context: Context, input: SafExportRequest): Intent {
+        return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = input.format.mimeType
+            putExtra(Intent.EXTRA_TITLE, input.suggestedFileName)
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
+        return if (resultCode == Activity.RESULT_OK) intent?.data else null
+    }
+}
 
 @Composable
 fun EditorRoute(
@@ -84,9 +124,37 @@ fun EditorRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val viewportController = rememberViewportController()
     val context = LocalContext.current
+    var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
+
+    val exportDocumentLauncher = rememberLauncherForActivityResult(
+        contract = CreateTypedDocumentContract(),
+    ) { targetUri ->
+        val format = pendingExportFormat
+        pendingExportFormat = null
+        if (targetUri != null && format != null) {
+            viewModel.onIntent(
+                EditorIntent.ExportDocument(
+                    format = format,
+                    targetUri = DocumentUri(targetUri.toString()),
+                ),
+            )
+        }
+    }
+
+    val compareDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            viewModel.onIntent(EditorIntent.CompareWithDocument(DocumentUri(selectedUri.toString())))
+        }
+    }
 
     LaunchedEffect(documentUri) {
         viewModel.onIntent(EditorIntent.OpenDocument(documentUri))
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.onIntent(EditorIntent.OnAppBackgrounded)
     }
 
     LaunchedEffect(Unit) {
@@ -94,6 +162,14 @@ fun EditorRoute(
             when (effect) {
                 is EditorSideEffect.ShowRecoveryBanner -> {
                     snackbarHostState.showSnackbar(context.getString(R.string.editor_recovery_notice))
+                }
+                EditorSideEffect.ShowSavedToast -> {
+                    snackbarHostState.showSnackbar(context.getString(R.string.editor_saved_notice))
+                }
+                is EditorSideEffect.ShowExportedToast -> {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()),
+                    )
                 }
                 is EditorSideEffect.ShowError -> {
                     snackbarHostState.showSnackbar(effect.message)
@@ -112,6 +188,28 @@ fun EditorRoute(
         widthSizeClass = widthSizeClass,
         snackbarHostState = snackbarHostState,
         onIntent = viewModel::onIntent,
+        onRequestExport = { format ->
+            val session = uiState.session ?: return@EditorScreen
+            pendingExportFormat = format
+            exportDocumentLauncher.launch(
+                SafExportRequest(
+                    format = format,
+                    suggestedFileName = format.suggestedFileName(session.displayName),
+                ),
+            )
+        },
+        onRequestCompareDocument = {
+            compareDocumentLauncher.launch(
+                arrayOf(
+                    "application/vnd.oasis.opendocument.text",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/msword",
+                    "application/rtf",
+                    "text/plain",
+                    "*/*",
+                ),
+            )
+        },
         onZoomStep = { deltaMilli ->
             val current = viewportController.currentSnapshot().zoomMilli
             val updated = viewportController.setZoomMilli(current + deltaMilli)
@@ -122,11 +220,31 @@ fun EditorRoute(
                 session = session,
                 lokEngineGateway = viewModel.lokEngineGateway,
                 viewportController = viewportController,
+                selectionOverlay = uiState.selectionOverlay,
+                comments = uiState.comments,
+                selectedCommentId = uiState.selectedCommentId,
+                onCommentPinClick = { comment ->
+                    viewModel.onIntent(EditorIntent.SelectComment(comment.id))
+                },
                 onZoomChanged = { zoomMilli ->
                     viewModel.onIntent(EditorIntent.UpdateZoomMilli(zoomMilli))
                 },
                 onDocumentTap = { tx, ty ->
                     viewModel.onIntent(EditorIntent.SendDocumentTap(tx, ty))
+                },
+                onDocumentLongPress = { tx, ty ->
+                    viewModel.onIntent(EditorIntent.SendDocumentLongPress(tx, ty))
+                },
+                onSelectionHandleDrag = { handle, action, tx, ty ->
+                    viewModel.onIntent(EditorIntent.DragSelectionHandle(handle, action, tx, ty))
+                },
+                onHardwareShortcut = { command ->
+                    if (command == UnoCommand.SAVE) {
+                        viewModel.onIntent(EditorIntent.SaveToOrigin)
+                    }
+                },
+                onDocumentEdited = {
+                    viewModel.onIntent(EditorIntent.MarkDocumentModified)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -141,11 +259,16 @@ fun EditorScreen(
     widthSizeClass: WindowWidthSizeClass,
     snackbarHostState: SnackbarHostState,
     onIntent: (EditorIntent) -> Unit,
+    onRequestExport: (ExportFormat) -> Unit,
+    onRequestCompareDocument: () -> Unit,
     onZoomStep: (Int) -> Unit,
     canvasSlot: @Composable (DocumentSession) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isCompact = widthSizeClass == WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
+    val readySession = uiState.session?.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
+    var showExportMenu by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -172,26 +295,129 @@ fun EditorScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            SyncStatusPill(syncStatus = uiState.syncStatus)
                         }
                     }
                 },
                 actions = {
                     if (uiState.session != null) {
-                        IconButton(onClick = { onZoomStep(-200) }) {
-                            Icon(Icons.Outlined.ZoomOut, contentDescription = stringResource(R.string.editor_action_zoom_out))
+                        val session = uiState.session
+                        IconButton(onClick = { onIntent(EditorIntent.ToggleSearchBar) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = stringResource(R.string.editor_action_search),
+                                tint = if (uiState.searchBarState != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
-                        Text(
-                            text = stringResource(R.string.editor_zoom_percent, uiState.zoomPercent),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        IconButton(onClick = { onZoomStep(200) }) {
-                            Icon(Icons.Outlined.ZoomIn, contentDescription = stringResource(R.string.editor_action_zoom_in))
+
+                        if (!session.isReadOnly) {
+                            IconButton(
+                                onClick = { onIntent(EditorIntent.SaveToOrigin) },
+                                enabled = uiState.syncStatus != SyncBadgeState.SYNCING,
+                            ) {
+                                if (uiState.syncStatus == SyncBadgeState.SYNCING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Save,
+                                        contentDescription = stringResource(R.string.editor_action_save),
+                                        tint = if (session.isModified) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                            }
                         }
+
+                        Box {
+                            IconButton(
+                                onClick = { showExportMenu = true },
+                                enabled = !uiState.isExporting,
+                            ) {
+                                if (uiState.isExporting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.IosShare,
+                                        contentDescription = stringResource(R.string.editor_action_export),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showExportMenu,
+                                onDismissRequest = { showExportMenu = false },
+                            ) {
+                                ExportFormat.supportedFor(session.family).forEach { format ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.editor_export_format_item,
+                                                    format.extension.uppercase(),
+                                                ),
+                                            )
+                                        },
+                                        onClick = {
+                                            showExportMenu = false
+                                            onRequestExport(format)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isCompact) {
+                            IconButton(onClick = { onZoomStep(-200) }) {
+                                Icon(
+                                    Icons.Outlined.ZoomOut,
+                                    contentDescription = stringResource(R.string.editor_action_zoom_out),
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.editor_zoom_percent, uiState.zoomPercent),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            IconButton(onClick = { onZoomStep(200) }) {
+                                Icon(
+                                    Icons.Outlined.ZoomIn,
+                                    contentDescription = stringResource(R.string.editor_action_zoom_in),
+                                )
+                            }
+                        }
+
                         IconButton(
-                            onClick = { onIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.NAVIGATOR)) },
+                            onClick = {
+                                val nextDeck = if (uiState.activeInspectorSheet == null) {
+                                    InspectorDeckType.NAVIGATOR
+                                } else {
+                                    null
+                                }
+                                onIntent(EditorIntent.ToggleInspectorDeck(nextDeck))
+                            },
                         ) {
-                            Icon(Icons.Outlined.Tune, contentDescription = stringResource(R.string.editor_action_inspector))
+                            Icon(
+                                Icons.Outlined.Tune,
+                                contentDescription = stringResource(R.string.editor_action_inspector),
+                                tint = if (uiState.activeInspectorSheet != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
                     }
                 },
@@ -199,13 +425,28 @@ fun EditorScreen(
         },
         bottomBar = {
             uiState.session?.let { session ->
-                SuiteContextualBottomBar(
-                    family = session.family,
-                    editingContext = uiState.activeContext,
-                    parts = session.parts,
-                    currentPartIndex = session.currentPartIndex,
-                    onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .imePadding(),
+                ) {
+                    if (isCompact && readySession != null && !readySession.isReadOnly) {
+                        HorizontalDivider()
+                        WriterFormattingBar(
+                            formattingState = uiState.formattingState,
+                            isReadOnly = readySession.isReadOnly,
+                            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                        )
+                    }
+                    HorizontalDivider()
+                    SuiteContextualBottomBar(
+                        family = session.family,
+                        editingContext = uiState.activeContext,
+                        parts = session.parts,
+                        currentPartIndex = session.currentPartIndex,
+                        onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -234,19 +475,68 @@ fun EditorScreen(
                 EditorUiState.LoadingPhase.Ready -> {
                     val session = uiState.session
                     if (session != null) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                canvasSlot(session)
-                            }
-                            if (isExpanded && uiState.activeInspectorSheet != null) {
-                                VerticalDivider()
-                                InspectorPanelContent(
-                                    session = session,
-                                    onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
-                                    modifier = Modifier
-                                        .width(320.dp)
-                                        .fillMaxHeight(),
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (!isCompact && !session.isReadOnly) {
+                                WriterFormattingBar(
+                                    formattingState = uiState.formattingState,
+                                    isReadOnly = session.isReadOnly,
+                                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
                                 )
+                                HorizontalDivider()
+                            }
+
+                            uiState.searchBarState?.let { searchState ->
+                                WriterFindReplaceBar(
+                                    state = searchState,
+                                    isReadOnly = session.isReadOnly,
+                                    onQueryChange = { onIntent(EditorIntent.UpdateSearchQuery(it)) },
+                                    onReplaceQueryChange = { onIntent(EditorIntent.UpdateReplaceQuery(it)) },
+                                    onToggleReplaceExpanded = { onIntent(EditorIntent.ToggleReplaceExpanded) },
+                                    onToggleMatchCase = { onIntent(EditorIntent.ToggleSearchMatchCase) },
+                                    onToggleRegex = { onIntent(EditorIntent.ToggleSearchRegex) },
+                                    onFindPrevious = { onIntent(EditorIntent.ExecuteSearch(backward = true)) },
+                                    onFindNext = { onIntent(EditorIntent.ExecuteSearch(backward = false)) },
+                                    onReplaceCurrent = { onIntent(EditorIntent.ExecuteReplace(replaceAll = false)) },
+                                    onReplaceAll = { onIntent(EditorIntent.ExecuteReplace(replaceAll = true)) },
+                                    onClose = { onIntent(EditorIntent.ToggleSearchBar) },
+                                )
+                                HorizontalDivider()
+                            }
+
+                            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    canvasSlot(session)
+                                }
+                                if (isExpanded && uiState.activeInspectorSheet != null) {
+                                    VerticalDivider()
+                                    WriterInspectorDecks(
+                                        activeDeck = uiState.activeInspectorSheet,
+                                        session = session,
+                                        zoomPercent = uiState.zoomPercent,
+                                        showZoomControls = false,
+                                        activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                        comments = uiState.comments,
+                                        selectedCommentId = uiState.selectedCommentId,
+                                        trackChangesState = uiState.trackChangesState,
+                                        onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                        onZoomStep = onZoomStep,
+                                        onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                        onJsDialogAction = { dialogId, widgetId, action, data ->
+                                            onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                        },
+                                        onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                        onReplyComment = { parentId, text ->
+                                            onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                        },
+                                        onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                        onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                        onRequestCompareDocument = onRequestCompareDocument,
+                                        modifier = Modifier
+                                            .width(340.dp)
+                                            .fillMaxHeight(),
+                                    )
+                                }
                             }
                         }
 
@@ -254,12 +544,32 @@ fun EditorScreen(
                             ModalBottomSheet(
                                 onDismissRequest = { onIntent(EditorIntent.ToggleInspectorDeck(null)) },
                             ) {
-                                InspectorPanelContent(
+                                WriterInspectorDecks(
+                                    activeDeck = uiState.activeInspectorSheet,
                                     session = session,
+                                    zoomPercent = uiState.zoomPercent,
+                                    showZoomControls = isCompact,
+                                    activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                    comments = uiState.comments,
+                                    selectedCommentId = uiState.selectedCommentId,
+                                    trackChangesState = uiState.trackChangesState,
+                                    onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                    onZoomStep = onZoomStep,
                                     onSelectPart = { idx ->
                                         onIntent(EditorIntent.SelectPart(idx))
                                         onIntent(EditorIntent.ToggleInspectorDeck(null))
                                     },
+                                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                    onJsDialogAction = { dialogId, widgetId, action, data ->
+                                        onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                    },
+                                    onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                    onReplyComment = { parentId, text ->
+                                        onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                    },
+                                    onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                    onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                    onRequestCompareDocument = onRequestCompareDocument,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(bottom = LibreSpacing.lg),
@@ -273,6 +583,7 @@ fun EditorScreen(
             uiState.activeModalJsDialog?.let { payload ->
                 JsDialogModalHost(
                     payload = payload,
+                    isCompact = isCompact,
                     onWidgetAction = { dialogId, widgetId, action, data ->
                         onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
                     },
@@ -284,51 +595,39 @@ fun EditorScreen(
 }
 
 @Composable
-private fun InspectorPanelContent(
-    session: DocumentSession,
-    onSelectPart: (Int) -> Unit,
+private fun SyncStatusPill(
+    syncStatus: SyncBadgeState,
     modifier: Modifier = Modifier,
 ) {
-    Surface(modifier = modifier) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(LibreSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-        ) {
-            item {
-                Text(
-                    text = stringResource(R.string.editor_inspector_title),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-            item {
-                val engineLabel = when (session.runtimeMode) {
-                    EngineRuntimeMode.FULL_LIBREOFFICE_KIT -> stringResource(R.string.editor_inspector_engine_full)
-                    EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE -> stringResource(R.string.editor_inspector_engine_embedded)
-                }
-                Text(
-                    text = engineLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
-            }
-            item {
-                Text(
-                    text = stringResource(R.string.editor_inspector_parts_header),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            items(session.parts, key = { it.index }) { part ->
-                ListItem(
-                    headlineContent = { Text(text = part.name) },
-                    supportingContent = { Text(text = "#${part.index + 1}") },
-                    modifier = Modifier.clickable { onSelectPart(part.index) },
-                )
-            }
-        }
+    val (labelRes, containerColor, contentColor) = when (syncStatus) {
+        SyncBadgeState.SAVED -> Triple(
+            R.string.editor_sync_saved,
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        SyncBadgeState.SYNCING -> Triple(
+            R.string.editor_sync_syncing,
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+        else -> Triple(
+            R.string.editor_sync_modified,
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = containerColor,
+    ) {
+        Text(
+            text = stringResource(labelRes),
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = LibreSpacing.xs, vertical = 2.dp),
+        )
     }
 }
 
@@ -358,9 +657,10 @@ private fun PasswordPromptDialog(
     )
 }
 
-@Preview(showBackground = true)
-@Composable
-private fun EditorScreenPreview() {
+private fun samplePreviewUiState(
+    inspectorOpen: Boolean = false,
+    searchOpen: Boolean = false,
+): EditorUiState {
     val sampleSession = DocumentSession(
         sessionId = SessionId("preview"),
         primaryViewId = ViewId(0),
@@ -374,22 +674,61 @@ private fun EditorScreenPreview() {
         parts = listOf(DocumentPart(0, "Page 1", "h0"), DocumentPart(1, "Page 2", "h1")),
         documentSizeTwips = TwipRect.A4_PAGE,
         isReadOnly = false,
-        isModified = false,
+        isModified = true,
         signatureState = SignatureState.NONE,
     )
+    return EditorUiState(
+        loadingPhase = EditorUiState.LoadingPhase.Ready,
+        session = sampleSession,
+        formattingState = FormattingToolbarState(
+            isBold = true,
+            canUndo = true,
+            fontName = "Noto Sans KR",
+            fontSizePt = 12f,
+            alignment = TextAlignment.LEFT,
+        ),
+        syncStatus = SyncBadgeState.MODIFIED_LOCAL,
+        searchBarState = if (searchOpen) SearchBarState(query = "Libre.*", useRegex = true, matchCount = 3) else null,
+        activeInspectorSheet = if (inspectorOpen) InspectorDeckType.PROPERTIES else null,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 412, heightDp = 760)
+@Composable
+private fun EditorScreenCompactPreview() {
     LibreTheme {
         EditorScreen(
-            uiState = EditorUiState(
-                loadingPhase = EditorUiState.LoadingPhase.Ready,
-                session = sampleSession,
-            ),
+            uiState = samplePreviewUiState(searchOpen = true),
             widthSizeClass = WindowWidthSizeClass.Compact,
             snackbarHostState = remember { SnackbarHostState() },
             onIntent = {},
+            onRequestExport = {},
+            onRequestCompareDocument = {},
             onZoomStep = {},
             canvasSlot = {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(text = "HardwareBuffer Tile Viewport Preview")
+                }
+            },
+        )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 1024, heightDp = 640)
+@Composable
+private fun EditorScreenExpandedPreview() {
+    LibreTheme {
+        EditorScreen(
+            uiState = samplePreviewUiState(inspectorOpen = true),
+            widthSizeClass = WindowWidthSizeClass.Expanded,
+            snackbarHostState = remember { SnackbarHostState() },
+            onIntent = {},
+            onRequestExport = {},
+            onRequestCompareDocument = {},
+            onZoomStep = {},
+            canvasSlot = {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(text = "Tablet Adaptive Ribbon + Multi-Deck Inspector Preview")
                 }
             },
         )

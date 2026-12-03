@@ -59,9 +59,154 @@ class DefaultLokEngineGatewayTest {
         }
     }
 
+    @Test
+    fun nativeCursorAndSelectionCallbacks_emitAccumulatedSelectionChangedEvents() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+
+        val doc = tempFolder.newFile("note.txt").apply {
+            writeText("Hello Hangul")
+        }
+
+        gateway.events.test {
+            gateway.openSession(
+                sessionId = SessionId("sess-sel"),
+                workingFilePath = doc.absolutePath,
+                displayName = "note.txt",
+                mimeType = "text/plain",
+                originUriRaw = doc.toURI().toString(),
+            ).getOrThrow()
+
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+
+            fakeBackend.emitNativeCallback("sess-sel", 0, LokSelectionCallbackParser.CALLBACK_CURSOR_VISIBLE, "true")
+            val visEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertTrue(visEvent.overlay.isCaretVisible)
+
+            fakeBackend.emitNativeCallback(
+                "sess-sel",
+                0,
+                LokSelectionCallbackParser.CALLBACK_INVALIDATE_VISIBLE_CURSOR,
+                """{"rectangle":"1440, 1440, 0, 280"}""",
+            )
+            val caretEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertTrue(caretEvent.overlay.isCaretVisible)
+            assertEquals(1440L, caretEvent.overlay.caretRect?.x?.value)
+
+            fakeBackend.emitNativeCallback(
+                "sess-sel",
+                0,
+                LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION,
+                "1440, 1440, 2200, 280",
+            )
+            val selEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertEquals(1, selEvent.overlay.textSelectionRects.size)
+
+            fakeBackend.emitNativeCallback(
+                "sess-sel",
+                0,
+                LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION_START,
+                "1440, 1440, 0, 280",
+            )
+            val startEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertEquals(1440L, startEvent.overlay.handleStart?.x?.value)
+
+            fakeBackend.emitNativeCallback(
+                "sess-sel",
+                0,
+                LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION_END,
+                "3640, 1440, 0, 280",
+            )
+            val endEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertEquals(3640L, endEvent.overlay.handleEnd?.x?.value)
+
+            // Switching part clears active selection overlay
+            gateway.selectPart(SessionId("sess-sel"), 0)
+            assertTrue(awaitItem() is LokCallbackEvent.DocumentSizeOrPartsChanged)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+            val clearedEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertTrue(clearedEvent.overlay.textSelectionRects.isEmpty())
+            assertEquals(null, clearedEvent.overlay.caretRect)
+
+            gateway.closeSession(SessionId("sess-sel"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun nativeJsDialogCommentAndSearchNotFoundCallbacks_emitTypedEvents() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val doc = tempFolder.newFile("review.txt").apply { writeText("Review paragraph") }
+
+        gateway.events.test {
+            gateway.openSession(
+                sessionId = SessionId("sess-m3"),
+                workingFilePath = doc.absolutePath,
+                displayName = "review.txt",
+                mimeType = "text/plain",
+                originUriRaw = doc.toURI().toString(),
+            ).getOrThrow()
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+
+            // LOK_CALLBACK_JSDIALOG (50)
+            fakeBackend.emitNativeCallback(
+                "sess-m3",
+                0,
+                50,
+                """{"id":"77","jsontype":"dialog","title":"Paragraph","type":"container","children":[]}""",
+            )
+            val dlgEvent = awaitItem() as LokCallbackEvent.JsDialogUpdated
+            assertEquals("77", dlgEvent.payload.dialogId)
+            assertEquals("Paragraph", dlgEvent.payload.title)
+
+            // LOK_CALLBACK_COMMENT (30) Add -> Modify(resolve) -> Remove
+            fakeBackend.emitNativeCallback(
+                "sess-m3",
+                0,
+                SessionCommentStore.CALLBACK_COMMENT,
+                """{"comment":{"action":"Add","id":"c1","author":"Alice","dateTime":"2026-12-03","text":"Check margins","anchorPos":"1440, 2880, 0, 280","resolved":"false"}}""",
+            )
+            val added = awaitItem() as LokCallbackEvent.CommentsUpdated
+            assertEquals(1, added.comments.size)
+            assertEquals("Alice", added.comments[0].author)
+            assertEquals(2880L, added.comments[0].anchorRect?.y?.value)
+
+            fakeBackend.emitNativeCallback(
+                "sess-m3",
+                0,
+                SessionCommentStore.CALLBACK_COMMENT,
+                """{"comment":{"action":"Modify","id":"c1","resolved":"true"}}""",
+            )
+            val resolved = awaitItem() as LokCallbackEvent.CommentsUpdated
+            assertTrue(resolved.comments[0].resolved)
+
+            fakeBackend.emitNativeCallback(
+                "sess-m3",
+                0,
+                SessionCommentStore.CALLBACK_COMMENT,
+                """{"comment":{"action":"Remove","id":"c1"}}""",
+            )
+            val removed = awaitItem() as LokCallbackEvent.CommentsUpdated
+            assertTrue(removed.comments.isEmpty())
+
+            // LOK_CALLBACK_SEARCH_NOT_FOUND (15)
+            fakeBackend.emitNativeCallback("sess-m3", 0, 15, "nonexistent")
+            val notFound = awaitItem() as LokCallbackEvent.SearchNotFound
+            assertEquals("nonexistent", notFound.query)
+
+            gateway.closeSession(SessionId("sess-m3"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private class FakeLokNativeBackend : LokNativeBackend {
         val closedHandles = mutableListOf<Long>()
         private var cb: ((String, Int, Int, String) -> Unit)? = null
+
+        fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
+            cb?.invoke(sessionId, viewId, callbackType, payload)
+        }
 
         override fun setCallbackListener(listener: (String, Int, Int, String) -> Unit) {
             cb = listener

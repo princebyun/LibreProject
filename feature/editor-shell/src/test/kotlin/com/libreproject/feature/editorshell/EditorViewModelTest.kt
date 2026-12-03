@@ -2,6 +2,8 @@ package com.libreproject.feature.editorshell
 
 import android.hardware.HardwareBuffer
 import app.cash.turbine.test
+import com.libreproject.core.canvas.LokVclKeyCodes
+import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.WorkingCopyCoordinator
@@ -11,17 +13,23 @@ import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EditingContext
+import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.JsWidgetNode
+import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.SyncBadgeState
+import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -29,12 +37,15 @@ import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -48,6 +59,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class EditorViewModelTest {
 
     @get:Rule
@@ -149,16 +161,294 @@ class EditorViewModelTest {
         }
     }
 
+    @Test
+    fun selectionCallback_backPriorityClearsSelectionBeforeClosing_andTouchIntentsForwardProperly() = runTest {
+        val sampleFile = tempFolder.newFile("select.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        advanceUntilIdle()
+        val session = viewModel.uiState.value.session!!
+
+        val activeOverlay = SelectionOverlayState(
+            caretRect = TwipRect(Twip(1440), Twip(1440), Twip.ZERO, Twip(280)),
+            isCaretVisible = true,
+            textSelectionRects = listOf(TwipRect(Twip(1440), Twip(1440), Twip(2400), Twip(280))),
+            handleStart = TwipRect(Twip(1440), Twip(1440), Twip.ZERO, Twip(280)),
+            handleEnd = TwipRect(Twip(3840), Twip(1440), Twip.ZERO, Twip(280)),
+        )
+        fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), activeOverlay))
+        advanceUntilIdle()
+        assertEquals(activeOverlay, viewModel.uiState.value.selectionOverlay)
+
+        // Long press selects word (clickCount=2), handle drag sends SHIFT modifier, edit marks modified
+        viewModel.onIntent(EditorIntent.SendDocumentLongPress(Twip(1500), Twip(1500)))
+        viewModel.onIntent(
+            EditorIntent.DragSelectionHandle(
+                handle = SelectionHandleKind.END,
+                action = LokEngineGateway.TouchAction.MOVE,
+                xTwip = Twip(4200),
+                yTwip = Twip(1500),
+            ),
+        )
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+        assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+        assertEquals(
+            listOf(
+                "TOUCH:DOWN:1500,1500:count=2:mod=0",
+                "TOUCH:UP:1500,1500:count=2:mod=0",
+                "TOUCH:MOVE:4200,1500:count=1:mod=${LokVclKeyCodes.MOD_SHIFT}",
+            ),
+            fakeLok.touchLog,
+        )
+
+        // Back step 5 clears active text selection before finishing activity
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.selectionOverlay.textSelectionRects.isEmpty())
+            assertNull(viewModel.uiState.value.selectionOverlay.handleStart)
+            assertNull(viewModel.uiState.value.selectionOverlay.handleEnd)
+
+            // Next Back closes document activity
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            advanceUntilIdle()
+            assertEquals(EditorSideEffect.FinishDocumentActivity, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun unoStateChanged_updatesFullFormattingToolbarStateAndModifiedFlag() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("format.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.BOLD, "true"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.ITALIC, "true"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.UNDERLINE, "true"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.STRIKEOUT, "true"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.CHAR_FONT_NAME, "Noto Sans KR;Regular"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.FONT_HEIGHT, "14.5 pt"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.CENTER_PARA, "true"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.DEFAULT_BULLET, "true"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.UNDO, "Typing: '한글'"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.REDO, "disabled"))
+        runCurrent()
+
+        val fmt = viewModel.uiState.value.formattingState
+        assertTrue(fmt.isBold)
+        assertTrue(fmt.isItalic)
+        assertTrue(fmt.isUnderline)
+        assertTrue(fmt.isStrikeout)
+        assertEquals("Noto Sans KR", fmt.fontName)
+        assertEquals(14.5f, fmt.fontSizePt, 0.01f)
+        assertEquals(TextAlignment.CENTER, fmt.alignment)
+        assertTrue(fmt.isBulletedList)
+        assertFalse(fmt.isNumberedList)
+        assertTrue(fmt.canUndo)
+        assertFalse(fmt.canRedo)
+    }
+
+    @Test
+    fun autoCheckpointScheduler_debounces15sIdleAndFlushesImmediatelyOnBackground() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("autosave.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        // First edit schedules 15s idle timer
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals(0, fakeLok.saveWorkingCopyCount)
+
+        // Second edit at 10s resets debounce timer; another 10s (total 20s) still shouldn't checkpoint
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals(0, fakeLok.saveWorkingCopyCount)
+
+        // Remaining 5s elapses -> idle checkpoint fires once
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, fakeLok.saveWorkingCopyCount)
+
+        // New edit followed immediately by ON_STOP checkpoints right away without waiting 15s
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        viewModel.onIntent(EditorIntent.OnAppBackgrounded)
+        runCurrent()
+        assertEquals(2, fakeLok.saveWorkingCopyCount)
+
+        // Subsequent ON_STOP with no new edits is a no-op
+        viewModel.onIntent(EditorIntent.OnAppBackgrounded)
+        runCurrent()
+        assertEquals(2, fakeLok.saveWorkingCopyCount)
+    }
+
+    @Test
+    fun saveToOriginAndExport_updatesSyncStateAndEmitsSideEffects() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("exportable.odt").apply { writeText("content") }
+        val exportFile = tempFolder.newFile("exportable.pdf")
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            runCurrent()
+            assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+            assertFalse(viewModel.uiState.value.session!!.isModified)
+
+            viewModel.onIntent(
+                EditorIntent.ExportDocument(
+                    format = ExportFormat.PDF,
+                    targetUri = DocumentUri(exportFile.toURI().toString()),
+                ),
+            )
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowExportedToast(ExportFormat.PDF), awaitItem())
+            assertFalse(viewModel.uiState.value.isExporting)
+            assertEquals("pdf", fakeLok.lastExportFormat)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun jsDialogPartialUpdate_mergesWidgetIntoModalAndSidebarCleanly() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("dialog.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+
+        val fullModal = JsDialogPayload(
+            dialogId = "90",
+            kind = JsDialogKind.MODAL_DIALOG,
+            title = "Paragraph",
+            actionType = JsDialogActionType.FULL_UPDATE,
+            rootWidget = JsWidgetNode.Container(
+                id = "root",
+                enabled = true,
+                visible = true,
+                orientation = JsWidgetNode.Orientation.VERTICAL,
+                children = listOf(
+                    JsWidgetNode.SpinField("spin_indent", true, true, 10.0, 0.0, 100.0, 1.0, "pt"),
+                    JsWidgetNode.CheckOrSwitch("chk_widow", true, true, "Widow", false),
+                ),
+            ),
+        )
+        fakeLok.eventsFlow.emit(LokCallbackEvent.JsDialogUpdated(session.sessionId, ViewId(0), fullModal))
+        runCurrent()
+
+        val partialDelta = JsDialogPayload(
+            dialogId = "90",
+            kind = JsDialogKind.MODAL_DIALOG,
+            title = null,
+            actionType = JsDialogActionType.PARTIAL_CONTROL_UPDATE,
+            rootWidget = JsWidgetNode.SpinField("spin_indent", true, true, 18.0, 0.0, 100.0, 1.0, "pt"),
+        )
+        fakeLok.eventsFlow.emit(LokCallbackEvent.JsDialogUpdated(session.sessionId, ViewId(0), partialDelta))
+        runCurrent()
+
+        val mergedRoot = viewModel.uiState.value.activeModalJsDialog!!.rootWidget as JsWidgetNode.Container
+        assertEquals(18.0, (mergedRoot.children[0] as JsWidgetNode.SpinField).value, 0.001)
+        assertEquals("Paragraph", viewModel.uiState.value.activeModalJsDialog!!.title)
+    }
+
+    @Test
+    fun regexFindReplaceCommentsAndTrackChangesCompare_workEndToEnd() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("main_v1.odt").apply { writeText("v1") }
+        val compareFile = tempFolder.newFile("main_v2.odt").apply { writeText("v2") }
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+
+        // 1. Regex Find & Replace + NotFound feedback
+        viewModel.onIntent(EditorIntent.ToggleSearchBar)
+        viewModel.onIntent(EditorIntent.UpdateSearchQuery("Sec-[0-9]+"))
+        viewModel.onIntent(EditorIntent.UpdateReplaceQuery("Section"))
+        viewModel.onIntent(EditorIntent.ToggleSearchRegex)
+        viewModel.onIntent(EditorIntent.ToggleSearchMatchCase)
+        viewModel.onIntent(EditorIntent.ExecuteSearch(backward = false))
+        viewModel.onIntent(EditorIntent.ExecuteReplace(replaceAll = true))
+        runCurrent()
+
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ExecuteSearch:") && "AlgorithmType=Int32(value=1)" in it })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ExecuteSearch:") && "Command=Int32(value=3)" in it })
+
+        fakeLok.eventsFlow.emit(LokCallbackEvent.SearchNotFound(session.sessionId, ViewId(0), "Sec-[0-9]+"))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.searchBarState!!.notFound)
+
+        // 2. Comments callback + pin selection opens Comments deck + Reply/Resolve
+        val comments = listOf(DocumentComment("c1", "Jane", "2026-12-03", "Clarify table"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.CommentsUpdated(session.sessionId, ViewId(0), comments))
+        runCurrent()
+        assertEquals(1, viewModel.uiState.value.comments.size)
+
+        viewModel.onIntent(EditorIntent.SelectComment("c1"))
+        assertEquals(InspectorDeckType.COMMENTS, viewModel.uiState.value.activeInspectorSheet)
+        assertEquals("c1", viewModel.uiState.value.selectedCommentId)
+
+        viewModel.onIntent(EditorIntent.ReplyToComment("c1", "Updated!"))
+        viewModel.onIntent(EditorIntent.ResolveComment("c1"))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ReplyComment:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ResolveComment:") })
+
+        // 3. Track Changes UNO states + Compare Documents SAF staging
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.TRACK_CHANGES, "true"))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.trackChangesState.isRecording)
+
+        viewModel.onIntent(EditorIntent.CompareWithDocument(DocumentUri(compareFile.toURI().toString())))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:CompareDocuments:") && "file://" in it })
+        assertEquals(InspectorDeckType.TRACK_CHANGES, viewModel.uiState.value.activeInspectorSheet)
+        assertEquals("main_v2.odt", viewModel.uiState.value.trackChangesState.lastComparedDocumentName)
+    }
+
     private fun createCoordinator(file: File, lok: LokEngineGateway): WorkingCopyCoordinator {
         val root = tempFolder.newFolder("work_${System.nanoTime()}")
         val connector = object : DocumentOriginConnector {
             override fun workingSessionsRootDir(): File = root
             override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
-                OriginFileMetadata(file.name, "application/vnd.oasis.opendocument.text", file.length(), 100L)
+                val target = runCatching { File(java.net.URI(uri.raw)) }.getOrDefault(file)
+                OriginFileMetadata(target.name, "application/vnd.oasis.opendocument.text", target.length(), 100L)
             }
             override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                val source = runCatching { File(java.net.URI(uri.raw)) }.getOrDefault(file)
                 destinationFile.parentFile?.mkdirs()
-                file.copyTo(destinationFile, overwrite = true)
+                source.copyTo(destinationFile, overwrite = true)
                 destinationFile.length()
             }
             override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = Result.success(Unit)
@@ -181,6 +471,10 @@ class EditorViewModelTest {
 
     private class TestLokGateway(private val failOpen: Boolean = false) : LokEngineGateway {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
+        val touchLog = mutableListOf<String>()
+        val unoLog = mutableListOf<String>()
+        var saveWorkingCopyCount: Int = 0
+        var lastExportFormat: String? = null
         override val events: Flow<LokCallbackEvent> = eventsFlow
 
         override suspend fun openSession(
@@ -219,12 +513,20 @@ class EditorViewModelTest {
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
         override suspend fun renderTileToHardwareBuffer(sessionId: SessionId, key: TileKey, buffer: HardwareBuffer, isSpeculativePrefetch: Boolean): Result<Unit> = Result.success(Unit)
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
-        override suspend fun postUnoCommand(sessionId: SessionId, viewId: ViewId, command: UnoCommand, args: Map<String, UnoArgValue>, notifyWhenFinished: Boolean) = Unit
-        override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) = Unit
+        override suspend fun postUnoCommand(sessionId: SessionId, viewId: ViewId, command: UnoCommand, args: Map<String, UnoArgValue>, notifyWhenFinished: Boolean) {
+            unoLog += "${command.command}:$args"
+        }
+        override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {
+            touchLog += "TOUCH:${action.name}:${xTwip.value},${yTwip.value}:count=$clickCount:mod=$modifiers"
+        }
         override suspend fun postImeExtTextInput(sessionId: SessionId, viewId: ViewId, phase: LokEngineGateway.ImeCompositionPhase, text: String) = Unit
         override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
         override suspend fun sendJsDialogAction(sessionId: SessionId, viewId: ViewId, dialogId: String, widgetId: String, action: String, data: String?) = Unit
-        override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> = Result.success(Unit)
+        override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> {
+            saveWorkingCopyCount++
+            lastExportFormat = exportFormatFilter
+            return Result.success(Unit)
+        }
         override suspend fun trimNativeMemory(level: Int) = Unit
     }
 }

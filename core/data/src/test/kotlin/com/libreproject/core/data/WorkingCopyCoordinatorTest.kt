@@ -109,6 +109,85 @@ class WorkingCopyCoordinatorTest {
         }
     }
 
+    @Test
+    fun checkpointAndSaveToOrigin_updatesJournalRecoveryFlagsAndFlushesFile() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sourceFile = tempFolder.newFile("draft.odt").apply { writeText("v1") }
+        val connector = FakeOriginConnector(tempFolder.newFolder("sessions_save"), sourceFile)
+        val recentDao = InMemoryRecentDao()
+        val journalDao = InMemoryJournalDao()
+        val fakeLok = FakeLokGateway()
+
+        val coordinator = WorkingCopyCoordinator(connector, recentDao, journalDao, fakeLok, dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
+
+        // Mutate working copy and checkpoint -> journal flags hasUnflushedChanges = true
+        File(session.workingFilePath).writeText("v2 edited")
+        assertTrue(coordinator.checkpointWorkingCopy(session).isSuccess)
+        assertTrue(journalDao.entries[session.sessionId.value]!!.hasUnflushedChanges)
+        assertTrue(coordinator.observeRecentDocuments().first().first().hasPendingRecovery)
+
+        // Save to origin -> writes back to origin file & clears unflushed flag while session remains active
+        assertTrue(coordinator.saveToOrigin(session).isSuccess)
+        assertEquals("v2 edited", sourceFile.readText())
+        assertFalse(journalDao.entries[session.sessionId.value]!!.hasUnflushedChanges)
+        assertEquals(WorkingCopyCoordinator.STATE_ACTIVE, journalDao.entries[session.sessionId.value]!!.state)
+
+        // Read-only session cannot save to origin
+        val readOnlyResult = coordinator.saveToOrigin(session.copy(isReadOnly = true))
+        assertTrue(readOnlyResult.isFailure)
+    }
+
+    @Test
+    fun exportWorkingCopy_exportsWithFormatFilterAndCleansTempFile() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sourceFile = tempFolder.newFile("report.odt").apply { writeText("odt content") }
+        val exportTarget = tempFolder.newFile("report.pdf")
+        val sessionsDir = tempFolder.newFolder("sessions_export")
+        val connector = FakeOriginConnector(sessionsDir, null)
+        val fakeLok = FakeLokGateway(writeExportBytes = "PDF-1.7-DATA")
+
+        val coordinator = WorkingCopyCoordinator(
+            connector,
+            InMemoryRecentDao(),
+            InMemoryJournalDao(),
+            fakeLok,
+            dispatcher,
+        )
+        val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
+
+        val result = coordinator.exportWorkingCopy(
+            session = session,
+            targetUri = DocumentUri(exportTarget.toURI().toString()),
+            formatFilter = "pdf",
+        )
+        assertTrue(result.isSuccess)
+        assertEquals("pdf", fakeLok.lastExportFilter)
+        assertTrue(fakeLok.lastTargetPath!!.endsWith(".pdf"))
+        assertEquals("PDF-1.7-DATA", exportTarget.readText())
+        assertFalse(File(fakeLok.lastTargetPath!!).exists())
+    }
+
+    @Test
+    fun stageComparisonFile_copiesSecondaryDocumentIntoSandboxCompareCache() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val compareSource = tempFolder.newFile("revised_v2.docx").apply { writeText("docx bytes") }
+        val sessionsDir = tempFolder.newFolder("sessions_compare")
+        val connector = FakeOriginConnector(sessionsDir, null)
+        val coordinator = WorkingCopyCoordinator(
+            connector,
+            InMemoryRecentDao(),
+            InMemoryJournalDao(),
+            FakeLokGateway(),
+            dispatcher,
+        )
+
+        val staged = coordinator.stageComparisonFile(DocumentUri(compareSource.toURI().toString())).getOrThrow()
+        assertEquals("revised_v2.docx", staged.displayName)
+        assertTrue(staged.localFilePath.endsWith(".docx"))
+        assertEquals("docx bytes", File(staged.localFilePath).readText())
+    }
+
     private class FakeOriginConnector(
         private val rootDir: File,
         private val fixedSource: File?,
@@ -185,7 +264,11 @@ class WorkingCopyCoordinatorTest {
         }
     }
 
-    private class FakeLokGateway : LokEngineGateway {
+    private class FakeLokGateway(
+        private val writeExportBytes: String? = null,
+    ) : LokEngineGateway {
+        var lastExportFilter: String? = null
+        var lastTargetPath: String? = null
         override val events: Flow<LokCallbackEvent> = emptyFlow()
 
         override suspend fun openSession(
@@ -226,7 +309,14 @@ class WorkingCopyCoordinatorTest {
         override suspend fun postImeExtTextInput(sessionId: SessionId, viewId: ViewId, phase: LokEngineGateway.ImeCompositionPhase, text: String) = Unit
         override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
         override suspend fun sendJsDialogAction(sessionId: SessionId, viewId: ViewId, dialogId: String, widgetId: String, action: String, data: String?) = Unit
-        override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> = Result.success(Unit)
+        override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> {
+            lastExportFilter = exportFormatFilter
+            lastTargetPath = targetPath
+            if (writeExportBytes != null && targetPath != null) {
+                File(targetPath).writeText(writeExportBytes)
+            }
+            return Result.success(Unit)
+        }
         override suspend fun trimNativeMemory(level: Int) = Unit
     }
 }

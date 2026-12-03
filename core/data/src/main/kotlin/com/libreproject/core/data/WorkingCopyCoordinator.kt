@@ -26,6 +26,11 @@ data class AcquiredDocumentSession(
     val recoveredFromCrash: Boolean,
 )
 
+data class StagedAuxiliaryFile(
+    val displayName: String,
+    val localFilePath: String,
+)
+
 /**
  * Coordinates the persistent SSOT between SAF/local origins, internal NVMe WorkingCopy sandboxes,
  * Room crash-recovery journals, and the native LokEngineGateway.
@@ -145,12 +150,31 @@ class WorkingCopyCoordinator @Inject constructor(
     }
 
     suspend fun checkpointWorkingCopy(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
+        if (session.isReadOnly) return@withContext Result.success(Unit)
         lokEngineGateway.saveWorkingCopy(session.sessionId).onSuccess {
             sessionJournalDao.updateState(
                 sessionId = session.sessionId.value,
                 state = STATE_ACTIVE,
                 timestamp = System.currentTimeMillis(),
                 unflushed = true,
+            )
+        }
+    }
+
+    /**
+     * Persists the active working copy and flushes it back to the original SAF/local URI
+     * without closing the active editing session, clearing the pending recovery flag.
+     */
+    suspend fun saveToOrigin(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
+            lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+            originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+            sessionJournalDao.updateState(
+                sessionId = session.sessionId.value,
+                state = STATE_ACTIVE,
+                timestamp = System.currentTimeMillis(),
+                unflushed = false,
             )
         }
     }
@@ -178,18 +202,44 @@ class WorkingCopyCoordinator @Inject constructor(
         formatFilter: String?,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            val exportTemp = File(File(session.workingFilePath).parentFile, "export_tmp")
-            lokEngineGateway.saveWorkingCopy(
-                sessionId = session.sessionId,
-                exportFormatFilter = formatFilter,
-                targetPath = exportTemp.absolutePath,
-            ).getOrThrow()
-            val source = if (exportTemp.exists()) exportTemp else File(session.workingFilePath)
-            originConnector.writeFromWorkingFile(source, targetUri).getOrThrow()
-            exportTemp.delete()
+            val safeExt = formatFilter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "odt"
+            val exportTemp = File(
+                File(session.workingFilePath).parentFile,
+                "export_${System.nanoTime()}.$safeExt",
+            )
+            try {
+                lokEngineGateway.saveWorkingCopy(
+                    sessionId = session.sessionId,
+                    exportFormatFilter = formatFilter,
+                    targetPath = exportTemp.absolutePath,
+                ).getOrThrow()
+                val source = if (exportTemp.exists()) exportTemp else File(session.workingFilePath)
+                originConnector.writeFromWorkingFile(source, targetUri).getOrThrow()
+            } finally {
+                exportTemp.delete()
+            }
             Unit
         }
     }
+
+    /**
+     * Copies a secondary SAF/local document (e.g., for `.uno:CompareDocuments`) into the
+     * app's local sandbox so native LibreOfficeKit receives a standard POSIX file path.
+     */
+    suspend fun stageComparisonFile(originUri: DocumentUri): Result<StagedAuxiliaryFile> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
+                val safeExt = metadata.displayName.substringAfterLast('.', "odt").lowercase()
+                val compareDir = File(originConnector.workingSessionsRootDir(), "compare_cache").apply { mkdirs() }
+                val dest = File(compareDir, "compare_${UUID.randomUUID()}.$safeExt")
+                originConnector.copyToWorkingFile(originUri, dest).getOrThrow()
+                StagedAuxiliaryFile(
+                    displayName = metadata.displayName,
+                    localFilePath = dest.absolutePath,
+                )
+            }
+        }
 
     companion object {
         const val STATE_OPENING = "OPENING_IN_PROGRESS"

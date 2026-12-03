@@ -51,4 +51,38 @@ class JsDialogParserTest {
     fun parseMalformedJson_returnsFailureSafely() {
         assertTrue(JsDialogParser.parse("{not valid json").isFailure)
     }
+
+    @Test
+    fun mergeUpdate_updatesNestedColorPickerWithoutLosingDialogStructure() {
+        val base = JsDialogParser.parse(
+            """
+            {
+              "id": "55",
+              "jsontype": "sidebar",
+              "title": "Properties",
+              "type": "container",
+              "children": [
+                { "id": "clr", "type": "colorlistbox", "text": "Text Color", "color": "#000000" },
+                { "id": "sw", "type": "switch", "text": "Auto", "checked": false }
+              ]
+            }
+            """.trimIndent(),
+        ).getOrThrow()
+
+        val delta = JsDialogParser.parse(
+            """
+            {
+              "id": "55",
+              "action": "update",
+              "control": { "id": "clr", "type": "colorlistbox", "text": "Text Color", "color": "#1565C0" }
+            }
+            """.trimIndent(),
+        ).getOrThrow()
+
+        val merged = JsDialogParser.mergeUpdate(base, delta)!!
+        assertEquals(JsDialogKind.SIDEBAR_DECK, merged.kind)
+        val container = merged.rootWidget as JsWidgetNode.Container
+        assertEquals("#1565C0", (container.children[0] as JsWidgetNode.ColorPicker).selectedColorHex)
+        assertEquals(JsWidgetNode.CheckStyle.SWITCH, (container.children[1] as JsWidgetNode.CheckOrSwitch).style)
+    }
 }

@@ -2,4 +2,11 @@
 <resources>
     <string name="jsdialog_default_title">문서 설정</string>
     <string name="jsdialog_action_close">닫기</string>
+    <string name="jsdialog_spin_decrease">값 감소</string>
+    <string name="jsdialog_spin_increase">값 증가</string>
+    <string name="jsdialog_section_toggle">섹션 펼치기/접기</string>
+    <string name="jsdialog_tree_toggle">하위 항목 펼치기/접기</string>
+    <string name="jsdialog_tree_activate">항목 적용</string>
+    <string name="jsdialog_color_selected">선택된 색상</string>
+    <string name="jsdialog_combo_placeholder">항목 선택</string>
 </resources>

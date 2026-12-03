@@ -3,6 +3,10 @@
     <string name="editor_loading_document">문서를 여는 중…</string>
     <string name="editor_error_title">문서를 열 수 없습니다</string>
     <string name="editor_action_back">뒤로</string>
+    <string name="editor_action_search">찾기 및 바꾸기</string>
+    <string name="editor_action_save">원본 저장</string>
+    <string name="editor_action_export">내보내기</string>
+    <string name="editor_export_format_item">%1$s 형식으로 내보내기</string>
     <string name="editor_action_zoom_in">확대</string>
     <string name="editor_action_zoom_out">축소</string>
     <string name="editor_action_inspector">문서 속성</string>
@@ -14,5 +18,10 @@
     <string name="editor_password_hint">비밀번호 입력</string>
     <string name="editor_password_confirm">잠금 해제</string>
     <string name="editor_recovery_notice">비정상 종료 전 작업 세션에서 자동 복구되었습니다.</string>
+    <string name="editor_saved_notice">원본 문서에 저장되었습니다.</string>
+    <string name="editor_exported_notice">%1$s 파일로 내보내기를 완료했습니다.</string>
+    <string name="editor_sync_saved">저장됨</string>
+    <string name="editor_sync_modified">수정됨</string>
+    <string name="editor_sync_syncing">저장 중…</string>
     <string name="editor_zoom_percent">%1$d%%</string>
 </resources>

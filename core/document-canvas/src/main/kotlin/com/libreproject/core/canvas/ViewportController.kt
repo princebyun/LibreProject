@@ -16,6 +16,18 @@ data class TilePlacement(
     val isPrefetch: Boolean,
 )
 
+data class ScreenRectPx(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+}
+
 data class ViewportSnapshot(
     val scrollXPx: Float,
     val scrollYPx: Float,
@@ -47,7 +59,20 @@ class ViewportController(
         documentSizeTwips = TwipRect.A4_PAGE,
     )
 
+    @Volatile
+    private var revisionListener: (() -> Unit)? = null
+
+    fun setRevisionListener(listener: (() -> Unit)?) {
+        revisionListener = listener
+    }
+
     fun currentSnapshot(): ViewportSnapshot = snapshot
+
+    private fun updateSnapshot(next: ViewportSnapshot): ViewportSnapshot {
+        snapshot = next
+        revisionListener?.invoke()
+        return next
+    }
 
     fun configureDocument(documentSizeTwips: TwipRect, partIndex: Int, fitToWidth: Boolean = false) {
         val current = snapshot
@@ -56,13 +81,15 @@ class ViewportController(
         if (fitToWidth && current.viewportWidthPx > 0) {
             nextZoom = computeFitWidthZoomMilli(safeDoc, current.viewportWidthPx, current.dpi)
         }
-        snapshot = current.copy(
-            documentSizeTwips = safeDoc,
-            partIndex = partIndex,
-            zoomMilli = nextZoom,
-            scrollXPx = 0f,
-            scrollYPx = 0f,
-        ).clamped()
+        updateSnapshot(
+            current.copy(
+                documentSizeTwips = safeDoc,
+                partIndex = partIndex,
+                zoomMilli = nextZoom,
+                scrollXPx = 0f,
+                scrollYPx = 0f,
+            ).clamped(),
+        )
     }
 
     fun updateViewportSize(widthPx: Int, heightPx: Int, fitWidthIfUnset: Boolean = true) {
@@ -74,20 +101,23 @@ class ViewportController(
         } else {
             current.zoomMilli
         }
-        snapshot = current.copy(
-            viewportWidthPx = widthPx,
-            viewportHeightPx = heightPx,
-            zoomMilli = nextZoom,
-        ).clamped()
+        updateSnapshot(
+            current.copy(
+                viewportWidthPx = widthPx,
+                viewportHeightPx = heightPx,
+                zoomMilli = nextZoom,
+            ).clamped(),
+        )
     }
 
     fun panBy(deltaXPx: Float, deltaYPx: Float): ViewportSnapshot {
         val current = snapshot
-        snapshot = current.copy(
-            scrollXPx = current.scrollXPx - deltaXPx,
-            scrollYPx = current.scrollYPx - deltaYPx,
-        ).clamped()
-        return snapshot
+        return updateSnapshot(
+            current.copy(
+                scrollXPx = current.scrollXPx - deltaXPx,
+                scrollYPx = current.scrollYPx - deltaYPx,
+            ).clamped(),
+        )
     }
 
     fun zoomAt(scaleFactor: Float, focalXPx: Float, focalYPx: Float): ViewportSnapshot {
@@ -104,12 +134,13 @@ class ViewportController(
         val nextScrollX = (docFocalX * ratio) - focalXPx
         val nextScrollY = (docFocalY * ratio) - focalYPx
 
-        snapshot = current.copy(
-            zoomMilli = targetZoom,
-            scrollXPx = nextScrollX,
-            scrollYPx = nextScrollY,
-        ).clamped()
-        return snapshot
+        return updateSnapshot(
+            current.copy(
+                zoomMilli = targetZoom,
+                scrollXPx = nextScrollX,
+                scrollYPx = nextScrollY,
+            ).clamped(),
+        )
     }
 
     fun setZoomMilli(zoomMilli: Int): ViewportSnapshot {
@@ -126,6 +157,27 @@ class ViewportController(
         val docPxY = s.scrollYPx + screenYPx
         return TwipConverter.pxToTwip(docPxX, s.dpi, s.zoomMilli) to
             TwipConverter.pxToTwip(docPxY, s.dpi, s.zoomMilli)
+    }
+
+    fun documentTwipPointToScreenPx(xTwip: Twip, yTwip: Twip): Pair<Float, Float> {
+        val s = snapshot
+        val screenX = TwipConverter.twipToPx(xTwip, s.dpi, s.zoomMilli) - s.scrollXPx
+        val screenY = TwipConverter.twipToPx(yTwip, s.dpi, s.zoomMilli) - s.scrollYPx
+        return screenX to screenY
+    }
+
+    fun documentTwipRectToScreenRect(rect: TwipRect): ScreenRectPx {
+        val s = snapshot
+        val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli) - s.scrollXPx
+        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli) - s.scrollYPx
+        val width = TwipConverter.twipToPx(rect.width, s.dpi, s.zoomMilli)
+        val height = TwipConverter.twipToPx(rect.height, s.dpi, s.zoomMilli)
+        return ScreenRectPx(
+            left = left,
+            top = top,
+            right = left + width,
+            bottom = top + height,
+        )
     }
 
     fun visibleDocumentTwipRect(): TwipRect {

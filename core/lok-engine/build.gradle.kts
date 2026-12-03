@@ -17,6 +17,7 @@ android {
 dependencies {
     api(projects.core.model)
     implementation(projects.core.common)
+    implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

@@ -1,0 +1,362 @@
+package com.libreproject.core.lok
+
+import com.libreproject.core.model.CellCursorState
+import com.libreproject.core.model.GraphicSelectionState
+import com.libreproject.core.model.SelectionOverlayState
+import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+
+/**
+ * Pure parser and per-view state reducer for LibreOfficeKit cursor, text selection,
+ * cell cursor, graphic selection, and search highlight callbacks (`LOK_CALLBACK_*`).
+ */
+internal object LokSelectionCallbackParser {
+
+    const val CALLBACK_INVALIDATE_VISIBLE_CURSOR = 1
+    const val CALLBACK_TEXT_SELECTION = 2
+    const val CALLBACK_TEXT_SELECTION_START = 3
+    const val CALLBACK_TEXT_SELECTION_END = 4
+    const val CALLBACK_CURSOR_VISIBLE = 5
+    const val CALLBACK_GRAPHIC_SELECTION = 6
+    const val CALLBACK_SEARCH_RESULT_SELECTION = 16
+    const val CALLBACK_CELL_CURSOR = 21
+    const val CALLBACK_CELL_FORMULA = 22
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    sealed interface RectParseResult {
+        data object Clear : RectParseResult
+        data class Rect(val rect: TwipRect) : RectParseResult
+        data object Ignored : RectParseResult
+    }
+
+    sealed interface GraphicParseResult {
+        data object Clear : GraphicParseResult
+        data class Graphic(val selection: GraphicSelectionState) : GraphicParseResult
+        data object Ignored : GraphicParseResult
+    }
+
+    sealed interface CellCursorParseResult {
+        data object Clear : CellCursorParseResult
+        data class Cursor(val cursor: CellCursorState) : CellCursorParseResult
+        data object Ignored : CellCursorParseResult
+    }
+
+    fun isSelectionCallback(callbackType: Int): Boolean = when (callbackType) {
+        CALLBACK_INVALIDATE_VISIBLE_CURSOR,
+        CALLBACK_TEXT_SELECTION,
+        CALLBACK_TEXT_SELECTION_START,
+        CALLBACK_TEXT_SELECTION_END,
+        CALLBACK_CURSOR_VISIBLE,
+        CALLBACK_GRAPHIC_SELECTION,
+        CALLBACK_SEARCH_RESULT_SELECTION,
+        CALLBACK_CELL_CURSOR,
+        CALLBACK_CELL_FORMULA -> true
+        else -> false
+    }
+
+    /**
+     * Parses `LOK_CALLBACK_INVALIDATE_VISIBLE_CURSOR` which may be either:
+     * - Legacy CSV: `"x, y, width, height"` or `"EMPTY"`
+     * - Modern JSON: `{"rectangle": "x, y, width, height", ...}` or `{"rectangle": "EMPTY"}`
+     *
+     * Note: Caret rectangles in LibreOffice Writer commonly have `width = 0` with `height > 0`.
+     */
+    fun parseVisibleCursor(payload: String): RectParseResult {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return RectParseResult.Clear
+        }
+        val rectSpec = if (trimmed.startsWith("{")) {
+            extractJsonRectangleField(trimmed) ?: return RectParseResult.Ignored
+        } else {
+            trimmed
+        }
+        return parseZeroWidthAllowedRect(rectSpec)
+    }
+
+    /**
+     * Parses `LOK_CALLBACK_TEXT_SELECTION_START` / `LOK_CALLBACK_TEXT_SELECTION_END`.
+     * Handle anchor rectangles may also have zero width (`x, y, 0, height`).
+     */
+    fun parseHandleRect(payload: String): RectParseResult {
+        return parseZeroWidthAllowedRect(payload)
+    }
+
+    /**
+     * Parses `LOK_CALLBACK_TEXT_SELECTION` (`"x1, y1, w1, h1; x2, y2, w2, h2"` or `"EMPTY"`).
+     * Returns `emptyList()` when explicitly cleared, or `null` if payload is malformed.
+     */
+    fun parseTextSelectionRects(payload: String): List<TwipRect>? {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return emptyList()
+        }
+        val rects = parseSemicolonRectList(trimmed)
+        return rects.takeIf { it.isNotEmpty() }
+    }
+
+    /** Parses `LOK_CALLBACK_CURSOR_VISIBLE` (`"true"` / `"false"`). */
+    fun parseCursorVisible(payload: String): Boolean? = when (payload.trim().lowercase()) {
+        "true" -> true
+        "false" -> false
+        else -> null
+    }
+
+    /**
+     * Parses `LOK_CALLBACK_GRAPHIC_SELECTION`:
+     * `"x, y, width, height[, rotationAngleHundredths]"` or `"EMPTY"` / `"INVISIBLE"`.
+     */
+    fun parseGraphicSelection(payload: String): GraphicParseResult {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() ||
+            trimmed.equals("EMPTY", ignoreCase = true) ||
+            trimmed.equals("INVISIBLE", ignoreCase = true)
+        ) {
+            return GraphicParseResult.Clear
+        }
+        val nums = parseLongs(trimmed)
+        if (nums.size < 4 || nums[2] <= 0L || nums[3] <= 0L) {
+            return GraphicParseResult.Ignored
+        }
+        val angle = nums.getOrNull(4)?.toInt() ?: 0
+        val bounds = TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3]))
+        return GraphicParseResult.Graphic(
+            GraphicSelectionState(bounds = bounds, rotationAngleHundredths = angle),
+        )
+    }
+
+    /**
+     * Parses `LOK_CALLBACK_CELL_CURSOR`:
+     * `"x, y, width, height, column, row"` (or 4-element `"x, y, width, height"`) or `"EMPTY"`.
+     */
+    fun parseCellCursor(payload: String, formulaText: String): CellCursorParseResult {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return CellCursorParseResult.Clear
+        }
+        val nums = parseLongs(trimmed)
+        if (nums.size < 4 || nums[2] <= 0L || nums[3] <= 0L) {
+            return CellCursorParseResult.Ignored
+        }
+        val column = nums.getOrNull(4)?.toInt()?.coerceAtLeast(0) ?: 0
+        val row = nums.getOrNull(5)?.toInt()?.coerceAtLeast(0) ?: 0
+        val addressLabel = "${columnIndexToSpreadsheetLabel(column)}${row + 1}"
+        return CellCursorParseResult.Cursor(
+            CellCursorState(
+                bounds = TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3])),
+                column = column,
+                row = row,
+                addressLabel = addressLabel,
+                formulaText = formulaText,
+            ),
+        )
+    }
+
+    /**
+     * Parses `LOK_CALLBACK_SEARCH_RESULT_SELECTION` JSON payload, returning highlights for [activePartIndex].
+     * Returns `emptyList()` when cleared, or `null` when malformed.
+     */
+    fun parseSearchResultSelection(payload: String, activePartIndex: Int): List<TwipRect>? {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return emptyList()
+        }
+        val root = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+            ?: return null
+        val selections = root["searchResultSelection"] as? JsonArray ?: return emptyList()
+        val result = mutableListOf<TwipRect>()
+        for (element in selections) {
+            val obj = element as? JsonObject ?: continue
+            val entryPart = (obj["part"] as? JsonPrimitive)?.let { prim ->
+                prim.intOrNull ?: prim.contentOrNull?.trim()?.toIntOrNull()
+            }
+            if (entryPart != null && entryPart != activePartIndex) continue
+            val rectsStr = (obj["rectangles"] as? JsonPrimitive)?.contentOrNull ?: continue
+            result += parseSemicolonRectList(rectsStr)
+        }
+        return result
+    }
+
+    /** Converts zero-based spreadsheet column index into Excel/Calc letters (0 -> "A", 26 -> "AA"). */
+    fun columnIndexToSpreadsheetLabel(columnIndex: Int): String {
+        if (columnIndex < 0) return ""
+        var n = columnIndex + 1
+        val sb = StringBuilder()
+        while (n > 0) {
+            val rem = (n - 1) % 26
+            sb.append(('A'.code + rem).toChar())
+            n = (n - 1) / 26
+        }
+        return sb.reverse().toString()
+    }
+
+    private fun extractJsonRectangleField(rawJson: String): String? {
+        val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+            ?: return null
+        return (root["rectangle"] as? JsonPrimitive)?.contentOrNull
+    }
+
+    private fun parseZeroWidthAllowedRect(raw: String): RectParseResult {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return RectParseResult.Clear
+        }
+        val nums = parseLongs(trimmed)
+        if (nums.size < 4 || nums[2] < 0L || nums[3] <= 0L) {
+            return RectParseResult.Ignored
+        }
+        return RectParseResult.Rect(
+            TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3])),
+        )
+    }
+
+    private fun parseSemicolonRectList(raw: String): List<TwipRect> {
+        val rects = mutableListOf<TwipRect>()
+        for (segment in raw.split(';')) {
+            val trimmed = segment.trim()
+            if (trimmed.isEmpty()) continue
+            val nums = parseLongs(trimmed)
+            if (nums.size >= 4 && nums[2] > 0L && nums[3] > 0L) {
+                rects += TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3]))
+            }
+        }
+        return rects
+    }
+
+    private fun parseLongs(csv: String): List<Long> {
+        val parts = csv.split(',')
+        val out = ArrayList<Long>(parts.size)
+        for (part in parts) {
+            val parsed = part.trim().toLongOrNull() ?: return emptyList()
+            out += parsed
+        }
+        return out
+    }
+}
+
+/**
+ * Thread-safe per-view accumulator merging incremental LibreOfficeKit cursor/selection callbacks
+ * into immutable [SelectionOverlayState] snapshots.
+ */
+internal class ViewSelectionStateReducer {
+
+    private val lock = Any()
+    private var state = SelectionOverlayState()
+    private var explicitCursorVisible: Boolean? = null
+    private var pendingCellFormula: String = ""
+
+    fun currentState(): SelectionOverlayState = synchronized(lock) { state }
+
+    fun reduce(callbackType: Int, payload: String, activePartIndex: Int): SelectionOverlayState? =
+        synchronized(lock) {
+            val next: SelectionOverlayState = when (callbackType) {
+                LokSelectionCallbackParser.CALLBACK_INVALIDATE_VISIBLE_CURSOR -> {
+                    when (val parsed = LokSelectionCallbackParser.parseVisibleCursor(payload)) {
+                        LokSelectionCallbackParser.RectParseResult.Clear -> {
+                            state.copy(caretRect = null, isCaretVisible = false)
+                        }
+                        is LokSelectionCallbackParser.RectParseResult.Rect -> {
+                            state.copy(
+                                caretRect = parsed.rect,
+                                isCaretVisible = explicitCursorVisible ?: true,
+                            )
+                        }
+                        LokSelectionCallbackParser.RectParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_CURSOR_VISIBLE -> {
+                    val visible = LokSelectionCallbackParser.parseCursorVisible(payload) ?: return null
+                    explicitCursorVisible = visible
+                    state.copy(isCaretVisible = visible)
+                }
+
+                LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION -> {
+                    val rects = LokSelectionCallbackParser.parseTextSelectionRects(payload) ?: return null
+                    if (rects.isEmpty()) {
+                        state.copy(
+                            textSelectionRects = emptyList(),
+                            handleStart = null,
+                            handleEnd = null,
+                        )
+                    } else {
+                        state.copy(textSelectionRects = rects)
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION_START -> {
+                    when (val parsed = LokSelectionCallbackParser.parseHandleRect(payload)) {
+                        LokSelectionCallbackParser.RectParseResult.Clear -> state.copy(handleStart = null)
+                        is LokSelectionCallbackParser.RectParseResult.Rect -> state.copy(handleStart = parsed.rect)
+                        LokSelectionCallbackParser.RectParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION_END -> {
+                    when (val parsed = LokSelectionCallbackParser.parseHandleRect(payload)) {
+                        LokSelectionCallbackParser.RectParseResult.Clear -> state.copy(handleEnd = null)
+                        is LokSelectionCallbackParser.RectParseResult.Rect -> state.copy(handleEnd = parsed.rect)
+                        LokSelectionCallbackParser.RectParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_GRAPHIC_SELECTION -> {
+                    when (val parsed = LokSelectionCallbackParser.parseGraphicSelection(payload)) {
+                        LokSelectionCallbackParser.GraphicParseResult.Clear -> {
+                            state.copy(graphicSelection = null)
+                        }
+                        is LokSelectionCallbackParser.GraphicParseResult.Graphic -> {
+                            state.copy(graphicSelection = parsed.selection)
+                        }
+                        LokSelectionCallbackParser.GraphicParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_SEARCH_RESULT_SELECTION -> {
+                    val rects = LokSelectionCallbackParser.parseSearchResultSelection(payload, activePartIndex)
+                        ?: return null
+                    state.copy(searchHighlightRects = rects)
+                }
+
+                LokSelectionCallbackParser.CALLBACK_CELL_CURSOR -> {
+                    val existingFormula = state.cellCursor?.formulaText ?: pendingCellFormula
+                    when (val parsed = LokSelectionCallbackParser.parseCellCursor(payload, existingFormula)) {
+                        LokSelectionCallbackParser.CellCursorParseResult.Clear -> {
+                            state.copy(cellCursor = null)
+                        }
+                        is LokSelectionCallbackParser.CellCursorParseResult.Cursor -> {
+                            state.copy(cellCursor = parsed.cursor)
+                        }
+                        LokSelectionCallbackParser.CellCursorParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_CELL_FORMULA -> {
+                    pendingCellFormula = payload
+                    val existingCell = state.cellCursor ?: return null
+                    state.copy(cellCursor = existingCell.copy(formulaText = payload))
+                }
+
+                else -> return null
+            }
+
+            state = next
+            next
+        }
+
+    fun resetIfNonEmpty(): SelectionOverlayState? = synchronized(lock) {
+        val empty = SelectionOverlayState()
+        if (state == empty) return null
+        state = empty
+        explicitCursorVisible = null
+        pendingCellFormula = ""
+        empty
+    }
+}

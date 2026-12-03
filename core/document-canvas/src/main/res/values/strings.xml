@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="canvas_comment_pin_desc">주석 보기: %1$s</string>
+</resources>

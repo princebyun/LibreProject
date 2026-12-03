@@ -49,4 +49,29 @@ class ViewportControllerTest {
         assertEquals(ViewportController.MAX_ZOOM_MILLI, controller.setZoomMilli(99_999).zoomMilli)
         assertEquals(ViewportController.MIN_ZOOM_MILLI, controller.setZoomMilli(10).zoomMilli)
     }
+
+    @Test
+    fun documentTwipToScreenPx_roundTripsAccuratelyWithScrollAndZoom() {
+        val controller = ViewportController(dpi = 144f)
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(28800), Twip(28800)), partIndex = 0)
+        controller.updateViewportSize(widthPx = 1000, heightPx = 1200, fitWidthIfUnset = false)
+        controller.setZoomMilli(1500)
+        controller.panBy(deltaXPx = -240f, deltaYPx = -180f)
+
+        val originalScreenX = 415f
+        val originalScreenY = 530f
+        val (twipX, twipY) = controller.screenPointToDocumentTwips(originalScreenX, originalScreenY)
+        val (roundTripX, roundTripY) = controller.documentTwipPointToScreenPx(twipX, twipY)
+
+        assertEquals(originalScreenX, roundTripX, 0.5f)
+        assertEquals(originalScreenY, roundTripY, 0.5f)
+
+        val rect = TwipRect(twipX, twipY, Twip(1440), Twip(720))
+        val screenRect = controller.documentTwipRectToScreenRect(rect)
+        // 1440 twips = 1 inch -> at 144 dpi & 1.5x zoom = 216 px
+        assertEquals(originalScreenX, screenRect.left, 0.5f)
+        assertEquals(originalScreenY, screenRect.top, 0.5f)
+        assertEquals(216f, screenRect.width, 0.5f)
+        assertEquals(108f, screenRect.height, 0.5f)
+    }
 }

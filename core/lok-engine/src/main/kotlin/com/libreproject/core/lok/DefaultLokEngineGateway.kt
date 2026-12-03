@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import android.hardware.HardwareBuffer
+import com.libreproject.core.common.JsDialogJsonDecoder
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -40,6 +41,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val parts: List<DocumentPart>,
         @Volatile var currentPartIndex: Int = 0,
         val nextViewId: AtomicInteger = AtomicInteger(1),
+        val selectionReducers: ConcurrentHashMap<ViewId, ViewSelectionStateReducer> = ConcurrentHashMap(),
+        val commentStore: SessionCommentStore = SessionCommentStore(),
     )
 
     private val sessions = ConcurrentHashMap<SessionId, ActiveSessionRecord>()
@@ -171,6 +174,11 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 dirtyRect = null,
             ),
         )
+        record.selectionReducers.forEach { (viewId, reducer) ->
+            reducer.resetIfNonEmpty()?.let { cleared ->
+                _events.tryEmit(LokCallbackEvent.SelectionChanged(sessionId, viewId, cleared))
+            }
+        }
     }
 
     override suspend fun renderTileToHardwareBuffer(
@@ -329,6 +337,26 @@ internal class DefaultLokEngineGateway @Inject constructor(
         payload: String,
     ) {
         val record = sessions[sessionId]
+        if (LokSelectionCallbackParser.isSelectionCallback(callbackType)) {
+            if (record == null) return
+            val reducer = record.selectionReducers.computeIfAbsent(viewId) { ViewSelectionStateReducer() }
+            val updatedOverlay = reducer.reduce(
+                callbackType = callbackType,
+                payload = payload,
+                activePartIndex = record.currentPartIndex,
+            )
+            if (updatedOverlay != null) {
+                _events.tryEmit(
+                    LokCallbackEvent.SelectionChanged(
+                        sessionId = sessionId,
+                        viewId = viewId,
+                        overlay = updatedOverlay,
+                    ),
+                )
+            }
+            return
+        }
+
         when (callbackType) {
             CALLBACK_INVALIDATE_TILES -> {
                 val rect = parseTwipRectOrNull(payload)
@@ -376,6 +404,18 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 val mapped = mapContextName(payload)
                 _events.tryEmit(LokCallbackEvent.ContextChanged(sessionId, viewId, mapped))
             }
+            CALLBACK_SEARCH_NOT_FOUND -> {
+                _events.tryEmit(LokCallbackEvent.SearchNotFound(sessionId, viewId, payload))
+            }
+            SessionCommentStore.CALLBACK_COMMENT -> {
+                val updated = record?.commentStore?.applyPayload(payload) ?: return
+                _events.tryEmit(LokCallbackEvent.CommentsUpdated(sessionId, viewId, updated))
+            }
+            CALLBACK_JSDIALOG -> {
+                JsDialogJsonDecoder.parse(payload).onSuccess { dialogPayload ->
+                    _events.tryEmit(LokCallbackEvent.JsDialogUpdated(sessionId, viewId, dialogPayload))
+                }
+            }
         }
     }
 
@@ -421,8 +461,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
         private const val CALLBACK_INVALIDATE_TILES = 0
         private const val CALLBACK_STATE_CHANGED = 8
         private const val CALLBACK_DOCUMENT_SIZE_CHANGED = 13
+        private const val CALLBACK_SEARCH_NOT_FOUND = 15
         private const val CALLBACK_DOCUMENT_PASSWORD = 23
         private const val CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 24
         private const val CALLBACK_CONTEXT_CHANGED = 25
+        private const val CALLBACK_JSDIALOG = 50
     }
 }
