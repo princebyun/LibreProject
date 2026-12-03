@@ -27,6 +27,9 @@ internal object LokSelectionCallbackParser {
     const val CALLBACK_SEARCH_RESULT_SELECTION = 16
     const val CALLBACK_CELL_CURSOR = 21
     const val CALLBACK_CELL_FORMULA = 22
+    const val CALLBACK_CELL_ADDRESS = 32
+    const val CALLBACK_CELL_SELECTION_AREA = 39
+    const val CALLBACK_CELL_AUTO_FILL_AREA = 40
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -57,7 +60,10 @@ internal object LokSelectionCallbackParser {
         CALLBACK_GRAPHIC_SELECTION,
         CALLBACK_SEARCH_RESULT_SELECTION,
         CALLBACK_CELL_CURSOR,
-        CALLBACK_CELL_FORMULA -> true
+        CALLBACK_CELL_FORMULA,
+        CALLBACK_CELL_ADDRESS,
+        CALLBACK_CELL_SELECTION_AREA,
+        CALLBACK_CELL_AUTO_FILL_AREA -> true
         else -> false
     }
 
@@ -184,6 +190,33 @@ internal object LokSelectionCallbackParser {
         return result
     }
 
+    /**
+     * Parses `LOK_CALLBACK_CELL_SELECTION_AREA` or `LOK_CALLBACK_CELL_AUTO_FILL_AREA`
+     * (`"x, y, width, height"` or `"EMPTY"`).
+     */
+    fun parseCellAreaRect(payload: String): RectParseResult {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return RectParseResult.Clear
+        }
+        val nums = parseLongs(trimmed)
+        if (nums.size < 4 || nums[2] <= 0L || nums[3] <= 0L) {
+            return RectParseResult.Ignored
+        }
+        return RectParseResult.Rect(
+            TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3])),
+        )
+    }
+
+    /** Parses `LOK_CALLBACK_CELL_ADDRESS` (e.g. `"B4"`, `"A1:C5"`, or `"EMPTY"`). */
+    fun parseCellAddress(payload: String): String? {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
+            return ""
+        }
+        return trimmed
+    }
+
     /** Converts zero-based spreadsheet column index into Excel/Calc letters (0 -> "A", 26 -> "AA"). */
     fun columnIndexToSpreadsheetLabel(columnIndex: Int): String {
         if (columnIndex < 0) return ""
@@ -251,6 +284,7 @@ internal class ViewSelectionStateReducer {
     private var state = SelectionOverlayState()
     private var explicitCursorVisible: Boolean? = null
     private var pendingCellFormula: String = ""
+    private var pendingCellAddress: String? = null
 
     fun currentState(): SelectionOverlayState = synchronized(lock) { state }
 
@@ -329,10 +363,14 @@ internal class ViewSelectionStateReducer {
                     val existingFormula = state.cellCursor?.formulaText ?: pendingCellFormula
                     when (val parsed = LokSelectionCallbackParser.parseCellCursor(payload, existingFormula)) {
                         LokSelectionCallbackParser.CellCursorParseResult.Clear -> {
-                            state.copy(cellCursor = null)
+                            state.copy(cellCursor = null, cellAutoFillArea = null)
                         }
                         is LokSelectionCallbackParser.CellCursorParseResult.Cursor -> {
-                            state.copy(cellCursor = parsed.cursor)
+                            val resolvedCursor = pendingCellAddress?.takeIf { it.isNotBlank() }?.let { addr ->
+                                parsed.cursor.copy(addressLabel = addr)
+                            } ?: parsed.cursor
+                            pendingCellAddress = null
+                            state.copy(cellCursor = resolvedCursor, cellAutoFillArea = null)
                         }
                         LokSelectionCallbackParser.CellCursorParseResult.Ignored -> return null
                     }
@@ -342,6 +380,33 @@ internal class ViewSelectionStateReducer {
                     pendingCellFormula = payload
                     val existingCell = state.cellCursor ?: return null
                     state.copy(cellCursor = existingCell.copy(formulaText = payload))
+                }
+
+                LokSelectionCallbackParser.CALLBACK_CELL_ADDRESS -> {
+                    val parsedAddr = LokSelectionCallbackParser.parseCellAddress(payload) ?: return null
+                    if (parsedAddr.isEmpty()) {
+                        pendingCellAddress = null
+                        return null
+                    }
+                    pendingCellAddress = parsedAddr
+                    val existingCell = state.cellCursor ?: return null
+                    state.copy(cellCursor = existingCell.copy(addressLabel = parsedAddr))
+                }
+
+                LokSelectionCallbackParser.CALLBACK_CELL_SELECTION_AREA -> {
+                    when (val parsed = LokSelectionCallbackParser.parseCellAreaRect(payload)) {
+                        LokSelectionCallbackParser.RectParseResult.Clear -> state.copy(cellSelectionArea = null)
+                        is LokSelectionCallbackParser.RectParseResult.Rect -> state.copy(cellSelectionArea = parsed.rect)
+                        LokSelectionCallbackParser.RectParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_CELL_AUTO_FILL_AREA -> {
+                    when (val parsed = LokSelectionCallbackParser.parseCellAreaRect(payload)) {
+                        LokSelectionCallbackParser.RectParseResult.Clear -> state.copy(cellAutoFillArea = null)
+                        is LokSelectionCallbackParser.RectParseResult.Rect -> state.copy(cellAutoFillArea = parsed.rect)
+                        LokSelectionCallbackParser.RectParseResult.Ignored -> return null
+                    }
                 }
 
                 else -> return null
@@ -357,6 +422,7 @@ internal class ViewSelectionStateReducer {
         state = empty
         explicitCursorVisible = null
         pendingCellFormula = ""
+        pendingCellAddress = null
         empty
     }
 }

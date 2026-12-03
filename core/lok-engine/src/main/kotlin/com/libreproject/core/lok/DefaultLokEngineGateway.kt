@@ -38,8 +38,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val workingFilePath: String,
         val family: DocumentFamily,
         val sizeTwips: TwipRect,
-        val parts: List<DocumentPart>,
+        @Volatile var parts: List<DocumentPart>,
         @Volatile var currentPartIndex: Int = 0,
+        val partsLock: Any = Any(),
         val nextViewId: AtomicInteger = AtomicInteger(1),
         val selectionReducers: ConcurrentHashMap<ViewId, ViewSelectionStateReducer> = ConcurrentHashMap(),
         val commentStore: SessionCommentStore = SessionCommentStore(),
@@ -226,6 +227,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
         dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
             nativeBackend.postUnoCommand(record.docHandle, command.command, argsJson, notifyWhenFinished)
         }
+        if (initializedMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE) {
+            when (record.family) {
+                DocumentFamily.CALC -> {
+                    applyEmbeddedCalcSheetCommandIfApplicable(sessionId, viewId, record, command, args)
+                }
+                DocumentFamily.IMPRESS, DocumentFamily.DRAW -> {
+                    applyEmbeddedImpressSlideCommandIfApplicable(sessionId, viewId, record, command, args)
+                }
+                else -> Unit
+            }
+        }
     }
 
     override suspend fun postTouchEvent(
@@ -339,6 +351,26 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val record = sessions[sessionId]
         if (LokSelectionCallbackParser.isSelectionCallback(callbackType)) {
             if (record == null) return
+            if (callbackType == LokSelectionCallbackParser.CALLBACK_CELL_FORMULA) {
+                _events.tryEmit(
+                    LokCallbackEvent.CalcFormulaOrAddressChanged(
+                        sessionId = sessionId,
+                        viewId = viewId,
+                        formulaText = payload,
+                    ),
+                )
+            } else if (callbackType == LokSelectionCallbackParser.CALLBACK_CELL_ADDRESS) {
+                val parsedAddr = LokSelectionCallbackParser.parseCellAddress(payload)
+                if (!parsedAddr.isNullOrEmpty()) {
+                    _events.tryEmit(
+                        LokCallbackEvent.CalcFormulaOrAddressChanged(
+                            sessionId = sessionId,
+                            viewId = viewId,
+                            addressLabel = parsedAddr,
+                        ),
+                    )
+                }
+            }
             val reducer = record.selectionReducers.computeIfAbsent(viewId) { ViewSelectionStateReducer() }
             val updatedOverlay = reducer.reduce(
                 callbackType = callbackType,
@@ -411,11 +443,230 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 val updated = record?.commentStore?.applyPayload(payload) ?: return
                 _events.tryEmit(LokCallbackEvent.CommentsUpdated(sessionId, viewId, updated))
             }
+            CALLBACK_INVALIDATE_HEADER -> {
+                val axis = payload.trim().ifEmpty { "all" }
+                _events.tryEmit(LokCallbackEvent.CalcHeadersInvalidated(sessionId, viewId, axis))
+            }
             CALLBACK_JSDIALOG -> {
                 JsDialogJsonDecoder.parse(payload).onSuccess { dialogPayload ->
                     _events.tryEmit(LokCallbackEvent.JsDialogUpdated(sessionId, viewId, dialogPayload))
                 }
             }
+        }
+    }
+
+    private fun applyEmbeddedCalcSheetCommandIfApplicable(
+        sessionId: SessionId,
+        viewId: ViewId,
+        record: ActiveSessionRecord,
+        command: UnoCommand,
+        args: Map<String, UnoArgValue>,
+    ) {
+        val updated = synchronized(record.partsLock) {
+            val mutable = record.parts.toMutableList()
+            when (command) {
+                UnoCommand.CALC_INSERT_SHEET -> {
+                    val requestedName = (args["Name"] as? UnoArgValue.Str)?.value?.trim().orEmpty()
+                        .ifEmpty { "Sheet${mutable.size + 1}" }
+                    val insertAt = ((args["Index"] as? UnoArgValue.Int32)?.value?.minus(1) ?: mutable.size)
+                        .coerceIn(0, mutable.size)
+                    mutable.add(
+                        insertAt,
+                        DocumentPart(
+                            index = insertAt,
+                            name = requestedName,
+                            hash = "sheet_${System.nanoTime()}",
+                        ),
+                    )
+                    record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                    record.currentPartIndex = insertAt
+                    true
+                }
+                UnoCommand.CALC_DELETE_SHEET -> {
+                    if (mutable.size <= 1) return
+                    val removeAt = ((args["Index"] as? UnoArgValue.Int32)?.value?.minus(1)
+                        ?: record.currentPartIndex).coerceIn(0, mutable.lastIndex)
+                    mutable.removeAt(removeAt)
+                    record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                    record.currentPartIndex = removeAt.coerceIn(0, record.parts.lastIndex)
+                    true
+                }
+                UnoCommand.CALC_RENAME_SHEET -> {
+                    val newName = (args["Name"] as? UnoArgValue.Str)?.value?.trim().orEmpty()
+                    if (newName.isEmpty()) return
+                    val targetIdx = ((args["Index"] as? UnoArgValue.Int32)?.value?.minus(1)
+                        ?: record.currentPartIndex).coerceIn(0, mutable.lastIndex)
+                    mutable[targetIdx] = mutable[targetIdx].copy(name = newName)
+                    record.parts = mutable.toList()
+                    true
+                }
+                UnoCommand.CALC_MOVE_OR_COPY_SHEET -> {
+                    val copy = (args["Copy"] as? UnoArgValue.Bool)?.value ?: false
+                    val srcIdx = record.currentPartIndex.coerceIn(0, mutable.lastIndex)
+                    val targetIdx = ((args["Index"] as? UnoArgValue.Int32)?.value?.minus(1)
+                        ?: (srcIdx + 1)).coerceIn(0, if (copy) mutable.size else mutable.lastIndex)
+                    if (copy) {
+                        val source = mutable[srcIdx]
+                        mutable.add(
+                            targetIdx,
+                            source.copy(
+                                name = "${source.name}_2",
+                                hash = "sheet_copy_${System.nanoTime()}",
+                            ),
+                        )
+                        record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                        record.currentPartIndex = targetIdx
+                    } else if (srcIdx != targetIdx) {
+                        val moved = mutable.removeAt(srcIdx)
+                        mutable.add(targetIdx.coerceIn(0, mutable.size), moved)
+                        record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                        record.currentPartIndex = targetIdx.coerceIn(0, record.parts.lastIndex)
+                    }
+                    true
+                }
+                UnoCommand.CALC_SET_TAB_BG_COLOR -> {
+                    val rgb = (args["TabBgColor"] as? UnoArgValue.Int32)?.value
+                    val colorHex = if (rgb != null && rgb >= 0) {
+                        String.format("#%06X", rgb and 0xFFFFFF)
+                    } else {
+                        null
+                    }
+                    val idx = record.currentPartIndex.coerceIn(0, mutable.lastIndex)
+                    mutable[idx] = mutable[idx].copy(tabColorHex = colorHex)
+                    record.parts = mutable.toList()
+                    true
+                }
+                UnoCommand.CALC_PROTECT_SHEET -> {
+                    val protect = (args["Protect"] as? UnoArgValue.Bool)?.value
+                    val idx = record.currentPartIndex.coerceIn(0, mutable.lastIndex)
+                    val nextProtected = protect ?: !mutable[idx].isProtected
+                    mutable[idx] = mutable[idx].copy(isProtected = nextProtected)
+                    record.parts = mutable.toList()
+                    true
+                }
+                else -> false
+            }
+        }
+        if (updated) {
+            _events.tryEmit(
+                LokCallbackEvent.DocumentSizeOrPartsChanged(
+                    sessionId = sessionId,
+                    viewId = viewId,
+                    sizeTwips = record.sizeTwips,
+                    currentPart = record.currentPartIndex,
+                    parts = record.parts,
+                ),
+            )
+            _events.tryEmit(
+                LokCallbackEvent.InvalidateTiles(
+                    sessionId = sessionId,
+                    viewId = viewId,
+                    partIndex = record.currentPartIndex,
+                    dirtyRect = null,
+                ),
+            )
+        }
+    }
+
+    private fun applyEmbeddedImpressSlideCommandIfApplicable(
+        sessionId: SessionId,
+        viewId: ViewId,
+        record: ActiveSessionRecord,
+        command: UnoCommand,
+        args: Map<String, UnoArgValue>,
+    ) {
+        val labelPrefix = if (record.family == DocumentFamily.IMPRESS) "Slide" else "Page"
+        val updated = synchronized(record.partsLock) {
+            val mutable = record.parts.toMutableList()
+            val activeIdx = record.currentPartIndex.coerceIn(0, mutable.lastIndex.coerceAtLeast(0))
+            when (command) {
+                UnoCommand.IMPRESS_INSERT_SLIDE -> {
+                    val insertAt = (activeIdx + 1).coerceIn(0, mutable.size)
+                    val requestedName = (args["Name"] as? UnoArgValue.Str)?.value?.trim().orEmpty()
+                        .ifEmpty { "$labelPrefix ${mutable.size + 1}" }
+                    mutable.add(
+                        insertAt,
+                        DocumentPart(
+                            index = insertAt,
+                            name = requestedName,
+                            hash = "slide_${System.nanoTime()}",
+                        ),
+                    )
+                    record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                    record.currentPartIndex = insertAt
+                    true
+                }
+                UnoCommand.IMPRESS_DUPLICATE_SLIDE -> {
+                    val src = mutable.getOrNull(activeIdx) ?: return
+                    val insertAt = (activeIdx + 1).coerceIn(0, mutable.size)
+                    mutable.add(
+                        insertAt,
+                        src.copy(
+                            name = "${src.name} (Copy)",
+                            hash = "slide_dup_${System.nanoTime()}",
+                        ),
+                    )
+                    record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                    record.currentPartIndex = insertAt
+                    true
+                }
+                UnoCommand.IMPRESS_DELETE_SLIDE -> {
+                    if (mutable.size <= 1) return
+                    val targetIdx = ((args["Index"] as? UnoArgValue.Int32)?.value ?: activeIdx)
+                        .coerceIn(0, mutable.lastIndex)
+                    mutable.removeAt(targetIdx)
+                    record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                    record.currentPartIndex = targetIdx.coerceIn(0, record.parts.lastIndex)
+                    true
+                }
+                UnoCommand.IMPRESS_RENAME_SLIDE -> {
+                    val newName = (args["Name"] as? UnoArgValue.Str)?.value?.trim().orEmpty()
+                    if (newName.isEmpty()) return
+                    mutable[activeIdx] = mutable[activeIdx].copy(name = newName)
+                    record.parts = mutable.toList()
+                    true
+                }
+                UnoCommand.IMPRESS_HIDE_SLIDE -> {
+                    mutable[activeIdx] = mutable[activeIdx].copy(isVisible = false)
+                    record.parts = mutable.toList()
+                    true
+                }
+                UnoCommand.IMPRESS_SHOW_SLIDE -> {
+                    mutable[activeIdx] = mutable[activeIdx].copy(isVisible = true)
+                    record.parts = mutable.toList()
+                    true
+                }
+                UnoCommand.IMPRESS_MOVE_SLIDE -> {
+                    val targetIdx = ((args["TargetIndex"] as? UnoArgValue.Int32)?.value ?: activeIdx)
+                        .coerceIn(0, mutable.lastIndex)
+                    if (targetIdx == activeIdx) return
+                    val moved = mutable.removeAt(activeIdx)
+                    mutable.add(targetIdx, moved)
+                    record.parts = mutable.mapIndexed { idx, part -> part.copy(index = idx) }
+                    record.currentPartIndex = targetIdx
+                    true
+                }
+                else -> false
+            }
+        }
+        if (updated) {
+            _events.tryEmit(
+                LokCallbackEvent.DocumentSizeOrPartsChanged(
+                    sessionId = sessionId,
+                    viewId = viewId,
+                    sizeTwips = record.sizeTwips,
+                    currentPart = record.currentPartIndex,
+                    parts = record.parts,
+                ),
+            )
+            _events.tryEmit(
+                LokCallbackEvent.InvalidateTiles(
+                    sessionId = sessionId,
+                    viewId = viewId,
+                    partIndex = record.currentPartIndex,
+                    dirtyRect = null,
+                ),
+            )
         }
     }
 
@@ -465,6 +716,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         private const val CALLBACK_DOCUMENT_PASSWORD = 23
         private const val CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 24
         private const val CALLBACK_CONTEXT_CHANGED = 25
+        private const val CALLBACK_INVALIDATE_HEADER = 31
         private const val CALLBACK_JSDIALOG = 50
     }
 }

@@ -78,6 +78,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.InspectorDeckType
@@ -89,8 +90,20 @@ import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.InPlaceOleContextualBar
 import com.libreproject.feature.suite.SuiteContextualBottomBar
 import com.libreproject.feature.suite.WriterFormattingBar
+import com.libreproject.feature.suite.calc.CalcFormulaBar
+import com.libreproject.feature.suite.calc.CalcFunctionWizardSheet
+import com.libreproject.feature.suite.calc.CalcInspectorDecks
+import com.libreproject.feature.suite.calc.CalcSheetTabBar
+import com.libreproject.feature.suite.calc.CalcToolbarStrip
+import com.libreproject.feature.suite.draw.DrawShapeToolbarStrip
+import com.libreproject.feature.suite.draw.ImpressDrawInspectorDecks
+import com.libreproject.feature.suite.impress.ImpressCompactSlidePillBar
+import com.libreproject.feature.suite.impress.ImpressSlideSorterPanel
+import com.libreproject.feature.suite.impress.ImpressSlideshowOverlay
+import com.libreproject.feature.suite.math.StarMathEditorPanel
 import com.libreproject.feature.suite.writer.WriterFindReplaceBar
 import com.libreproject.feature.suite.writer.WriterInspectorDecks
 
@@ -203,6 +216,11 @@ fun EditorRoute(
                 arrayOf(
                     "application/vnd.oasis.opendocument.text",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.oasis.opendocument.spreadsheet",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.oasis.opendocument.presentation",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "application/vnd.oasis.opendocument.graphics",
                     "application/msword",
                     "application/rtf",
                     "text/plain",
@@ -226,11 +244,24 @@ fun EditorRoute(
                 onCommentPinClick = { comment ->
                     viewModel.onIntent(EditorIntent.SelectComment(comment.id))
                 },
+                calcState = if (session.family == DocumentFamily.CALC) uiState.calcState else null,
+                onCalcHeaderResize = { axis, index, newSizeTwips ->
+                    viewModel.onIntent(EditorIntent.ResizeCalcHeader(axis, index, newSizeTwips))
+                },
+                onCalcHeaderTap = { axis, index ->
+                    viewModel.onIntent(EditorIntent.SelectCalcHeader(axis, index))
+                },
+                onCalcSelectAll = {
+                    viewModel.onIntent(EditorIntent.SelectAllCalcCells)
+                },
                 onZoomChanged = { zoomMilli ->
                     viewModel.onIntent(EditorIntent.UpdateZoomMilli(zoomMilli))
                 },
                 onDocumentTap = { tx, ty ->
                     viewModel.onIntent(EditorIntent.SendDocumentTap(tx, ty))
+                },
+                onDocumentDoubleTap = { tx, ty ->
+                    viewModel.onIntent(EditorIntent.SendDocumentDoubleTap(tx, ty))
                 },
                 onDocumentLongPress = { tx, ty ->
                     viewModel.onIntent(EditorIntent.SendDocumentLongPress(tx, ty))
@@ -268,7 +299,41 @@ fun EditorScreen(
     val isCompact = widthSizeClass == WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
     val readySession = uiState.session?.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
+    val isCalc = uiState.session?.family == DocumentFamily.CALC
+    val isImpressOrDraw = uiState.session?.family == DocumentFamily.IMPRESS ||
+        uiState.session?.family == DocumentFamily.DRAW
+    val isMath = uiState.session?.family == DocumentFamily.MATH
     var showExportMenu by remember { mutableStateOf(false) }
+    var showCalcFunctionWizard by remember { mutableStateOf(false) }
+
+    if (uiState.impressDrawState.slideshow.isActive && uiState.session != null) {
+        val activeSession = uiState.session
+        ImpressSlideshowOverlay(
+            documentTitle = activeSession.displayName,
+            parts = activeSession.parts,
+            state = uiState.impressDrawState.slideshow,
+            isExpanded = isExpanded,
+            onGoToSlide = { onIntent(EditorIntent.SlideshowGoToSlide(it)) },
+            onToggleTimer = { onIntent(EditorIntent.ToggleSlideshowTimer) },
+            onResetTimer = { onIntent(EditorIntent.ResetSlideshowTimer) },
+            onTickTimer = { onIntent(EditorIntent.TickSlideshowTimer) },
+            onToggleLaser = { onIntent(EditorIntent.ToggleSlideshowLaser) },
+            onUpdateLaser = { onIntent(EditorIntent.UpdateSlideshowLaser(it)) },
+            onToggleInk = { onIntent(EditorIntent.ToggleSlideshowInk) },
+            onSelectInkColor = { onIntent(EditorIntent.SelectSlideshowInkColor(it)) },
+            onAppendInkStroke = { slideIdx, stroke ->
+                onIntent(EditorIntent.AppendSlideshowInkStroke(slideIdx, stroke))
+            },
+            onClearInk = { onIntent(EditorIntent.ClearSlideshowInk(it)) },
+            onUpdateSpeakerNotes = { slideIdx, notes ->
+                onIntent(EditorIntent.UpdateSpeakerNotes(slideIdx, notes))
+            },
+            onExternalDisplayChanged = { onIntent(EditorIntent.UpdateExternalDisplayName(it)) },
+            onExitSlideshow = { onIntent(EditorIntent.StopSlideshow) },
+            modifier = modifier,
+        )
+        return
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -430,22 +495,108 @@ fun EditorScreen(
                         .fillMaxWidth()
                         .imePadding(),
                 ) {
-                    if (isCompact && readySession != null && !readySession.isReadOnly) {
+                    if (isCompact && readySession != null) {
+                        if (isCalc) {
+                            HorizontalDivider()
+                            CalcFormulaBar(
+                                calcState = uiState.calcState,
+                                isCompact = true,
+                                isExpanded = false,
+                                isReadOnly = readySession.isReadOnly,
+                                onFormulaInputChange = { onIntent(EditorIntent.UpdateFormulaInput(it)) },
+                                onCommitFormula = { onIntent(EditorIntent.CommitFormulaBarText(it)) },
+                                onCancelFormula = { onIntent(EditorIntent.CancelFormulaEdit) },
+                                onNavigateAddress = { onIntent(EditorIntent.NavigateToCellAddress(it)) },
+                                onOpenFunctionWizard = { showCalcFunctionWizard = true },
+                                onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
+                            )
+                            if (!readySession.isReadOnly || uiState.calcState.activeChartEditing) {
+                                HorizontalDivider()
+                                CalcToolbarStrip(
+                                    formattingState = uiState.formattingState,
+                                    calcState = uiState.calcState,
+                                    isReadOnly = readySession.isReadOnly,
+                                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                    onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                                    onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                                )
+                            }
+                        } else if (isImpressOrDraw && !readySession.isReadOnly) {
+                            HorizontalDivider()
+                            DrawShapeToolbarStrip(
+                                family = readySession.family,
+                                formattingState = uiState.formattingState,
+                                impressDrawState = uiState.impressDrawState,
+                                isReadOnly = readySession.isReadOnly,
+                                onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                onToggleBezierMode = { onIntent(EditorIntent.ToggleBezierMode) },
+                                onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                                onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
+                            )
+                        } else if (!isMath && !readySession.isReadOnly) {
+                            HorizontalDivider()
+                            WriterFormattingBar(
+                                formattingState = uiState.formattingState,
+                                isReadOnly = readySession.isReadOnly,
+                                onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                            )
+                        }
+                    }
+                    if (isMath && readySession != null) {
                         HorizontalDivider()
-                        WriterFormattingBar(
-                            formattingState = uiState.formattingState,
+                        StarMathEditorPanel(
+                            state = uiState.starMathState,
                             isReadOnly = readySession.isReadOnly,
+                            compactInline = false,
+                            onMarkupChange = { onIntent(EditorIntent.UpdateStarMathMarkup(it)) },
+                            onInsertSymbol = { onIntent(EditorIntent.InsertStarMathSymbol(it)) },
+                            onApplyMarkup = { onIntent(EditorIntent.CommitStarMathMarkup(it)) },
                             onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
                         )
                     }
                     HorizontalDivider()
-                    SuiteContextualBottomBar(
-                        family = session.family,
-                        editingContext = uiState.activeContext,
-                        parts = session.parts,
-                        currentPartIndex = session.currentPartIndex,
-                        onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
-                    )
+                    when {
+                        isCalc -> {
+                            CalcSheetTabBar(
+                                parts = session.parts,
+                                currentPartIndex = session.currentPartIndex,
+                                isReadOnly = session.isReadOnly,
+                                onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                onAddSheet = { name -> onIntent(EditorIntent.AddCalcSheet(name)) },
+                                onRenameSheet = { idx, newName -> onIntent(EditorIntent.RenameCalcSheet(idx, newName)) },
+                                onDuplicateSheet = { idx -> onIntent(EditorIntent.DuplicateCalcSheet(idx)) },
+                                onMoveSheet = { from, to -> onIntent(EditorIntent.MoveCalcSheet(from, to)) },
+                                onSetTabColor = { idx, hex -> onIntent(EditorIntent.SetCalcSheetTabColor(idx, hex)) },
+                                onToggleProtectSheet = { idx -> onIntent(EditorIntent.ToggleCalcSheetProtection(idx)) },
+                                onDeleteSheet = { idx -> onIntent(EditorIntent.DeleteCalcSheet(idx)) },
+                            )
+                        }
+                        isImpressOrDraw && isCompact -> {
+                            ImpressCompactSlidePillBar(
+                                family = session.family,
+                                parts = session.parts,
+                                currentPartIndex = session.currentPartIndex,
+                                isMasterView = uiState.impressDrawState.isMasterView,
+                                isReadOnly = session.isReadOnly,
+                                onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                onAddSlide = { onIntent(EditorIntent.AddSlide) },
+                                onDuplicateSlide = { idx -> onIntent(EditorIntent.DuplicateSlide(idx)) },
+                                onDeleteSlide = { idx -> onIntent(EditorIntent.DeleteSlide(idx)) },
+                                onMoveSlide = { from, to -> onIntent(EditorIntent.MoveSlide(from, to)) },
+                                onToggleHideSlide = { idx -> onIntent(EditorIntent.ToggleHideSlide(idx)) },
+                                onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                            )
+                        }
+                        else -> {
+                            SuiteContextualBottomBar(
+                                family = session.family,
+                                editingContext = uiState.activeContext,
+                                parts = session.parts,
+                                currentPartIndex = session.currentPartIndex,
+                                onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -476,11 +627,67 @@ fun EditorScreen(
                     val session = uiState.session
                     if (session != null) {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (!isCompact && !session.isReadOnly) {
-                                WriterFormattingBar(
-                                    formattingState = uiState.formattingState,
+                            if (!isCompact) {
+                                if (isCalc) {
+                                    if (!session.isReadOnly || uiState.calcState.activeChartEditing) {
+                                        CalcToolbarStrip(
+                                            formattingState = uiState.formattingState,
+                                            calcState = uiState.calcState,
+                                            isReadOnly = session.isReadOnly,
+                                            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                            onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                                            onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                                        )
+                                        HorizontalDivider()
+                                    }
+                                    CalcFormulaBar(
+                                        calcState = uiState.calcState,
+                                        isCompact = false,
+                                        isExpanded = isExpanded,
+                                        isReadOnly = session.isReadOnly,
+                                        onFormulaInputChange = { onIntent(EditorIntent.UpdateFormulaInput(it)) },
+                                        onCommitFormula = { onIntent(EditorIntent.CommitFormulaBarText(it)) },
+                                        onCancelFormula = { onIntent(EditorIntent.CancelFormulaEdit) },
+                                        onNavigateAddress = { onIntent(EditorIntent.NavigateToCellAddress(it)) },
+                                        onOpenFunctionWizard = { showCalcFunctionWizard = true },
+                                        onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
+                                    )
+                                    HorizontalDivider()
+                                } else if (isImpressOrDraw) {
+                                    DrawShapeToolbarStrip(
+                                        family = session.family,
+                                        formattingState = uiState.formattingState,
+                                        impressDrawState = uiState.impressDrawState,
+                                        isReadOnly = session.isReadOnly,
+                                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                        onToggleBezierMode = { onIntent(EditorIntent.ToggleBezierMode) },
+                                        onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                                        onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
+                                    )
+                                    HorizontalDivider()
+                                } else if (!isMath && !session.isReadOnly) {
+                                    WriterFormattingBar(
+                                        formattingState = uiState.formattingState,
+                                        isReadOnly = session.isReadOnly,
+                                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                    )
+                                    HorizontalDivider()
+                                }
+                            }
+
+                            val showInPlaceOleBar = (!isMath && uiState.activeContext == EditingContext.EMBEDDED_MATH) ||
+                                (!isCalc && uiState.activeContext == EditingContext.EMBEDDED_CHART) ||
+                                uiState.activeContext == EditingContext.WRITER_TABLE
+                            if (showInPlaceOleBar) {
+                                InPlaceOleContextualBar(
+                                    editingContext = uiState.activeContext,
+                                    starMathState = uiState.starMathState,
                                     isReadOnly = session.isReadOnly,
                                     onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                    onMathMarkupChange = { onIntent(EditorIntent.UpdateStarMathMarkup(it)) },
+                                    onInsertMathSymbol = { onIntent(EditorIntent.InsertStarMathSymbol(it)) },
+                                    onApplyMathMarkup = { onIntent(EditorIntent.CommitStarMathMarkup(it)) },
+                                    onExitOleEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
                                 )
                                 HorizontalDivider()
                             }
@@ -504,23 +711,220 @@ fun EditorScreen(
                             }
 
                             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                if (isImpressOrDraw && !isCompact) {
+                                    ImpressSlideSorterPanel(
+                                        family = session.family,
+                                        parts = session.parts,
+                                        currentPartIndex = session.currentPartIndex,
+                                        selectedSlideIndices = uiState.impressDrawState.selectedSlideIndices,
+                                        isMasterView = uiState.impressDrawState.isMasterView,
+                                        isExpanded = isExpanded,
+                                        isReadOnly = session.isReadOnly,
+                                        onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                        onToggleSelectSlide = { idx -> onIntent(EditorIntent.ToggleSlideSelection(idx)) },
+                                        onAddSlide = { onIntent(EditorIntent.AddSlide) },
+                                        onDuplicateSlide = { idx -> onIntent(EditorIntent.DuplicateSlide(idx)) },
+                                        onDeleteSlide = { idx -> onIntent(EditorIntent.DeleteSlide(idx)) },
+                                        onMoveSlide = { from, to -> onIntent(EditorIntent.MoveSlide(from, to)) },
+                                        onToggleHideSlide = { idx -> onIntent(EditorIntent.ToggleHideSlide(idx)) },
+                                        onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                                    )
+                                    VerticalDivider()
+                                }
                                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                     canvasSlot(session)
                                 }
                                 if (isExpanded && uiState.activeInspectorSheet != null) {
                                     VerticalDivider()
-                                    WriterInspectorDecks(
+                                    when {
+                                        isCalc -> CalcInspectorDecks(
+                                            activeDeck = uiState.activeInspectorSheet,
+                                            session = session,
+                                            calcState = uiState.calcState,
+                                            zoomPercent = uiState.zoomPercent,
+                                            showZoomControls = false,
+                                            activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                            comments = uiState.comments,
+                                            selectedCommentId = uiState.selectedCommentId,
+                                            trackChangesState = uiState.trackChangesState,
+                                            onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                            onZoomStep = onZoomStep,
+                                            onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                            onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                                            onJsDialogAction = { dialogId, widgetId, action, data ->
+                                                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                            },
+                                            onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                            onReplyComment = { parentId, text ->
+                                                onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                            },
+                                            onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                            onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                            onRequestCompareDocument = onRequestCompareDocument,
+                                            modifier = Modifier
+                                                .width(340.dp)
+                                                .fillMaxHeight(),
+                                        )
+                                        isImpressOrDraw -> ImpressDrawInspectorDecks(
+                                            activeDeck = uiState.activeInspectorSheet,
+                                            session = session,
+                                            impressDrawState = uiState.impressDrawState,
+                                            zoomPercent = uiState.zoomPercent,
+                                            showZoomControls = false,
+                                            activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                            comments = uiState.comments,
+                                            selectedCommentId = uiState.selectedCommentId,
+                                            trackChangesState = uiState.trackChangesState,
+                                            onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                            onZoomStep = onZoomStep,
+                                            onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                            onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                                            onApplyTransition = { id, dur ->
+                                                onIntent(EditorIntent.ApplySlideTransition(id, dur))
+                                            },
+                                            onAddDrawLayer = { onIntent(EditorIntent.AddDrawLayer(it)) },
+                                            onSelectDrawLayer = { onIntent(EditorIntent.SelectDrawLayer(it)) },
+                                            onToggleDrawLayerVisibility = { onIntent(EditorIntent.ToggleDrawLayerVisibility(it)) },
+                                            onDeleteDrawLayer = { onIntent(EditorIntent.DeleteDrawLayer(it)) },
+                                            onJsDialogAction = { dialogId, widgetId, action, data ->
+                                                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                            },
+                                            onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                            onReplyComment = { parentId, text ->
+                                                onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                            },
+                                            onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                            onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                            onRequestCompareDocument = onRequestCompareDocument,
+                                            modifier = Modifier
+                                                .width(340.dp)
+                                                .fillMaxHeight(),
+                                        )
+                                        else -> WriterInspectorDecks(
+                                            activeDeck = uiState.activeInspectorSheet,
+                                            session = session,
+                                            zoomPercent = uiState.zoomPercent,
+                                            showZoomControls = false,
+                                            activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                            comments = uiState.comments,
+                                            selectedCommentId = uiState.selectedCommentId,
+                                            trackChangesState = uiState.trackChangesState,
+                                            onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                            onZoomStep = onZoomStep,
+                                            onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                            onJsDialogAction = { dialogId, widgetId, action, data ->
+                                                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                            },
+                                            onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                            onReplyComment = { parentId, text ->
+                                                onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                            },
+                                            onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                            onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                            onRequestCompareDocument = onRequestCompareDocument,
+                                            modifier = Modifier
+                                                .width(340.dp)
+                                                .fillMaxHeight(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!isExpanded && uiState.activeInspectorSheet != null) {
+                            ModalBottomSheet(
+                                onDismissRequest = { onIntent(EditorIntent.ToggleInspectorDeck(null)) },
+                            ) {
+                                when {
+                                    isCalc -> CalcInspectorDecks(
                                         activeDeck = uiState.activeInspectorSheet,
                                         session = session,
+                                        calcState = uiState.calcState,
                                         zoomPercent = uiState.zoomPercent,
-                                        showZoomControls = false,
+                                        showZoomControls = isCompact,
                                         activeSidebarJsDialog = uiState.activeSidebarJsDialog,
                                         comments = uiState.comments,
                                         selectedCommentId = uiState.selectedCommentId,
                                         trackChangesState = uiState.trackChangesState,
                                         onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
                                         onZoomStep = onZoomStep,
-                                        onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                                        onSelectPart = { idx ->
+                                            onIntent(EditorIntent.SelectPart(idx))
+                                            onIntent(EditorIntent.ToggleInspectorDeck(null))
+                                        },
+                                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                                        onJsDialogAction = { dialogId, widgetId, action, data ->
+                                            onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                        },
+                                        onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                        onReplyComment = { parentId, text ->
+                                            onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                        },
+                                        onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                        onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                        onRequestCompareDocument = onRequestCompareDocument,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = LibreSpacing.lg),
+                                    )
+                                    isImpressOrDraw -> ImpressDrawInspectorDecks(
+                                        activeDeck = uiState.activeInspectorSheet,
+                                        session = session,
+                                        impressDrawState = uiState.impressDrawState,
+                                        zoomPercent = uiState.zoomPercent,
+                                        showZoomControls = isCompact,
+                                        activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                        comments = uiState.comments,
+                                        selectedCommentId = uiState.selectedCommentId,
+                                        trackChangesState = uiState.trackChangesState,
+                                        onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                        onZoomStep = onZoomStep,
+                                        onSelectPart = { idx ->
+                                            onIntent(EditorIntent.SelectPart(idx))
+                                            onIntent(EditorIntent.ToggleInspectorDeck(null))
+                                        },
+                                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                        onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                                        onApplyTransition = { id, dur ->
+                                            onIntent(EditorIntent.ApplySlideTransition(id, dur))
+                                        },
+                                        onAddDrawLayer = { onIntent(EditorIntent.AddDrawLayer(it)) },
+                                        onSelectDrawLayer = { onIntent(EditorIntent.SelectDrawLayer(it)) },
+                                        onToggleDrawLayerVisibility = { onIntent(EditorIntent.ToggleDrawLayerVisibility(it)) },
+                                        onDeleteDrawLayer = { onIntent(EditorIntent.DeleteDrawLayer(it)) },
+                                        onJsDialogAction = { dialogId, widgetId, action, data ->
+                                            onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+                                        },
+                                        onAddComment = { onIntent(EditorIntent.AddComment(it)) },
+                                        onReplyComment = { parentId, text ->
+                                            onIntent(EditorIntent.ReplyToComment(parentId, text))
+                                        },
+                                        onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
+                                        onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+                                        onRequestCompareDocument = onRequestCompareDocument,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = LibreSpacing.lg),
+                                    )
+                                    else -> WriterInspectorDecks(
+                                        activeDeck = uiState.activeInspectorSheet,
+                                        session = session,
+                                        zoomPercent = uiState.zoomPercent,
+                                        showZoomControls = isCompact,
+                                        activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+                                        comments = uiState.comments,
+                                        selectedCommentId = uiState.selectedCommentId,
+                                        trackChangesState = uiState.trackChangesState,
+                                        onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
+                                        onZoomStep = onZoomStep,
+                                        onSelectPart = { idx ->
+                                            onIntent(EditorIntent.SelectPart(idx))
+                                            onIntent(EditorIntent.ToggleInspectorDeck(null))
+                                        },
                                         onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
                                         onJsDialogAction = { dialogId, widgetId, action, data ->
                                             onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
@@ -533,51 +937,26 @@ fun EditorScreen(
                                         onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
                                         onRequestCompareDocument = onRequestCompareDocument,
                                         modifier = Modifier
-                                            .width(340.dp)
-                                            .fillMaxHeight(),
+                                            .fillMaxWidth()
+                                            .padding(bottom = LibreSpacing.lg),
                                     )
                                 }
                             }
                         }
-
-                        if (!isExpanded && uiState.activeInspectorSheet != null) {
-                            ModalBottomSheet(
-                                onDismissRequest = { onIntent(EditorIntent.ToggleInspectorDeck(null)) },
-                            ) {
-                                WriterInspectorDecks(
-                                    activeDeck = uiState.activeInspectorSheet,
-                                    session = session,
-                                    zoomPercent = uiState.zoomPercent,
-                                    showZoomControls = isCompact,
-                                    activeSidebarJsDialog = uiState.activeSidebarJsDialog,
-                                    comments = uiState.comments,
-                                    selectedCommentId = uiState.selectedCommentId,
-                                    trackChangesState = uiState.trackChangesState,
-                                    onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
-                                    onZoomStep = onZoomStep,
-                                    onSelectPart = { idx ->
-                                        onIntent(EditorIntent.SelectPart(idx))
-                                        onIntent(EditorIntent.ToggleInspectorDeck(null))
-                                    },
-                                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                                    onJsDialogAction = { dialogId, widgetId, action, data ->
-                                        onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
-                                    },
-                                    onAddComment = { onIntent(EditorIntent.AddComment(it)) },
-                                    onReplyComment = { parentId, text ->
-                                        onIntent(EditorIntent.ReplyToComment(parentId, text))
-                                    },
-                                    onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
-                                    onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
-                                    onRequestCompareDocument = onRequestCompareDocument,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = LibreSpacing.lg),
-                                )
-                            }
-                        }
                     }
                 }
+            }
+
+            if (showCalcFunctionWizard && isCalc) {
+                CalcFunctionWizardSheet(
+                    onSelectFunction = { spec ->
+                        onIntent(EditorIntent.InsertCalcFunctionTemplate(spec.name))
+                    },
+                    onOpenNativeFunctionDialog = {
+                        onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_FUNCTION_DIALOG))
+                    },
+                    onDismiss = { showCalcFunctionWizard = false },
+                )
             }
 
             uiState.activeModalJsDialog?.let { payload ->

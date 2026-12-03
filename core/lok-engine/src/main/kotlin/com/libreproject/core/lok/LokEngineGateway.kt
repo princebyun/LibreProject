@@ -64,6 +64,19 @@ sealed interface LokCallbackEvent {
         val query: String,
     ) : LokCallbackEvent
 
+    data class CalcFormulaOrAddressChanged(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val addressLabel: String? = null,
+        val formulaText: String? = null,
+    ) : LokCallbackEvent
+
+    data class CalcHeadersInvalidated(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val axis: String,
+    ) : LokCallbackEvent
+
     data class DocumentSizeOrPartsChanged(
         override val sessionId: SessionId,
         override val viewId: ViewId,

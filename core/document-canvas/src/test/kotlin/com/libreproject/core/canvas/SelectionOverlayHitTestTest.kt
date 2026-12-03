@@ -1,6 +1,10 @@
 package com.libreproject.core.canvas
 
+import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.GraphicSelectionState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -105,5 +109,111 @@ class SelectionOverlayHitTestTest {
 
         val noAnchorComment = visibleComment.copy(anchorRect = null)
         assertNull(computeCommentPinPlacement(noAnchorComment, controller, 64f, 16f))
+    }
+
+    @Test
+    fun hitTestCalcHandle_prioritizesAutoFillAndSupportsMultiCellRange() {
+        val controller = createController()
+        val overlay = SelectionOverlayState(
+            cellCursor = CellCursorState(
+                bounds = TwipRect(Twip(1280), Twip(256), Twip(1280), Twip(256)),
+                column = 1,
+                row = 1,
+                addressLabel = "B2",
+                formulaText = "10",
+            ),
+            cellSelectionArea = TwipRect(Twip(1280), Twip(256), Twip(3840), Twip(768)),
+        )
+        val handles = resolveCalcHandles(overlay, controller)
+        assertNotNull(handles)
+
+        assertEquals(
+            SelectionHandleKind.CELL_AUTO_FILL,
+            hitTestCalcHandle(handles!!.autoFillKnobCenter.x, handles.autoFillKnobCenter.y, overlay, controller, 24f),
+        )
+        assertEquals(
+            SelectionHandleKind.CELL_RANGE_TOP_LEFT,
+            hitTestCalcHandle(handles.topLeftKnobCenter.x, handles.topLeftKnobCenter.y, overlay, controller, 24f),
+        )
+        assertNull(hitTestCalcHandle(950f, 1350f, overlay, controller, 24f))
+    }
+
+    @Test
+    fun calcHeadersOverlayGeometry_handlesLargeRowIndicesDividerHitAndClamping() {
+        val largeSheetController = ViewportController(dpi = 144f).apply {
+            configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(50_000L), Twip(20_000_000L)), partIndex = 0)
+            updateViewportSize(widthPx = 1000, heightPx = 1000, fitWidthIfUnset = false)
+            setZoomMilli(1000)
+        }
+        val calcState = CalcSpreadsheetState(
+            columnWidthsTwips = mapOf(0 to 2000L),
+            rowHeightsTwips = mapOf(0 to 500L),
+        )
+
+        // O(custom) offset math at row 50,000
+        val row50kStart = computeCalcHeaderStartTwip(
+            index = 50_000,
+            defaultSizeTwips = CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS,
+            customSizesTwips = calcState.rowHeightsTwips,
+        )
+        assertEquals(50_000L * 256L + (500L - 256L), row50kStart)
+
+        val visibleCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, largeSheetController)
+        assertTrue(visibleCols.isNotEmpty())
+        assertEquals("A", visibleCols[0].label)
+        assertEquals(Twip(2000L), visibleCols[0].sizeTwip)
+        assertEquals(Twip(2000L), visibleCols[1].startTwip)
+
+        // Divider hit-test on column A trailing edge (x = 2000 twips -> 200px at 144dpi / 1.0x)
+        val colAEndPx = largeSheetController.documentTwipPointToScreenPx(Twip(2000L), Twip.ZERO).first
+        val hitDivider = hitTestCalcHeaderDivider(
+            pointerPx = colAEndPx - 2f,
+            axis = CalcHeaderAxis.COLUMN,
+            visibleHeaders = visibleCols,
+            viewportController = largeSheetController,
+            hitSlopPx = 12f,
+        )
+        assertEquals(0, hitDivider?.index)
+
+        // Clamping min/max bounds on resize
+        val tooSmall = computeResizedHeaderTwips(CalcHeaderAxis.COLUMN, visibleCols[0], Twip(50L))
+        assertEquals(Twip(CalcSpreadsheetState.MIN_COLUMN_WIDTH_TWIPS), tooSmall)
+        val tooLarge = computeResizedHeaderTwips(CalcHeaderAxis.COLUMN, visibleCols[0], Twip(99_999L))
+        assertEquals(Twip(CalcSpreadsheetState.MAX_COLUMN_WIDTH_TWIPS), tooLarge)
+    }
+
+    @Test
+    fun hitTestGraphicHandle_identifiesResizeKnobsAndTopRotationHandle() {
+        val controller = createController()
+        val overlay = SelectionOverlayState(
+            graphicSelection = GraphicSelectionState(
+                bounds = TwipRect(Twip(1440), Twip(2880), Twip(2880), Twip(1440)),
+                rotationAngleHundredths = 4500,
+                isChartOrOle = true,
+            ),
+        )
+        val rotateStemPx = 48f
+        val resolved = resolveGraphicHandles(overlay, controller, rotateStemPx)
+        assertNotNull(resolved)
+        assertEquals(45.0f, resolved!!.rotationAngleDegrees, 0.01f)
+        assertEquals(9, resolved.knobs.size)
+
+        val nw = resolved.knobs[SelectionHandleKind.GRAPHIC_NW]!!
+        val se = resolved.knobs[SelectionHandleKind.GRAPHIC_SE]!!
+        val rot = resolved.knobs[SelectionHandleKind.GRAPHIC_ROTATE]!!
+
+        assertEquals(
+            SelectionHandleKind.GRAPHIC_NW,
+            hitTestGraphicHandle(nw.x, nw.y, overlay, controller, rotateStemPx, 20f),
+        )
+        assertEquals(
+            SelectionHandleKind.GRAPHIC_SE,
+            hitTestGraphicHandle(se.x, se.y, overlay, controller, rotateStemPx, 20f),
+        )
+        assertEquals(
+            SelectionHandleKind.GRAPHIC_ROTATE,
+            hitTestGraphicHandle(rot.x, rot.y, overlay, controller, rotateStemPx, 20f),
+        )
+        assertNull(hitTestGraphicHandle(950f, 1350f, overlay, controller, rotateStemPx, 20f))
     }
 }

@@ -314,6 +314,14 @@ private fun PropertiesDeck(
                     onClick = { onExecuteUno(UnoCommand.SPLIT_CELL, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_writer_tool_split_cell)) }
+                FilledTonalButton(
+                    onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_STAR_MATH, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_ole_insert_math)) }
+                FilledTonalButton(
+                    onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_CHART, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_ole_insert_chart)) }
             }
         }
 

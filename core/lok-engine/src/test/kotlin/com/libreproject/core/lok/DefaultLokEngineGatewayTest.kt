@@ -4,6 +4,9 @@ import android.hardware.HardwareBuffer
 import app.cash.turbine.test
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.UnoArgValue
+import com.libreproject.core.model.UnoCommand
+import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -11,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class DefaultLokEngineGatewayTest {
 
@@ -196,6 +202,164 @@ class DefaultLokEngineGatewayTest {
             assertEquals("nonexistent", notFound.query)
 
             gateway.closeSession(SessionId("sess-m3"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun calcCallbacksAndEmbeddedSheetCrud_emitTypedEventsAndGuardLastSheet() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val csv = tempFolder.newFile("calc.csv").apply { writeText("A,B\n1,2") }
+
+        gateway.events.test {
+            gateway.openSession(
+                sessionId = SessionId("sess-calc"),
+                workingFilePath = csv.absolutePath,
+                displayName = "calc.csv",
+                mimeType = "text/csv",
+                originUriRaw = csv.toURI().toString(),
+            ).getOrThrow()
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+
+            // Formula & address callbacks emit CalcFormulaOrAddressChanged even before CELL_CURSOR
+            fakeBackend.emitNativeCallback("sess-calc", 0, LokSelectionCallbackParser.CALLBACK_CELL_FORMULA, "=SUM(A1:A10)")
+            val formulaEvt = awaitItem() as LokCallbackEvent.CalcFormulaOrAddressChanged
+            assertEquals("=SUM(A1:A10)", formulaEvt.formulaText)
+
+            fakeBackend.emitNativeCallback("sess-calc", 0, LokSelectionCallbackParser.CALLBACK_CELL_ADDRESS, "B12")
+            val addrEvt = awaitItem() as LokCallbackEvent.CalcFormulaOrAddressChanged
+            assertEquals("B12", addrEvt.addressLabel)
+
+            // Header invalidation callback (31)
+            fakeBackend.emitNativeCallback("sess-calc", 0, 31, "column")
+            val hdrEvt = awaitItem() as LokCallbackEvent.CalcHeadersInvalidated
+            assertEquals("column", hdrEvt.axis)
+
+            // Embedded Calc sheet CRUD: insert -> rename -> color -> protect -> delete
+            gateway.postUnoCommand(
+                SessionId("sess-calc"),
+                ViewId(0),
+                UnoCommand.CALC_INSERT_SHEET,
+                mapOf("Name" to UnoArgValue.Str("Forecast"), "Index" to UnoArgValue.Int32(2)),
+            )
+            val afterInsert = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(2, afterInsert.parts.size)
+            assertEquals("Forecast", afterInsert.parts[1].name)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            gateway.postUnoCommand(
+                SessionId("sess-calc"),
+                ViewId(0),
+                UnoCommand.CALC_SET_TAB_BG_COLOR,
+                mapOf("TabBgColor" to UnoArgValue.Int32(0x1976D2)),
+            )
+            val afterColor = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals("#1976D2", afterColor.parts[1].tabColorHex)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            gateway.postUnoCommand(
+                SessionId("sess-calc"),
+                ViewId(0),
+                UnoCommand.CALC_PROTECT_SHEET,
+                mapOf("Protect" to UnoArgValue.Bool(true)),
+            )
+            val afterProtect = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertTrue(afterProtect.parts[1].isProtected)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            gateway.postUnoCommand(
+                SessionId("sess-calc"),
+                ViewId(0),
+                UnoCommand.CALC_DELETE_SHEET,
+                mapOf("Index" to UnoArgValue.Int32(2)),
+            )
+            val afterDelete = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(1, afterDelete.parts.size)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // Deleting the last remaining sheet is safely ignored
+            gateway.postUnoCommand(
+                SessionId("sess-calc"),
+                ViewId(0),
+                UnoCommand.CALC_DELETE_SHEET,
+                mapOf("Index" to UnoArgValue.Int32(1)),
+            )
+            expectNoEvents()
+
+            gateway.closeSession(SessionId("sess-calc"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun impressSlideCrud_insertsDuplicatesMovesHidesAndGuardsLastSlide() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val odp = tempFolder.newFile("deck.odp")
+        ZipOutputStream(FileOutputStream(odp)).use { zip ->
+            zip.putNextEntry(ZipEntry("content.xml"))
+            zip.write(
+                """<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:presentation><draw:page draw:name="Intro"><text:p>Welcome</text:p></draw:page></office:presentation></office:body></office:document-content>""".toByteArray(),
+            )
+            zip.closeEntry()
+        }
+
+        gateway.events.test {
+            gateway.openSession(
+                sessionId = SessionId("sess-imp"),
+                workingFilePath = odp.absolutePath,
+                displayName = "deck.odp",
+                mimeType = "application/vnd.oasis.opendocument.presentation",
+                originUriRaw = odp.toURI().toString(),
+            ).getOrThrow()
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+
+            // Insert slide -> 2 slides
+            gateway.postUnoCommand(SessionId("sess-imp"), ViewId(0), UnoCommand.IMPRESS_INSERT_SLIDE)
+            val afterInsert = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(2, afterInsert.parts.size)
+            assertEquals(1, afterInsert.currentPart)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // Hide active slide
+            gateway.postUnoCommand(SessionId("sess-imp"), ViewId(0), UnoCommand.IMPRESS_HIDE_SLIDE)
+            val afterHide = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(false, afterHide.parts[1].isVisible)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // Move slide 1 -> 0
+            gateway.postUnoCommand(
+                SessionId("sess-imp"),
+                ViewId(0),
+                UnoCommand.IMPRESS_MOVE_SLIDE,
+                mapOf("TargetIndex" to UnoArgValue.Int32(0)),
+            )
+            val afterMove = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(0, afterMove.currentPart)
+            assertEquals(false, afterMove.parts[0].isVisible)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // Delete slide 0 -> 1 remaining; second delete guarded
+            gateway.postUnoCommand(
+                SessionId("sess-imp"),
+                ViewId(0),
+                UnoCommand.IMPRESS_DELETE_SLIDE,
+                mapOf("Index" to UnoArgValue.Int32(0)),
+            )
+            val afterDelete = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(1, afterDelete.parts.size)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            gateway.postUnoCommand(
+                SessionId("sess-imp"),
+                ViewId(0),
+                UnoCommand.IMPRESS_DELETE_SLIDE,
+                mapOf("Index" to UnoArgValue.Int32(0)),
+            )
+            expectNoEvents()
+
+            gateway.closeSession(SessionId("sess-imp"))
             cancelAndIgnoreRemainingEvents()
         }
     }

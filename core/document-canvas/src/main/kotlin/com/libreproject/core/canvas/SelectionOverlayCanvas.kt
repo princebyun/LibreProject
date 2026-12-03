@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -38,7 +39,31 @@ import kotlinx.coroutines.delay
 enum class SelectionHandleKind {
     START,
     END,
+    CELL_RANGE_TOP_LEFT,
+    CELL_RANGE_BOTTOM_RIGHT,
+    CELL_AUTO_FILL,
+    GRAPHIC_NW,
+    GRAPHIC_N,
+    GRAPHIC_NE,
+    GRAPHIC_E,
+    GRAPHIC_SE,
+    GRAPHIC_S,
+    GRAPHIC_SW,
+    GRAPHIC_W,
+    GRAPHIC_ROTATE,
 }
+
+data class ResolvedCalcHandles(
+    val activeBounds: ScreenRectPx,
+    val topLeftKnobCenter: Offset,
+    val autoFillKnobCenter: Offset,
+)
+
+data class ResolvedGraphicHandles(
+    val bounds: ScreenRectPx,
+    val knobs: Map<SelectionHandleKind, Offset>,
+    val rotationAngleDegrees: Float,
+)
 
 data class ResolvedSelectionHandles(
     val startAnchor: ScreenRectPx?,
@@ -89,7 +114,7 @@ fun computeWaterdropGeometry(
             centerYPx = anchor.bottom + radiusPx * 1.15f,
             radiusPx = radiusPx,
         )
-        SelectionHandleKind.END -> WaterdropHandleGeometry(
+        else -> WaterdropHandleGeometry(
             kind = kind,
             tipXPx = anchor.right,
             tipYPx = anchor.bottom,
@@ -136,6 +161,111 @@ fun hitTestWaterdropHandle(
 }
 
 /**
+ * Resolves screen-space Calc range-selection & AutoFill handle centers from
+ * [SelectionOverlayState.cellSelectionArea] (when multi-cell) or [SelectionOverlayState.cellCursor].
+ */
+fun resolveCalcHandles(
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+): ResolvedCalcHandles? {
+    val activeTwipBounds = overlay.cellSelectionArea ?: overlay.cellCursor?.bounds ?: return null
+    if (activeTwipBounds.isEmpty) return null
+    val screen = viewportController.documentTwipRectToScreenRect(activeTwipBounds)
+    if (screen.width <= 0f || screen.height <= 0f) return null
+    return ResolvedCalcHandles(
+        activeBounds = screen,
+        topLeftKnobCenter = Offset(screen.left, screen.top),
+        autoFillKnobCenter = Offset(screen.right, screen.bottom),
+    )
+}
+
+/**
+ * Hit-tests Calc's bottom-right AutoFill square knob (highest priority) and top-left
+ * range-selection drag knob.
+ */
+fun hitTestCalcHandle(
+    touchXPx: Float,
+    touchYPx: Float,
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+    hitRadiusPx: Float,
+): SelectionHandleKind? {
+    val resolved = resolveCalcHandles(overlay, viewportController) ?: return null
+    val maxDistSq = hitRadiusPx * hitRadiusPx
+
+    val afDx = touchXPx - resolved.autoFillKnobCenter.x
+    val afDy = touchYPx - resolved.autoFillKnobCenter.y
+    if (afDx * afDx + afDy * afDy <= maxDistSq) {
+        return SelectionHandleKind.CELL_AUTO_FILL
+    }
+
+    val tlDx = touchXPx - resolved.topLeftKnobCenter.x
+    val tlDy = touchYPx - resolved.topLeftKnobCenter.y
+    if (tlDx * tlDx + tlDy * tlDy <= maxDistSq) {
+        return SelectionHandleKind.CELL_RANGE_TOP_LEFT
+    }
+    return null
+}
+
+/**
+ * Resolves screen-space coordinates for a selected graphic/shape/OLE bounding box's
+ * 8 resize knobs plus its top-center rotation handle stem.
+ */
+fun resolveGraphicHandles(
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+    rotateStemPx: Float,
+): ResolvedGraphicHandles? {
+    val graphic = overlay.graphicSelection ?: return null
+    if (graphic.bounds.isEmpty) return null
+    val rect = viewportController.documentTwipRectToScreenRect(graphic.bounds)
+    if (rect.width <= 0f || rect.height <= 0f) return null
+    val knobs = mapOf(
+        SelectionHandleKind.GRAPHIC_NW to Offset(rect.left, rect.top),
+        SelectionHandleKind.GRAPHIC_N to Offset(rect.centerX, rect.top),
+        SelectionHandleKind.GRAPHIC_NE to Offset(rect.right, rect.top),
+        SelectionHandleKind.GRAPHIC_E to Offset(rect.right, rect.centerY),
+        SelectionHandleKind.GRAPHIC_SE to Offset(rect.right, rect.bottom),
+        SelectionHandleKind.GRAPHIC_S to Offset(rect.centerX, rect.bottom),
+        SelectionHandleKind.GRAPHIC_SW to Offset(rect.left, rect.bottom),
+        SelectionHandleKind.GRAPHIC_W to Offset(rect.left, rect.centerY),
+        SelectionHandleKind.GRAPHIC_ROTATE to Offset(rect.centerX, (rect.top - rotateStemPx).coerceAtLeast(8f)),
+    )
+    return ResolvedGraphicHandles(
+        bounds = rect,
+        knobs = knobs,
+        rotationAngleDegrees = graphic.rotationAngleHundredths / 100f,
+    )
+}
+
+/**
+ * Hit-tests the 8 resize handles and top rotation knob of an active [GraphicSelectionState].
+ */
+fun hitTestGraphicHandle(
+    touchXPx: Float,
+    touchYPx: Float,
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+    rotateStemPx: Float,
+    hitRadiusPx: Float,
+): SelectionHandleKind? {
+    val resolved = resolveGraphicHandles(overlay, viewportController, rotateStemPx) ?: return null
+    val maxDistSq = hitRadiusPx * hitRadiusPx
+    var bestKind: SelectionHandleKind? = null
+    var bestDistSq = Float.MAX_VALUE
+    for ((kind, center) in resolved.knobs) {
+        val dx = touchXPx - center.x
+        val dy = touchYPx - center.y
+        val distSq = dx * dx + dy * dy
+        if (distSq <= maxDistSq && distSq < bestDistSq) {
+            bestDistSq = distSq
+            bestKind = kind
+        }
+    }
+    return bestKind
+}
+
+/**
  * Stateless Compose transparent overlay rendered directly above [DocumentTiledSurface].
  * Reads [viewportRevisionProvider] and caret blink alpha exclusively inside [Canvas] draw scope
  * so pan/zoom frames and cursor blinking trigger zero Compose recompositions.
@@ -160,6 +290,7 @@ fun SelectionOverlayCanvas(
     val density = LocalDensity.current
     val handleRadiusPx = with(density) { 10.dp.toPx() }
     val handleHitPaddingPx = with(density) { 18.dp.toPx() }
+    val graphicRotateStemPx = with(density) { 26.dp.toPx() }
     val caretStrokePx = with(density) { 2.dp.toPx() }
     val minCaretHeightPx = with(density) { 16.dp.toPx() }
 
@@ -194,7 +325,26 @@ fun SelectionOverlayCanvas(
             .pointerInput(viewportController, handleRadiusPx, handleHitPaddingPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val hitKind = hitTestWaterdropHandle(
+                    val graphicHit = hitTestGraphicHandle(
+                        touchXPx = down.position.x,
+                        touchYPx = down.position.y,
+                        overlay = latestOverlay,
+                        viewportController = viewportController,
+                        rotateStemPx = graphicRotateStemPx,
+                        hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
+                    )
+                    val calcHit = if (graphicHit == null) {
+                        hitTestCalcHandle(
+                            touchXPx = down.position.x,
+                            touchYPx = down.position.y,
+                            overlay = latestOverlay,
+                            viewportController = viewportController,
+                            hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
+                        )
+                    } else {
+                        null
+                    }
+                    val hitKind = graphicHit ?: calcHit ?: hitTestWaterdropHandle(
                         touchXPx = down.position.x,
                         touchYPx = down.position.y,
                         overlay = latestOverlay,
@@ -204,7 +354,7 @@ fun SelectionOverlayCanvas(
                     ) ?: return@awaitEachGesture
 
                     down.consume()
-                    val verticalLiftPx = handleRadiusPx * 1.4f
+                    val verticalLiftPx = if (graphicHit != null || calcHit != null) 0f else handleRadiusPx * 1.4f
 
                     fun dispatchDragPoint(action: LokEngineGateway.TouchAction, pos: Offset) {
                         val targetX = pos.x
@@ -262,7 +412,44 @@ fun SelectionOverlayCanvas(
             }
         }
 
-        // 3. Calc active cell focus border + autofill knob
+        // 3. Calc multi-cell range selection, active cell focus border, AutoFill preview & drag handles
+        overlay.cellSelectionArea?.let { rangeTwip ->
+            val rangeRect = viewportController.documentTwipRectToScreenRect(rangeTwip)
+            if (rangeRect.width > 0f && rangeRect.height > 0f) {
+                drawRect(
+                    color = primaryColor.copy(alpha = 0.16f),
+                    topLeft = Offset(rangeRect.left, rangeRect.top),
+                    size = Size(rangeRect.width, rangeRect.height),
+                )
+                drawRect(
+                    color = primaryColor,
+                    topLeft = Offset(rangeRect.left, rangeRect.top),
+                    size = Size(rangeRect.width, rangeRect.height),
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+            }
+        }
+
+        overlay.cellAutoFillArea?.let { fillTwip ->
+            val fillRect = viewportController.documentTwipRectToScreenRect(fillTwip)
+            if (fillRect.width > 0f && fillRect.height > 0f) {
+                drawRect(
+                    color = primaryColor.copy(alpha = 0.10f),
+                    topLeft = Offset(fillRect.left, fillRect.top),
+                    size = Size(fillRect.width, fillRect.height),
+                )
+                drawRect(
+                    color = primaryColor,
+                    topLeft = Offset(fillRect.left, fillRect.top),
+                    size = Size(fillRect.width, fillRect.height),
+                    style = Stroke(
+                        width = 2.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f),
+                    ),
+                )
+            }
+        }
+
         overlay.cellCursor?.let { cell ->
             val rect = viewportController.documentTwipRectToScreenRect(cell.bounds)
             if (rect.width > 0f && rect.height > 0f) {
@@ -272,45 +459,80 @@ fun SelectionOverlayCanvas(
                     size = Size(rect.width, rect.height),
                     style = Stroke(width = 2.dp.toPx()),
                 )
-                val knobSize = 7.dp.toPx()
-                drawRect(
-                    color = primaryColor,
-                    topLeft = Offset(rect.right - knobSize / 2f, rect.bottom - knobSize / 2f),
-                    size = Size(knobSize, knobSize),
-                )
             }
         }
 
-        // 4. Graphic / OLE / Shape bounding frame + 8 resize knobs
-        overlay.graphicSelection?.let { graphic ->
-            val rect = viewportController.documentTwipRectToScreenRect(graphic.bounds)
-            if (rect.width > 0f && rect.height > 0f) {
-                drawRect(
+        resolveCalcHandles(overlay, viewportController)?.let { calcHandles ->
+            val rangeKnobRadius = 5.dp.toPx()
+            drawCircle(
+                color = surfaceColor,
+                radius = rangeKnobRadius,
+                center = calcHandles.topLeftKnobCenter,
+            )
+            drawCircle(
+                color = primaryColor,
+                radius = rangeKnobRadius,
+                center = calcHandles.topLeftKnobCenter,
+                style = Stroke(width = 2.dp.toPx()),
+            )
+
+            val autoFillSize = 9.dp.toPx()
+            val halfAf = autoFillSize / 2f
+            drawRect(
+                color = surfaceColor,
+                topLeft = Offset(
+                    calcHandles.autoFillKnobCenter.x - halfAf - 1.dp.toPx(),
+                    calcHandles.autoFillKnobCenter.y - halfAf - 1.dp.toPx(),
+                ),
+                size = Size(autoFillSize + 2.dp.toPx(), autoFillSize + 2.dp.toPx()),
+            )
+            drawRect(
+                color = primaryColor,
+                topLeft = Offset(
+                    calcHandles.autoFillKnobCenter.x - halfAf,
+                    calcHandles.autoFillKnobCenter.y - halfAf,
+                ),
+                size = Size(autoFillSize, autoFillSize),
+            )
+        }
+
+        // 4. Graphic / OLE / Shape bounding frame + 8 resize knobs + top rotation handle
+        resolveGraphicHandles(overlay, viewportController, graphicRotateStemPx)?.let { resolvedGraphic ->
+            val rect = resolvedGraphic.bounds
+            drawRect(
+                color = graphicBorderColor,
+                topLeft = Offset(rect.left, rect.top),
+                size = Size(rect.width, rect.height),
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+            val topCenter = Offset(rect.centerX, rect.top)
+            val rotateKnob = resolvedGraphic.knobs[SelectionHandleKind.GRAPHIC_ROTATE]
+            if (rotateKnob != null) {
+                drawLine(
                     color = graphicBorderColor,
-                    topLeft = Offset(rect.left, rect.top),
-                    size = Size(rect.width, rect.height),
+                    start = topCenter,
+                    end = rotateKnob,
+                    strokeWidth = 1.5.dp.toPx(),
+                )
+                val rotateRadius = 6.dp.toPx()
+                drawCircle(color = surfaceColor, radius = rotateRadius, center = rotateKnob)
+                drawCircle(
+                    color = primaryColor,
+                    radius = rotateRadius,
+                    center = rotateKnob,
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+            }
+            val knobRadius = 4.5.dp.toPx()
+            for ((kind, knob) in resolvedGraphic.knobs) {
+                if (kind == SelectionHandleKind.GRAPHIC_ROTATE) continue
+                drawCircle(color = surfaceColor, radius = knobRadius, center = knob)
+                drawCircle(
+                    color = graphicBorderColor,
+                    radius = knobRadius,
+                    center = knob,
                     style = Stroke(width = 1.5.dp.toPx()),
                 )
-                val knobRadius = 4.dp.toPx()
-                val knobs = listOf(
-                    Offset(rect.left, rect.top),
-                    Offset(rect.centerX, rect.top),
-                    Offset(rect.right, rect.top),
-                    Offset(rect.left, rect.centerY),
-                    Offset(rect.right, rect.centerY),
-                    Offset(rect.left, rect.bottom),
-                    Offset(rect.centerX, rect.bottom),
-                    Offset(rect.right, rect.bottom),
-                )
-                for (knob in knobs) {
-                    drawCircle(color = surfaceColor, radius = knobRadius, center = knob)
-                    drawCircle(
-                        color = graphicBorderColor,
-                        radius = knobRadius,
-                        center = knob,
-                        style = Stroke(width = 1.5.dp.toPx()),
-                    )
-                }
             }
         }
 

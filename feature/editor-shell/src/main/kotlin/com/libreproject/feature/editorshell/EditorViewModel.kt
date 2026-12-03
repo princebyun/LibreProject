@@ -9,24 +9,35 @@ import com.libreproject.core.common.JsDialogTreeMerger
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CalcFreezeMode
+import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.FormattingToolbarState
+import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.PresentationInkStroke
+import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
+import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.calc.insertFunctionIntoFormula
+import com.libreproject.feature.suite.math.insertStarMathToken
 import com.libreproject.feature.suite.writer.LokSearchCommand
 import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -55,6 +66,9 @@ data class EditorUiState(
     val comments: List<DocumentComment> = emptyList(),
     val selectedCommentId: String? = null,
     val trackChangesState: TrackChangesState = TrackChangesState(),
+    val calcState: CalcSpreadsheetState = CalcSpreadsheetState(),
+    val impressDrawState: ImpressDrawState = ImpressDrawState(),
+    val starMathState: StarMathState = StarMathState(),
     val zoomPercent: Int = 100,
     val activeInspectorSheet: InspectorDeckType? = null,
     val activeModalJsDialog: JsDialogPayload? = null,
@@ -80,6 +94,7 @@ sealed interface EditorIntent {
     data class SelectPart(val partIndex: Int) : EditorIntent
     data class UpdateZoomMilli(val zoomMilli: Int) : EditorIntent
     data class SendDocumentTap(val xTwip: Twip, val yTwip: Twip) : EditorIntent
+    data class SendDocumentDoubleTap(val xTwip: Twip, val yTwip: Twip) : EditorIntent
     data class SendDocumentLongPress(val xTwip: Twip, val yTwip: Twip) : EditorIntent
     data class DragSelectionHandle(
         val handle: SelectionHandleKind,
@@ -107,6 +122,54 @@ sealed interface EditorIntent {
     data class ResolveComment(val commentId: String) : EditorIntent
     data class DeleteComment(val commentId: String) : EditorIntent
     data class CompareWithDocument(val compareUri: DocumentUri) : EditorIntent
+    data class UpdateFormulaInput(val text: String) : EditorIntent
+    data class CommitFormulaBarText(val formula: String) : EditorIntent
+    data object CancelFormulaEdit : EditorIntent
+    data class NavigateToCellAddress(val address: String) : EditorIntent
+    data class InsertCalcFunctionTemplate(val functionName: String) : EditorIntent
+    data class ResizeCalcHeader(val axis: CalcHeaderAxis, val index: Int, val newSizeTwips: Twip) : EditorIntent
+    data class SelectCalcHeader(val axis: CalcHeaderAxis, val index: Int) : EditorIntent
+    data object SelectAllCalcCells : EditorIntent
+    data class ToggleCalcFreezePanes(val mode: CalcFreezeMode) : EditorIntent
+    data class AddCalcSheet(val name: String) : EditorIntent
+    data class RenameCalcSheet(val partIndex: Int, val newName: String) : EditorIntent
+    data class DuplicateCalcSheet(val partIndex: Int) : EditorIntent
+    data class MoveCalcSheet(val fromIndex: Int, val toIndex: Int) : EditorIntent
+    data class SetCalcSheetTabColor(val partIndex: Int, val colorHex: String?) : EditorIntent
+    data class ToggleCalcSheetProtection(val partIndex: Int) : EditorIntent
+    data class DeleteCalcSheet(val partIndex: Int) : EditorIntent
+    data object ExitInPlaceOle : EditorIntent
+    // Impress, Draw, Slideshow & StarMath intents
+    data object AddSlide : EditorIntent
+    data class DuplicateSlide(val partIndex: Int) : EditorIntent
+    data class DeleteSlide(val partIndex: Int) : EditorIntent
+    data class MoveSlide(val fromIndex: Int, val toIndex: Int) : EditorIntent
+    data class ToggleHideSlide(val partIndex: Int) : EditorIntent
+    data class ToggleSlideSelection(val partIndex: Int) : EditorIntent
+    data object ToggleMasterView : EditorIntent
+    data object ToggleBezierMode : EditorIntent
+    data class ApplySlideTransition(val transitionId: String, val durationSec: Float) : EditorIntent
+    data class AddDrawLayer(val name: String) : EditorIntent
+    data class SelectDrawLayer(val index: Int) : EditorIntent
+    data class ToggleDrawLayerVisibility(val index: Int) : EditorIntent
+    data class DeleteDrawLayer(val index: Int) : EditorIntent
+    data object StartSlideshow : EditorIntent
+    data object StopSlideshow : EditorIntent
+    data class SlideshowGoToSlide(val slideIndex: Int) : EditorIntent
+    data object ToggleSlideshowTimer : EditorIntent
+    data object ResetSlideshowTimer : EditorIntent
+    data object TickSlideshowTimer : EditorIntent
+    data object ToggleSlideshowLaser : EditorIntent
+    data class UpdateSlideshowLaser(val point: PresentationLaserPoint?) : EditorIntent
+    data object ToggleSlideshowInk : EditorIntent
+    data class SelectSlideshowInkColor(val colorHex: String) : EditorIntent
+    data class AppendSlideshowInkStroke(val slideIndex: Int, val stroke: PresentationInkStroke) : EditorIntent
+    data class ClearSlideshowInk(val slideIndex: Int) : EditorIntent
+    data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : EditorIntent
+    data class UpdateExternalDisplayName(val displayName: String?) : EditorIntent
+    data class UpdateStarMathMarkup(val markup: String) : EditorIntent
+    data class InsertStarMathSymbol(val token: String) : EditorIntent
+    data class CommitStarMathMarkup(val markup: String) : EditorIntent
     data class DispatchJsDialogEvent(
         val dialogId: String,
         val widgetId: String,
@@ -205,6 +268,27 @@ class EditorViewModel @Inject constructor(
                     )
                 }
             }
+            is EditorIntent.SendDocumentDoubleTap -> {
+                val session = _uiState.value.session ?: return
+                viewModelScope.launch {
+                    lokEngineGateway.postTouchEvent(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        action = LokEngineGateway.TouchAction.DOWN,
+                        xTwip = intent.xTwip,
+                        yTwip = intent.yTwip,
+                        clickCount = 2,
+                    )
+                    lokEngineGateway.postTouchEvent(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        action = LokEngineGateway.TouchAction.UP,
+                        xTwip = intent.xTwip,
+                        yTwip = intent.yTwip,
+                        clickCount = 2,
+                    )
+                }
+            }
             is EditorIntent.SendDocumentLongPress -> {
                 val session = _uiState.value.session ?: return
                 viewModelScope.launch {
@@ -228,6 +312,11 @@ class EditorViewModel @Inject constructor(
             }
             is EditorIntent.DragSelectionHandle -> {
                 val session = _uiState.value.session ?: return
+                val isGraphicHandle = intent.handle.name.startsWith("GRAPHIC_")
+                val modifiers = when {
+                    intent.handle == SelectionHandleKind.CELL_AUTO_FILL || isGraphicHandle -> 0
+                    else -> LokVclKeyCodes.MOD_SHIFT
+                }
                 viewModelScope.launch {
                     lokEngineGateway.postTouchEvent(
                         sessionId = session.sessionId,
@@ -236,8 +325,14 @@ class EditorViewModel @Inject constructor(
                         xTwip = intent.xTwip,
                         yTwip = intent.yTwip,
                         clickCount = 1,
-                        modifiers = LokVclKeyCodes.MOD_SHIFT,
+                        modifiers = modifiers,
                     )
+                }
+                if ((intent.handle == SelectionHandleKind.CELL_AUTO_FILL || isGraphicHandle) &&
+                    intent.action == LokEngineGateway.TouchAction.UP &&
+                    !session.isReadOnly
+                ) {
+                    markModifiedAndScheduleCheckpoint()
                 }
             }
             EditorIntent.MarkDocumentModified -> {
@@ -415,6 +510,771 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.CompareWithDocument -> {
                 compareWithSecondaryDocument(intent.compareUri)
             }
+            is EditorIntent.UpdateFormulaInput -> {
+                _uiState.update { current ->
+                    current.copy(
+                        calcState = current.calcState.copy(
+                            formulaInputText = intent.text,
+                            isFormulaEditing = true,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.CommitFormulaBarText -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_ENTER_STRING,
+                        args = mapOf("StringName" to UnoArgValue.Str(intent.formula)),
+                    )
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        calcState = current.calcState.copy(
+                            formulaInputText = intent.formula,
+                            engineFormulaText = intent.formula,
+                            isFormulaEditing = false,
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            EditorIntent.CancelFormulaEdit -> {
+                val session = _uiState.value.session
+                if (session != null) {
+                    viewModelScope.launch {
+                        lokEngineGateway.postUnoCommand(
+                            sessionId = session.sessionId,
+                            viewId = session.primaryViewId,
+                            command = UnoCommand.CANCEL,
+                        )
+                    }
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        calcState = current.calcState.copy(
+                            formulaInputText = current.calcState.engineFormulaText,
+                            isFormulaEditing = false,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.NavigateToCellAddress -> {
+                val session = _uiState.value.session ?: return
+                val target = intent.address.trim()
+                if (target.isEmpty()) return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_GO_TO_CELL,
+                        args = mapOf("ToPoint" to UnoArgValue.Str(target)),
+                    )
+                }
+                _uiState.update { current ->
+                    val updatedNamed = if (target in current.calcState.namedRanges) {
+                        current.calcState.namedRanges
+                    } else {
+                        (listOf(target) + current.calcState.namedRanges).take(12)
+                    }
+                    current.copy(
+                        calcState = current.calcState.copy(
+                            activeAddressLabel = target,
+                            namedRanges = updatedNamed,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.InsertCalcFunctionTemplate -> {
+                _uiState.update { current ->
+                    val updatedFormula = insertFunctionIntoFormula(
+                        currentFormula = current.calcState.formulaInputText,
+                        functionName = intent.functionName,
+                    )
+                    current.copy(
+                        calcState = current.calcState.copy(
+                            formulaInputText = updatedFormula,
+                            isFormulaEditing = true,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.ResizeCalcHeader -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                val hundredthsMm = CalcSpreadsheetState.twipsToHundredthsMm(intent.newSizeTwips.value)
+                _uiState.update { current ->
+                    val nextCalc = when (intent.axis) {
+                        CalcHeaderAxis.COLUMN -> current.calcState.copy(
+                            columnWidthsTwips = current.calcState.columnWidthsTwips +
+                                (intent.index to intent.newSizeTwips.value),
+                        )
+                        CalcHeaderAxis.ROW -> current.calcState.copy(
+                            rowHeightsTwips = current.calcState.rowHeightsTwips +
+                                (intent.index to intent.newSizeTwips.value),
+                        )
+                    }
+                    current.copy(calcState = nextCalc)
+                }
+                viewModelScope.launch {
+                    val (cmd, args) = when (intent.axis) {
+                        CalcHeaderAxis.COLUMN -> UnoCommand.CALC_COLUMN_WIDTH to mapOf(
+                            "Column" to UnoArgValue.Int32(intent.index + 1),
+                            "Width" to UnoArgValue.UnsignedInt32(hundredthsMm),
+                        )
+                        CalcHeaderAxis.ROW -> UnoCommand.CALC_ROW_HEIGHT to mapOf(
+                            "Row" to UnoArgValue.Int32(intent.index + 1),
+                            "RowHeight" to UnoArgValue.UnsignedInt32(hundredthsMm),
+                        )
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = cmd,
+                        args = args,
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.SelectCalcHeader -> {
+                val rangeAddress = when (intent.axis) {
+                    CalcHeaderAxis.COLUMN -> {
+                        val col = CalcSpreadsheetState.columnIndexToLabel(intent.index)
+                        "$col:$col"
+                    }
+                    CalcHeaderAxis.ROW -> {
+                        val rowNum = intent.index + 1
+                        "$rowNum:$rowNum"
+                    }
+                }
+                onIntent(EditorIntent.NavigateToCellAddress(rangeAddress))
+            }
+            EditorIntent.SelectAllCalcCells -> {
+                val session = _uiState.value.session ?: return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.SELECT_ALL,
+                    )
+                }
+            }
+            is EditorIntent.ToggleCalcFreezePanes -> {
+                val session = _uiState.value.session ?: return
+                val cursor = _uiState.value.selectionOverlay.cellCursor
+                val (command, nextFrozen, frozenCols, frozenRows) = when (intent.mode) {
+                    CalcFreezeMode.AT_CURSOR -> FreezeUpdate(
+                        command = UnoCommand.CALC_FREEZE_PANES,
+                        frozen = true,
+                        cols = (cursor?.column ?: 0).coerceAtLeast(0),
+                        rows = (cursor?.row ?: 1).coerceAtLeast(1),
+                    )
+                    CalcFreezeMode.FIRST_ROW -> FreezeUpdate(
+                        command = UnoCommand.CALC_FREEZE_PANES_FIRST_ROW,
+                        frozen = true,
+                        cols = 0,
+                        rows = 1,
+                    )
+                    CalcFreezeMode.FIRST_COLUMN -> FreezeUpdate(
+                        command = UnoCommand.CALC_FREEZE_PANES_FIRST_COLUMN,
+                        frozen = true,
+                        cols = 1,
+                        rows = 0,
+                    )
+                    CalcFreezeMode.UNFREEZE -> FreezeUpdate(
+                        command = UnoCommand.CALC_FREEZE_PANES,
+                        frozen = false,
+                        cols = 0,
+                        rows = 0,
+                    )
+                }
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = command,
+                    )
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        calcState = current.calcState.copy(
+                            isFrozenPanes = nextFrozen,
+                            frozenColumnCount = frozenCols,
+                            frozenRowCount = frozenRows,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.AddCalcSheet -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || intent.name.isBlank()) return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_INSERT_SHEET,
+                        args = mapOf(
+                            "Name" to UnoArgValue.Str(intent.name.trim()),
+                            "Index" to UnoArgValue.Int32(session.parts.size + 1),
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.RenameCalcSheet -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || intent.newName.isBlank()) return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_RENAME_SHEET,
+                        args = mapOf(
+                            "Name" to UnoArgValue.Str(intent.newName.trim()),
+                            "Index" to UnoArgValue.Int32(intent.partIndex + 1),
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.DuplicateCalcSheet -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.partIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_MOVE_OR_COPY_SHEET,
+                        args = mapOf(
+                            "DocName" to UnoArgValue.Str(""),
+                            "Index" to UnoArgValue.Int32(intent.partIndex + 2),
+                            "Copy" to UnoArgValue.Bool(true),
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.MoveCalcSheet -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || intent.fromIndex == intent.toIndex) return
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.fromIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.fromIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_MOVE_OR_COPY_SHEET,
+                        args = mapOf(
+                            "DocName" to UnoArgValue.Str(""),
+                            "Index" to UnoArgValue.Int32(intent.toIndex + 1),
+                            "Copy" to UnoArgValue.Bool(false),
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.SetCalcSheetTabColor -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                val rgbInt = intent.colorHex?.trim()?.removePrefix("#")?.toIntOrNull(16) ?: -1
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.partIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_SET_TAB_BG_COLOR,
+                        args = mapOf("TabBgColor" to UnoArgValue.Int32(rgbInt)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.ToggleCalcSheetProtection -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                val targetPart = session.parts.getOrNull(intent.partIndex) ?: return
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.partIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_PROTECT_SHEET,
+                        args = mapOf("Protect" to UnoArgValue.Bool(!targetPart.isProtected)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.DeleteCalcSheet -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || session.parts.size <= 1) return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_DELETE_SHEET,
+                        args = mapOf("Index" to UnoArgValue.Int32(intent.partIndex + 1)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            EditorIntent.ExitInPlaceOle -> {
+                exitActiveOleObject()
+            }
+            EditorIntent.AddSlide -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.IMPRESS_INSERT_SLIDE,
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.DuplicateSlide -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.partIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.IMPRESS_DUPLICATE_SLIDE,
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.DeleteSlide -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || session.parts.size <= 1) return
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.partIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.IMPRESS_DELETE_SLIDE,
+                        args = mapOf("Index" to UnoArgValue.Int32(intent.partIndex)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.MoveSlide -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || intent.fromIndex == intent.toIndex) return
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.fromIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.fromIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.IMPRESS_MOVE_SLIDE,
+                        args = mapOf("TargetIndex" to UnoArgValue.Int32(intent.toIndex)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.ToggleHideSlide -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                val part = session.parts.getOrNull(intent.partIndex) ?: return
+                val cmd = if (part.isVisible) UnoCommand.IMPRESS_HIDE_SLIDE else UnoCommand.IMPRESS_SHOW_SLIDE
+                viewModelScope.launch {
+                    if (session.currentPartIndex != intent.partIndex) {
+                        lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                    }
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = cmd,
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.ToggleSlideSelection -> {
+                _uiState.update { current ->
+                    val existing = current.impressDrawState.selectedSlideIndices
+                    val nextSet = if (intent.partIndex in existing) existing - intent.partIndex else existing + intent.partIndex
+                    current.copy(impressDrawState = current.impressDrawState.copy(selectedSlideIndices = nextSet))
+                }
+            }
+            EditorIntent.ToggleMasterView -> {
+                val session = _uiState.value.session ?: return
+                val nextMaster = !_uiState.value.impressDrawState.isMasterView
+                val cmd = if (nextMaster) UnoCommand.IMPRESS_SLIDE_MASTER_PAGE else UnoCommand.IMPRESS_NORMAL_VIEW
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = cmd,
+                    )
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(isMasterView = nextMaster),
+                        activeContext = if (nextMaster) EditingContext.MASTER_PAGE else EditingContext.SLIDE_PAGE,
+                    )
+                }
+            }
+            EditorIntent.ToggleBezierMode -> {
+                val session = _uiState.value.session ?: return
+                val nextBezier = !_uiState.value.impressDrawState.isBezierEditMode
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.DRAW_TOGGLE_BEZIER_MODE,
+                    )
+                }
+                _uiState.update { current ->
+                    current.copy(impressDrawState = current.impressDrawState.copy(isBezierEditMode = nextBezier))
+                }
+            }
+            is EditorIntent.ApplySlideTransition -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly) return
+                val clampedDuration = intent.durationSec.coerceIn(0.2f, 3.0f)
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            activeTransitionId = intent.transitionId,
+                            transitionDurationSec = clampedDuration,
+                        ),
+                    )
+                }
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.IMPRESS_SLIDE_TRANSITION,
+                        args = mapOf(
+                            "Transition" to UnoArgValue.Str(intent.transitionId),
+                            "Duration" to UnoArgValue.Float64(clampedDuration.toDouble()),
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.AddDrawLayer -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || intent.name.isBlank()) return
+                val clean = intent.name.trim()
+                _uiState.update { current ->
+                    val existing = current.impressDrawState.layers
+                    val nextIdx = (existing.maxOfOrNull { it.index } ?: -1) + 1
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            layers = existing + DrawLayer(index = nextIdx, name = clean),
+                            activeLayerIndex = nextIdx,
+                        ),
+                    )
+                }
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.DRAW_INSERT_LAYER,
+                        args = mapOf("LayerName" to UnoArgValue.Str(clean)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            is EditorIntent.SelectDrawLayer -> {
+                _uiState.update { current ->
+                    current.copy(impressDrawState = current.impressDrawState.copy(activeLayerIndex = intent.index))
+                }
+            }
+            is EditorIntent.ToggleDrawLayerVisibility -> {
+                val session = _uiState.value.session ?: return
+                val target = _uiState.value.impressDrawState.layers.firstOrNull { it.index == intent.index } ?: return
+                val nextVisible = !target.isVisible
+                _uiState.update { current ->
+                    val updatedLayers = current.impressDrawState.layers.map { layer ->
+                        if (layer.index == intent.index) layer.copy(isVisible = nextVisible) else layer
+                    }
+                    current.copy(impressDrawState = current.impressDrawState.copy(layers = updatedLayers))
+                }
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.DRAW_MODIFY_LAYER,
+                        args = mapOf(
+                            "LayerName" to UnoArgValue.Str(target.name),
+                            "IsVisible" to UnoArgValue.Bool(nextVisible),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.DeleteDrawLayer -> {
+                val session = _uiState.value.session ?: return
+                val existing = _uiState.value.impressDrawState.layers
+                if (session.isReadOnly || existing.size <= 1) return
+                val target = existing.firstOrNull { it.index == intent.index } ?: return
+                _uiState.update { current ->
+                    val remaining = current.impressDrawState.layers.filterNot { it.index == intent.index }
+                    val nextActive = if (current.impressDrawState.activeLayerIndex == intent.index) {
+                        remaining.first().index
+                    } else {
+                        current.impressDrawState.activeLayerIndex
+                    }
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            layers = remaining,
+                            activeLayerIndex = nextActive,
+                        ),
+                    )
+                }
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.DRAW_DELETE_LAYER,
+                        args = mapOf("LayerName" to UnoArgValue.Str(target.name)),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
+            EditorIntent.StartSlideshow -> {
+                val session = _uiState.value.session ?: return
+                val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
+                val startSlideIdx = visibleSlides.indexOfFirst { it.index == session.currentPartIndex }.coerceAtLeast(0)
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(
+                                isActive = true,
+                                currentSlideIndex = startSlideIdx,
+                                isTimerRunning = true,
+                                laserPoint = null,
+                            ),
+                        ),
+                    )
+                }
+            }
+            EditorIntent.StopSlideshow -> {
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(
+                                isActive = false,
+                                isTimerRunning = false,
+                                laserPoint = null,
+                            ),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.SlideshowGoToSlide -> {
+                val session = _uiState.value.session ?: return
+                val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
+                val bounded = intent.slideIndex.coerceIn(0, (visibleSlides.size - 1).coerceAtLeast(0))
+                val targetPart = visibleSlides.getOrNull(bounded)
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(
+                                currentSlideIndex = bounded,
+                                laserPoint = null,
+                            ),
+                        ),
+                    )
+                }
+                if (targetPart != null) {
+                    viewModelScope.launch {
+                        lokEngineGateway.selectPart(session.sessionId, targetPart.index)
+                    }
+                }
+            }
+            EditorIntent.ToggleSlideshowTimer -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(isTimerRunning = !show.isTimerRunning),
+                        ),
+                    )
+                }
+            }
+            EditorIntent.ResetSlideshowTimer -> {
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(elapsedSeconds = 0L),
+                        ),
+                    )
+                }
+            }
+            EditorIntent.TickSlideshowTimer -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    if (!show.isActive || !show.isTimerRunning) return@update current
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(elapsedSeconds = show.elapsedSeconds + 1L),
+                        ),
+                    )
+                }
+            }
+            EditorIntent.ToggleSlideshowLaser -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    val nextLaser = !show.isLaserActive
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(
+                                isLaserActive = nextLaser,
+                                isInkModeActive = if (nextLaser) false else show.isInkModeActive,
+                                laserPoint = if (!nextLaser) null else show.laserPoint,
+                            ),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.UpdateSlideshowLaser -> {
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(laserPoint = intent.point),
+                        ),
+                    )
+                }
+            }
+            EditorIntent.ToggleSlideshowInk -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    val nextInk = !show.isInkModeActive
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(
+                                isInkModeActive = nextInk,
+                                isLaserActive = if (nextInk) false else show.isLaserActive,
+                                laserPoint = if (nextInk) null else show.laserPoint,
+                            ),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.SelectSlideshowInkColor -> {
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(activeInkColorHex = intent.colorHex),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.AppendSlideshowInkStroke -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    val existing = show.strokesBySlide[intent.slideIndex].orEmpty()
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(
+                                strokesBySlide = show.strokesBySlide + (intent.slideIndex to (existing + intent.stroke)),
+                            ),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.ClearSlideshowInk -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(strokesBySlide = show.strokesBySlide - intent.slideIndex),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.UpdateSpeakerNotes -> {
+                _uiState.update { current ->
+                    val show = current.impressDrawState.slideshow
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = show.copy(
+                                speakerNotesBySlide = show.speakerNotesBySlide + (intent.slideIndex to intent.notes),
+                            ),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.UpdateExternalDisplayName -> {
+                _uiState.update { current ->
+                    current.copy(
+                        impressDrawState = current.impressDrawState.copy(
+                            slideshow = current.impressDrawState.slideshow.copy(externalDisplayName = intent.displayName),
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.UpdateStarMathMarkup -> {
+                _uiState.update { current ->
+                    current.copy(
+                        starMathState = current.starMathState.copy(
+                            markupText = intent.markup,
+                            cursorPosition = intent.markup.length,
+                            isDirty = true,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.InsertStarMathSymbol -> {
+                _uiState.update { current ->
+                    val cur = current.starMathState
+                    val (nextText, nextCursor) = insertStarMathToken(cur.markupText, cur.cursorPosition, intent.token)
+                    current.copy(
+                        starMathState = cur.copy(
+                            markupText = nextText,
+                            cursorPosition = nextCursor,
+                            isDirty = true,
+                        ),
+                    )
+                }
+            }
+            is EditorIntent.CommitStarMathMarkup -> {
+                val session = _uiState.value.session ?: return
+                if (session.isReadOnly || intent.markup.isBlank()) return
+                viewModelScope.launch {
+                    lokEngineGateway.postImeExtTextInput(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        phase = LokEngineGateway.ImeCompositionPhase.COMMITTED,
+                        text = intent.markup,
+                    )
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_ENTER_STRING,
+                        args = mapOf("StringName" to UnoArgValue.Str(intent.markup)),
+                    )
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        starMathState = current.starMathState.copy(
+                            markupText = intent.markup,
+                            cursorPosition = intent.markup.length,
+                            isDirty = false,
+                        ),
+                    )
+                }
+                markModifiedAndScheduleCheckpoint()
+            }
             is EditorIntent.DispatchJsDialogEvent -> {
                 val session = _uiState.value.session ?: return
                 viewModelScope.launch {
@@ -565,6 +1425,9 @@ class EditorViewModel @Inject constructor(
     private fun handleBackPriorityChain() {
         val state = _uiState.value
         when {
+            state.impressDrawState.slideshow.isActive -> {
+                onIntent(EditorIntent.StopSlideshow)
+            }
             state.activeModalJsDialog != null -> {
                 onIntent(EditorIntent.DismissJsDialog(state.activeModalJsDialog.dialogId))
             }
@@ -579,21 +1442,14 @@ class EditorViewModel @Inject constructor(
                     )
                 }
             }
+            state.calcState.isFormulaEditing -> {
+                onIntent(EditorIntent.CancelFormulaEdit)
+            }
             state.isInPlaceOleActive -> {
-                state.session?.let { session ->
-                    viewModelScope.launch {
-                        lokEngineGateway.postKeyEvent(
-                            sessionId = session.sessionId,
-                            viewId = session.primaryViewId,
-                            type = LokEngineGateway.KeyAction.PRESS,
-                            charCode = 0,
-                            keyCode = LokVclKeyCodes.KEY_ESCAPE,
-                        )
-                    }
-                }
-                _uiState.update { it.copy(isInPlaceOleActive = false) }
+                exitActiveOleObject()
             }
             state.selectionOverlay.textSelectionRects.isNotEmpty() ||
+                state.selectionOverlay.cellSelectionArea != null ||
                 state.selectionOverlay.graphicSelection != null -> {
                 state.session?.let { session ->
                     viewModelScope.launch {
@@ -619,6 +1475,8 @@ class EditorViewModel @Inject constructor(
                             textSelectionRects = emptyList(),
                             handleStart = null,
                             handleEnd = null,
+                            cellSelectionArea = null,
+                            cellAutoFillArea = null,
                             graphicSelection = null,
                         ),
                     )
@@ -690,10 +1548,14 @@ class EditorViewModel @Inject constructor(
                 .collect { event ->
                     when (event) {
                         is LokCallbackEvent.ContextChanged -> {
-                            val oleActive = event.context == EditingContext.EMBEDDED_CHART ||
-                                event.context == EditingContext.EMBEDDED_MATH
-                            _uiState.update {
-                                it.copy(activeContext = event.context, isInPlaceOleActive = oleActive)
+                            val isChart = event.context == EditingContext.EMBEDDED_CHART
+                            val oleActive = isChart || event.context == EditingContext.EMBEDDED_MATH
+                            _uiState.update { current ->
+                                current.copy(
+                                    activeContext = event.context,
+                                    isInPlaceOleActive = oleActive,
+                                    calcState = current.calcState.copy(activeChartEditing = isChart),
+                                )
                             }
                         }
                         is LokCallbackEvent.SelectionChanged -> {
@@ -706,9 +1568,41 @@ class EditorViewModel @Inject constructor(
                                         sb
                                     }
                                 }
+                                val cell = event.overlay.cellCursor
+                                val nextCalc = if (cell != null) {
+                                    current.calcState.copy(
+                                        activeAddressLabel = cell.addressLabel.ifBlank { current.calcState.activeAddressLabel },
+                                        engineFormulaText = cell.formulaText,
+                                        formulaInputText = if (current.calcState.isFormulaEditing) {
+                                            current.calcState.formulaInputText
+                                        } else {
+                                            cell.formulaText
+                                        },
+                                    )
+                                } else {
+                                    current.calcState
+                                }
                                 current.copy(
                                     selectionOverlay = event.overlay,
                                     searchBarState = nextSearch,
+                                    calcState = nextCalc,
+                                )
+                            }
+                        }
+                        is LokCallbackEvent.CalcFormulaOrAddressChanged -> {
+                            _uiState.update { current ->
+                                val curCalc = current.calcState
+                                val nextEngineFormula = event.formulaText ?: curCalc.engineFormulaText
+                                current.copy(
+                                    calcState = curCalc.copy(
+                                        activeAddressLabel = event.addressLabel ?: curCalc.activeAddressLabel,
+                                        engineFormulaText = nextEngineFormula,
+                                        formulaInputText = if (curCalc.isFormulaEditing) {
+                                            curCalc.formulaInputText
+                                        } else {
+                                            nextEngineFormula
+                                        },
+                                    ),
                                 )
                             }
                         }
@@ -828,6 +1722,26 @@ class EditorViewModel @Inject constructor(
             return
         }
 
+        if (command == UnoCommand.CALC_AUTO_FILTER) {
+            _uiState.update { current ->
+                current.copy(calcState = current.calcState.copy(isAutoFilterActive = boolVal))
+            }
+            return
+        }
+
+        if (command == UnoCommand.CALC_FREEZE_PANES) {
+            _uiState.update { current ->
+                current.copy(
+                    calcState = current.calcState.copy(
+                        isFrozenPanes = boolVal,
+                        frozenColumnCount = if (boolVal) current.calcState.frozenColumnCount else 0,
+                        frozenRowCount = if (boolVal) current.calcState.frozenRowCount else 0,
+                    ),
+                )
+            }
+            return
+        }
+
         _uiState.update { current ->
             val fmt = current.formattingState
             val nextFmt = when (command) {
@@ -884,9 +1798,72 @@ class EditorViewModel @Inject constructor(
         ".uno:TableDialog",
         ".uno:ShowTrackedChanges",
         ".uno:NextTrackedChange",
-        ".uno:PreviousTrackedChange" -> false
+        ".uno:PreviousTrackedChange",
+        ".uno:GoToCell",
+        ".uno:Cancel",
+        ".uno:FunctionDialog",
+        ".uno:DataSort",
+        ".uno:DataFilterStandardFilter",
+        ".uno:DataDataPilotRun",
+        ".uno:ConditionalFormatDialog",
+        ".uno:ColorScaleFormatDialog",
+        ".uno:DataBarFormatDialog",
+        ".uno:ConditionalFormatManagerDialog",
+        ".uno:Validation",
+        ".uno:DiagramType",
+        ".uno:DataRanges",
+        ".uno:FormatChartArea",
+        ".uno:FreezePanes",
+        ".uno:FreezePanesFirstRow",
+        ".uno:FreezePanesFirstColumn",
+        ".uno:SlideMasterPage",
+        ".uno:NormalMultiPaneGUI",
+        ".uno:NotesMode",
+        ".uno:CustomAnimation",
+        ".uno:SlideChangeWindow",
+        ".uno:Presentation",
+        ".uno:ToggleObjectBezierMode",
+        ".uno:TransformDialog",
+        ".uno:ChangeFont",
+        ".uno:ChangeFontSize",
+        ".uno:ChangeDistance",
+        ".uno:ChangeAlignment" -> false
         else -> true
     }
+
+    private fun exitActiveOleObject() {
+        _uiState.value.session?.let { session ->
+            viewModelScope.launch {
+                lokEngineGateway.postKeyEvent(
+                    sessionId = session.sessionId,
+                    viewId = session.primaryViewId,
+                    type = LokEngineGateway.KeyAction.PRESS,
+                    charCode = 0,
+                    keyCode = LokVclKeyCodes.KEY_ESCAPE,
+                )
+                lokEngineGateway.postKeyEvent(
+                    sessionId = session.sessionId,
+                    viewId = session.primaryViewId,
+                    type = LokEngineGateway.KeyAction.RELEASE,
+                    charCode = 0,
+                    keyCode = LokVclKeyCodes.KEY_ESCAPE,
+                )
+            }
+        }
+        _uiState.update { current ->
+            current.copy(
+                isInPlaceOleActive = false,
+                calcState = current.calcState.copy(activeChartEditing = false),
+            )
+        }
+    }
+
+    private data class FreezeUpdate(
+        val command: UnoCommand,
+        val frozen: Boolean,
+        val cols: Int,
+        val rows: Int,
+    )
 
     override fun onCleared() {
         idleCheckpointJob?.cancel()

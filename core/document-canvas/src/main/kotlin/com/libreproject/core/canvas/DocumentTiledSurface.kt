@@ -32,7 +32,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.TileKey
@@ -60,6 +63,11 @@ fun DocumentTiledSurface(
     comments: List<DocumentComment> = emptyList(),
     selectedCommentId: String? = null,
     onCommentPinClick: (DocumentComment) -> Unit = {},
+    calcState: CalcSpreadsheetState? = null,
+    onCalcHeaderResize: (CalcHeaderAxis, Int, Twip) -> Unit = { _, _, _ -> },
+    onCalcHeaderTap: (CalcHeaderAxis, Int) -> Unit = { _, _ -> },
+    onCalcSelectAll: () -> Unit = {},
+    onDocumentDoubleTap: (Twip, Twip) -> Unit = { _, _ -> },
     onDocumentLongPress: (Twip, Twip) -> Unit = { _, _ -> },
     onSelectionHandleDrag: (SelectionHandleKind, LokEngineGateway.TouchAction, Twip, Twip) -> Unit = { _, _, _, _ -> },
     onHardwareShortcut: (UnoCommand) -> Unit = {},
@@ -71,9 +79,11 @@ fun DocumentTiledSurface(
     val viewportRevision = remember(session.sessionId) { mutableLongStateOf(0L) }
 
     val latestSession by rememberUpdatedState(session)
+    val latestSelectionOverlay by rememberUpdatedState(selectionOverlay)
     val latestOnHardwareShortcut by rememberUpdatedState(onHardwareShortcut)
     val latestOnDocumentEdited by rememberUpdatedState(onDocumentEdited)
     val latestOnDocumentTap by rememberUpdatedState(onDocumentTap)
+    val latestOnDocumentDoubleTap by rememberUpdatedState(onDocumentDoubleTap)
     val latestOnDocumentLongPress by rememberUpdatedState(onDocumentLongPress)
 
     val inputController = remember(session.sessionId) {
@@ -167,11 +177,22 @@ fun DocumentTiledSurface(
             .pointerInput(session.sessionId) {
                 detectTapGestures(
                     onDoubleTap = { offset ->
-                        val currentZoom = viewportController.currentSnapshot().zoomMilli
-                        val targetFactor = if (currentZoom < 1500) 1.6f else 0.625f
-                        val updated = viewportController.zoomAt(targetFactor, offset.x, offset.y)
-                        onZoomChanged(updated.zoomMilli)
-                        surfaceView.onViewportTransformed()
+                        val (tx, ty) = viewportController.screenPointToDocumentTwips(offset.x, offset.y)
+                        val graphicBounds = latestSelectionOverlay.graphicSelection?.bounds
+                        val hitGraphicOrOle = graphicBounds != null &&
+                            !graphicBounds.isEmpty &&
+                            tx.value in graphicBounds.x.value..graphicBounds.right.value &&
+                            ty.value in graphicBounds.y.value..graphicBounds.bottom.value
+                        if (hitGraphicOrOle && !latestSession.isReadOnly) {
+                            latestOnDocumentDoubleTap(tx, ty)
+                            surfaceView.requestFocusAndShowIme()
+                        } else {
+                            val currentZoom = viewportController.currentSnapshot().zoomMilli
+                            val targetFactor = if (currentZoom < 1500) 1.6f else 0.625f
+                            val updated = viewportController.zoomAt(targetFactor, offset.x, offset.y)
+                            onZoomChanged(updated.zoomMilli)
+                            surfaceView.onViewportTransformed()
+                        }
                     },
                     onLongPress = { offset ->
                         val (tx, ty) = viewportController.screenPointToDocumentTwips(offset.x, offset.y)
@@ -200,6 +221,19 @@ fun DocumentTiledSurface(
             onMagnifierDismiss = { surfaceView.dismissMagnifier() },
             modifier = Modifier.fillMaxSize(),
         )
+        if (session.family == DocumentFamily.CALC && calcState != null) {
+            CalcHeadersOverlay(
+                calcState = calcState,
+                selectionOverlay = selectionOverlay,
+                viewportController = viewportController,
+                viewportRevisionProvider = { viewportRevision.longValue },
+                isReadOnly = session.isReadOnly,
+                onHeaderResize = onCalcHeaderResize,
+                onHeaderTap = onCalcHeaderTap,
+                onSelectAll = onCalcSelectAll,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         if (comments.isNotEmpty()) {
             CommentPinsOverlay(
                 comments = comments,

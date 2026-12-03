@@ -149,4 +149,37 @@ class LokSelectionCallbackParserTest {
         val s8 = reducer.reduce(LokSelectionCallbackParser.CALLBACK_GRAPHIC_SELECTION, "INVISIBLE", 0)!!
         assertNull(s8.graphicSelection)
     }
+
+    @Test
+    fun viewSelectionStateReducer_handlesCalcAddressRangeSelectionAndAutoFillArea() {
+        val reducer = ViewSelectionStateReducer()
+
+        // Pending cell address attaches when cell cursor arrives
+        assertNull(reducer.reduce(LokSelectionCallbackParser.CALLBACK_CELL_ADDRESS, "B2:D5", 0))
+        val s1 = reducer.reduce(LokSelectionCallbackParser.CALLBACK_CELL_CURSOR, "1280, 256, 1280, 256, 1, 1", 0)!!
+        assertEquals("B2:D5", s1.cellCursor?.addressLabel)
+
+        // Multi-cell selection area + AutoFill preview area
+        val s2 = reducer.reduce(
+            LokSelectionCallbackParser.CALLBACK_CELL_SELECTION_AREA,
+            "1280, 256, 3840, 1024",
+            0,
+        )!!
+        assertEquals(TwipRect(Twip(1280), Twip(256), Twip(3840), Twip(1024)), s2.cellSelectionArea)
+
+        val s3 = reducer.reduce(
+            LokSelectionCallbackParser.CALLBACK_CELL_AUTO_FILL_AREA,
+            "1280, 256, 3840, 2048",
+            0,
+        )!!
+        assertEquals(Twip(2048), s3.cellAutoFillArea?.height)
+
+        // Updating cell address after cursor exists updates immediately; EMPTY clears range/autofill
+        val s4 = reducer.reduce(LokSelectionCallbackParser.CALLBACK_CELL_ADDRESS, "C10", 0)!!
+        assertEquals("C10", s4.cellCursor?.addressLabel)
+        val s5 = reducer.reduce(LokSelectionCallbackParser.CALLBACK_CELL_SELECTION_AREA, "EMPTY", 0)!!
+        assertNull(s5.cellSelectionArea)
+        val s6 = reducer.reduce(LokSelectionCallbackParser.CALLBACK_CELL_AUTO_FILL_AREA, "EMPTY", 0)!!
+        assertNull(s6.cellAutoFillArea)
+    }
 }

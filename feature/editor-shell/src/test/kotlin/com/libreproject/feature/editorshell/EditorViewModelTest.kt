@@ -13,6 +13,9 @@ import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CalcFreezeMode
+import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
@@ -25,6 +28,9 @@ import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.JsWidgetNode
+import com.libreproject.core.model.PresentationInkStroke
+import com.libreproject.core.model.PresentationLaserPoint
+import com.libreproject.core.model.PresentationStrokePoint
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
@@ -437,6 +443,197 @@ class EditorViewModelTest {
         assertEquals("main_v2.odt", viewModel.uiState.value.trackChangesState.lastComparedDocumentName)
     }
 
+    @Test
+    fun calcFormulaBarHeadersFreezeSheetLifecycleAutoFillAndChart2_workEndToEnd() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("budget.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val coordinator = createCoordinator(calcFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+
+        // 1. Engine formula/address callbacks + function wizard insert + commit & cancel
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.SelectionChanged(
+                session.sessionId,
+                ViewId(0),
+                SelectionOverlayState(
+                    cellCursor = CellCursorState(
+                        bounds = TwipRect(Twip(1280), Twip(512), Twip(1280), Twip(256)),
+                        column = 1,
+                        row = 2,
+                        addressLabel = "B3",
+                        formulaText = "100",
+                    ),
+                ),
+            ),
+        )
+        runCurrent()
+        assertEquals("B3", viewModel.uiState.value.calcState.activeAddressLabel)
+        assertEquals("100", viewModel.uiState.value.calcState.formulaInputText)
+
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput(""))
+        viewModel.onIntent(EditorIntent.InsertCalcFunctionTemplate("SUM"))
+        assertEquals("=SUM(", viewModel.uiState.value.calcState.formulaInputText)
+        assertTrue(viewModel.uiState.value.calcState.isFormulaEditing)
+
+        viewModel.onIntent(EditorIntent.CommitFormulaBarText("=SUM(B1:B2)"))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.calcState.isFormulaEditing)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") && "=SUM(B1:B2)" in it })
+
+        // 2. Column/row resize (1440 twips -> 2540 1/100 mm) & Freeze Panes
+        viewModel.onIntent(EditorIntent.ResizeCalcHeader(CalcHeaderAxis.COLUMN, index = 1, newSizeTwips = Twip(1440L)))
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.AT_CURSOR))
+        runCurrent()
+        assertEquals(1440L, viewModel.uiState.value.calcState.columnWidthTwips(1))
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ColumnWidth:") && "Width=UnsignedInt32(value=2540)" in it })
+        assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
+        assertEquals(1, viewModel.uiState.value.calcState.frozenColumnCount)
+        assertEquals(2, viewModel.uiState.value.calcState.frozenRowCount)
+
+        // 3. Sheet lifecycle intents (add, rename, duplicate, color, protect, delete)
+        viewModel.onIntent(EditorIntent.AddCalcSheet("Q2_Sales"))
+        viewModel.onIntent(EditorIntent.RenameCalcSheet(0, "Overview"))
+        viewModel.onIntent(EditorIntent.DuplicateCalcSheet(0))
+        viewModel.onIntent(EditorIntent.SetCalcSheetTabColor(0, "#1976D2"))
+        viewModel.onIntent(EditorIntent.ToggleCalcSheetProtection(0))
+        viewModel.onIntent(EditorIntent.DeleteCalcSheet(1))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Insert:") && "Q2_Sales" in it })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Name:") && "Overview" in it })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Move:") && "Copy=Bool(value=true)" in it })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SetTabBgColor:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Protect:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Remove:") })
+
+        // 4. AutoFill drag sends mod=0 vs Range drag sends MOD_SHIFT
+        viewModel.onIntent(
+            EditorIntent.DragSelectionHandle(
+                handle = SelectionHandleKind.CELL_AUTO_FILL,
+                action = LokEngineGateway.TouchAction.UP,
+                xTwip = Twip(1280),
+                yTwip = Twip(1536),
+            ),
+        )
+        viewModel.onIntent(
+            EditorIntent.DragSelectionHandle(
+                handle = SelectionHandleKind.CELL_RANGE_TOP_LEFT,
+                action = LokEngineGateway.TouchAction.MOVE,
+                xTwip = Twip(0),
+                yTwip = Twip(0),
+            ),
+        )
+        runCurrent()
+        assertTrue(fakeLok.touchLog.any { it == "TOUCH:UP:1280,1536:count=1:mod=0" })
+        assertTrue(fakeLok.touchLog.any { it == "TOUCH:MOVE:0,0:count=1:mod=${LokVclKeyCodes.MOD_SHIFT}" })
+
+        // 5. In-place Chart2 editing activates & exits cleanly
+        fakeLok.eventsFlow.emit(LokCallbackEvent.ContextChanged(session.sessionId, ViewId(0), EditingContext.EMBEDDED_CHART))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.calcState.activeChartEditing)
+        assertTrue(viewModel.uiState.value.isInPlaceOleActive)
+
+        viewModel.onIntent(EditorIntent.ExitInPlaceOle)
+        runCurrent()
+        assertFalse(viewModel.uiState.value.calcState.activeChartEditing)
+        assertFalse(viewModel.uiState.value.isInPlaceOleActive)
+    }
+
+    @Test
+    fun impressDrawSlideshowLayersStarMathAndInPlaceOle_workEndToEnd() = runTest(testDispatcher) {
+        val deckFile = tempFolder.newFile("keynote.odp").apply { writeText("slides") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        val coordinator = createCoordinator(deckFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(deckFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+
+        // 1. Slide management, Master View, Bezier mode, Slide Transition, Graphic handle drag
+        viewModel.onIntent(EditorIntent.AddSlide)
+        viewModel.onIntent(EditorIntent.DuplicateSlide(0))
+        viewModel.onIntent(EditorIntent.MoveSlide(0, 1))
+        viewModel.onIntent(EditorIntent.ToggleHideSlide(0))
+        viewModel.onIntent(EditorIntent.ToggleMasterView)
+        viewModel.onIntent(EditorIntent.ToggleBezierMode)
+        viewModel.onIntent(EditorIntent.ApplySlideTransition("fade", 1.2f))
+        viewModel.onIntent(
+            EditorIntent.DragSelectionHandle(
+                handle = SelectionHandleKind.GRAPHIC_ROTATE,
+                action = LokEngineGateway.TouchAction.UP,
+                xTwip = Twip(2400),
+                yTwip = Twip(1200),
+            ),
+        )
+        runCurrent()
+
+        assertTrue(viewModel.uiState.value.impressDrawState.isMasterView)
+        assertEquals(EditingContext.MASTER_PAGE, viewModel.uiState.value.activeContext)
+        assertTrue(viewModel.uiState.value.impressDrawState.isBezierEditMode)
+        assertEquals("fade", viewModel.uiState.value.impressDrawState.activeTransitionId)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertPage:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideMasterPage:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideChangeWindow:") && "fade" in it })
+        assertTrue(fakeLok.touchLog.any { it == "TOUCH:UP:2400,1200:count=1:mod=0" })
+
+        // 2. Draw Layers add, toggle visibility, delete
+        viewModel.onIntent(EditorIntent.AddDrawLayer("Annotations"))
+        val addedLayer = viewModel.uiState.value.impressDrawState.layers.last()
+        assertEquals("Annotations", addedLayer.name)
+        viewModel.onIntent(EditorIntent.ToggleDrawLayerVisibility(addedLayer.index))
+        assertFalse(viewModel.uiState.value.impressDrawState.layers.last().isVisible)
+        viewModel.onIntent(EditorIntent.DeleteDrawLayer(addedLayer.index))
+        assertEquals(3, viewModel.uiState.value.impressDrawState.layers.size)
+
+        // 3. Fullscreen Slideshow & External Display Presenter Console (timer, laser/ink mutual exclusion, notes, Back exits)
+        viewModel.onIntent(EditorIntent.StartSlideshow)
+        viewModel.onIntent(EditorIntent.TickSlideshowTimer)
+        viewModel.onIntent(EditorIntent.UpdateExternalDisplayName("HDMI-1"))
+        viewModel.onIntent(EditorIntent.UpdateSpeakerNotes(0, "Key talking point"))
+        viewModel.onIntent(EditorIntent.ToggleSlideshowLaser)
+        viewModel.onIntent(EditorIntent.UpdateSlideshowLaser(PresentationLaserPoint(0.5f, 0.5f)))
+        assertTrue(viewModel.uiState.value.impressDrawState.slideshow.isLaserActive)
+        assertEquals(1L, viewModel.uiState.value.impressDrawState.slideshow.elapsedSeconds)
+        assertEquals("HDMI-1", viewModel.uiState.value.impressDrawState.slideshow.externalDisplayName)
+
+        // Activating Ink automatically disables Laser
+        viewModel.onIntent(EditorIntent.ToggleSlideshowInk)
+        assertTrue(viewModel.uiState.value.impressDrawState.slideshow.isInkModeActive)
+        assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isLaserActive)
+        val stroke = PresentationInkStroke(
+            points = listOf(PresentationStrokePoint(0.1f, 0.1f), PresentationStrokePoint(0.4f, 0.4f)),
+            colorHex = "#1976D2",
+        )
+        viewModel.onIntent(EditorIntent.AppendSlideshowInkStroke(0, stroke))
+        assertEquals(1, viewModel.uiState.value.impressDrawState.slideshow.strokesBySlide[0]?.size)
+
+        // Back exits slideshow first without closing document
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isActive)
+
+        // 4. Double-tap OLE -> EMBEDDED_MATH in-place StarMath editing -> Apply -> Exit
+        viewModel.onIntent(EditorIntent.SendDocumentDoubleTap(Twip(1800), Twip(2200)))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.ContextChanged(session.sessionId, ViewId(0), EditingContext.EMBEDDED_MATH))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isInPlaceOleActive)
+        assertTrue(fakeLok.touchLog.any { it == "TOUCH:DOWN:1800,2200:count=2:mod=0" })
+
+        viewModel.onIntent(EditorIntent.InsertStarMathSymbol("{a} over {b}"))
+        viewModel.onIntent(EditorIntent.CommitStarMathMarkup(viewModel.uiState.value.starMathState.markupText))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.starMathState.isDirty)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") && "{a} over {b}" in it })
+
+        viewModel.onIntent(EditorIntent.ExitInPlaceOle)
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isInPlaceOleActive)
+    }
+
     private fun createCoordinator(file: File, lok: LokEngineGateway): WorkingCopyCoordinator {
         val root = tempFolder.newFolder("work_${System.nanoTime()}")
         val connector = object : DocumentOriginConnector {
@@ -469,7 +666,10 @@ class EditorViewModelTest {
         return WorkingCopyCoordinator(connector, recentDao, journalDao, lok, testDispatcher)
     }
 
-    private class TestLokGateway(private val failOpen: Boolean = false) : LokEngineGateway {
+    private class TestLokGateway(
+        private val failOpen: Boolean = false,
+        private val family: DocumentFamily = DocumentFamily.WRITER,
+    ) : LokEngineGateway {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
         val touchLog = mutableListOf<String>()
         val unoLog = mutableListOf<String>()
@@ -495,7 +695,7 @@ class EditorViewModelTest {
                     workingFilePath = workingFilePath,
                     displayName = displayName,
                     mimeType = mimeType,
-                    family = DocumentFamily.WRITER,
+                    family = family,
                     pageOrPartCount = 2,
                     currentPartIndex = 0,
                     parts = listOf(DocumentPart(0, "Page 1", "h0"), DocumentPart(1, "Page 2", "h1")),

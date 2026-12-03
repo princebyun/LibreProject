@@ -106,6 +106,7 @@ data class DocumentPart(
     val hash: String,
     val isVisible: Boolean = true,
     val isProtected: Boolean = false,
+    val tabColorHex: String? = null,
 )
 
 data class DocumentSession(
@@ -187,6 +188,108 @@ value class UnoCommand(val command: String) {
         val NAVIGATOR = UnoCommand(".uno:Navigator")
         val PAGE_UP = UnoCommand(".uno:PageUp")
         val PAGE_DOWN = UnoCommand(".uno:PageDown")
+        val SELECT_ALL = UnoCommand(".uno:SelectAll")
+        val CANCEL = UnoCommand(".uno:Cancel")
+
+        // Calc sheet & cell navigation / editing
+        val CALC_INSERT_SHEET = UnoCommand(".uno:Insert")
+        val CALC_DELETE_SHEET = UnoCommand(".uno:Remove")
+        val CALC_RENAME_SHEET = UnoCommand(".uno:Name")
+        val CALC_MOVE_OR_COPY_SHEET = UnoCommand(".uno:Move")
+        val CALC_SET_TAB_BG_COLOR = UnoCommand(".uno:SetTabBgColor")
+        val CALC_PROTECT_SHEET = UnoCommand(".uno:Protect")
+        val CALC_GO_TO_CELL = UnoCommand(".uno:GoToCell")
+        val CALC_ENTER_STRING = UnoCommand(".uno:EnterString")
+        val CALC_AUTO_SUM = UnoCommand(".uno:AutoSum")
+        val CALC_FUNCTION_DIALOG = UnoCommand(".uno:FunctionDialog")
+        val CALC_COLUMN_WIDTH = UnoCommand(".uno:ColumnWidth")
+        val CALC_ROW_HEIGHT = UnoCommand(".uno:RowHeight")
+        val CALC_OPTIMAL_COLUMN_WIDTH = UnoCommand(".uno:SetOptimalColumnWidthDirect")
+        val CALC_OPTIMAL_ROW_HEIGHT = UnoCommand(".uno:SetOptimalRowHeight")
+        val CALC_INSERT_ROWS_BEFORE = UnoCommand(".uno:InsertRowsBefore")
+        val CALC_INSERT_COLUMNS_BEFORE = UnoCommand(".uno:InsertColumnsBefore")
+        val CALC_DELETE_ROWS = UnoCommand(".uno:DeleteRows")
+        val CALC_DELETE_COLUMNS = UnoCommand(".uno:DeleteColumns")
+        val CALC_FREEZE_PANES = UnoCommand(".uno:FreezePanes")
+        val CALC_FREEZE_PANES_FIRST_ROW = UnoCommand(".uno:FreezePanesFirstRow")
+        val CALC_FREEZE_PANES_FIRST_COLUMN = UnoCommand(".uno:FreezePanesFirstColumn")
+        val CALC_NUMBER_FORMAT_CURRENCY = UnoCommand(".uno:NumberFormatCurrency")
+        val CALC_NUMBER_FORMAT_PERCENT = UnoCommand(".uno:NumberFormatPercent")
+        val CALC_NUMBER_FORMAT_DATE = UnoCommand(".uno:NumberFormatDate")
+        val CALC_NUMBER_FORMAT_INC_DECIMALS = UnoCommand(".uno:NumberFormatIncDecimals")
+        val CALC_NUMBER_FORMAT_DEC_DECIMALS = UnoCommand(".uno:NumberFormatDecDecimals")
+        val CALC_WRAP_TEXT = UnoCommand(".uno:WrapText")
+        val CALC_TOGGLE_MERGE_CELLS = UnoCommand(".uno:ToggleMergeCells")
+
+        // Calc data, pivot, conditional formatting, validation, and chart2
+        val CALC_SORT_ASCENDING = UnoCommand(".uno:SortAscending")
+        val CALC_SORT_DESCENDING = UnoCommand(".uno:SortDescending")
+        val CALC_DATA_SORT = UnoCommand(".uno:DataSort")
+        val CALC_AUTO_FILTER = UnoCommand(".uno:DataFilterAutoFilter")
+        val CALC_STANDARD_FILTER = UnoCommand(".uno:DataFilterStandardFilter")
+        val CALC_PIVOT_TABLE_RUN = UnoCommand(".uno:DataDataPilotRun")
+        val CALC_PIVOT_TABLE_RECALC = UnoCommand(".uno:RecalcPivotTable")
+        val CALC_PIVOT_TABLE_DELETE = UnoCommand(".uno:DeletePivotTable")
+        val CALC_CONDITIONAL_FORMAT_DIALOG = UnoCommand(".uno:ConditionalFormatDialog")
+        val CALC_COLOR_SCALE_DIALOG = UnoCommand(".uno:ColorScaleFormatDialog")
+        val CALC_DATA_BAR_DIALOG = UnoCommand(".uno:DataBarFormatDialog")
+        val CALC_CONDITIONAL_FORMAT_MANAGER = UnoCommand(".uno:ConditionalFormatManagerDialog")
+        val CALC_VALIDATION_DIALOG = UnoCommand(".uno:Validation")
+        val INSERT_OBJECT_CHART = UnoCommand(".uno:InsertObjectChart")
+        val CHART_DIAGRAM_TYPE = UnoCommand(".uno:DiagramType")
+        val CHART_DATA_RANGES = UnoCommand(".uno:DataRanges")
+        val CHART_FORMAT_AREA = UnoCommand(".uno:FormatChartArea")
+
+        // Impress slide management, master, transitions, animations, slideshow
+        val IMPRESS_INSERT_SLIDE = UnoCommand(".uno:InsertPage")
+        val IMPRESS_DUPLICATE_SLIDE = UnoCommand(".uno:DuplicatePage")
+        val IMPRESS_DELETE_SLIDE = UnoCommand(".uno:DeletePage")
+        val IMPRESS_RENAME_SLIDE = UnoCommand(".uno:RenamePage")
+        val IMPRESS_HIDE_SLIDE = UnoCommand(".uno:HideSlide")
+        val IMPRESS_SHOW_SLIDE = UnoCommand(".uno:ShowSlide")
+        val IMPRESS_MOVE_SLIDE = UnoCommand(".uno:MovePage")
+        val IMPRESS_SLIDE_MASTER_PAGE = UnoCommand(".uno:SlideMasterPage")
+        val IMPRESS_NORMAL_VIEW = UnoCommand(".uno:NormalMultiPaneGUI")
+        val IMPRESS_NOTES_MODE = UnoCommand(".uno:NotesMode")
+        val IMPRESS_ASSIGN_LAYOUT = UnoCommand(".uno:AssignLayout")
+        val IMPRESS_CUSTOM_ANIMATION = UnoCommand(".uno:CustomAnimation")
+        val IMPRESS_SLIDE_TRANSITION = UnoCommand(".uno:SlideChangeWindow")
+        val IMPRESS_PRESENTATION = UnoCommand(".uno:Presentation")
+
+        // Draw / Impress vector shapes, bezier, connectors, layers, align/distribute, z-order
+        val DRAW_INSERT_RECT = UnoCommand(".uno:BasicShapes.rectangle")
+        val DRAW_INSERT_ELLIPSE = UnoCommand(".uno:BasicShapes.ellipse")
+        val DRAW_INSERT_TEXT_BOX = UnoCommand(".uno:Text")
+        val DRAW_INSERT_LINE = UnoCommand(".uno:Line")
+        val DRAW_INSERT_ARROW = UnoCommand(".uno:LineArrowEnd")
+        val DRAW_INSERT_CONNECTOR = UnoCommand(".uno:Connector")
+        val DRAW_INSERT_BEZIER = UnoCommand(".uno:Bezier_Unfilled")
+        val DRAW_TOGGLE_BEZIER_MODE = UnoCommand(".uno:ToggleObjectBezierMode")
+        val DRAW_INSERT_LAYER = UnoCommand(".uno:InsertLayer")
+        val DRAW_MODIFY_LAYER = UnoCommand(".uno:ModifyLayer")
+        val DRAW_DELETE_LAYER = UnoCommand(".uno:DeleteLayer")
+        val DRAW_ALIGN_LEFT = UnoCommand(".uno:ObjectAlignLeft")
+        val DRAW_ALIGN_CENTER = UnoCommand(".uno:AlignCenter")
+        val DRAW_ALIGN_RIGHT = UnoCommand(".uno:ObjectAlignRight")
+        val DRAW_ALIGN_TOP = UnoCommand(".uno:AlignUp")
+        val DRAW_ALIGN_MIDDLE = UnoCommand(".uno:AlignMiddle")
+        val DRAW_ALIGN_BOTTOM = UnoCommand(".uno:AlignDown")
+        val DRAW_DISTRIBUTE = UnoCommand(".uno:DistributeSelection")
+        val DRAW_GROUP = UnoCommand(".uno:FormatGroup")
+        val DRAW_UNGROUP = UnoCommand(".uno:FormatUngroup")
+        val DRAW_BRING_TO_FRONT = UnoCommand(".uno:BringToFront")
+        val DRAW_SEND_TO_BACK = UnoCommand(".uno:SendToBack")
+        val DRAW_TRANSFORM_DIALOG = UnoCommand(".uno:TransformDialog")
+
+        // StarMath & in-place OLE table/formula helpers
+        val INSERT_OBJECT_STAR_MATH = UnoCommand(".uno:InsertObjectStarMath")
+        val MATH_CHANGE_FONT = UnoCommand(".uno:ChangeFont")
+        val MATH_CHANGE_FONT_SIZE = UnoCommand(".uno:ChangeFontSize")
+        val MATH_CHANGE_DISTANCE = UnoCommand(".uno:ChangeDistance")
+        val MATH_CHANGE_ALIGNMENT = UnoCommand(".uno:ChangeAlignment")
+        val WRITER_INSERT_ROWS_AFTER = UnoCommand(".uno:InsertRowsAfter")
+        val WRITER_INSERT_COLUMNS_AFTER = UnoCommand(".uno:InsertColumnsAfter")
+        val WRITER_DELETE_TABLE = UnoCommand(".uno:DeleteTable")
     }
 }
 
@@ -205,6 +308,8 @@ data class SelectionOverlayState(
     val handleStart: TwipRect? = null,
     val handleEnd: TwipRect? = null,
     val cellCursor: CellCursorState? = null,
+    val cellSelectionArea: TwipRect? = null,
+    val cellAutoFillArea: TwipRect? = null,
     val graphicSelection: GraphicSelectionState? = null,
     val searchHighlightRects: List<TwipRect> = emptyList(),
 )
@@ -329,6 +434,79 @@ data class TrackChangesState(
     val lastComparedDocumentName: String? = null,
 )
 
+enum class CalcHeaderAxis {
+    COLUMN,
+    ROW,
+}
+
+enum class CalcFreezeMode {
+    AT_CURSOR,
+    FIRST_ROW,
+    FIRST_COLUMN,
+    UNFREEZE,
+}
+
+data class CalcHeaderEntry(
+    val index: Int,
+    val label: String,
+    val startTwip: Twip,
+    val sizeTwip: Twip,
+) {
+    val endTwip: Twip get() = startTwip + sizeTwip
+}
+
+data class CalcSpreadsheetState(
+    val activeAddressLabel: String = "A1",
+    val formulaInputText: String = "",
+    val engineFormulaText: String = "",
+    val isFormulaEditing: Boolean = false,
+    val isFrozenPanes: Boolean = false,
+    val frozenColumnCount: Int = 0,
+    val frozenRowCount: Int = 0,
+    val isAutoFilterActive: Boolean = false,
+    val activeChartEditing: Boolean = false,
+    val namedRanges: List<String> = DEFAULT_NAMED_RANGES,
+    val columnWidthsTwips: Map<Int, Long> = emptyMap(),
+    val rowHeightsTwips: Map<Int, Long> = emptyMap(),
+) {
+    fun columnWidthTwips(columnIndex: Int): Long =
+        columnWidthsTwips[columnIndex] ?: DEFAULT_COLUMN_WIDTH_TWIPS
+
+    fun rowHeightTwips(rowIndex: Int): Long =
+        rowHeightsTwips[rowIndex] ?: DEFAULT_ROW_HEIGHT_TWIPS
+
+    companion object {
+        /** LibreOffice Calc default column width (~2.26 cm = 1280 twips). */
+        const val DEFAULT_COLUMN_WIDTH_TWIPS: Long = 1280L
+
+        /** LibreOffice Calc default row height (~0.45 cm = 256 twips). */
+        const val DEFAULT_ROW_HEIGHT_TWIPS: Long = 256L
+
+        const val MIN_COLUMN_WIDTH_TWIPS: Long = 280L
+        const val MAX_COLUMN_WIDTH_TWIPS: Long = 14_400L
+        const val MIN_ROW_HEIGHT_TWIPS: Long = 160L
+        const val MAX_ROW_HEIGHT_TWIPS: Long = 7_200L
+
+        val DEFAULT_NAMED_RANGES: List<String> = listOf("A1", "A1:D10", "A1:H20")
+
+        /** Converts Calc twips (1/1440 in) to LibreOffice UNO 1/100 mm units. */
+        fun twipsToHundredthsMm(twips: Long): Long = ((twips.coerceAtLeast(0L) * 2540L) + 720L) / 1440L
+
+        /** Converts zero-based column index to spreadsheet column letters (0 -> A, 26 -> AA). */
+        fun columnIndexToLabel(columnIndex: Int): String {
+            if (columnIndex < 0) return ""
+            var n = columnIndex + 1
+            val sb = StringBuilder()
+            while (n > 0) {
+                val rem = (n - 1) % 26
+                sb.append(('A'.code + rem).toChar())
+                n = (n - 1) / 26
+            }
+            return sb.reverse().toString()
+        }
+    }
+}
+
 data class OdbArchiveSummary(
     val displayName: String,
     val databaseEngine: String,
@@ -336,4 +514,66 @@ data class OdbArchiveSummary(
     val queryEntries: List<String>,
     val formEntries: List<String>,
     val reportEntries: List<String>,
+)
+
+data class DrawLayer(
+    val index: Int,
+    val name: String,
+    val isVisible: Boolean = true,
+    val isLocked: Boolean = false,
+)
+
+data class PresentationStrokePoint(
+    val normX: Float,
+    val normY: Float,
+)
+
+data class PresentationInkStroke(
+    val points: List<PresentationStrokePoint>,
+    val colorHex: String = "#D32F2F",
+    val strokeWidthDp: Float = 3f,
+)
+
+data class PresentationLaserPoint(
+    val normX: Float,
+    val normY: Float,
+)
+
+data class SlideshowState(
+    val isActive: Boolean = false,
+    val currentSlideIndex: Int = 0,
+    val elapsedSeconds: Long = 0L,
+    val isTimerRunning: Boolean = true,
+    val isLaserActive: Boolean = false,
+    val laserPoint: PresentationLaserPoint? = null,
+    val isInkModeActive: Boolean = false,
+    val activeInkColorHex: String = "#D32F2F",
+    val strokesBySlide: Map<Int, List<PresentationInkStroke>> = emptyMap(),
+    val speakerNotesBySlide: Map<Int, String> = emptyMap(),
+    val externalDisplayName: String? = null,
+)
+
+data class ImpressDrawState(
+    val isMasterView: Boolean = false,
+    val isBezierEditMode: Boolean = false,
+    val selectedSlideIndices: Set<Int> = emptySet(),
+    val activeTransitionId: String = "none",
+    val transitionDurationSec: Float = 1.0f,
+    val layers: List<DrawLayer> = DEFAULT_DRAW_LAYERS,
+    val activeLayerIndex: Int = 0,
+    val slideshow: SlideshowState = SlideshowState(),
+) {
+    companion object {
+        val DEFAULT_DRAW_LAYERS: List<DrawLayer> = listOf(
+            DrawLayer(0, "Layout", isVisible = true, isLocked = false),
+            DrawLayer(1, "Controls", isVisible = true, isLocked = false),
+            DrawLayer(2, "Dimension Lines", isVisible = true, isLocked = false),
+        )
+    }
+}
+
+data class StarMathState(
+    val markupText: String = "",
+    val cursorPosition: Int = 0,
+    val isDirty: Boolean = false,
 )

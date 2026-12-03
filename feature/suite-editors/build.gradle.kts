@@ -14,4 +14,6 @@ dependencies {
     implementation(projects.core.jsdialogCompose)
     implementation(projects.core.documentCanvas)
     implementation(projects.core.data)
+
+    testImplementation(libs.junit)
 }
