@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- WebDAV cloud sync (WebDavSyncEngine) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <application
         android:name=".LibreApplication"
         android:allowBackup="true"
@@ -27,9 +31,12 @@
         </activity>
 
         <!-- Multi-instance Document Host supporting Tablet Split-Screen & DeX (ARCHITECTURE.md Section 6.3) -->
+        <!-- configChanges also covers dark mode, font scale/weight, density (DeX/external display moves),
+             touchscreen and SIM changes so the live LOK session, viewport zoom/scroll and sheets survive;
+             Compose picks these up through LocalConfiguration without recreating the Activity. -->
         <activity
             android:name=".DocumentActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|fontWeightAdjustment|layoutDirection|colorMode|touchscreen|mcc|mnc"
             android:documentLaunchMode="intoExisting"
             android:exported="true"
             android:launchMode="standard"

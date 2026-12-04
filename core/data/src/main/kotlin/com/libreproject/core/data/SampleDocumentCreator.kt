@@ -7,9 +7,7 @@ import com.libreproject.core.model.OdbArchiveSummary
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -158,22 +156,13 @@ class SampleDocumentCreator @Inject constructor(
 
                 val prefix = titleBase?.takeIf { it.isNotBlank() } ?: family.name.lowercase().replaceFirstChar { it.uppercase() }
                 val targetFile = File(docsDir, "${prefix}_$stamp.$ext")
-                ZipOutputStream(targetFile.outputStream().buffered()).use { zip ->
-                    zip.putNextEntry(ZipEntry("mimetype"))
-                    zip.write(mime.toByteArray(Charsets.US_ASCII))
-                    zip.closeEntry()
-
-                    zip.putNextEntry(ZipEntry("content.xml"))
-                    zip.write(contentXml.toByteArray(Charsets.UTF_8))
-                    zip.closeEntry()
-
-                    if (family == DocumentFamily.BASE) {
-                        zip.putNextEntry(ZipEntry("database/firebird.fdb"))
-                        zip.write("FIREBIRD_EMBEDDED_STORE".toByteArray(Charsets.UTF_8))
-                        zip.closeEntry()
-                        zip.putNextEntry(ZipEntry(OdbDatabaseRepository.TABLES_JSON_ENTRY))
-                        zip.write(
-                            """
+                val entries = mutableListOf(OdfPackage.Entry("content.xml", contentXml.toByteArray(Charsets.UTF_8)))
+                if (family == DocumentFamily.BASE) {
+                    // No placeholder database file: desktop LibreOffice creates the embedded Firebird
+                    // database on first use, whereas a fake database file makes the .odb unopenable.
+                    entries += OdfPackage.Entry(
+                        OdbDatabaseRepository.TABLES_JSON_ENTRY,
+                        """
                             {
                               "tables": [
                                 {
@@ -194,16 +183,19 @@ class SampleDocumentCreator @Inject constructor(
                               ]
                             }
                             """.trimIndent().toByteArray(Charsets.UTF_8),
-                        )
-                        zip.closeEntry()
-                        zip.putNextEntry(ZipEntry("forms/Obj11/content.xml"))
-                        zip.write("""<form name="MainForm" table="ITEMS"/>""".toByteArray(Charsets.UTF_8))
-                        zip.closeEntry()
-                        zip.putNextEntry(ZipEntry("reports/Rep11/content.xml"))
-                        zip.write("""<report name="InventorySummary" source="ITEMS"/>""".toByteArray(Charsets.UTF_8))
-                        zip.closeEntry()
-                    }
+                    )
+                    entries += OdfPackage.Entry(
+                        "forms/Obj11/content.xml",
+                        """<form name="MainForm" table="ITEMS"/>""".toByteArray(Charsets.UTF_8),
+                    )
+                    entries += OdfPackage.Entry(
+                        "reports/Rep11/content.xml",
+                        """<report name="InventorySummary" source="ITEMS"/>""".toByteArray(Charsets.UTF_8),
+                    )
                 }
+                val manifest = OdfPackage.buildManifest(mime, entries.map { it.name })
+                entries += OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, manifest.toByteArray(Charsets.UTF_8))
+                OdfPackage.write(targetFile, mime, entries)
                 DocumentUri(targetFile.toURI().toString())
             }
         }

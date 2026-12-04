@@ -238,8 +238,13 @@ class EditorViewModel @Inject constructor(
     private var idleCheckpointJob: Job? = null
     private val persistenceMutex = Mutex()
 
-    @Volatile
-    private var hasUncheckpointedEdits: Boolean = false
+    private val editTracker = EditSequenceTracker()
+
+    /** `true` once the native session was closed (Back) or handed to background release (onCleared). */
+    private var sessionReleased: Boolean = false
+
+    /** Edit snapshot at which a Back-flush failed; a second Back without newer edits leaves, keeping recovery data. */
+    private var failedExitFlushSequence: Long? = null
 
     fun onIntent(intent: EditorIntent) {
         when (intent) {
@@ -1418,27 +1423,51 @@ class EditorViewModel @Inject constructor(
     private fun markModifiedAndScheduleCheckpoint() {
         val session = _uiState.value.session ?: return
         if (session.isReadOnly) return
-        hasUncheckpointedEdits = true
+        editTracker.recordEdit()
         _uiState.update { current ->
             current.copy(
                 session = current.session?.copy(isModified = true),
                 syncStatus = SyncBadgeState.MODIFIED_LOCAL,
             )
         }
+        scheduleIdleCheckpoint()
+    }
+
+    /**
+     * Debounced checkpoint. Only the delay belongs to [idleCheckpointJob]: a new edit restarts the
+     * countdown without cancelling a checkpoint whose native save is already in flight.
+     */
+    private fun scheduleIdleCheckpoint() {
         idleCheckpointJob?.cancel()
         idleCheckpointJob = viewModelScope.launch {
             delay(AUTO_CHECKPOINT_IDLE_DELAY_MS)
-            performCheckpointIfNeeded()
+            viewModelScope.launch { performCheckpointIfNeeded() }
         }
+    }
+
+    /**
+     * Mirrors [editTracker] into the UI after a persistence step: edits made while the write was in
+     * flight keep the document modified and get a new checkpoint scheduled.
+     */
+    private fun publishPersistenceState() {
+        val unsaved = editTracker.hasUnsavedOriginChanges
+        _uiState.update { current ->
+            current.copy(
+                session = current.session?.copy(isModified = unsaved),
+                syncStatus = if (unsaved) SyncBadgeState.MODIFIED_LOCAL else SyncBadgeState.SAVED,
+            )
+        }
+        if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
     }
 
     private suspend fun performCheckpointIfNeeded() {
         persistenceMutex.withLock {
             val session = _uiState.value.session ?: return
-            if (session.isReadOnly || !hasUncheckpointedEdits) return
+            if (sessionReleased || session.isReadOnly || !editTracker.hasUncheckpointedEdits) return
+            val snapshot = editTracker.snapshot()
             workingCopyCoordinator.checkpointWorkingCopy(session)
                 .onSuccess {
-                    hasUncheckpointedEdits = false
+                    editTracker.markCheckpointed(snapshot)
                 }
                 .onFailure { err ->
                     _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Auto-save checkpoint failed"))
@@ -1453,27 +1482,25 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             persistenceMutex.withLock {
                 val activeSession = _uiState.value.session ?: return@withLock
+                if (sessionReleased) return@withLock
                 _uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+                // Edits arriving after this point are not acknowledged by this save.
+                val snapshot = editTracker.snapshot()
                 workingCopyCoordinator.saveToOriginWithConflictCheck(
                     session = activeSession,
                     baselineOriginModifiedMillis = originBaselineModifiedMillis,
                 )
                     .onSuccess { outcome ->
                         when (outcome) {
-                            SaveOriginOutcome.Saved -> {
-                                hasUncheckpointedEdits = false
-                                originBaselineModifiedMillis = System.currentTimeMillis()
-                                _uiState.update { current ->
-                                    current.copy(
-                                        session = current.session?.copy(isModified = false),
-                                        syncStatus = SyncBadgeState.SAVED,
-                                        activeConflict = null,
-                                    )
-                                }
+                            is SaveOriginOutcome.Saved -> {
+                                editTracker.markOriginSaved(snapshot)
+                                originBaselineModifiedMillis = outcome.originModifiedMillis
+                                _uiState.update { it.copy(activeConflict = null) }
+                                publishPersistenceState()
                                 _sideEffects.trySend(EditorSideEffect.ShowSavedToast)
                             }
                             is SaveOriginOutcome.ConflictPreserved -> {
-                                hasUncheckpointedEdits = false
+                                editTracker.markCheckpointed(snapshot)
                                 _uiState.update { current ->
                                     current.copy(
                                         syncStatus = SyncBadgeState.CONFLICT,
@@ -1492,6 +1519,7 @@ class EditorViewModel @Inject constructor(
                     .onFailure { err ->
                         _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
                         _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Failed to save document"))
+                        if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
                     }
             }
         }
@@ -1525,6 +1553,7 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             persistenceMutex.withLock {
                 val active = _uiState.value.session ?: return@withLock
+                if (sessionReleased) return@withLock
                 _uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
                 workingCopyCoordinator.checkpointWorkingCopy(active)
                 val workingFile = java.io.File(active.workingFilePath)
@@ -1539,17 +1568,26 @@ class EditorViewModel @Inject constructor(
                         command = UnoCommand.SAVE_AS,
                         args = mapOf("Password" to UnoArgValue.Str(password)),
                     )
-                    workingCopyCoordinator.saveToOrigin(active)
+                    // Encrypting rewrote the working copy: it is now ahead of the origin until saved.
+                    val snapshot = editTracker.recordEdit()
+                    editTracker.markCheckpointed(snapshot)
                     val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
-                    hasUncheckpointedEdits = false
                     _uiState.update { current ->
-                        current.copy(
-                            session = current.session?.copy(isModified = false),
-                            syncStatus = SyncBadgeState.SAVED,
-                            securityState = refreshedSecurity.copy(isPasswordEncrypted = true),
-                        )
+                        current.copy(securityState = refreshedSecurity.copy(isPasswordEncrypted = true))
                     }
-                    _sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
+                    workingCopyCoordinator.saveToOrigin(active)
+                        .onSuccess { savedModifiedMillis ->
+                            originBaselineModifiedMillis = savedModifiedMillis
+                            editTracker.markOriginSaved(snapshot)
+                            publishPersistenceState()
+                            _sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
+                        }
+                        .onFailure { err ->
+                            publishPersistenceState()
+                            _sideEffects.trySend(
+                                EditorSideEffect.ShowError(err.message ?: "Failed to save the encrypted document"),
+                            )
+                        }
                 }.onFailure { err ->
                     _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
                     _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Encryption failed"))
@@ -1675,21 +1713,53 @@ class EditorViewModel @Inject constructor(
                     )
                 }
             }
-            else -> {
-                idleCheckpointJob?.cancel()
-                viewModelScope.launch {
-                    persistenceMutex.withLock {
-                        _uiState.value.session?.let { session ->
-                            workingCopyCoordinator.flushAndCloseSession(
-                                session = session,
-                                flushToOrigin = session.isModified,
-                            )
-                        }
-                        hasUncheckpointedEdits = false
-                    }
-                    _sideEffects.trySend(EditorSideEffect.FinishDocumentActivity)
+            else -> closeDocumentFromBack()
+        }
+    }
+
+    /**
+     * Final Back: writes unsaved edits to the origin and closes the session. A failed write keeps the
+     * document open (nothing is lost) and tells the user; a second Back without newer edits then
+     * leaves anyway, keeping the working copy as a recoverable journal instead of discarding it.
+     */
+    private fun closeDocumentFromBack() {
+        idleCheckpointJob?.cancel()
+        viewModelScope.launch {
+            val closeResult = persistenceMutex.withLock {
+                val session = _uiState.value.session
+                if (session == null || sessionReleased) return@withLock Result.success(Unit)
+                val snapshot = editTracker.snapshot()
+                // Read-only sessions only carry "unsaved" state when recovered; they keep it as a journal.
+                val unsaved = editTracker.hasUnsavedOriginChanges
+                val flush = unsaved && !session.isReadOnly && failedExitFlushSequence != snapshot
+                if (unsaved && !flush && !session.isReadOnly) {
+                    // Leaving after a failed save: make sure in-memory edits reach the recoverable working copy.
+                    workingCopyCoordinator.checkpointWorkingCopy(session)
                 }
+                workingCopyCoordinator.flushAndCloseSession(
+                    session = session,
+                    flushToOrigin = flush,
+                    hasUnsavedChanges = unsaved,
+                )
+                    .onSuccess {
+                        sessionReleased = true
+                        failedExitFlushSequence = null
+                        if (flush) editTracker.markOriginSaved(snapshot)
+                    }
+                    .onFailure { failedExitFlushSequence = snapshot }
             }
+            closeResult
+                .onSuccess { _sideEffects.trySend(EditorSideEffect.FinishDocumentActivity) }
+                .onFailure { err ->
+                    _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
+                    _sideEffects.trySend(
+                        EditorSideEffect.ShowError(
+                            "Could not save to the original file (${err.message ?: "unknown error"}). " +
+                                "Press Back again to close and keep your changes for recovery.",
+                        ),
+                    )
+                    if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
+                }
         }
     }
 
@@ -1697,13 +1767,16 @@ class EditorViewModel @Inject constructor(
         currentUri = uri
         callbackCollectorJob?.cancel()
         idleCheckpointJob?.cancel()
-        hasUncheckpointedEdits = false
+        editTracker.reset(workingCopyAheadOfOrigin = false)
+        sessionReleased = false
+        failedExitFlushSequence = null
         _uiState.update { it.copy(loadingPhase = EditorUiState.LoadingPhase.Initializing) }
 
         viewModelScope.launch {
             workingCopyCoordinator.acquireAndOpenSession(uri, password = password)
                 .onSuccess { acquired ->
                     originBaselineModifiedMillis = acquired.originBaselineModifiedMillis
+                    editTracker.reset(workingCopyAheadOfOrigin = acquired.recoveredFromCrash)
                     val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
                     val security = securityInspector.inspectSecurity(session.workingFilePath)
                     val macros = securityInspector.scanStarBasicMacros(session.workingFilePath)
@@ -1895,14 +1968,9 @@ class EditorViewModel @Inject constructor(
             if (boolVal) {
                 markModifiedAndScheduleCheckpoint()
             } else if (trimmed.equals("false", ignoreCase = true)) {
-                hasUncheckpointedEdits = false
-                idleCheckpointJob?.cancel()
-                _uiState.update { current ->
-                    current.copy(
-                        session = current.session?.copy(isModified = false),
-                        syncStatus = SyncBadgeState.SAVED,
-                    )
-                }
+                // LOK clears ModifiedStatus after every working-copy checkpoint, while the origin may
+                // still lack those edits. Origin dirtiness comes from editTracker, never from this flag.
+                publishPersistenceState()
             }
             return
         }
@@ -2189,16 +2257,23 @@ class EditorViewModel @Inject constructor(
 
     override fun onCleared() {
         idleCheckpointJob?.cancel()
-        val session = _uiState.value.session
-        if (session != null) {
-            kotlinx.coroutines.runBlocking {
-                if (hasUncheckpointedEdits && !session.isReadOnly) {
-                    workingCopyCoordinator.checkpointWorkingCopy(session)
-                }
-                workingCopyCoordinator.flushAndCloseSession(session, flushToOrigin = false)
-            }
-        }
+        releaseSessionOnTeardown()
         super.onCleared()
+    }
+
+    /**
+     * Hands the session to the coordinator's process-scoped release instead of blocking the main
+     * thread with `runBlocking` (ANR risk). Unsaved edits keep the journal recoverable.
+     */
+    internal fun releaseSessionOnTeardown() {
+        val session = _uiState.value.session ?: return
+        if (sessionReleased) return
+        sessionReleased = true
+        workingCopyCoordinator.releaseSessionInBackground(
+            session = session,
+            checkpointPendingEdits = editTracker.hasUncheckpointedEdits,
+            hasUnsavedChanges = editTracker.hasUnsavedOriginChanges,
+        )
     }
 
     companion object {

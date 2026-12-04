@@ -14,11 +14,17 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,7 +35,11 @@ data class AcquiredDocumentSession(
 )
 
 sealed interface SaveOriginOutcome {
-    data object Saved : SaveOriginOutcome
+    /**
+     * @param originModifiedMillis the origin's modification time read back right after the write;
+     * the next conflict check must use it as its baseline (`0L` = provider reports no timestamp).
+     */
+    data class Saved(val originModifiedMillis: Long) : SaveOriginOutcome
     data class ConflictPreserved(val conflict: CloudSyncConflict) : SaveOriginOutcome
 }
 
@@ -50,6 +60,14 @@ class WorkingCopyCoordinator @Inject constructor(
     private val lokEngineGateway: LokEngineGateway,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    /**
+     * Process-lifetime scope (this class is a @Singleton) for teardown work that must outlive a
+     * ViewModel, so `onCleared()` never blocks the main thread on native/Room I/O.
+     */
+    private val releaseScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    /** Background releases per origin URI; reopening the same document waits for them to finish. */
+    private val pendingReleases = ConcurrentHashMap<String, Job>()
 
     fun observeRecentDocuments(): Flow<List<RecentDocument>> {
         return combine(
@@ -87,6 +105,8 @@ class WorkingCopyCoordinator @Inject constructor(
         readOnly: Boolean = false,
     ): Result<AcquiredDocumentSession> = withContext(ioDispatcher) {
         runCatching {
+            // A previous window may still be checkpointing/closing this document in the background.
+            pendingReleases[originUri.raw]?.join()
             val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
             val recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
             val recoverableFile = recoverable?.workingFilePath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
@@ -131,7 +151,9 @@ class WorkingCopyCoordinator @Inject constructor(
                 mimeType = metadata.mimeType,
                 originUriRaw = originUri.raw,
                 password = password,
-                readOnly = readOnly,
+                // An origin that rejects writes (SAF doc without FLAG_SUPPORTS_WRITE) opens read-only
+                // instead of letting the user edit and only fail at save time.
+                readOnly = readOnly || !metadata.isWritable,
             ).getOrThrow()
 
             sessionJournalDao.updateState(
@@ -175,8 +197,10 @@ class WorkingCopyCoordinator @Inject constructor(
     /**
      * Persists the active working copy and flushes it back to the original SAF/local URI
      * without closing the active editing session, clearing the pending recovery flag.
+     *
+     * @return the origin's modification time after the write, to be used as the next conflict baseline.
      */
-    suspend fun saveToOrigin(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun saveToOrigin(session: DocumentSession): Result<Long> = withContext(ioDispatcher) {
         runCatching {
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
@@ -187,6 +211,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 unflushed = false,
             )
+            currentOriginModifiedMillis(session.originUri)
         }
     }
 
@@ -204,6 +229,7 @@ class WorkingCopyCoordinator @Inject constructor(
             lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
 
             val currentMeta = originConnector.resolveMetadata(session.originUri).getOrNull()
+            // Providers without COLUMN_LAST_MODIFIED report 0L, which keeps the baseline at 0L and skips this check.
             val externallyChanged = currentMeta != null &&
                 baselineOriginModifiedMillis > 0L &&
                 currentMeta.lastModifiedMillis > baselineOriginModifiedMillis
@@ -231,9 +257,13 @@ class WorkingCopyCoordinator @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 unflushed = false,
             )
-            SaveOriginOutcome.Saved
+            SaveOriginOutcome.Saved(originModifiedMillis = currentOriginModifiedMillis(session.originUri))
         }
     }
+
+    /** `0L` when unknown, which disables timestamp conflict detection rather than raising false conflicts. */
+    private fun currentOriginModifiedMillis(uri: DocumentUri): Long =
+        originConnector.resolveMetadata(uri).getOrNull()?.lastModifiedMillis ?: 0L
 
     /**
      * Renders/exports a printable PDF into the app's print cache for Android `PrintManager`.
@@ -294,22 +324,66 @@ class WorkingCopyCoordinator @Inject constructor(
         target.writeBytes(sb.toString().toByteArray(Charsets.US_ASCII))
     }
 
-    suspend fun flushAndCloseSession(session: DocumentSession, flushToOrigin: Boolean): Result<Unit> =
+    /**
+     * Closes the native session. With [flushToOrigin] the working copy is first written back to the
+     * origin; if that fails the session stays open and the failure is returned.
+     *
+     * Without a flush, [hasUnsavedChanges] tells whether the working copy holds edits the origin does
+     * not have yet: the journal is then kept recoverable ([STATE_CLOSED_UNFLUSHED]) instead of being
+     * marked clean, so the edits can be restored the next time the document is opened.
+     */
+    suspend fun flushAndCloseSession(
+        session: DocumentSession,
+        flushToOrigin: Boolean,
+        hasUnsavedChanges: Boolean = false,
+    ): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {
-                if (flushToOrigin && !session.isReadOnly) {
+                val flushed = flushToOrigin && !session.isReadOnly
+                if (flushed) {
                     lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
                     originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
                 }
                 lokEngineGateway.closeSession(session.sessionId)
+                // Also for read-only sessions: a crash-recovered copy of a now read-only origin must survive.
+                val keepRecoverable = !flushed && hasUnsavedChanges
                 sessionJournalDao.updateState(
                     sessionId = session.sessionId.value,
-                    state = STATE_CLOSED_CLEAN,
+                    state = if (keepRecoverable) STATE_CLOSED_UNFLUSHED else STATE_CLOSED_CLEAN,
                     timestamp = System.currentTimeMillis(),
-                    unflushed = false,
+                    unflushed = keepRecoverable,
                 )
             }
         }
+
+    /**
+     * Non-blocking teardown for a session whose owner is going away without saving to the origin
+     * (e.g. the task was swiped away from Recents). Pending in-memory edits are checkpointed into
+     * the working copy first, then the session is closed with its recovery journal preserved.
+     */
+    fun releaseSessionInBackground(
+        session: DocumentSession,
+        checkpointPendingEdits: Boolean,
+        hasUnsavedChanges: Boolean,
+    ): Job {
+        val originKey = session.originUri.raw
+        val previous = pendingReleases[originKey]
+        val job = releaseScope.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            var unsaved = hasUnsavedChanges
+            if (checkpointPendingEdits && !session.isReadOnly) {
+                // Even if the checkpoint fails, the journal must not be marked clean.
+                checkpointWorkingCopy(session)
+                unsaved = true
+            }
+            flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = unsaved)
+        }
+        // Registered before starting so a concurrent reopen can never miss the release.
+        pendingReleases[originKey] = job
+        job.invokeOnCompletion { pendingReleases.remove(originKey, job) }
+        job.start()
+        return job
+    }
 
     suspend fun exportWorkingCopy(
         session: DocumentSession,
@@ -360,5 +434,8 @@ class WorkingCopyCoordinator @Inject constructor(
         const val STATE_OPENING = "OPENING_IN_PROGRESS"
         const val STATE_ACTIVE = "ACTIVE"
         const val STATE_CLOSED_CLEAN = "CLOSED_CLEAN"
+
+        /** Closed while the working copy still had edits missing from the origin: recoverable. */
+        const val STATE_CLOSED_UNFLUSHED = "CLOSED_UNFLUSHED"
     }
 }

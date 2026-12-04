@@ -45,6 +45,7 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -60,6 +61,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -342,6 +344,201 @@ class EditorViewModelTest {
             assertEquals("pdf", fakeLok.lastExportFormat)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun saveToOrigin_usesProviderTimestampAsNextBaseline_noFalseConflictButExternalEditDetected() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("saf_backed.odt").apply { writeText("content") }
+        var originModifiedMillis = 1_000L
+        var writeStampMillis = 2_000L
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(
+            file = sampleFile,
+            lok = fakeLok,
+            originLastModifiedProvider = { originModifiedMillis },
+            onOriginWritten = { originModifiedMillis = writeStampMillis },
+        )
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            // Two consecutive saves: the provider stamps each write; neither may be reported as a conflict.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+
+            writeStampMillis = 3_000L
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+
+            // An external edit stamped after our last save (but far below wall-clock time) must still be caught.
+            originModifiedMillis = 3_500L
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertTrue(awaitItem() is EditorSideEffect.OpenConflictComparison)
+            assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun editDuringInFlightSave_staysModifiedAndGetsCheckpointedLater() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("inflight.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            val gate = CompletableDeferred<Unit>()
+            fakeLok.saveGate = gate
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(SyncBadgeState.SYNCING, viewModel.uiState.value.syncStatus)
+
+            // The user keeps typing while the native save / SAF write is still running.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            fakeLok.saveGate = null
+            gate.complete(Unit)
+            runCurrent()
+
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertTrue("edit made during the save must not be cleared", viewModel.uiState.value.session!!.isModified)
+            assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+
+            val savesAfterOriginWrite = fakeLok.saveWorkingCopyCount
+            advanceTimeBy(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 1)
+            runCurrent()
+            assertEquals(savesAfterOriginWrite + 1, fakeLok.saveWorkingCopyCount)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun lokModifiedStatusFalseAfterCheckpoint_doesNotDropOriginChanges_backStillFlushes() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("checkpointed.odt").apply { writeText("content") }
+        var originWrites = 0
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok, onOriginWritten = { originWrites++ })
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        advanceTimeBy(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 1)
+        runCurrent()
+        // Real LOK reports "unmodified" right after saving the working copy.
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.MODIFIED_STATUS, "false"))
+        runCurrent()
+
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+        assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            runCurrent()
+            assertEquals(EditorSideEffect.FinishDocumentActivity, awaitItem())
+            assertEquals(1, originWrites)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun backWithFailingOriginWrite_keepsDocumentOpen_secondBackLeavesWithRecoverableJournal() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("readonly_later.odt").apply { writeText("content") }
+        val journal = mutableListOf<Pair<String, Boolean>>()
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(
+            file = sampleFile,
+            lok = fakeLok,
+            journalUpdates = journal,
+            onOriginWritten = { throw java.io.IOException("ENOSPC") },
+        )
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            runCurrent()
+            val firstError = awaitItem() as EditorSideEffect.ShowError
+            assertTrue(firstError.message.contains("ENOSPC"))
+            assertNotNull(viewModel.uiState.value.session)
+            assertTrue(viewModel.uiState.value.session!!.isModified)
+            assertEquals(0, fakeLok.closeSessionCount)
+
+            // A newer edit means the next Back retries the save rather than giving up.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            runCurrent()
+            assertTrue(awaitItem() is EditorSideEffect.ShowError)
+            assertEquals(0, fakeLok.closeSessionCount)
+
+            // Back again with nothing new: leave, but keep the working copy recoverable.
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            runCurrent()
+            assertEquals(EditorSideEffect.FinishDocumentActivity, awaitItem())
+            assertEquals(1, fakeLok.closeSessionCount)
+            assertEquals(WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED to true, journal.last())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun teardownReleasesSessionInBackgroundAndPreservesRecoveryJournal() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("swipe.odt").apply { writeText("content") }
+        val journal = mutableListOf<Pair<String, Boolean>>()
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok, journalUpdates = journal)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        val savesBefore = fakeLok.saveWorkingCopyCount
+
+        viewModel.releaseSessionOnTeardown()
+        // Returned immediately: no native/Room work ran on the calling (main) thread.
+        assertEquals(savesBefore, fakeLok.saveWorkingCopyCount)
+        assertEquals(0, fakeLok.closeSessionCount)
+
+        runCurrent()
+        assertEquals(savesBefore + 1, fakeLok.saveWorkingCopyCount)
+        assertEquals(1, fakeLok.closeSessionCount)
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED to true, journal.last())
+
+        // Idempotent: a second teardown does not close the session twice.
+        viewModel.releaseSessionOnTeardown()
+        runCurrent()
+        assertEquals(1, fakeLok.closeSessionCount)
+    }
+
+    @Test
+    fun teardownOfUnmodifiedDocumentClosesClean() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("clean_close.odt").apply { writeText("content") }
+        val journal = mutableListOf<Pair<String, Boolean>>()
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(sampleFile, fakeLok, journalUpdates = journal)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        val savesBefore = fakeLok.saveWorkingCopyCount
+
+        viewModel.releaseSessionOnTeardown()
+        runCurrent()
+
+        assertEquals(savesBefore, fakeLok.saveWorkingCopyCount)
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN to false, journal.last())
     }
 
     @Test
@@ -777,6 +974,9 @@ class EditorViewModelTest {
     private fun createCoordinator(
         file: File,
         lok: LokEngineGateway,
+        journalUpdates: MutableList<Pair<String, Boolean>> = mutableListOf(),
+        onOriginWritten: () -> Unit = {},
+        // Kept last so existing call sites can pass it as a trailing lambda.
         originLastModifiedProvider: () -> Long = { 100L },
     ): WorkingCopyCoordinator {
         val root = tempFolder.newFolder("work_${System.nanoTime()}")
@@ -797,7 +997,8 @@ class EditorViewModelTest {
                 source.copyTo(destinationFile, overwrite = true)
                 destinationFile.length()
             }
-            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = Result.success(Unit)
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> =
+                runCatching { onOriginWritten() }
         }
         val recentDao = object : RecentDocumentDao {
             override fun observeAll(): Flow<List<RecentDocumentEntity>> = MutableStateFlow(emptyList())
@@ -809,7 +1010,9 @@ class EditorViewModelTest {
             override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? = null
             override fun observePendingRecoveryUris(): Flow<List<String>> = MutableStateFlow(emptyList())
             override suspend fun upsert(entity: SessionJournalEntity) = Unit
-            override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) = Unit
+            override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
+                journalUpdates += state to unflushed
+            }
             override suspend fun delete(sessionId: String) = Unit
         }
         return WorkingCopyCoordinator(connector, recentDao, journalDao, lok, testDispatcher)
@@ -824,6 +1027,10 @@ class EditorViewModelTest {
         val unoLog = mutableListOf<String>()
         val imeLog = mutableListOf<String>()
         var saveWorkingCopyCount: Int = 0
+        var closeSessionCount: Int = 0
+
+        /** When set, the next working-copy saves suspend until it completes (simulates slow native I/O). */
+        var saveGate: CompletableDeferred<Unit>? = null
         var lastExportFormat: String? = null
         override val events: Flow<LokCallbackEvent> = eventsFlow
 
@@ -859,7 +1066,9 @@ class EditorViewModelTest {
 
         override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = Result.success(ViewId(1))
         override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
-        override suspend fun closeSession(sessionId: SessionId) = Unit
+        override suspend fun closeSession(sessionId: SessionId) {
+            closeSessionCount++
+        }
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
         override suspend fun renderTileToHardwareBuffer(sessionId: SessionId, key: TileKey, buffer: HardwareBuffer, isSpeculativePrefetch: Boolean): Result<Unit> = Result.success(Unit)
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
@@ -875,6 +1084,7 @@ class EditorViewModelTest {
         override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
         override suspend fun sendJsDialogAction(sessionId: SessionId, viewId: ViewId, dialogId: String, widgetId: String, action: String, data: String?) = Unit
         override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> {
+            saveGate?.await()
             saveWorkingCopyCount++
             lastExportFormat = exportFormatFilter
             return Result.success(Unit)

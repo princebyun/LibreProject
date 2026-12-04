@@ -43,6 +43,8 @@ sealed interface BaseStudioUiState {
         val selectedReportId: String? = null,
         val isDirty: Boolean = false,
         val isSaving: Boolean = false,
+        /** Shown when leaving with unsaved edits: save, discard or keep editing. */
+        val showUnsavedChangesDialog: Boolean = false,
     ) : BaseStudioUiState {
         val activeTable: OdbTableData?
             get() = document.tables.firstOrNull { it.name.equals(selectedTableName, ignoreCase = true) }
@@ -68,11 +70,18 @@ sealed interface BaseStudioIntent {
     data class AppendFormRecord(val tableName: String, val values: List<String>) : BaseStudioIntent
     data class SelectReport(val reportId: String) : BaseStudioIntent
     data object SaveDatabase : BaseStudioIntent
+
+    /** Back gesture / toolbar back: closes directly when clean, otherwise asks first. */
+    data object RequestClose : BaseStudioIntent
+    data object SaveAndClose : BaseStudioIntent
+    data object DiscardAndClose : BaseStudioIntent
+    data object DismissUnsavedChangesDialog : BaseStudioIntent
 }
 
 sealed interface BaseStudioSideEffect {
     data object ShowSavedNotice : BaseStudioSideEffect
     data class ShowMessage(val message: String) : BaseStudioSideEffect
+    data object CloseStudio : BaseStudioSideEffect
 }
 
 @HiltViewModel
@@ -202,7 +211,28 @@ class BaseStudioViewModel @Inject constructor(
                 }
             }
             is BaseStudioIntent.SelectReport -> updateLoaded { it.copy(selectedReportId = intent.reportId) }
-            BaseStudioIntent.SaveDatabase -> persistCurrentDatabase()
+            BaseStudioIntent.SaveDatabase -> persistCurrentDatabase(closeOnSuccess = false)
+            BaseStudioIntent.RequestClose -> requestClose()
+            BaseStudioIntent.SaveAndClose -> {
+                updateLoaded { it.copy(showUnsavedChangesDialog = false) }
+                persistCurrentDatabase(closeOnSuccess = true)
+            }
+            BaseStudioIntent.DiscardAndClose -> {
+                updateLoaded { it.copy(showUnsavedChangesDialog = false) }
+                _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+            }
+            BaseStudioIntent.DismissUnsavedChangesDialog -> updateLoaded { it.copy(showUnsavedChangesDialog = false) }
+        }
+    }
+
+    private fun requestClose() {
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded
+        when {
+            loaded == null -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+            // Leaving now could cancel the write half-way; let it finish first.
+            loaded.isSaving -> _sideEffects.trySend(BaseStudioSideEffect.ShowMessage("Saving the database, please wait…"))
+            loaded.isDirty -> updateLoaded { it.copy(showUnsavedChangesDialog = true) }
+            else -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
         }
     }
 
@@ -228,15 +258,28 @@ class BaseStudioViewModel @Inject constructor(
         }
     }
 
-    private fun persistCurrentDatabase() {
+    private fun persistCurrentDatabase(closeOnSuccess: Boolean) {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
         if (loaded.isSaving) return
+        val savedDocument = loaded.document
         viewModelScope.launch {
             updateLoaded { it.copy(isSaving = true) }
-            repository.saveDatabase(loaded.document)
+            repository.saveDatabase(savedDocument)
                 .onSuccess {
-                    updateLoaded { it.copy(isSaving = false, isDirty = false) }
+                    var stillDirty = false
+                    updateLoaded { current ->
+                        // Edits made while the write was running are not in the file: stay dirty.
+                        stillDirty = current.document != savedDocument
+                        current.copy(isSaving = false, isDirty = stillDirty)
+                    }
                     _sideEffects.trySend(BaseStudioSideEffect.ShowSavedNotice)
+                    if (closeOnSuccess) {
+                        if (stillDirty) {
+                            updateLoaded { it.copy(showUnsavedChangesDialog = true) }
+                        } else {
+                            _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+                        }
+                    }
                 }
                 .onFailure { err ->
                     updateLoaded { it.copy(isSaving = false) }

@@ -39,4 +39,8 @@
     <string name="base_report_numeric_summary">열 %1$s 합계: %2$.2f · 평균: %3$.2f</string>
     <string name="base_dialog_confirm">확인</string>
     <string name="base_dialog_cancel">취소</string>
+    <string name="base_unsaved_title">저장하지 않은 변경사항</string>
+    <string name="base_unsaved_message">데이터베이스에 저장하지 않은 변경사항이 있습니다. 닫기 전에 저장할까요?</string>
+    <string name="base_unsaved_save">저장 후 닫기</string>
+    <string name="base_unsaved_discard">저장 안 함</string>
 </resources>

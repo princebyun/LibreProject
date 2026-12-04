@@ -1,5 +1,6 @@
 package com.libreproject.feature.basestudio
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -105,16 +106,48 @@ fun BaseStudioRoute(
                 is BaseStudioSideEffect.ShowMessage -> {
                     snackbarHostState.showSnackbar(effect.message)
                 }
+                BaseStudioSideEffect.CloseStudio -> onClose()
             }
         }
     }
+
+    // System back and the toolbar back both go through the unsaved-changes check.
+    BackHandler { viewModel.onIntent(BaseStudioIntent.RequestClose) }
 
     BaseStudioScreen(
         uiState = uiState,
         snackbarHostState = snackbarHostState,
         onIntent = viewModel::onIntent,
         onRetry = { viewModel.onIntent(BaseStudioIntent.Load(documentUri)) },
-        onClose = onClose,
+        onClose = { viewModel.onIntent(BaseStudioIntent.RequestClose) },
+    )
+
+    if ((uiState as? BaseStudioUiState.Loaded)?.showUnsavedChangesDialog == true) {
+        UnsavedChangesDialog(onIntent = viewModel::onIntent)
+    }
+}
+
+@Composable
+private fun UnsavedChangesDialog(onIntent: (BaseStudioIntent) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onIntent(BaseStudioIntent.DismissUnsavedChangesDialog) },
+        title = { Text(stringResource(R.string.base_unsaved_title)) },
+        text = { Text(stringResource(R.string.base_unsaved_message)) },
+        confirmButton = {
+            Button(onClick = { onIntent(BaseStudioIntent.SaveAndClose) }) {
+                Text(stringResource(R.string.base_unsaved_save))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                TextButton(onClick = { onIntent(BaseStudioIntent.DismissUnsavedChangesDialog) }) {
+                    Text(stringResource(R.string.base_dialog_cancel))
+                }
+                TextButton(onClick = { onIntent(BaseStudioIntent.DiscardAndClose) }) {
+                    Text(stringResource(R.string.base_unsaved_discard))
+                }
+            }
+        },
     )
 }
 

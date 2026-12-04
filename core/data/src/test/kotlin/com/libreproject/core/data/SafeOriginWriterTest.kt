@@ -1,0 +1,253 @@
+package com.libreproject.core.data
+
+import android.provider.DocumentsContract
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
+
+class SafeOriginWriterTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    // region SafMetadataRules
+
+    @Test
+    fun lastModified_usesProviderColumnInsteadOfWallClock() {
+        val row = SafDocumentRow(documentLastModifiedMillis = 1_700_000_000_123L)
+        assertEquals(1_700_000_000_123L, SafMetadataRules.lastModifiedMillis(row))
+    }
+
+    @Test
+    fun lastModified_fallsBackToMediaStoreSecondsThenZero() {
+        assertEquals(
+            1_700_000_000_000L,
+            SafMetadataRules.lastModifiedMillis(SafDocumentRow(mediaDateModifiedSeconds = 1_700_000_000L)),
+        )
+        // Provider exposes no timestamp -> 0L so the conflict check is disabled rather than always tripping.
+        assertEquals(0L, SafMetadataRules.lastModifiedMillis(SafDocumentRow()))
+        assertEquals(0L, SafMetadataRules.lastModifiedMillis(SafDocumentRow(documentLastModifiedMillis = 0L)))
+        assertEquals(0L, SafMetadataRules.lastModifiedMillis(SafDocumentRow(documentLastModifiedMillis = -1L)))
+    }
+
+    @Test
+    fun isWritable_honoursDocumentFlagsAndAssumesWritableWhenUnknown() {
+        assertEquals(DocumentsContract.Document.FLAG_SUPPORTS_WRITE, SafMetadataRules.FLAG_SUPPORTS_WRITE)
+        assertTrue(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = null)))
+        assertTrue(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = SafMetadataRules.FLAG_SUPPORTS_WRITE or 0x4)))
+        assertFalse(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = 0)))
+        assertFalse(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = 0x4 or 0x1)))
+    }
+
+    // endregion
+
+    // region SafeOriginWriter.write (content:// origins)
+
+    @Test
+    fun write_rwChannelOverwritesInPlaceAndTruncatesLongerOriginal() {
+        val origin = tempFolder.newFile("origin.odt").apply { writeText("ORIGINAL-LONG-CONTENT-0123456789") }
+        val source = tempFolder.newFile("working.odt").apply { writeText("new") }
+        val backupDir = tempFolder.newFolder("backups")
+        val target = FileBackedTarget(origin)
+
+        SafeOriginWriter.write(source, target, backupDir)
+
+        assertEquals("new", origin.readText())
+        assertEquals(1, target.channelOpens)
+        assertEquals(0, target.truncatingOpens)
+        assertTrue("backup must be removed after success", backupDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun write_fallsBackToTruncatingStreamWhenRwIsUnsupported() {
+        val origin = tempFolder.newFile("origin.docx").apply { writeText("old-bytes") }
+        val source = tempFolder.newFile("working.docx").apply { writeText("fresh-bytes-v2") }
+        val target = FileBackedTarget(origin, rwSupported = false)
+
+        SafeOriginWriter.write(source, target, tempFolder.newFolder("backups"))
+
+        assertEquals("fresh-bytes-v2", origin.readText())
+        assertEquals(1, target.truncatingOpens)
+    }
+
+    @Test
+    fun write_restoresBackupWhenTruncatingWriteFailsMidway() {
+        val origin = tempFolder.newFile("origin.ods").apply { writeText("precious original") }
+        val source = tempFolder.newFile("working.ods").apply { writeText("partially written new content") }
+        val backupDir = tempFolder.newFolder("backups")
+        // "wt" truncates, writes a few bytes, then the disk fills up — only on the first attempt.
+        val target = FileBackedTarget(origin, rwSupported = false, failFirstTruncatingWriteAfterBytes = 4)
+
+        try {
+            SafeOriginWriter.write(source, target, backupDir)
+            fail("write must propagate the I/O failure")
+        } catch (e: IOException) {
+            assertEquals("ENOSPC", e.message)
+        }
+
+        assertEquals("precious original", origin.readText())
+        assertTrue(backupDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun write_restoresBackupWhenRwChannelWriteFails() {
+        val origin = tempFolder.newFile("origin.odp").apply { writeText("slides original") }
+        val source = tempFolder.newFile("working.odp").apply { writeText("slides new") }
+        val target = FileBackedTarget(origin, corruptAndFailFirstChannel = true)
+
+        try {
+            SafeOriginWriter.write(source, target, tempFolder.newFolder("backups"))
+            fail("write must propagate the channel failure")
+        } catch (_: Throwable) {
+            // expected
+        }
+
+        assertEquals("slides original", origin.readText())
+    }
+
+    @Test
+    fun write_refusesEmptyWorkingCopyOverNonEmptyOriginWithoutTouchingIt() {
+        val origin = tempFolder.newFile("origin.odt").apply { writeText("keep me") }
+        val source = tempFolder.newFile("working.odt")
+        val target = FileBackedTarget(origin)
+
+        try {
+            SafeOriginWriter.write(source, target, tempFolder.newFolder("backups"))
+            fail("empty working copy must be rejected")
+        } catch (_: IOException) {
+            // expected
+        }
+
+        assertEquals("keep me", origin.readText())
+        assertEquals(0, target.channelOpens + target.truncatingOpens)
+    }
+
+    @Test
+    fun write_rejectsMissingWorkingCopyBeforeOpeningOrigin() {
+        val origin = tempFolder.newFile("origin.odt").apply { writeText("keep me") }
+        val target = FileBackedTarget(origin)
+
+        try {
+            SafeOriginWriter.write(File(tempFolder.root, "missing.odt"), target, tempFolder.newFolder("backups"))
+            fail("missing working copy must be rejected")
+        } catch (_: IOException) {
+            // expected
+        }
+
+        assertEquals("keep me", origin.readText())
+        assertEquals(0, target.contentOpens)
+    }
+
+    @Test
+    fun write_targetWithoutExistingContentIsWrittenWithoutBackup() {
+        val origin = File(tempFolder.root, "created_by_saf.odt")
+        val source = tempFolder.newFile("working.odt").apply { writeText("first save") }
+        val backupDir = tempFolder.newFolder("backups")
+
+        SafeOriginWriter.write(source, FileBackedTarget(origin), backupDir)
+
+        assertEquals("first save", origin.readText())
+        assertTrue(backupDir.listFiles().isNullOrEmpty())
+    }
+
+    // endregion
+
+    // region SafeOriginWriter.writeLocalFileAtomically (file:// origins)
+
+    @Test
+    fun writeLocalFileAtomically_replacesContentAndLeavesNoTempFiles() {
+        val dir = tempFolder.newFolder("local")
+        val target = File(dir, "report.odt").apply { writeText("old version with more bytes") }
+        val source = tempFolder.newFile("working.odt").apply { writeText("v2") }
+
+        SafeOriginWriter.writeLocalFileAtomically(source, target)
+
+        assertEquals("v2", target.readText())
+        assertEquals(listOf("report.odt"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun writeLocalFileAtomically_createsMissingTargetAndRejectsEmptyOverwrite() {
+        val dir = tempFolder.newFolder("local_new")
+        val target = File(dir, "nested/new.odt")
+        val source = tempFolder.newFile("working.odt").apply { writeText("created") }
+
+        SafeOriginWriter.writeLocalFileAtomically(source, target)
+        assertEquals("created", target.readText())
+
+        val empty = tempFolder.newFile("empty.odt")
+        try {
+            SafeOriginWriter.writeLocalFileAtomically(empty, target)
+            fail("empty working copy must not clobber a non-empty document")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertEquals("created", target.readText())
+    }
+
+    // endregion
+
+    /**
+     * Simulates a SAF document backed by [file]: `"rw"` maps to a [RandomAccessFile] channel and
+     * `"wt"` to a truncating [FileOutputStream], with switches for unsupported modes and I/O faults.
+     */
+    private class FileBackedTarget(
+        private val file: File,
+        private val rwSupported: Boolean = true,
+        private val failFirstTruncatingWriteAfterBytes: Int? = null,
+        private val corruptAndFailFirstChannel: Boolean = false,
+    ) : OriginWriteTarget {
+        var contentOpens = 0
+        var channelOpens = 0
+        var truncatingOpens = 0
+
+        override fun openCurrentContent(): InputStream? {
+            contentOpens++
+            return if (file.exists()) FileInputStream(file) else null
+        }
+
+        override fun openSeekableChannel(): FileChannel? {
+            if (!rwSupported) throw java.io.FileNotFoundException("Unsupported mode: rw")
+            channelOpens++
+            if (corruptAndFailFirstChannel && channelOpens == 1) {
+                // Damage the origin, then hand out a read-only channel so the write itself fails.
+                RandomAccessFile(file, "rw").use { it.setLength(3) }
+                return FileInputStream(file).channel
+            }
+            return RandomAccessFile(file, "rw").channel
+        }
+
+        override fun openTruncatingStream(): OutputStream {
+            truncatingOpens++
+            val stream = FileOutputStream(file, false)
+            val failAfter = failFirstTruncatingWriteAfterBytes
+            if (failAfter == null || truncatingOpens > 1) return stream
+            return object : OutputStream() {
+                private var written = 0
+                override fun write(b: Int) {
+                    if (written >= failAfter) throw IOException("ENOSPC")
+                    stream.write(b)
+                    written++
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    for (i in off until off + len) write(b[i].toInt())
+                }
+
+                override fun close() = stream.close()
+            }
+        }
+    }
+}

@@ -1,12 +1,19 @@
 package com.libreproject.core.data
 
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.libreproject.core.model.DocumentUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.channels.FileChannel
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -14,7 +21,10 @@ data class OriginFileMetadata(
     val displayName: String,
     val mimeType: String,
     val sizeBytes: Long,
+    /** Real origin modification time, or `0L` when the provider does not report one. */
     val lastModifiedMillis: Long,
+    /** `false` when the origin is known to reject writes (e.g. SAF document without `FLAG_SUPPORTS_WRITE`). */
+    val isWritable: Boolean = true,
 )
 
 /**
@@ -39,7 +49,7 @@ class AndroidDocumentOriginConnector @Inject constructor(
 
     override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
         val parsed = Uri.parse(uri.raw)
-        if (parsed.scheme.isNullOrEmpty() || parsed.scheme == "file") {
+        if (parsed.isLocalFile()) {
             val file = File(parsed.path ?: uri.raw)
             if (!file.exists()) throw FileNotFoundException("Local file not found: ${file.absolutePath}")
             val ext = file.extension.lowercase()
@@ -48,21 +58,33 @@ class AndroidDocumentOriginConnector @Inject constructor(
                 mimeType = mimeTypeForExtension(ext),
                 sizeBytes = file.length(),
                 lastModifiedMillis = file.lastModified(),
+                isWritable = file.canWrite(),
             )
         }
 
-        var name: String? = null
-        var size = 0L
-        context.contentResolver.query(parsed, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0) name = cursor.getString(nameIdx)
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
-            }
-        }
+        val isDocumentUri = DocumentsContract.isDocumentUri(context, parsed)
+        val isMediaStoreUri = parsed.authority == MediaStore.AUTHORITY
+        // Null projection: non-DocumentsProvider sources may reject unknown column names.
+        val row = context.contentResolver.query(parsed, null, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            SafDocumentRow(
+                displayName = cursor.stringOrNull(OpenableColumns.DISPLAY_NAME),
+                sizeBytes = cursor.longOrNull(OpenableColumns.SIZE),
+                documentLastModifiedMillis = cursor.longOrNull(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                mediaDateModifiedSeconds = if (isMediaStoreUri) {
+                    cursor.longOrNull(MediaStore.MediaColumns.DATE_MODIFIED)
+                } else {
+                    null
+                },
+                documentFlags = if (isDocumentUri) {
+                    cursor.longOrNull(DocumentsContract.Document.COLUMN_FLAGS)?.toInt()
+                } else {
+                    null
+                },
+            )
+        } ?: SafDocumentRow()
 
-        val resolvedName = name?.takeIf { it.isNotBlank() }
+        val resolvedName = row.displayName?.takeIf { it.isNotBlank() }
             ?: parsed.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: "document.odt"
         val resolvedMime = context.contentResolver.getType(parsed)
@@ -71,15 +93,16 @@ class AndroidDocumentOriginConnector @Inject constructor(
         OriginFileMetadata(
             displayName = resolvedName,
             mimeType = resolvedMime,
-            sizeBytes = size,
-            lastModifiedMillis = System.currentTimeMillis(),
+            sizeBytes = row.sizeBytes?.takeIf { it > 0L } ?: 0L,
+            lastModifiedMillis = SafMetadataRules.lastModifiedMillis(row),
+            isWritable = SafMetadataRules.isWritable(row),
         )
     }
 
     override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
         destinationFile.parentFile?.mkdirs()
         val parsed = Uri.parse(uri.raw)
-        if (parsed.scheme.isNullOrEmpty() || parsed.scheme == "file") {
+        if (parsed.isLocalFile()) {
             val source = File(parsed.path ?: uri.raw)
             if (!source.exists()) throw FileNotFoundException("Source file not found: ${source.absolutePath}")
             source.inputStream().buffered().use { input ->
@@ -100,24 +123,40 @@ class AndroidDocumentOriginConnector @Inject constructor(
 
     override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
         val parsed = Uri.parse(targetUri.raw)
-        if (parsed.scheme.isNullOrEmpty() || parsed.scheme == "file") {
-            val target = File(parsed.path ?: targetUri.raw)
-            target.parentFile?.mkdirs()
-            sourceFile.inputStream().buffered().use { input ->
-                target.outputStream().buffered().use { output ->
-                    input.copyTo(output)
-                }
-            }
+        if (parsed.isLocalFile()) {
+            SafeOriginWriter.writeLocalFileAtomically(sourceFile, File(parsed.path ?: targetUri.raw))
             return@runCatching
         }
 
-        val outputStream = context.contentResolver.openOutputStream(parsed, "wt")
-            ?: throw FileNotFoundException("Unable to open SAF output stream: ${targetUri.raw}")
-        sourceFile.inputStream().buffered().use { input ->
-            outputStream.buffered().use { output ->
-                input.copyTo(output)
-            }
+        val metadata = resolveMetadata(targetUri).getOrNull()
+        if (metadata != null && !metadata.isWritable) throw OriginNotWritableException(targetUri.raw)
+
+        SafeOriginWriter.write(
+            source = sourceFile,
+            target = ContentResolverWriteTarget(context, parsed),
+            backupDir = File(workingSessionsRootDir(), ORIGIN_BACKUP_DIR),
+        )
+    }
+
+    private class ContentResolverWriteTarget(
+        private val context: Context,
+        private val uri: Uri,
+    ) : OriginWriteTarget {
+        override fun openCurrentContent(): InputStream? = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (_: FileNotFoundException) {
+            null
         }
+
+        override fun openSeekableChannel(): FileChannel? {
+            val descriptor = context.contentResolver.openFileDescriptor(uri, "rw") ?: return null
+            // Closing the channel closes the stream, which closes (and commits) the descriptor.
+            return ParcelFileDescriptor.AutoCloseOutputStream(descriptor).channel
+        }
+
+        override fun openTruncatingStream(): OutputStream =
+            context.contentResolver.openOutputStream(uri, "wt")
+                ?: throw FileNotFoundException("Unable to open SAF output stream: $uri")
     }
 
     companion object {
@@ -134,6 +173,22 @@ class AndroidDocumentOriginConnector @Inject constructor(
             "pdf" -> "application/pdf"
             "csv" -> "text/csv"
             else -> "text/plain"
+        }
+
+        private const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
+
+        private fun Uri.isLocalFile(): Boolean = scheme.isNullOrEmpty() || scheme == "file"
+
+        private fun Cursor.stringOrNull(column: String): String? {
+            val idx = getColumnIndex(column)
+            if (idx < 0 || isNull(idx)) return null
+            return runCatching { getString(idx) }.getOrNull()
+        }
+
+        private fun Cursor.longOrNull(column: String): Long? {
+            val idx = getColumnIndex(column)
+            if (idx < 0 || isNull(idx)) return null
+            return runCatching { getLong(idx) }.getOrNull()
         }
     }
 }

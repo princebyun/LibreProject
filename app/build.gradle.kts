@@ -90,4 +90,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.window)
+
+    testImplementation(libs.junit)
 }

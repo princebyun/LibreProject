@@ -22,6 +22,9 @@ import dagger.hilt.android.AndroidEntryPoint
 @AndroidEntryPoint
 class DocumentActivity : ComponentActivity() {
 
+    /** URI this window has claimed in [DocumentWindowRegistry]; `null` until the claim succeeds. */
+    private var claimedUri: String? = null
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,14 +36,18 @@ class DocumentActivity : ComponentActivity() {
             return
         }
 
+        val existingTaskId = DocumentWindowRegistry.instance.claim(uriString, taskId) { id -> findAppTask(id) != null }
+        if (existingTaskId != null) {
+            // The document is already open in another window: focus it instead of mounting it twice.
+            findAppTask(existingTaskId)?.moveToFront()
+            if (isTaskRoot) finishAndRemoveTask() else finish()
+            return
+        }
+        claimedUri = uriString
+
         val documentUri = DocumentUri(uriString)
-        val explicitFamily = intent.getStringExtra(EXTRA_DOCUMENT_FAMILY)
-            ?.let { name -> runCatching { DocumentFamily.valueOf(name) }.getOrNull() }
+        val inferredFamily = inferFamily(intent)
         val fileName = intent.data?.lastPathSegment.orEmpty()
-        val inferredFamily = explicitFamily ?: TwipConverter.inferDocumentFamily(
-            fileName = fileName,
-            mimeType = intent.type,
-        )
 
         updateWindowTaskLabel(fileName.ifBlank { inferredFamily.name })
 
@@ -61,6 +68,58 @@ class DocumentActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Reached when a launch is routed into this existing document task (`intoExisting`). The same
+     * document just comes to the front; a different one gets its own window rather than replacing the
+     * live editing session here.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val incoming = intent.data ?: return
+        if (incoming.toString() == claimedUri) return
+        val forward = Intent(this, DocumentActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            setDataAndType(incoming, intent.type)
+            putExtra(EXTRA_DOCUMENT_FAMILY, inferFamily(intent).name)
+            // Pass on only the URI grants we actually received.
+            addFlags(
+                (intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) or
+                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT,
+            )
+        }
+        startActivity(forward)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            claimedUri?.let { DocumentWindowRegistry.instance.release(it, taskId) }
+        }
+        super.onDestroy()
+    }
+
+    private fun findAppTask(id: Int): ActivityManager.AppTask? {
+        val manager = getSystemService(ActivityManager::class.java) ?: return null
+        return manager.appTasks.firstOrNull { task ->
+            val info = runCatching { task.taskInfo }.getOrNull() ?: return@firstOrNull false
+            val taskIdOfInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                info.taskId
+            } else {
+                @Suppress("DEPRECATION")
+                info.persistentId
+            }
+            taskIdOfInfo == id
+        }
+    }
+
+    private fun inferFamily(source: Intent): DocumentFamily {
+        val explicit = source.getStringExtra(EXTRA_DOCUMENT_FAMILY)
+            ?.let { name -> runCatching { DocumentFamily.valueOf(name) }.getOrNull() }
+        return explicit ?: TwipConverter.inferDocumentFamily(
+            fileName = source.data?.lastPathSegment.orEmpty(),
+            mimeType = source.type,
+        )
     }
 
     private fun updateWindowTaskLabel(label: String) {
@@ -87,11 +146,12 @@ class DocumentActivity : ComponentActivity() {
             action = Intent.ACTION_VIEW
             data = Uri.parse(uri.raw)
             family?.let { putExtra(EXTRA_DOCUMENT_FAMILY, it.name) }
+            // NEW_DOCUMENT without MULTIPLE_TASK: a second launch of the same URI focuses its existing
+            // window (documentLaunchMode="intoExisting") instead of opening a duplicate editing session.
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
-                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
+                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT,
             )
             if (launchAdjacent) {
                 addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)

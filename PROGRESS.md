@@ -8,26 +8,21 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main` (`origin/main` = `https://github.com/princebyun/LibreProject.git`, 이번 마감 커밋으로 원격 동기화 완료)
-  - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과** — Windows `x86_64` (JDK `17.0.12` / NDK `27.3.13750724`) 환경에서 마감 직전 `verifyModuleDependencies :core:model:test testDebugUnitTest` 재검증 완료(**`BUILD SUCCESSFUL in 23s`**, 258 tasks, 컴파일/경계/테스트 오류 0건, 검증 직후 데몬 종료 및 임시 캐시 전량 삭제). Release APK 파이프라인(`scripts/build-android-apk.ps1 -Release` · `scripts/build-android-apk.sh --release`) 역시 16KB ELF·`STORED`·64비트 ABI 검증 통과 상태 유지.
-  - **최종 산출물 (`dist-apk/`, Git 비추적)**:
-    - `dist-apk/LibreProject-1.0.0-android-release-unsigned.apk` (`5.52 MB` / `5,784,025` bytes, SHA-256 `9c6522ad3a458f078f2490381cec6c1794b25f03c54ba50217ca3b16097d03b0`, R8 + 리소스 축소 + `lintVitalRelease` 통과) — 64비트(`arm64-v8a`, `x86_64`) 8개 `.so` 전원 `PT_LOAD >= 0x4000` & `ZipEntry.STORED` 비압축 확인, 32비트(`armeabi-v7a`/`x86`) 혼입 0건.
-    - 빌드·검증 후 즉시 정리 완료 상태: 잔존 `build/`·`.gradle/`·`.kotlin/`·`.cxx/`·`jniLibs/` 0건.
-- **이번 세션 완료 항목 (무점유 Linux/Windows Release APK 빌드 구축 + 전체 12개 모듈 정밀 점검·리팩토링 인계서 작성)**
-  - `build-logic/convention/src/main/kotlin/AndroidApplicationConventionPlugin.kt`, `AndroidNdkConventionPlugin.kt`, `core/lok-engine/build.gradle.kts`, `app/build.gradle.kts`, `build.gradle.kts`: `:app` 64비트 전용 `abiFilters`(`-PabiList`), `-PskipExternalNativeBuild=true`, 비추적 `keystore.properties` 선택 v2 서명, Windows/Linux 공용 `verify16KbPageAlignment` 보강.
-  - `scripts/build-android-apk.sh`, `scripts/build-android-apk.ps1`, `scripts/verify_16kb_elf_alignment.sh`, `.gitignore`, `.gitattributes`: `HopAppProject` 방식 무점유 Release APK 빌드 파이프라인(Linux `/mnt/shared` → `ext4` 경량 스테이징, NDK `clang++` 16KB 직결 컴파일, Quiet Gradle, 16KB·v2 서명 검증, 완료 즉시 `--stop` 및 캐시 전량 삭제) 및 스크립트 개행(LF/CRLF) 고정.
-  - `GEMINI.md`, `README.md`, `PROGRESS.md`: 무점유 Release 빌드 정책(`GEMINI.md` 5절) 명문화 및 **`HopAppProject` 기준 전수 코드 대조 분석 15건(묶음 1~4: 데이터 무결성/SAF/생명주기, 터치/드래그/한글 IME/포커스, 모바일·태블릿 반응형/엔진, 표준 준수·대형 파일 분리)** 인계 목록 작성.
+  - **브랜치**: `main` (`origin/main` 기준 `d40cda3` 위에 **묶음 1 변경분이 미커밋 상태**로 워킹트리에 있음 — 커밋/푸시 필요)
+  - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과** — Windows `x86_64` (JDK `17.0.12` / NDK `27.3.13750724`)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:processDebugMainManifest` 재검증 완료(**exit 0, 단위 테스트 135건 / 실패 0건**, 이번 세션 신규 테스트 46건 포함). 병합 매니페스트에 `INTERNET`·`ACCESS_NETWORK_STATE`·확장 `configChanges` 반영 확인.
+  - Release APK는 이번 세션에서 재생성하지 않음(`dist-apk/` 산출물은 `d40cda3` 기준). 실기기 스모크 테스트 전 `scripts/build-android-apk.ps1 -Release`로 재생성 필요.
+- **이번 세션 완료 항목 (묶음 1 — 데이터 무결성·SAF·생명주기 6건 전부)**
+  - **① SAF 메타데이터·안전 쓰기 (이슈 1·3)**: `DocumentOriginConnector.kt`가 `COLUMN_LAST_MODIFIED`(MediaStore는 `DATE_MODIFIED`) 실제 값 사용(미제공 시 `0L` → 충돌 검사 생략), `FLAG_SUPPORTS_WRITE` 판별(`OriginFileMetadata.isWritable`, 쓰기 불가 원본은 읽기 전용 세션으로 열림·`OriginNotWritableException`). 신규 `SafeOriginWriter.kt`: 작업본 검증 → 원본 백업 → `"rw"` 채널 덮어쓰기(`truncate`+`force(true)`, 미지원 시 `"wt"` 폴백) → 실패 시 백업 자동 복원, 빈 작업본 덮어쓰기 거부, 로컬 `file://`은 `.tmp`+`fsync`+원자적 교체. 저장 성공 직후 실제 원본 타임스탬프를 다음 충돌 baseline으로 반환(`SaveOriginOutcome.Saved(originModifiedMillis)`, `saveToOrigin(): Result<Long>`).
+  - **② 편집 시퀀스·생명주기 (이슈 2·4)**: 신규 `EditSequenceTracker.kt`(단조 증가 편집 시퀀스, 저장 시작 시점 스냅샷까지만 확정) → 저장 중 편집 보존·재체크포인트. **추가 발견·수정**: LOK가 체크포인트마다 보내는 `.uno:ModifiedStatus=false`가 `isModified`를 지워 뒤로가기 시 원본 미기록·저널 `CLOSED_CLEAN` 처리되던 유실 경로 차단. `onCleared()`의 `runBlocking` 제거 → `WorkingCopyCoordinator.releaseSessionInBackground()`(프로세스 스코프, 같은 URI 재오픈 시 완료 대기). 미반영 변경이 있으면 저널을 신규 상태 `CLOSED_UNFLUSHED`(`unflushed=true`)로 보존(스키마 변경 없음). 뒤로가기 저장 실패 시 종료 중단·오류 안내, 새 편집 없이 다시 뒤로가기하면 복구본 보존 후 종료. 암호화 저장의 `saveToOrigin` 실패 무시도 수정.
+  - **⑤ `.odb` 보존·Base 뒤로가기 (이슈 5)**: 신규 `OdfPackage.kt`(`mimetype` STORED 첫 엔트리, 원본 압축 방식 유지, manifest 생성/보강). `OdbDatabaseRepository.saveDatabase()`가 현재 원본 아카이브를 다시 읽어 소유하지 않은 엔트리(`firebird.fdb`, `META-INF/manifest.xml`, 데스크톱 폼·리포트, `settings.xml` 등)를 바이트 단위 보존, `content.xml`은 쿼리 변경 시 `<db:queries>` 블록만 패치(미변경 쿼리는 원본 요소 그대로). 데스크톱 `.odb`는 샘플 테이블 대신 빈 테이블로 열림, 이전 빌드의 23바이트 가짜 `firebird.fdb`는 제거. `SampleDocumentCreator`도 ODF 패키징 규칙 준수. `BaseStudioRoute`에 `BackHandler` + 미저장 확인 다이얼로그(저장 후 닫기/저장 안 함/취소), 저장 중 편집 시 `isDirty` 유지.
+  - **⑥ Manifest·중복 창 (이슈 6)**: `INTERNET`/`ACCESS_NETWORK_STATE` 선언, `DocumentActivity` `configChanges`에 `uiMode|density|fontScale|fontWeightAdjustment|layoutDirection|colorMode|touchscreen|mcc|mnc` 추가. `createWindowIntent`에서 `FLAG_ACTIVITY_MULTIPLE_TASK` 제거(동일 URI는 `intoExisting`으로 기존 창 포커스), 신규 `DocumentWindowRegistry.kt`로 외부 실행 경로도 중복 마운트 차단, `onNewIntent`에서 다른 문서는 별도 창으로 전달.
 - **중단 지점 및 주의사항**
-  - **코드 수정 착수 전 분석 완료 상태**: 이번 정밀 점검에서는 앱 소스 코드를 건드리지 않고 15개 결함·리팩토링 지점을 파일·라인 단위로 확정해 아래 섹션에 인계했습니다.
-  - **핵심 엣지케이스·미연결 로직 주의**:
-    - `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt` (`L56-L121`): SAF `resolveMetadata()`가 `COLUMN_LAST_MODIFIED` 대신 `System.currentTimeMillis()`를 반환해 모든 SAF 저장이 허위 충돌로 분기하며, `"wt"` 선절단 쓰기 및 `FLAG_SUPPORTS_WRITE` 미확인 위험이 있음.
-    - `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1418-L1498`, `L1679-L1691`, `L2190-L2201`) & `WorkingCopyCoordinator.kt`: 비동기 저장 중 추가 편집 유실(`editSequence` 부재), `onCleared()` 메인 스레드 `runBlocking` ANR 및 미저장 복구 저널 `CLOSED_CLEAN` 덮어쓰기.
-    - `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/DocumentTiledSurface.kt`, `SelectionOverlayCanvas.kt`, `CalcHeadersOverlay.kt`: 롱프레스 연속 선택 드래그·`START` 핸들 앵커 보존·Calc 행 헤더 `dividerHitSlopPx`(`12.dp`) 과다·한글 IME 선확정/포커스 복원·교차 창 이미지 드롭 권한 조기 해제 미해결.
-    - 프리빌트 `liblo-native-code.so` 미번들 시 현재 기본 런타임은 `EMBEDDED_PREVIEW_ENGINE`이며, C++ 브릿지(`lok_bridge_jni.cpp`)의 입력/저장 No-op 및 Full LOK `stride`/BGRA/`NewStringUTF` 보강이 필요함.
+  - **실기기 미검증 항목**: `ContentResolverWriteTarget`(`openFileDescriptor("rw")`, `AutoCloseOutputStream.channel`)·커서 파싱, 최근 앱 스와이프 후 복구, 실제 LOK `ModifiedStatus` 발생 순서, `configChanges` 확장 후 다크모드/DeX 전환 시 뷰포트 유지, 동일 URI 재실행 시 `intoExisting` 포커스 동작은 JVM 테스트 범위 밖임.
+  - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중이던 네이티브 저장과 백그라운드 해제의 동시 실행 가능성(LOK 게이트웨이 직렬화 여부 미확인), (d) 쓰기 중 프로세스 종료 시 `working_sessions/.origin_write_backups/` 잔존(작업본·저널로 복구 가능, 정리 로직 없음), (e) 신규 오류 문구 영어 하드코딩, (f) 읽기 전용으로 열린 사유 UI 미표시.
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 별도 요청이 없는 한 디버그 APK(`:app:assembleDebug`)는 생성하지 않으며, 로컬 패키징 시 `scripts/build-android-apk.sh --release` 또는 `scripts/build-android-apk.ps1 -Release`로 Release APK만 생성 후 데몬·캐시를 즉시 정리합니다.
 - **다음 PC 첫 작업 지시서**
-  - 복귀 직후 `git pull --ff-only origin main` 후 **묶음 1(데이터 무결성·SAF·생명주기)**부터 착수하세요: 먼저 `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt`와 `WorkingCopyCoordinator.kt`, `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt`에서 **① SAF `COLUMN_LAST_MODIFIED`·`FLAG_SUPPORTS_WRITE` 조회 및 `"rw"` 백업/롤백 안전 쓰기**, **② `editSequence` 기반 저장 중 편집 보존 및 `onCleared()` 비블로킹/저널 보호**를 구현하고 회귀 단위 테스트를 추가하세요.
-  - 묶음 1 완료 후 아래 `[전체 코드 정밀 점검 및 리팩토링 인계서 (2026-12-04)]`의 **묶음 2(터치·드래그·한글 IME·포커스) → 묶음 3(모바일/태블릿 반응형·엔진) → 묶음 4(표준 준수·대형 파일 분리)** 순서대로 진행하고, 실기기 연결 시 서명된 Release APK 스모크 테스트를 병행하세요.
+  - 복귀 직후 워킹트리의 묶음 1 변경분을 커밋·푸시(미완료 시)한 뒤, 아래 인계서 **묶음 2(터치·드래그·한글 IME·포커스, 이슈 7~10)**부터 착수하세요: 먼저 `DocumentTiledSurface.kt`·`SelectionOverlayCanvas.kt`의 롱프레스 연속 선택 상태 기계와 `drag` 루프 `try/finally` 정리(이슈 7), `CalcHeadersOverlay.kt` 동적 경계 허용치(이슈 8).
+  - 이후 **묶음 3 → 묶음 4** 순서로 진행하고, 실기기 연결 시 Release APK로 위 실기기 미검증 항목을 함께 스모크 테스트하세요.
 
 ---
 
@@ -35,34 +30,34 @@
 
 > `D:\princebyun\Android\appProject`(`HopAppProject`)에서 해결했던 모바일·태블릿 터치/드래그, 한글 IME 조합/포커스, SAF 안전 저장, 생명주기 데이터 보호 기준을 동일하게 적용해 현재 소스를 전수 대조한 확정 이슈 목록입니다. *(이번 세션은 분석·인계 기록만 수행, 앱 소스 코드 무변경)*
 
-### A. 데이터 무결성 · SAF 저장 · 생명주기 오류 (묶음 1 — 최우선 수정)
+### A. 데이터 무결성 · SAF 저장 · 생명주기 오류 (묶음 1 — ✅ 2026-12-04 전부 수정 완료, 상세는 최근 인계 메모 참조)
 
-1. **[Critical] SAF(`content://`) 문서 저장 시 100% 허위 충돌 감지 및 원본 미반영**
+1. ✅ **[Critical] SAF(`content://`) 문서 저장 시 100% 허위 충돌 감지 및 원본 미반영**
    - **위치**: `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt` (`L71-L76`), `core/data/src/main/kotlin/com/libreproject/core/data/WorkingCopyCoordinator.kt` (`L206-L225`), `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1457-L1490`)
    - **원인**: `AndroidDocumentOriginConnector.resolveMetadata()`가 SAF `content://` URI의 `DocumentsContract.Document.COLUMN_LAST_MODIFIED`를 읽지 않고 항상 `System.currentTimeMillis()`를 반환함. 이로 인해 저장 시 `currentMeta.lastModifiedMillis > baselineOriginModifiedMillis`가 항상 `true`가 되어 모든 SAF 저장이 `SaveOriginOutcome.ConflictPreserved`로 빠지고 실제 원본 파일에는 전혀 기록되지 않음.
    - **해결 방향**: `DocumentsContract.Document.COLUMN_LAST_MODIFIED` 실제 값 조회(미제공 프로바이더는 `0L` 반환해 타임스탬프 오탐 차단) 및 저장 성공 직후 최신 메타데이터 타임스탬프로 `originBaselineModifiedMillis` 갱신.
 
-2. **[Critical] 비동기 저장 진행 중 추가 편집 시 변경 상태 유실 (`HopAppProject` 버그 #4 동일 패턴)**
+2. ✅ **[Critical] 비동기 저장 진행 중 추가 편집 시 변경 상태 유실 (`HopAppProject` 버그 #4 동일 패턴)**
    - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1418-L1474`), `core/data/src/main/kotlin/com/libreproject/core/data/WorkingCopyCoordinator.kt` (`L184-L189`, `L227-L233`)
    - **원인**: 단조 증가 `editSequence` 없이 불리언 `hasUncheckpointedEdits` / `isModified`만 사용해, SAF/원격 쓰기 도중 사용자가 입력한 편집이 쓰기 완료 시점에 `isModified = false`·`hasUncheckpointedEdits = false`·`unflushed = false`·`SyncBadgeState.SAVED`로 덮어써져 종료 시 유실됨.
    - **해결 방향**: 단조 증가 `editSequence: AtomicLong`을 도입해 `saveWorkingCopy` 스냅샷 시점 시퀀스와 완료 시점 시퀀스가 다르면 `isModified = true`·`MODIFIED_LOCAL`·`unflushed = true`를 유지하고 재체크포인트 예약.
 
-3. **[Critical] SAF `"wt"` 선절단 쓰기로 인한 원본 파손 위험 및 읽기 전용 URI 미감지 (`HopAppProject` 버그 #7 동일 패턴)**
+3. ✅ **[Critical] SAF `"wt"` 선절단 쓰기로 인한 원본 파손 위험 및 읽기 전용 URI 미감지 (`HopAppProject` 버그 #7 동일 패턴)**
    - **위치**: `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt` (`L56-L76`, `L101-L121`)
    - **원인**: (a) `openOutputStream(parsed, "wt")`가 쓰기 전에 원본을 `0 byte`로 절단하므로 I/O 오류·용량 부족·프로바이더 `"wt"` 미지원 예외 시 사용자 원본이 손상됨(로컬 `file://` 역시 임시 파일 원자적 교체 없이 직접 덮어씀). (b) `DocumentsContract.Document.COLUMN_FLAGS`(`FLAG_SUPPORTS_WRITE`) 미확인으로 읽기 전용 URI가 편집 가능 상태로 열려 작업 후 저장 시점에 실패함.
    - **해결 방향**: 소스 파일 유효성 검증 → 기존 대상 임시 백업 → `"rw"` `ParcelFileDescriptor`/`FileChannel` 덮어쓰기 + `truncate` + `force(true)` 우선 적용(미지원 프로바이더 폴백) + 실패 시 백업 자동 복원, 로컬 파일 `.tmp` 원자적 교체, `isWritable` 메타데이터 판별 반영.
 
-4. **[Critical] 최근 앱 스와이프 종료 시 미저장 복구 저널 소멸, 뒤로가기 저장 실패 무시 및 `onCleared()` ANR 위험**
+4. ✅ **[Critical] 최근 앱 스와이프 종료 시 미저장 복구 저널 소멸, 뒤로가기 저장 실패 무시 및 `onCleared()` ANR 위험**
    - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1679-L1691`, `L2190-L2201`), `core/data/src/main/kotlin/com/libreproject/core/data/WorkingCopyCoordinator.kt` (`L297-L312`)
    - **원인**: (a) `onCleared()`에서 메인 스레드 `runBlocking`으로 네이티브/Room I/O를 동기 호출해 ANR 유발 가능. (b) `flushAndCloseSession(flushToOrigin = false)`가 원본 미반영 상태에서도 저널을 `STATE_CLOSED_CLEAN`(`unflushed = false`)으로 덮어써 크래시/재실행 복구 데이터를 지움. (c) 뒤로가기 종료(`handleBackPriorityChain`) 시 `flushAndCloseSession` 실패(`Result.failure`)를 확인하지 않고 즉시 `FinishDocumentActivity`를 발행함.
    - **해결 방향**: 앱 스코프 비블로킹 정리 디스패치로 전환하고, 미반영 변경(`isModified` 또는 기존 `hasUnflushedChanges`)이 남아 있을 때 `flushToOrigin = false`이면 저널의 `hasUnflushedChanges = true`를 보존; 뒤로가기 저장 실패 시 종료 중단 및 오류 안내 표시.
 
-5. **[Critical] 실제 `.odb` 파일 저장 시 원본 DB 파괴 및 Base 스튜디오 뒤로가기 미저장 유실**
+5. ✅ **[Critical] 실제 `.odb` 파일 저장 시 원본 DB 파괴 및 Base 스튜디오 뒤로가기 미저장 유실**
    - **위치**: `core/data/src/main/kotlin/com/libreproject/core/data/OdbDatabaseRepository.kt` (`L438-L450`, `L568-L602`), `feature/base-studio/src/main/kotlin/com/libreproject/feature/basestudio/BaseStudioScreen.kt` (`L85-L119`, `L138`)
    - **원인**: (a) `database/tables_data.json`이 없는 실제 데스크톱 `.odb` 열람 시 샘플 테이블로 대체하고, 저장 시 원본 ZIP 엔트리(`META-INF/manifest.xml`, 실제 폼/리포트 XML)를 버린 채 `database/firebird.fdb`를 23바이트 문자열 `"FIREBIRD_EMBEDDED_STORE"`로 덮어써 원본 DB를 손상시킴. (b) `BaseStudioRoute`에 `BackHandler` 및 `isDirty` 저장 보호가 없어 뒤로가기 시 수정 사항이 즉시 유실됨.
    - **해결 방향**: 기존 `.odb` 아카이브의 모든 미수정 ZIP 엔트리와 바이너리 `firebird.fdb` 보존 + ODF `mimetype` 무압축(`STORED`) 첫 엔트리 규격 준수, `BaseStudioRoute` 미저장 뒤로가기 확인/저장 플로우 추가.
 
-6. **[High] `AndroidManifest.xml` `INTERNET` 권한·`configChanges` 누락 및 동일 문서 중복 창 충돌 (`HopAppProject` 버그 #5 대응)**
+6. ✅ **[High] `AndroidManifest.xml` `INTERNET` 권한·`configChanges` 누락 및 동일 문서 중복 창 충돌 (`HopAppProject` 버그 #5 대응)**
    - **위치**: `app/src/main/AndroidManifest.xml` (`L4-L38`), `app/src/main/kotlin/com/libreproject/app/DocumentActivity.kt` (`L26-L64`, `L90-L98`)
    - **원인**: (a) `<uses-permission android:name="android.permission.INTERNET" />` 미선언으로 WebDAV 동기화 시 `SecurityException` 발생. (b) `configChanges`에 `uiMode|density|fontScale|fontWeightAdjustment|layoutDirection|colorMode|touchscreen|mcc|mnc`가 빠져 다크모드·시스템 글꼴 크기·DeX 전환 시 Activity가 재생성되며 `ViewportController` 줌/스크롤 및 시트 상태가 초기화됨. (c) `FLAG_ACTIVITY_NEW_DOCUMENT or FLAG_ACTIVITY_MULTIPLE_TASK`로 동일 URI가 두 창에서 중복 마운트될 수 있고 `onNewIntent`도 미처리됨.
    - **해결 방향**: `INTERNET`/`ACCESS_NETWORK_STATE` 권한 선언, `configChanges` 보강 + 뷰포트 상태 보존, 활성 URI 세션 레지스트리로 동일 URI 기존 창 포커스 또는 보조 `ViewId` 연결 및 `onNewIntent` 구현.

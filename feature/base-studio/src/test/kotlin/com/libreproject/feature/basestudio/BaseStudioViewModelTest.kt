@@ -106,4 +106,91 @@ class BaseStudioViewModelTest {
         assertEquals(4, reloaded.tables.first { it.name == "ITEMS" }.rows.size)
         assertTrue(reloaded.savedQueries.any { it.name == "HighStock" })
     }
+
+    @Test
+    fun back_closesCleanStudioImmediately_butAsksBeforeDroppingUnsavedEdits() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("BackGuard")
+
+        vm.sideEffects.test {
+            // Clean -> closes straight away.
+            vm.onIntent(BaseStudioIntent.RequestClose)
+            assertEquals(BaseStudioSideEffect.CloseStudio, awaitItem())
+
+            // Dirty -> dialog instead of closing.
+            vm.onIntent(BaseStudioIntent.AppendFormRecord("ITEMS", listOf("9", "Cable", "Accessory", "3", "9000")))
+            vm.onIntent(BaseStudioIntent.RequestClose)
+            assertTrue((vm.uiState.value as BaseStudioUiState.Loaded).showUnsavedChangesDialog)
+            expectNoEvents()
+
+            // Cancel keeps editing.
+            vm.onIntent(BaseStudioIntent.DismissUnsavedChangesDialog)
+            assertFalse((vm.uiState.value as BaseStudioUiState.Loaded).showUnsavedChangesDialog)
+            expectNoEvents()
+
+            // Save & close writes the archive, then closes.
+            vm.onIntent(BaseStudioIntent.RequestClose)
+            vm.onIntent(BaseStudioIntent.SaveAndClose)
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowSavedNotice, awaitItem())
+            assertEquals(BaseStudioSideEffect.CloseStudio, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(4, repoFor.openDatabase(odbUri).getOrThrow().tables.first { it.name == "ITEMS" }.rows.size)
+    }
+
+    @Test
+    fun discardAndClose_leavesOriginUntouched() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("Discard")
+
+        vm.sideEffects.test {
+            vm.onIntent(BaseStudioIntent.AppendFormRecord("ITEMS", listOf("9", "Cable", "Accessory", "3", "9000")))
+            vm.onIntent(BaseStudioIntent.RequestClose)
+            vm.onIntent(BaseStudioIntent.DiscardAndClose)
+            assertEquals(BaseStudioSideEffect.CloseStudio, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(3, repoFor.openDatabase(odbUri).getOrThrow().tables.first { it.name == "ITEMS" }.rows.size)
+    }
+
+    @Test
+    fun editMadeWhileSaving_keepsStudioDirty() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("SaveRace")
+
+        vm.onIntent(BaseStudioIntent.AppendFormRecord("ITEMS", listOf("9", "Cable", "Accessory", "3", "9000")))
+        vm.onIntent(BaseStudioIntent.SaveDatabase)
+        // The save is queued on the I/O dispatcher; this edit lands before it completes.
+        vm.onIntent(BaseStudioIntent.AppendFormRecord("ITEMS", listOf("10", "Hub", "Accessory", "1", "30000")))
+        advanceUntilIdle()
+
+        val state = vm.uiState.value as BaseStudioUiState.Loaded
+        assertFalse(state.isSaving)
+        assertTrue("the second record is not in the saved file", state.isDirty)
+    }
+
+    private lateinit var repoFor: OdbDatabaseRepository
+
+    private suspend fun kotlinx.coroutines.test.TestScope.loadedStudio(title: String): Pair<BaseStudioViewModel, DocumentUri> {
+        val workDir = tempFolder.newFolder("base_$title", "working_sessions")
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = workDir
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
+                val f = File(URI(uri.raw))
+                OriginFileMetadata(f.name, "application/vnd.oasis.opendocument.database", f.length(), f.lastModified())
+            }
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                destinationFile.parentFile?.mkdirs()
+                File(URI(uri.raw)).copyTo(destinationFile, overwrite = true).length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+                sourceFile.copyTo(File(URI(targetUri.raw)), overwrite = true)
+                Unit
+            }
+        }
+        val odbUri = SampleDocumentCreator(connector, testDispatcher).createNewDocument(DocumentFamily.BASE, title).getOrThrow()
+        repoFor = OdbDatabaseRepository(connector, testDispatcher)
+        val vm = BaseStudioViewModel(repoFor)
+        vm.onIntent(BaseStudioIntent.Load(odbUri))
+        advanceUntilIdle()
+        return vm to odbUri
+    }
 }
