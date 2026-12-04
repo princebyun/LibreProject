@@ -110,18 +110,41 @@ LibreProject/
 - **Android NDK**: `27.3.13750724` (`ndk-build` 내장 사용, 별도 CMake 설치 불필요)
 - **Gradle**: Wrapper `8.14.3` 포함 (`./gradlew` / `.\gradlew.bat`)
 
-### 검증 명령어 (Windows PowerShell 기준)
+### 검증 및 무점유 Release APK 빌드 명령어
+> **빌드 정책**: 별도 요청이 없는 한 디버그 APK(`:app:assembleDebug` / `app-debug.apk`)는 생성하지 않습니다. 아래 무점유 빌드 스크립트는 **NDK `clang++` 직접 16KB 컴파일 → Quiet Release APK 패키징 → 16KB ELF·v2 서명 검증 → `dist-apk/` 복사 → Gradle 데몬 즉시 종료(`--stop`) 및 전 모듈 `build/`·`.gradle/`·`.kotlin/` 자동 정리**까지 일괄 수행하여 Linux 서버·ARM64 터미널 디스크/RAM 점유를 최소화합니다.
+
+**1) Windows PowerShell**
 ```powershell
-# 1. 아키텍처 모듈 의존성 경계 검증 (ARCHITECTURE.md 4.3절)
-.\gradlew.bat verifyModuleDependencies
+# 아키텍처 모듈 의존성 경계 및 전체 단위 테스트
+.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest
 
-# 2. 전체 모듈 단위 테스트 및 디버그 APK 빌드 (NDK C++20 포함)
-.\gradlew.bat :core:model:test testDebugUnitTest :app:assembleDebug
+# 무점유 Release APK 빌드 (dist-apk/ 출력 + 완료 즉시 데몬·캐시 자동 정리)
+powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release
 
-# 3. Android 15+ 16KB ELF 페이지 정렬 검증 (모든 LOAD 세그먼트 0x4000 확인)
-$readelf = "$env:LOCALAPPDATA\Android\Sdk\ndk\27.3.13750724\toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe"
-Get-ChildItem "core\lok-engine\build\intermediates\merged_native_libs" -Recurse -Filter "liblok_bridge.so" |
-  ForEach-Object { Write-Host $_.FullName; & $readelf -l $_.FullName | Select-String "LOAD" }
+# (선택) Play Store용 Release AAB 동시 생성 또는 단일 arm64-v8a 기기용 빌드
+powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -Aab
+powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -AbiList arm64-v8a
+```
+
+**2) Linux 서버 / ARM64 Linux 터미널 (Android AVF VM 포함)**
+> ARM64 Linux(`aarch64`)에서는 `qemu-user-static` + `amd64` 런타임(`libc6:amd64`, `libstdc++6:amd64`, `zlib1g:amd64`, `libtinfo6:amd64`) 위에 공식 Android SDK 36·NDK `27.x`를 배치하면, `scripts/build-android-apk.sh`가 `/mnt/shared`(`virtiofs`) 감지 시 네이티브 `ext4`(`/home/droid/libre-build`)로 자동 스테이징하고 `ndk-build`의 `aarch64` 차단을 우회해 NDK `clang++`로 직접 빌드한 뒤 캐시와 데몬을 즉시 정리합니다.
+
+```bash
+# 무점유 Release APK 빌드 (dist-apk/ 출력 + 완료 즉시 데몬·캐시 자동 정리)
+bash scripts/build-android-apk.sh --release
+
+# (선택) 단일 arm64-v8a 기기용 슬림 Release APK 또는 Release AAB 동시 생성
+bash scripts/build-android-apk.sh --release --abi arm64-v8a
+bash scripts/build-android-apk.sh --release --aab
+```
+
+**3) 선택적 Release v2 서명 설정 (Git 비추적)**
+- 저장소 루트의 `keystore.properties` 또는 Linux 서버 `/home/droid/.libre-signing/keystore.properties`에 아래 형식으로 배치하면 자동으로 v2 서명 및 `apksigner.jar verify` 검증을 수행합니다(미배치 시 `*-release-unsigned.apk` 생성).
+```properties
+storeFile=/home/droid/.libre-signing/libre-release.keystore
+storePassword=<KEYSTORE_PASSWORD>
+keyAlias=<KEY_ALIAS>
+keyPassword=<KEY_PASSWORD>
 ```
 
 ---

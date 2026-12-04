@@ -29,6 +29,28 @@
 1. **중복 탐색 최소화 및 계획 요약**: 이미 로드된 컨텍스트 문서를 반복해서 읽지 않는다. 코드 작성 전 생성·수정할 파일 경로 목록과 데이터 흐름만 5줄 이내로 요약한다.
 2. **완결성 있는 코드 작성**: 핵심 비즈니스 로직이나 예외 처리 구간에 `// TODO` 주석이나 빈 스텁(Stub)을 남기지 않고 즉시 동작 가능한 코드를 작성한다.
 3. **자가 빌드 및 테스트 검증**:
-   - 코드 수정 후 반드시 대상 모듈 컴파일 및 단위 테스트 명령(`./gradlew testDebugUnitTest` 및 해당 모듈 `assembleDebug`)을 실행해 컴파일 에러와 타입 불일치를 직접 해결한 뒤 완료 보고한다.
+   - 코드 수정 후 반드시 대상 모듈 컴파일 및 단위 테스트 명령(`./gradlew testDebugUnitTest`, 필요 시 수정된 라이브러리 모듈 `compileDebugKotlin`)을 실행해 컴파일 에러와 타입 불일치를 직접 해결한 뒤 완료 보고한다.
+   - **디버그 APK 빌드 생략**: 사용자의 명시적 요청이 없는 한 디버그 APK(`:app:assembleDebug` / `app-debug.apk`)는 생성하지 않는다. 최종 앱 패키징·배포 검증은 아래 5절의 무점유 Release APK 빌드 스크립트(필요 시 `--aab` 추가)를 기본으로 수행한다.
    - 새로운 `ViewModel`이나 복잡한 도메인 로직 작성 시 성공·실패·경계값에 대한 단위 테스트를 함께 작성한다.
 4. **진행 상태 갱신**: 마일스톤 작업과 검증이 끝나면 `PROGRESS.md`에 완료 항목과 다음 작업 인계 메모를 짧게 업데이트한다.
+
+## 5. 로컬 Android APK 무점유 빌드 정책 (Windows & Linux 서버 / ARM64 터미널 공용)
+
+사용자가 로컬 Android APK 빌드를 요청하면, 별도 지시가 없는 한 항상 아래 절차(**Debug 생략 + NDK 직결 컴파일 + 빌드 후 캐시·데몬 즉시 정리**)를 기본으로 따른다:
+
+1. **Release APK만 빌드 (Debug 생략)**
+   - 사용자가 명시적으로 Debug APK를 요청하지 않는 한 아래 Release 전용 스크립트만 실행한다(Play Store 업로드용 AAB가 필요할 때만 `--aab` / `-Aab` 옵션 추가, 단일 ARM64 기기 전용 APK가 필요하면 `--abi arm64-v8a` / `-AbiList arm64-v8a` 지정):
+     - Linux / ARM64 VM / macOS / Git Bash: `bash scripts/build-android-apk.sh --release`
+     - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release`
+2. **Linux 서버 / ARM64 VM 네이티브 `ext4` 경량 스테이징 & NDK `clang++` 직결 컴파일**
+   - Android 공유 스토리지(`/mnt/shared/...`, `virtiofs`) 경로에서 실행하면 `scripts/build-android-apk.sh`가 자동으로 네이티브 `ext4` 경로(`/home/droid/libre-build` 또는 `$LIBRE_BUILD_DIR`)에 소스만 경량 동기화해 `Too many open files` 오류를 차단한다.
+   - 공식 NDK `ndk-build`가 `aarch64` Linux에서 `Unknown host CPU architecture`로 중단되는 문제를 우회하고 중복 NDK(약 2.3 GB) 다운로드를 방지하기 위해, 스크립트가 NDK `clang++`(`-Wl,-z,max-page-size=16384`)로 `liblok_bridge.so`를 직접 컴파일·스트립하고 `-PskipExternalNativeBuild=true`로 패키징한다.
+   - Release 서명 키는 `/home/droid/.libre-signing/keystore.properties`(또는 저장소 루트의 비추적 `keystore.properties`)가 있으면 자동 v2 서명을 적용한다. (키스토어·비밀번호 내용은 절대 출력하거나 Git에 커밋하지 않는다.)
+3. **16KB ELF 정렬·서명 검증 및 `dist-apk/` 수집**
+   - 빌드 직후 `scripts/verify_16kb_elf_alignment.sh`(Windows PowerShell은 내장 `llvm-readelf.exe` 검사)로 `PT_LOAD >= 0x4000` 및 비압축 `STORED` 패키징을 검증하고, 서명본은 `apksigner.jar verify`로 v2 서명을 확인한 뒤 최종 산출물만 저장소 루트 `dist-apk/`에 복사한다.
+   - 장황한 Gradle 태스크 로그는 임시 파일로 리다이렉트해 터미널·컨텍스트 용량 점유를 최소화하며, 실패 시에만 마지막 80줄을 출력한다.
+4. **빌드 완료 즉시 산출물·캐시·Gradle 데몬 정리 (디스크·RAM 점유 0화)**
+   - `dist-apk/` 복사·검증이 끝나면(`--keep-cache` 미지정 시) 스크립트가 즉시 다음 정리를 수행한다:
+     - `./gradlew --stop`으로 상주 Gradle·Kotlin 데몬 종료 (RAM 약 `1.5~2.5 GB` 즉시 반환)
+     - 전 모듈 `build/`, `.gradle/`, `build-logic/.gradle/`, `.kotlin/`, `.cxx/`, 임시 스테이징 `core/lok-engine/src/main/jniLibs/`(`liblok_bridge.so`, `libc++_shared.so`) 및 임시 복사 `keystore.properties` 즉시 삭제 (`~/.gradle/caches/modules-2` 의존성 캐시는 유지해 재다운로드 방지)
+   - 완료 보고 시 최종 APK 경로·크기·SHA-256, 확보된 디스크 용량, 워크스페이스/빌드 경로 최종 크기, 남은 디스크 용량(`df -h`)을 함께 보고한다.

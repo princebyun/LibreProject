@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.libre.android.application)
     alias(libs.plugins.libre.android.compose)
     alias(libs.plugins.libre.android.hilt)
+}
+
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        propFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -31,8 +40,28 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val rawStorePath = keystoreProperties.getProperty("storeFile")
+            if (!rawStorePath.isNullOrBlank()) {
+                val directFile = file(rawStorePath)
+                storeFile = if (directFile.isAbsolute || directFile.exists()) {
+                    directFile
+                } else {
+                    rootProject.file(rawStorePath)
+                }
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (!keystoreProperties.getProperty("storeFile").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

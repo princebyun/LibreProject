@@ -22,6 +22,8 @@ local.properties
 # Keystores & packaged binaries
 *.jks
 *.keystore
+keystore.properties
+dist-apk/
 *.apk
 *.aab
 *.ap_
@@ -31,5 +33,7 @@ local.properties
 Thumbs.db
 desktop.ini
 
-# Prebuilt massive LibreOffice core binaries (managed via artifact cache / CI)
+# Prebuilt massive LibreOffice core binaries & script-staged native libs (managed via artifact cache / CI)
 core/lok-engine/src/main/jniLibs/**/liblo-native-code.so
+core/lok-engine/src/main/jniLibs/**/liblok_bridge.so
+core/lok-engine/src/main/jniLibs/**/libc++_shared.so

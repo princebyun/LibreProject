@@ -8,23 +8,115 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main` (`origin/main` = `https://github.com/princebyun/LibreProject.git`, Milestone 6~7 최종 반영 커밋 푸시 완료 기준)
-  - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과 (전 마일스톤 1~7 완료)** — `./gradlew verifyModuleDependencies verify16KbPageAlignment :core:model:test testDebugUnitTest :core:common:assembleDebug :core:jsdialog-compose:assembleDebug :core:data:assembleDebug :core:document-canvas:assembleDebug :feature:suite-editors:assembleDebug :feature:editor-shell:assembleDebug :feature:home:assembleDebug :feature:base-studio:assembleDebug` → **`BUILD SUCCESSFUL`** (363 tasks, **21 test suites / 89 tests Green**, `:app:compileDebugKotlin` 및 `./scripts/verify_16kb_elf_alignment.sh` PASS)
-  - **호스트 참고**: 현재 검증 호스트는 Linux `aarch64`로 전 모듈 Kotlin/Compose 컴파일·단위 테스트·AAR 조립·16KB 빌드 플래그 검증은 정상 통과함. NDK `ndk-build` 최종 APK/AAB 바이너리 패키징(`:app:assembleDebug`, `:app:bundleRelease`)은 `x86_64` PC에서 수행 필요.
-- **이번 세션 완료 항목 (Milestone 6 + Milestone 7 최종 마감)**
-  - **Milestone 6 (Base 스튜디오, 보안·전자서명, 매크로, 템플릿/폰트 보관함, 인쇄·WebDAV 동기화)**:
-    - `:core:data`: `OdbDatabaseRepository`·`OdbSqlEngine`(`.odb` SQL 실행기 및 테이블/쿼리/폼/리포트 왕복 영속화), `DocumentSecurityInspector`(PBKDF2/AES-256-GCM 암호화, X.509 전자서명 검증/서명, StarBasic 매크로 스캐너), `TemplateAndFontVault`(템플릿 3종 및 커스텀 폰트 보관함), `WebDavSyncEngine`·`WebDavSyncWorker`(충돌 사본 보존 및 WorkManager 동기화), `WorkingCopyCoordinator.preparePrintablePdf()`.
-    - `:feature:base-studio` (`BaseStudioViewModel`, `BaseStudioScreen` 4탭 DB 스튜디오), `:feature:editor-shell` (`DocumentPrintAdapter`, `EditorSecurityDialogs`), `:feature:home` (`HomeVaultSheets`).
-  - **Milestone 7 (대화면 멀티윈도우, 데스크톱 입력·드롭·메모리 튜닝, 릴리스 패키징 & 16KB CI)**:
-    - `:core:model` & `:core:document-canvas`: 전체 데스크톱 단축키 `LokInputController`, `BoundedTilePool`·`TileMemoryTrimPolicy`·`TileCacheMetrics` 24 MiB VRAM 프로파일러, `DocumentTiledSurface` (`ComponentCallbacks2.onTrimMemory` 연동, 마우스 호버 커서 `PointerIcon`, 우클릭 컨텍스트 트리거, 분할 화면 교차 창 텍스트·이미지 Drag & Drop, TalkBack 시맨틱).
-    - `:feature:editor-shell`: `EditorViewModel`·`EditorScreen` 우클릭 Material 3 컨텍스트 메뉴, 단축키 라우팅, 드롭 텍스트/이미지 삽입, `LiveRegionMode.Polite`·`heading()` 시맨틱 보강.
-    - `:app` & CI: `AndroidManifest.xml`·`DocumentActivity`·`MainActivity` 분할 화면 `configChanges` 유지·`maxRecents="12"`·`FLAG_ACTIVITY_LAUNCH_ADJACENT`·창별 `TaskDescription`, `app/build.gradle.kts` (`versionName="1.0.0"`, R8/리소스 축소, AAB ABI/Density split, `noCompress`), `app/proguard-rules.pro`, `scripts/verify_16kb_elf_alignment.sh`, 루트 `verify16KbPageAlignment` 태스크.
-    - **테스트**: `PerformanceAndStressTest`(1,000페이지 Writer · 100,000행 Calc · 500타일 VRAM 회수 191ms 통과), 멀티 인스턴스 세션 격리 테스트 등 총 **21개 스위트 89개 단위 테스트 전원 통과**.
+  - **브랜치**: `main` (`origin/main` = `https://github.com/princebyun/LibreProject.git`, 이번 마감 커밋으로 원격 동기화 완료)
+  - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과** — Windows `x86_64` (JDK `17.0.12` / NDK `27.3.13750724`) 환경에서 마감 직전 `verifyModuleDependencies :core:model:test testDebugUnitTest` 재검증 완료(**`BUILD SUCCESSFUL in 23s`**, 258 tasks, 컴파일/경계/테스트 오류 0건, 검증 직후 데몬 종료 및 임시 캐시 전량 삭제). Release APK 파이프라인(`scripts/build-android-apk.ps1 -Release` · `scripts/build-android-apk.sh --release`) 역시 16KB ELF·`STORED`·64비트 ABI 검증 통과 상태 유지.
+  - **최종 산출물 (`dist-apk/`, Git 비추적)**:
+    - `dist-apk/LibreProject-1.0.0-android-release-unsigned.apk` (`5.52 MB` / `5,784,025` bytes, SHA-256 `9c6522ad3a458f078f2490381cec6c1794b25f03c54ba50217ca3b16097d03b0`, R8 + 리소스 축소 + `lintVitalRelease` 통과) — 64비트(`arm64-v8a`, `x86_64`) 8개 `.so` 전원 `PT_LOAD >= 0x4000` & `ZipEntry.STORED` 비압축 확인, 32비트(`armeabi-v7a`/`x86`) 혼입 0건.
+    - 빌드·검증 후 즉시 정리 완료 상태: 잔존 `build/`·`.gradle/`·`.kotlin/`·`.cxx/`·`jniLibs/` 0건.
+- **이번 세션 완료 항목 (무점유 Linux/Windows Release APK 빌드 구축 + 전체 12개 모듈 정밀 점검·리팩토링 인계서 작성)**
+  - `build-logic/convention/src/main/kotlin/AndroidApplicationConventionPlugin.kt`, `AndroidNdkConventionPlugin.kt`, `core/lok-engine/build.gradle.kts`, `app/build.gradle.kts`, `build.gradle.kts`: `:app` 64비트 전용 `abiFilters`(`-PabiList`), `-PskipExternalNativeBuild=true`, 비추적 `keystore.properties` 선택 v2 서명, Windows/Linux 공용 `verify16KbPageAlignment` 보강.
+  - `scripts/build-android-apk.sh`, `scripts/build-android-apk.ps1`, `scripts/verify_16kb_elf_alignment.sh`, `.gitignore`, `.gitattributes`: `HopAppProject` 방식 무점유 Release APK 빌드 파이프라인(Linux `/mnt/shared` → `ext4` 경량 스테이징, NDK `clang++` 16KB 직결 컴파일, Quiet Gradle, 16KB·v2 서명 검증, 완료 즉시 `--stop` 및 캐시 전량 삭제) 및 스크립트 개행(LF/CRLF) 고정.
+  - `GEMINI.md`, `README.md`, `PROGRESS.md`: 무점유 Release 빌드 정책(`GEMINI.md` 5절) 명문화 및 **`HopAppProject` 기준 전수 코드 대조 분석 15건(묶음 1~4: 데이터 무결성/SAF/생명주기, 터치/드래그/한글 IME/포커스, 모바일·태블릿 반응형/엔진, 표준 준수·대형 파일 분리)** 인계 목록 작성.
 - **중단 지점 및 주의사항**
-  - **ARCHITECTURE.md 로드맵 7개 전체 마일스톤(1~7) 구현 완료** (미완성 코드·`TODO` 없음, 작업 트리 클린 상태).
-  - 프리빌트 `liblo-native-code.so` 미번들 시 `NativeLokBridge`는 내장 C++20 `AHardwareBuffer` 타일 래스터라이저 모드로 안전 동작하며, 추후 크로스 컴파일된 `liblo-native-code.so`를 `core/lok-engine/src/main/jniLibs/arm64-v8a/`에 배치하면 자동 전환됨.
+  - **코드 수정 착수 전 분석 완료 상태**: 이번 정밀 점검에서는 앱 소스 코드를 건드리지 않고 15개 결함·리팩토링 지점을 파일·라인 단위로 확정해 아래 섹션에 인계했습니다.
+  - **핵심 엣지케이스·미연결 로직 주의**:
+    - `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt` (`L56-L121`): SAF `resolveMetadata()`가 `COLUMN_LAST_MODIFIED` 대신 `System.currentTimeMillis()`를 반환해 모든 SAF 저장이 허위 충돌로 분기하며, `"wt"` 선절단 쓰기 및 `FLAG_SUPPORTS_WRITE` 미확인 위험이 있음.
+    - `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1418-L1498`, `L1679-L1691`, `L2190-L2201`) & `WorkingCopyCoordinator.kt`: 비동기 저장 중 추가 편집 유실(`editSequence` 부재), `onCleared()` 메인 스레드 `runBlocking` ANR 및 미저장 복구 저널 `CLOSED_CLEAN` 덮어쓰기.
+    - `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/DocumentTiledSurface.kt`, `SelectionOverlayCanvas.kt`, `CalcHeadersOverlay.kt`: 롱프레스 연속 선택 드래그·`START` 핸들 앵커 보존·Calc 행 헤더 `dividerHitSlopPx`(`12.dp`) 과다·한글 IME 선확정/포커스 복원·교차 창 이미지 드롭 권한 조기 해제 미해결.
+    - 프리빌트 `liblo-native-code.so` 미번들 시 현재 기본 런타임은 `EMBEDDED_PREVIEW_ENGINE`이며, C++ 브릿지(`lok_bridge_jni.cpp`)의 입력/저장 No-op 및 Full LOK `stride`/BGRA/`NewStringUTF` 보강이 필요함.
+  - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 별도 요청이 없는 한 디버그 APK(`:app:assembleDebug`)는 생성하지 않으며, 로컬 패키징 시 `scripts/build-android-apk.sh --release` 또는 `scripts/build-android-apk.ps1 -Release`로 Release APK만 생성 후 데몬·캐시를 즉시 정리합니다.
 - **다음 PC 첫 작업 지시서**
-  - `x86_64` PC에서 `git pull origin main` 후 `./gradlew :app:assembleDebug :app:bundleRelease`로 최종 APK/AAB를 빌드하고, `./scripts/verify_16kb_elf_alignment.sh app/build/outputs/bundle/release/app-release.aab`로 16KB ELF 바이너리 정렬을 최종 검증한 뒤 실기기/태블릿 분할 화면 스모크 테스트를 진행하세요.
+  - 복귀 직후 `git pull --ff-only origin main` 후 **묶음 1(데이터 무결성·SAF·생명주기)**부터 착수하세요: 먼저 `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt`와 `WorkingCopyCoordinator.kt`, `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt`에서 **① SAF `COLUMN_LAST_MODIFIED`·`FLAG_SUPPORTS_WRITE` 조회 및 `"rw"` 백업/롤백 안전 쓰기**, **② `editSequence` 기반 저장 중 편집 보존 및 `onCleared()` 비블로킹/저널 보호**를 구현하고 회귀 단위 테스트를 추가하세요.
+  - 묶음 1 완료 후 아래 `[전체 코드 정밀 점검 및 리팩토링 인계서 (2026-12-04)]`의 **묶음 2(터치·드래그·한글 IME·포커스) → 묶음 3(모바일/태블릿 반응형·엔진) → 묶음 4(표준 준수·대형 파일 분리)** 순서대로 진행하고, 실기기 연결 시 서명된 Release APK 스모크 테스트를 병행하세요.
+
+---
+
+## [전체 코드 정밀 점검 및 리팩토링 인계서 (2026-12-04)]
+
+> `D:\princebyun\Android\appProject`(`HopAppProject`)에서 해결했던 모바일·태블릿 터치/드래그, 한글 IME 조합/포커스, SAF 안전 저장, 생명주기 데이터 보호 기준을 동일하게 적용해 현재 소스를 전수 대조한 확정 이슈 목록입니다. *(이번 세션은 분석·인계 기록만 수행, 앱 소스 코드 무변경)*
+
+### A. 데이터 무결성 · SAF 저장 · 생명주기 오류 (묶음 1 — 최우선 수정)
+
+1. **[Critical] SAF(`content://`) 문서 저장 시 100% 허위 충돌 감지 및 원본 미반영**
+   - **위치**: `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt` (`L71-L76`), `core/data/src/main/kotlin/com/libreproject/core/data/WorkingCopyCoordinator.kt` (`L206-L225`), `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1457-L1490`)
+   - **원인**: `AndroidDocumentOriginConnector.resolveMetadata()`가 SAF `content://` URI의 `DocumentsContract.Document.COLUMN_LAST_MODIFIED`를 읽지 않고 항상 `System.currentTimeMillis()`를 반환함. 이로 인해 저장 시 `currentMeta.lastModifiedMillis > baselineOriginModifiedMillis`가 항상 `true`가 되어 모든 SAF 저장이 `SaveOriginOutcome.ConflictPreserved`로 빠지고 실제 원본 파일에는 전혀 기록되지 않음.
+   - **해결 방향**: `DocumentsContract.Document.COLUMN_LAST_MODIFIED` 실제 값 조회(미제공 프로바이더는 `0L` 반환해 타임스탬프 오탐 차단) 및 저장 성공 직후 최신 메타데이터 타임스탬프로 `originBaselineModifiedMillis` 갱신.
+
+2. **[Critical] 비동기 저장 진행 중 추가 편집 시 변경 상태 유실 (`HopAppProject` 버그 #4 동일 패턴)**
+   - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1418-L1474`), `core/data/src/main/kotlin/com/libreproject/core/data/WorkingCopyCoordinator.kt` (`L184-L189`, `L227-L233`)
+   - **원인**: 단조 증가 `editSequence` 없이 불리언 `hasUncheckpointedEdits` / `isModified`만 사용해, SAF/원격 쓰기 도중 사용자가 입력한 편집이 쓰기 완료 시점에 `isModified = false`·`hasUncheckpointedEdits = false`·`unflushed = false`·`SyncBadgeState.SAVED`로 덮어써져 종료 시 유실됨.
+   - **해결 방향**: 단조 증가 `editSequence: AtomicLong`을 도입해 `saveWorkingCopy` 스냅샷 시점 시퀀스와 완료 시점 시퀀스가 다르면 `isModified = true`·`MODIFIED_LOCAL`·`unflushed = true`를 유지하고 재체크포인트 예약.
+
+3. **[Critical] SAF `"wt"` 선절단 쓰기로 인한 원본 파손 위험 및 읽기 전용 URI 미감지 (`HopAppProject` 버그 #7 동일 패턴)**
+   - **위치**: `core/data/src/main/kotlin/com/libreproject/core/data/DocumentOriginConnector.kt` (`L56-L76`, `L101-L121`)
+   - **원인**: (a) `openOutputStream(parsed, "wt")`가 쓰기 전에 원본을 `0 byte`로 절단하므로 I/O 오류·용량 부족·프로바이더 `"wt"` 미지원 예외 시 사용자 원본이 손상됨(로컬 `file://` 역시 임시 파일 원자적 교체 없이 직접 덮어씀). (b) `DocumentsContract.Document.COLUMN_FLAGS`(`FLAG_SUPPORTS_WRITE`) 미확인으로 읽기 전용 URI가 편집 가능 상태로 열려 작업 후 저장 시점에 실패함.
+   - **해결 방향**: 소스 파일 유효성 검증 → 기존 대상 임시 백업 → `"rw"` `ParcelFileDescriptor`/`FileChannel` 덮어쓰기 + `truncate` + `force(true)` 우선 적용(미지원 프로바이더 폴백) + 실패 시 백업 자동 복원, 로컬 파일 `.tmp` 원자적 교체, `isWritable` 메타데이터 판별 반영.
+
+4. **[Critical] 최근 앱 스와이프 종료 시 미저장 복구 저널 소멸, 뒤로가기 저장 실패 무시 및 `onCleared()` ANR 위험**
+   - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1679-L1691`, `L2190-L2201`), `core/data/src/main/kotlin/com/libreproject/core/data/WorkingCopyCoordinator.kt` (`L297-L312`)
+   - **원인**: (a) `onCleared()`에서 메인 스레드 `runBlocking`으로 네이티브/Room I/O를 동기 호출해 ANR 유발 가능. (b) `flushAndCloseSession(flushToOrigin = false)`가 원본 미반영 상태에서도 저널을 `STATE_CLOSED_CLEAN`(`unflushed = false`)으로 덮어써 크래시/재실행 복구 데이터를 지움. (c) 뒤로가기 종료(`handleBackPriorityChain`) 시 `flushAndCloseSession` 실패(`Result.failure`)를 확인하지 않고 즉시 `FinishDocumentActivity`를 발행함.
+   - **해결 방향**: 앱 스코프 비블로킹 정리 디스패치로 전환하고, 미반영 변경(`isModified` 또는 기존 `hasUnflushedChanges`)이 남아 있을 때 `flushToOrigin = false`이면 저널의 `hasUnflushedChanges = true`를 보존; 뒤로가기 저장 실패 시 종료 중단 및 오류 안내 표시.
+
+5. **[Critical] 실제 `.odb` 파일 저장 시 원본 DB 파괴 및 Base 스튜디오 뒤로가기 미저장 유실**
+   - **위치**: `core/data/src/main/kotlin/com/libreproject/core/data/OdbDatabaseRepository.kt` (`L438-L450`, `L568-L602`), `feature/base-studio/src/main/kotlin/com/libreproject/feature/basestudio/BaseStudioScreen.kt` (`L85-L119`, `L138`)
+   - **원인**: (a) `database/tables_data.json`이 없는 실제 데스크톱 `.odb` 열람 시 샘플 테이블로 대체하고, 저장 시 원본 ZIP 엔트리(`META-INF/manifest.xml`, 실제 폼/리포트 XML)를 버린 채 `database/firebird.fdb`를 23바이트 문자열 `"FIREBIRD_EMBEDDED_STORE"`로 덮어써 원본 DB를 손상시킴. (b) `BaseStudioRoute`에 `BackHandler` 및 `isDirty` 저장 보호가 없어 뒤로가기 시 수정 사항이 즉시 유실됨.
+   - **해결 방향**: 기존 `.odb` 아카이브의 모든 미수정 ZIP 엔트리와 바이너리 `firebird.fdb` 보존 + ODF `mimetype` 무압축(`STORED`) 첫 엔트리 규격 준수, `BaseStudioRoute` 미저장 뒤로가기 확인/저장 플로우 추가.
+
+6. **[High] `AndroidManifest.xml` `INTERNET` 권한·`configChanges` 누락 및 동일 문서 중복 창 충돌 (`HopAppProject` 버그 #5 대응)**
+   - **위치**: `app/src/main/AndroidManifest.xml` (`L4-L38`), `app/src/main/kotlin/com/libreproject/app/DocumentActivity.kt` (`L26-L64`, `L90-L98`)
+   - **원인**: (a) `<uses-permission android:name="android.permission.INTERNET" />` 미선언으로 WebDAV 동기화 시 `SecurityException` 발생. (b) `configChanges`에 `uiMode|density|fontScale|fontWeightAdjustment|layoutDirection|colorMode|touchscreen|mcc|mnc`가 빠져 다크모드·시스템 글꼴 크기·DeX 전환 시 Activity가 재생성되며 `ViewportController` 줌/스크롤 및 시트 상태가 초기화됨. (c) `FLAG_ACTIVITY_NEW_DOCUMENT or FLAG_ACTIVITY_MULTIPLE_TASK`로 동일 URI가 두 창에서 중복 마운트될 수 있고 `onNewIntent`도 미처리됨.
+   - **해결 방향**: `INTERNET`/`ACCESS_NETWORK_STATE` 권한 선언, `configChanges` 보강 + 뷰포트 상태 보존, 활성 URI 세션 레지스트리로 동일 URI 기존 창 포커스 또는 보조 `ViewId` 연결 및 `onNewIntent` 구현.
+
+### B. 터치 · 드래그 · 한글 IME · 포커스 기본 동작 오류 (묶음 2)
+
+7. **[Critical] 길게 누르기 연속 드래그 선택 부재, `START` 물방울 핸들·도형 핸들 오동작 및 제스처 취소 시 UI 고착**
+   - **위치**: `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/DocumentTiledSurface.kt` (`L264-L308`), `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/SelectionOverlayCanvas.kt` (`L325-L384`), `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L345-L368`)
+   - **원인**: (a) `onLongPress` 이후 연속 드래그 선택 상태 기계가 없어 길게 누른 채 이동하면 선택 확장 대신 `detectTransformGestures`가 화면을 패닝함. (b) `START`·`END` 물방울 핸들 모두 `MOD_SHIFT` 마우스 이벤트만 전송해 앞쪽(`START`) 핸들 드래그 시 끝점 앵커가 깨지며 도형 리사이즈/회전 전용 LOK 선택 API도 미연결됨. (c) `SelectionOverlayCanvas`·`CalcHeadersOverlay`·`ImpressSlideshowOverlay`의 `drag(down.id)`에 `try/finally`가 없어 `CancellationException`/`ACTION_CANCEL` 발생 시 돋보기(`Magnifier`), 포커스 링, 리사이즈 가이드선, 엔진 마우스 DOWN 상태가 고착됨.
+   - **해결 방향**: 1손가락 패닝 vs 롱프레스 연속 선택 드래그 상태 기계 분리, `setTextSelection(START/END)`·`setGraphicSelection(START/END)` 브릿지 연결, 모든 `drag` 루프 `try/finally` 정리 보장.
+
+8. **[Critical] Calc 행 헤더 탭 선택 불능 — 리사이즈 경계 판정 반경 과다 (`HopAppProject` 버그 #9 동일 패턴)**
+   - **위치**: `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/CalcHeadersOverlay.kt` (`L244`, `L288-L329`)
+   - **원인**: 기본 행 높이(`256 twips` ≈ 약 `17dp`, 축소 시 더 작음) 대비 `dividerHitSlopPx = 12.dp`(상하 합산 `24dp`)가 행 전체를 덮어 행 번호 중앙을 탭해도 항상 리사이즈 분기로 진입하며, 이동량 `0px` 탭에서도 `latestOnResize`가 호출되어 행 선택(`latestOnHeaderTap`)이 불가능함.
+   - **해결 방향**: 셀 화면 크기에 비례한 동적 경계 허용치 클램핑(`min(dividerSlop, floor(cellPx * 0.25f))`) 적용 및 실제 드래그 슬롭 초과 시에만 리사이즈 수행(미초과 탭은 `latestOnHeaderTap` 호출).
+
+9. **[High] 한글 IME 조합 중 탭/툴바 조작 시 조합 유실·오입력 및 비편집 크롬 클릭 후 포커스 유실 (`HopAppProject` 버그 #1·#2·#3 동일 패턴)**
+   - **위치**: `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/DocumentTiledSurface.kt` (`L300-L306`, `L489-L503`), `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/LokInputConnection.kt` (`L159-L228`), `core/jsdialog-compose/src/main/kotlin/com/libreproject/core/jsdialog/JsDialogRenderer.kt` (`L418-L437`)
+   - **원인**: (a) 한글 조합 중(`isComposing = true`) 다른 위치 탭·드래그 또는 서식/저장 버튼 클릭 시 기존 위치에서 `onFinishComposingText()` + `InputMethodManager.restartInput()`을 먼저 수행하지 않아 조합 중이던 글자가 새 커서 위치에 끼어들거나 누락됨. (b) 서식바 드롭다운·수식줄·우클릭 메뉴·시트 닫기 후 `LibreTiledSurfaceView`로 포커스가 복원되지 않아 하드웨어 키보드 입력과 `Ctrl+Z` 단축키가 무반응이 됨. (c) `JsDialogRenderer`의 `RenderEditInput`이 `remember(node.id, node.text)`로 `String`을 초기화해 부분 갱신 수신 시 한글 조합 상태가 깨짐.
+   - **해결 방향**: 캔버스 터치/UNO 명령 전 조합 선확정(`flushImeComposition`) 및 `IMM.restartInput` 동기화, 툴바/메뉴/시트 닫힘 시 `requestCanvasFocusRestore()` 연결, `RenderEditInput` 포커스 중 로컬 `TextFieldValue` 조합 보존.
+
+10. **[High] 분할 화면 교차 창 이미지 Drag & Drop 권한 조기 해제 (`SecurityException`)**
+    - **위치**: `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/DocumentTiledSurface.kt` (`L405-L425`), `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L2119-L2154`)
+    - **원인**: `onDrag(ACTION_DROP)`의 `finally` 블록이 비동기 파일 복사 코루틴 시작 전에 `dragPermissions?.release()`를 즉시 호출해 타 앱 `content://` 이미지 스트림 열기 시 `SecurityException`이 발생함.
+    - **해결 방향**: `DragAndDropPermissions` 해제를 스테이징 복사 완료 시점(코루틴 `finally`)까지 지연하거나 드롭 직후 동기 스테이징/완료 콜백 후 해제.
+
+### C. 모바일 · 태블릿 반응형 최적화 및 엔진/기능 보완 (묶음 3)
+
+11. **[High] Edge-to-Edge 시스템 바 겹침, IME 열림 시 커서 자동 스크롤 누락(`HopAppProject` 버그 #10), 스마트폰 가로모드 레이아웃 잠식 및 터치 타겟 미달**
+    - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorScreen.kt` (`L479-L480`, `L752-L863`, `L891-L937`), `app/src/main/kotlin/com/libreproject/app/DocumentActivity.kt` (`L28`, `L58`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/impress/ImpressSlideshowOverlay.kt` (`L226-L239`, `L372-L442`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/impress/ImpressSlideSorter.kt` (`L406-L485`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/calc/CalcSheetTabBar.kt` (`L179`)
+    - **원인**: (a) `EditorScreen` 하단 바에 `navigationBarsPadding()`이 빠져 키보드 닫힘 시 시트 탭/슬라이드 바가 시스템 내비게이션 바와 겹치며 `ImpressSlideshowOverlay`도 시스템 바 인셋이 없음. (b) IME 오픈으로 뷰포트 높이가 줄어들 때 활성 커서/셀(`caretRect` / `cellCursor`)이 키보드 위로 오도록 `ViewportController` 자동 스크롤이 동작하지 않음. (c) `WindowHeightSizeClass` 미반영으로 스마트폰 가로모드(폭 `Medium`/`Expanded` + 높이 `Compact`)에서 상·하단 크롬과 키보드가 캔버스 높이를 `0dp`로 압박함. (d) 우클릭 메뉴 화면 가장자리 클램핑 미적용 및 일부 아이콘 버튼(`20~28dp`) M3 최소 터치 영역(`48dp`) 미달.
+
+12. **[Critical] C++/JNI 브릿지 및 듀얼 엔진(Full LOK / Embedded) 렌더링·입력·직렬화 결함**
+    - **위치**: `core/lok-engine/src/main/cpp/lok_bridge_jni.cpp` (`L54-L88`, `L178-L192`, `L268-L306`, `L350-L447`), `core/lok-engine/src/main/cpp/embedded_rasterizer.cpp` (`L208-L217`, `L255-L315`), `core/lok-engine/src/main/kotlin/com/libreproject/core/lok/DefaultLokEngineGateway.kt` (`L40`, `L72-L95`, `L306-L320`, `L697-L709`), `core/document-canvas/src/main/kotlin/com/libreproject/core/canvas/DocumentTiledSurface.kt` (`L559-L632`)
+    - **원인**:
+      - **Full LOK 경로**: `paintPartTile`이 `AHardwareBuffer_Desc.stride` 픽셀 피치와 BGRA↔RGBA 타일 모드를 처리하지 않아 GPU 패딩 기기에서 타일 왜곡/색상 반전 발생; `NewStringUTF`에 4바이트 UTF-8(이모지 등) 입력 시 JNI `SIGABRT` 크래시 위험; `openSession`의 `password` 인자 미전달.
+      - **Embedded 엔진 경로(현재 기본 런타임)**: 마우스/키/한글 IME/저장이 C++에서 No-op이라 실제 인터랙티브 편집·저장이 반영되지 않으며, 한글/CJK가 해시 점박이 블록으로 그려지고, Calc 내부 타일 헤더(`1680x380 twips`)와 Compose `CalcHeadersOverlay`(`1280x256 twips`)가 이중으로 어긋나 겹침.
+      - **타일 루프 & JSON 직렬화**: 120Hz 프레임 병합(`Choreographer`/`withFrameNanos`) 부재로 팬/줌 중 과다 코루틴 생성 및 `HardwareBuffer` 퇴거 경합 위험; `serializeUnoArgs`·`sendJsDialogAction` 수동 문자열 결합 시 `\`, `\n` 미이스케이프로 정규식 검색(`\d+` 등) JSON 파손(`JsonObject` 직렬화로 교체 필요); `record.sizeTwips` 불변으로 문서 크기 변경 후 구 크기 역전송.
+
+13. **[High] 개별 도메인 기능 연결 미완성 지점**
+    - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1529-L1543`), `core/data/src/main/kotlin/com/libreproject/core/data/DocumentSecurityInspector.kt` (`L225-L238`, `L336-L341`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/impress/ImpressSlideSorter.kt` (`L179-L205`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/impress/ImpressSlideshowOverlay.kt` (`L475-L494`), `feature/home/src/main/kotlin/com/libreproject/feature/home/HomeScreen.kt` (`L122-L145`), `feature/home/src/main/kotlin/com/libreproject/feature/home/HomeViewModel.kt` (`L61-L66`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/WriterFormattingBar.kt` (`L316-L324`)
+    - **원인**: (a) 암호화 저장 직후 `workingCopyCoordinator.saveToOrigin()`이 `saveWorkingCopy()`를 재호출해 평문으로 다시 덮어쓰는 순서 버그 및 `DocumentSecurityInspector`의 ODF `mimetype` 무압축 첫 엔트리 미준수. (b) `ImpressSlideSorter` 드래그 재정렬 미구현, `ImpressSlideshowOverlay` 실제 슬라이드 타일 미렌더링 및 일반 모드 좌우 스와이프/탭 전환 부재. (c) WebDAV 비밀번호/토큰(Keystore) 입력·보관 누락 및 SAF 문서 미동기화 시에도 예약 완료 스낵바 오표시. (d) `TemplateAndFontVault` 커스텀 폰트가 엔진 및 서식바 글꼴 드롭다운에 미연동.
+
+### D. 아키텍처(`GEMINI.md` / `ARCHITECTURE.md`) 준수 및 대형 파일 리팩토링 대상 (묶음 4)
+
+14. **코딩 표준 및 아키텍처 경계 정비**
+    - **모듈 경계·Dispatcher 주입**: `HomeScreen.kt`(`L61-L62`, `L131`)의 `WebDavSyncWorker`/`File` 직접 호출을 `HomeViewModel`/`core:data`로 이동; `LibreApplication.kt`(`L18`) 및 `WebDavSyncWorker.kt`(`L291` — `@HiltWorker` 전환)의 하드코딩 `Dispatchers` 제거.
+    - **리소스·테마 토큰 분리**: `CalcFormulaBar.kt`(`L78-L104`, 함수 설명 26건), `EditorViewModel.kt`(하드코딩 영문 에러 문자열), `BaseStudioScreen.kt`(`L152`, `L386-L391`)를 `strings.xml`로 이전; `ImpressSlideshowOverlay.kt`·`DocumentTiledSurface.kt`의 하드코딩 RGB/hex 색상을 다크모드 대응 테마 토큰으로 교체.
+    - **문서 정합성**: `README.md`(`L96-L101`)의 Milestone 2~7 체크박스 미체크 상태를 완료 현황과 동기화.
+
+15. **초대형 파일(God-File) 단일 책임 분리 리팩토링 대상**
+    - `EditorViewModel.kt` (`2,207 LOC`) → 세션/영속성 코디네이터, Writer/주석/검색, Calc 상태/핸들러, Impress/Draw/슬라이드쇼/Math, 보안/인쇄/드롭 처리기로 분리.
+    - `EditorScreen.kt` (`1,434 LOC`) → `EditorRoute`, `EditorTopBar`, `EditorBottomChrome`, `EditorAdaptiveWorkspace`, `EditorSheetsAndDialogs`로 분리.
+    - `CalcToolsAndInspector.kt` (`1,037 LOC`), `JsDialogRenderer.kt` (`964 LOC`), `DrawShapeToolsAndInspector.kt` (`925 LOC`), `BaseStudioScreen.kt` (`888 LOC`), `ImpressSlideshowOverlay.kt` (`777 LOC`), `WriterInspectorDecks.kt` (`727 LOC`), `DefaultLokEngineGateway.kt` (`722 LOC`), `OdbDatabaseRepository.kt` (`666 LOC`), `SelectionOverlayCanvas.kt` (`653 LOC`), `DocumentTiledSurface.kt` (`640 LOC`) → 도메인/위젯/탭 단위 파일(`300~500 LOC` 이내)로 단계적 분할.
 
 ---
 
@@ -40,6 +132,8 @@
   - `app/build.gradle.kts` (`versionName="1.0.0"`, R8/리소스 축소, AAB ABI·밀도 분할, `noCompress`), `app/proguard-rules.pro` (JNI/Serialization/Room/WorkManager 보존 규칙), `scripts/verify_16kb_elf_alignment.sh` 및 `verify16KbPageAlignment` Gradle 태스크 구축.
 - **검증 결과**:
   - `./gradlew verifyModuleDependencies verify16KbPageAlignment :core:model:test testDebugUnitTest :core:common:assembleDebug :core:jsdialog-compose:assembleDebug :core:data:assembleDebug :core:document-canvas:assembleDebug :feature:suite-editors:assembleDebug :feature:editor-shell:assembleDebug :feature:home:assembleDebug :feature:base-studio:assembleDebug` 전체 통과 (363 tasks, **21 test suites / 89 tests Green**, 1,000페이지 Writer · 100,000행 Calc · 500타일 VRAM 회수 스트레스 테스트 191ms 통과) 및 `./scripts/verify_16kb_elf_alignment.sh` 통과.
+  - **Windows `x86_64` 최종 NDK APK/AAB & 16KB 바이너리 검증 완료**: `.\gradlew.bat :app:clean` 후 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:assembleDebug :app:bundleRelease` + `verify16KbPageAlignment` + Git Bash `scripts/verify_16kb_elf_alignment.sh app-debug.apk app-release.aab` 전원 통과(`app-release.aab` 6.16 MiB, `arm64-v8a`·`x86_64` 전용 패키징 `.so` 전원 `PT_LOAD >= 0x4000` 및 APK `STORED` 비압축 확인).
+  - **무점유 크로스 플랫폼 Release APK 빌드 검증 완료**: `scripts/build-android-apk.ps1 -Release` 및 `bash scripts/build-android-apk.sh --release` 양쪽 모두 바이트 일치 `dist-apk/LibreProject-1.0.0-android-release-unsigned.apk`(`5.52 MB`, SHA-256 `9c6522ad...`, 8개 `.so` 16KB/STORED 통과) 생성 후 데몬 종료 및 빌드 캐시 전량 삭제(`LeftoverBuildDirs=0`, 워크스페이스 `7.5~8.2 MB`) 확인.
 
 ### Milestone 6: LibreOffice Base 스튜디오, 보안(암호화·전자서명), 매크로 및 인쇄/클라우드 통합 ✅ (2026-12-03)
 - **Base 스튜디오·보안·템플릿/폰트 보관함·WebDAV 동기화 (`:core:model`, `:core:data`)**:

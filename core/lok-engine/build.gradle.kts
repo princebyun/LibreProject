@@ -4,12 +4,19 @@ plugins {
     alias(libs.plugins.libre.android.ndk)
 }
 
+val skipExternalNativeBuild = providers.gradleProperty("skipExternalNativeBuild")
+    .map { it.toBoolean() }
+    .orElse(false)
+    .get()
+
 android {
     namespace = "com.libreproject.core.lok"
 
-    externalNativeBuild {
-        ndkBuild {
-            path = file("src/main/cpp/Android.mk")
+    if (!skipExternalNativeBuild) {
+        externalNativeBuild {
+            ndkBuild {
+                path = file("src/main/cpp/Android.mk")
+            }
         }
     }
 }
