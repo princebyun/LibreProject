@@ -8,7 +8,7 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main` (`origin/main` 기준 `d40cda3` 위에 **묶음 1 변경분이 미커밋 상태**로 워킹트리에 있음 — 커밋/푸시 필요)
+  - **브랜치**: `main` (`origin/main` = `https://github.com/princebyun/LibreProject.git`, 묶음 1 변경분은 `a655f24`로 커밋·푸시 완료, 원격 동기화 상태)
   - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과** — Windows `x86_64` (JDK `17.0.12` / NDK `27.3.13750724`)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:processDebugMainManifest` 재검증 완료(**exit 0, 단위 테스트 135건 / 실패 0건**, 이번 세션 신규 테스트 46건 포함). 병합 매니페스트에 `INTERNET`·`ACCESS_NETWORK_STATE`·확장 `configChanges` 반영 확인.
   - Release APK는 이번 세션에서 재생성하지 않음(`dist-apk/` 산출물은 `d40cda3` 기준). 실기기 스모크 테스트 전 `scripts/build-android-apk.ps1 -Release`로 재생성 필요.
 - **이번 세션 완료 항목 (묶음 1 — 데이터 무결성·SAF·생명주기 6건 전부)**
@@ -21,7 +21,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중이던 네이티브 저장과 백그라운드 해제의 동시 실행 가능성(LOK 게이트웨이 직렬화 여부 미확인), (d) 쓰기 중 프로세스 종료 시 `working_sessions/.origin_write_backups/` 잔존(작업본·저널로 복구 가능, 정리 로직 없음), (e) 신규 오류 문구 영어 하드코딩, (f) 읽기 전용으로 열린 사유 UI 미표시.
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 별도 요청이 없는 한 디버그 APK(`:app:assembleDebug`)는 생성하지 않으며, 로컬 패키징 시 `scripts/build-android-apk.sh --release` 또는 `scripts/build-android-apk.ps1 -Release`로 Release APK만 생성 후 데몬·캐시를 즉시 정리합니다.
 - **다음 PC 첫 작업 지시서**
-  - 복귀 직후 워킹트리의 묶음 1 변경분을 커밋·푸시(미완료 시)한 뒤, 아래 인계서 **묶음 2(터치·드래그·한글 IME·포커스, 이슈 7~10)**부터 착수하세요: 먼저 `DocumentTiledSurface.kt`·`SelectionOverlayCanvas.kt`의 롱프레스 연속 선택 상태 기계와 `drag` 루프 `try/finally` 정리(이슈 7), `CalcHeadersOverlay.kt` 동적 경계 허용치(이슈 8).
+  - 복귀 직후 `git pull --ff-only origin main` 후 아래 인계서 **묶음 2(터치·드래그·한글 IME·포커스, 이슈 7~10)**부터 착수하세요: 먼저 `DocumentTiledSurface.kt`·`SelectionOverlayCanvas.kt`의 롱프레스 연속 선택 상태 기계와 `drag` 루프 `try/finally` 정리(이슈 7), `CalcHeadersOverlay.kt` 동적 경계 허용치(이슈 8).
   - 이후 **묶음 3 → 묶음 4** 순서로 진행하고, 실기기 연결 시 Release APK로 위 실기기 미검증 항목을 함께 스모크 테스트하세요.
 
 ---
