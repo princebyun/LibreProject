@@ -3,6 +3,8 @@ package com.libreproject.core.data.prefs
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
+import com.libreproject.core.model.MacroExecutionPolicy
+import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -13,12 +15,48 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Serializable
+data class StoredWebDavAccount(
+    val id: String,
+    val displayName: String,
+    val serverBaseUrl: String,
+    val username: String,
+    val remoteRootPath: String = "/Documents",
+    val lastSyncEpochMillis: Long? = null,
+) {
+    fun toModel(): WebDavAccount = WebDavAccount(
+        id = id,
+        displayName = displayName,
+        serverBaseUrl = serverBaseUrl,
+        username = username,
+        remoteRootPath = remoteRootPath,
+        lastSyncEpochMillis = lastSyncEpochMillis,
+    )
+
+    companion object {
+        fun fromModel(account: WebDavAccount): StoredWebDavAccount = StoredWebDavAccount(
+            id = account.id,
+            displayName = account.displayName,
+            serverBaseUrl = account.serverBaseUrl,
+            username = account.username,
+            remoteRootPath = account.remoteRootPath,
+            lastSyncEpochMillis = account.lastSyncEpochMillis,
+        )
+    }
+}
+
+@Serializable
 data class UserPreferences(
     val autoSaveIntervalSeconds: Int = 15,
     val preferDarkTheme: Boolean? = null,
     val defaultZoomMilli: Int = 1000,
     val customFontPaths: List<String> = emptyList(),
-)
+    val webDavAccounts: List<StoredWebDavAccount> = emptyList(),
+    val macroPolicyName: String = MacroExecutionPolicy.PROMPT_ALWAYS.name,
+) {
+    fun resolvedMacroPolicy(): MacroExecutionPolicy =
+        runCatching { MacroExecutionPolicy.valueOf(macroPolicyName) }
+            .getOrDefault(MacroExecutionPolicy.PROMPT_ALWAYS)
+}
 
 object UserPreferencesSerializer : Serializer<UserPreferences> {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -52,5 +90,35 @@ class UserPreferencesStore @Inject constructor(
 
     suspend fun setThemeOverride(dark: Boolean?) {
         dataStore.updateData { it.copy(preferDarkTheme = dark) }
+    }
+
+    suspend fun addCustomFontPath(path: String) {
+        dataStore.updateData { prefs ->
+            if (path in prefs.customFontPaths) prefs else prefs.copy(customFontPaths = prefs.customFontPaths + path)
+        }
+    }
+
+    suspend fun removeCustomFontPath(path: String) {
+        dataStore.updateData { prefs ->
+            prefs.copy(customFontPaths = prefs.customFontPaths.filterNot { it == path })
+        }
+    }
+
+    suspend fun upsertWebDavAccount(account: WebDavAccount) {
+        val stored = StoredWebDavAccount.fromModel(account)
+        dataStore.updateData { prefs ->
+            val filtered = prefs.webDavAccounts.filterNot { it.id == stored.id }
+            prefs.copy(webDavAccounts = filtered + stored)
+        }
+    }
+
+    suspend fun removeWebDavAccount(accountId: String) {
+        dataStore.updateData { prefs ->
+            prefs.copy(webDavAccounts = prefs.webDavAccounts.filterNot { it.id == accountId })
+        }
+    }
+
+    suspend fun setMacroPolicy(policy: MacroExecutionPolicy) {
+        dataStore.updateData { it.copy(macroPolicyName = policy.name) }
     }
 }

@@ -1,0 +1,171 @@
+package com.libreproject.core.canvas
+
+import android.content.ComponentCallbacks2
+import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.TileKey
+import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.ViewId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PerformanceAndStressTest {
+
+    @Test
+    fun writer1000Pages_rapidScrubAndZoom_keepsTileGridBoundedAndFast() {
+        val pageHeightTwips = TwipRect.A4_PAGE.height.value // 16,838 twips
+        val doc1000Pages = TwipRect(
+            x = Twip.ZERO,
+            y = Twip.ZERO,
+            width = TwipRect.A4_PAGE.width,
+            height = Twip(pageHeightTwips * 1_000L), // 16,838,000 twips
+        )
+        val controller = ViewportController(dpi = 160f)
+        controller.configureDocument(doc1000Pages, partIndex = 0, fitToWidth = false)
+        controller.updateViewportSize(widthPx = 1440, heightPx = 2560, fitWidthIfUnset = true)
+
+        val viewId = ViewId(0)
+        var maxVisibleTiles = 0
+        var maxTotalTiles = 0
+
+        val startNanos = System.nanoTime()
+        for (step in 0 until 120) {
+            // Scrub rapidly across all 1,000 pages while pinching between 50% and 220% zoom
+            val zoomMilli = 500 + ((step * 37) % 1700)
+            controller.setZoomMilli(zoomMilli)
+            controller.panBy(deltaXPx = 0f, deltaYPx = -18_000f)
+
+            val placements = controller.computeTileGrid(viewId, includePrefetchRing = true)
+            val visibleCount = placements.count { !it.isPrefetch }
+            maxVisibleTiles = maxOf(maxVisibleTiles, visibleCount)
+            maxTotalTiles = maxOf(maxTotalTiles, placements.size)
+
+            assertTrue("Visible tile grid should be non-empty", visibleCount > 0)
+            for (p in placements) {
+                assertTrue(p.key.tileTwipRect.x.value >= 0L)
+                assertTrue(p.key.tileTwipRect.y.value >= 0L)
+                assertTrue(p.key.tileTwipRect.width.value > 0L)
+                assertTrue(p.key.tileTwipRect.height.value > 0L)
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue("Visible tiles per frame must stay bounded (was $maxVisibleTiles)", maxVisibleTiles <= 96)
+        assertTrue("Total tiles with prefetch ring must stay bounded (was $maxTotalTiles)", maxTotalTiles <= 144)
+        assertTrue("1,000-page scrub loop should finish well under 500ms (was ${elapsedMs}ms)", elapsedMs < 500L)
+    }
+
+    @Test
+    fun calc100000Rows_headerLayoutAndCustomHeights_staysFastAndExact() {
+        // 50 custom row heights distributed across 100,000 rows + 30 custom column widths
+        val customRows = (0 until 50).associate { i -> (i * 1999) to (420L + (i % 5) * 40L) }
+        val customCols = (0 until 30).associate { i -> (i * 15) to (1800L + (i % 4) * 120L) }
+        val calcState = CalcSpreadsheetState(
+            columnWidthsTwips = customCols,
+            rowHeightsTwips = customRows,
+        )
+
+        val row99999Start = computeCalcHeaderStartTwip(
+            index = 99_999,
+            defaultSizeTwips = CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS,
+            customSizesTwips = customRows,
+        )
+        val totalHeight = row99999Start + calcState.rowHeightTwips(99_999)
+        val totalWidth = computeCalcHeaderStartTwip(
+            index = 500,
+            defaultSizeTwips = CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS,
+            customSizesTwips = customCols,
+        )
+
+        val controller = ViewportController(dpi = 96f)
+        controller.configureDocument(
+            documentSizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(totalWidth), Twip(totalHeight)),
+            partIndex = 0,
+            fitToWidth = false,
+        )
+        controller.updateViewportSize(widthPx = 1280, heightPx = 800, fitWidthIfUnset = false)
+        controller.setZoomMilli(1000)
+
+        val startNanos = System.nanoTime()
+        // Inspect top, middle (~50,000), and bottom (~100,000) of 100,000-row sheet
+        val topRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, calcState, controller)
+        assertEquals("1", topRows.first().label)
+
+        // Pan down ~50,000 rows (each 256 twips ≈ 17.07px at 96dpi => ~853,333px)
+        controller.panBy(deltaXPx = 0f, deltaYPx = -855_000f)
+        val midRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, calcState, controller)
+        assertTrue("Expected row index near 50,000 (was ${midRows.first().index})", midRows.first().index in 49_500..50_500)
+
+        // Pan all the way to the bottom near row 100,000
+        controller.panBy(deltaXPx = 0f, deltaYPx = -1_500_000f)
+        val bottomRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, calcState, controller)
+        val bottomCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, controller)
+        assertTrue("Expected bottom rows reaching >= 99,900 (was ${bottomRows.last().index})", bottomRows.last().index >= 99_900)
+        assertTrue(bottomCols.isNotEmpty())
+
+        // Repeat 50 rapid scroll ticks near row 100,000 to verify O(customized + visible) speed
+        repeat(50) {
+            controller.panBy(deltaXPx = -64f, deltaYPx = 32f)
+            val rows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, calcState, controller)
+            val cols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, controller)
+            assertTrue(rows.size <= 160 && cols.size <= 160)
+        }
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue("100,000-row Calc header stress should complete under 250ms (was ${elapsedMs}ms)", elapsedMs < 250L)
+    }
+
+    @Test
+    fun boundedTilePool_enforcesVramCapEvictionAndTrimMemoryReclamation() {
+        val releasedTokens = mutableListOf<Int>()
+        val pool = BoundedTilePool<Int>(
+            maxTiles = HardwareBufferTileCache.DEFAULT_MAX_TILES,
+            onRelease = { releasedTokens += it },
+        )
+
+        val keys = (0 until 500).map { i ->
+            TileKey(
+                viewId = ViewId(0),
+                partIndex = i / 100,
+                zoomMilli = 1000,
+                tileTwipRect = TwipRect(Twip(0L), Twip(i * 3840L), Twip(3840L), Twip(3840L)),
+                pixelSize = 256,
+            )
+        }
+
+        keys.forEachIndexed { idx, key -> pool.put(key, idx) }
+
+        val bytesPerTile = 256L * 256L * 4L // 262,144 bytes
+        val afterFill = pool.metrics()
+        assertEquals(96, afterFill.cachedTileCount)
+        assertEquals(96L * bytesPerTile, afterFill.estimatedVramBytes) // 24 MiB cap
+        assertEquals(404L, afterFill.evictionCount)
+        assertEquals(404, releasedTokens.size)
+
+        // UI hidden / running low keeps only the 12 visible tiles
+        val visibleKeys = keys.takeLast(12).toSet()
+        assertEquals(TileTrimAction.KEEP_VISIBLE_ONLY, TileMemoryTrimPolicy.decideAction(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN))
+        assertEquals(TileTrimAction.KEEP_VISIBLE_ONLY, TileMemoryTrimPolicy.decideAction(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE))
+        val reclaimedUiHidden = pool.trimForMemoryLevel(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, visibleKeys)
+        assertEquals(84, reclaimedUiHidden)
+
+        val afterTrimVisible = pool.metrics()
+        assertEquals(12, afterTrimVisible.cachedTileCount)
+        assertEquals(12L * bytesPerTile, afterTrimVisible.estimatedVramBytes)
+        assertEquals(84L, afterTrimVisible.trimReclaimedCount)
+
+        // Critical / background memory pressure clears all remaining GPU buffers immediately
+        assertEquals(TileTrimAction.CLEAR_ALL, TileMemoryTrimPolicy.decideAction(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL))
+        assertEquals(TileTrimAction.CLEAR_ALL, TileMemoryTrimPolicy.decideAction(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
+        val reclaimedCritical = pool.trimForMemoryLevel(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, visibleKeys)
+        assertEquals(12, reclaimedCritical)
+
+        val afterCritical = pool.metrics()
+        assertEquals(0, afterCritical.cachedTileCount)
+        assertEquals(0L, afterCritical.estimatedVramBytes)
+        assertEquals(96L, afterCritical.trimReclaimedCount)
+        assertEquals(500, releasedTokens.size)
+    }
+}

@@ -276,6 +276,85 @@ class LokInputControllerTest {
         assertEquals("", controller.activeComposingText)
     }
 
+    @Test
+    fun desktopShortcutsMilestone7_dispatchesCompleteBindingsAndHonorsReadOnly() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val shortcuts = mutableListOf<UnoCommand>()
+        var readOnly = false
+        val controller = LokInputController(
+            sessionIdProvider = { SessionId("doc-1") },
+            viewIdProvider = { ViewId(0) },
+            isReadOnlyProvider = { readOnly },
+            lokEngineGateway = fakeLok,
+            scope = backgroundScope,
+            onHardwareShortcut = { shortcuts += it },
+        )
+
+        // Shell-orchestrated & LOK desktop shortcuts
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_F, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_H, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_P, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_S, KeyEvent.ACTION_DOWN, 0, true, true, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, 0, true, true, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_K, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_L, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_E, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_R, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_J, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_M, KeyEvent.ACTION_DOWN, 0, true, false, true))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_EQUALS, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_MINUS, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_0, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_F5, KeyEvent.ACTION_DOWN, 0, false, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_F11, KeyEvent.ACTION_DOWN, 0, false, false, false))
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                UnoCommand.SEARCH_DIALOG,
+                UnoCommand.EXECUTE_SEARCH,
+                UnoCommand.PRINT_DEFAULT,
+                UnoCommand.SAVE_AS,
+                UnoCommand.PASTE_UNFORMATTED,
+                UnoCommand.HYPERLINK_DIALOG,
+                UnoCommand.LEFT_PARA,
+                UnoCommand.CENTER_PARA,
+                UnoCommand.RIGHT_PARA,
+                UnoCommand.JUSTIFY_PARA,
+                UnoCommand.INSERT_ANNOTATION,
+                UnoCommand.ZOOM_IN,
+                UnoCommand.ZOOM_OUT,
+                UnoCommand.ZOOM_RESET,
+                UnoCommand.IMPRESS_PRESENTATION,
+                UnoCommand.DESIGNER_DIALOG,
+            ),
+            shortcuts,
+        )
+        // Only engine-backed commands hit LOK; shell-orchestrated commands (Find/Print/Zoom/F5/F11) do not double-fire
+        assertEquals(
+            listOf(
+                "UNO:.uno:PasteUnformatted",
+                "UNO:.uno:HyperlinkDialog",
+                "UNO:.uno:LeftPara",
+                "UNO:.uno:CenterPara",
+                "UNO:.uno:RightPara",
+                "UNO:.uno:JustifyPara",
+                "UNO:.uno:InsertAnnotation",
+            ),
+            fakeLok.recordedEvents,
+        )
+
+        // Read-only mode blocks mutating shortcuts while permitting Find, Print, Zoom, and F5
+        readOnly = true
+        assertFalse(controller.onKeyEvent(KeyEvent.KEYCODE_V, KeyEvent.ACTION_DOWN, 0, true, true, false))
+        assertFalse(controller.onKeyEvent(KeyEvent.KEYCODE_M, KeyEvent.ACTION_DOWN, 0, true, false, true))
+        assertFalse(controller.onKeyEvent(KeyEvent.KEYCODE_L, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_F, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_P, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_0, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_F5, KeyEvent.ACTION_DOWN, 0, false, false, false))
+    }
+
     private class RecordingLokGateway : LokEngineGateway {
         val recordedEvents = mutableListOf<String>()
         override val events: Flow<LokCallbackEvent> = emptyFlow()

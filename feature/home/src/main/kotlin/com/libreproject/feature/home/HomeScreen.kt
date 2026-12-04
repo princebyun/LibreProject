@@ -20,8 +20,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CardDefaults
@@ -55,6 +58,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.libreproject.core.data.WebDavSyncEngine
+import com.libreproject.core.data.WebDavSyncWorker
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
 import com.libreproject.core.designsystem.LibreSpacing
@@ -89,6 +94,22 @@ fun HomeRoute(
         }
     }
 
+    val importTemplateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(HomeIntent.ImportTemplate(DocumentUri(uri.toString())))
+        }
+    }
+
+    val importFontLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onIntent(HomeIntent.ImportCustomFont(DocumentUri(uri.toString())))
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.sideEffects.collect { effect ->
             when (effect) {
@@ -97,6 +118,35 @@ fun HomeRoute(
                 }
                 is HomeSideEffect.NavigateToDocument -> {
                     onOpenDocument(effect.uri, effect.family)
+                }
+                is HomeSideEffect.ScheduleWebDavWork -> {
+                    val account = effect.account
+                    val firstDoc = uiState.recentDocuments.firstOrNull()
+                    val remoteUrl = WebDavSyncEngine.buildRemoteUrl(
+                        baseUrl = account.serverBaseUrl,
+                        rootPath = account.remoteRootPath,
+                        relativePath = firstDoc?.displayName ?: "sync_probe.odt",
+                    )
+                    if (firstDoc != null && firstDoc.uri.raw.startsWith("file://")) {
+                        val localPath = runCatching { java.io.File(java.net.URI(firstDoc.uri.raw)).absolutePath }.getOrNull()
+                        if (localPath != null) {
+                            WebDavSyncWorker.enqueueExpeditedSync(
+                                context = context,
+                                uniqueWorkName = "webdav_${account.id}",
+                                remoteUrl = remoteUrl,
+                                localFilePath = localPath,
+                                username = account.username,
+                            )
+                        }
+                    }
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.home_cloud_sync_scheduled, account.displayName),
+                    )
+                }
+                is HomeSideEffect.ShowInfoMessage -> {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.home_vault_notice_imported, effect.label),
+                    )
                 }
                 is HomeSideEffect.ShowErrorMessage -> {
                     snackbarHostState.showSnackbar(
@@ -112,6 +162,8 @@ fun HomeRoute(
         widthSizeClass = widthSizeClass,
         snackbarHostState = snackbarHostState,
         onIntent = viewModel::onIntent,
+        onRequestImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
+        onRequestImportFont = { importFontLauncher.launch(arrayOf("*/*")) },
     )
 }
 
@@ -122,6 +174,8 @@ fun HomeScreen(
     widthSizeClass: WindowWidthSizeClass,
     snackbarHostState: SnackbarHostState,
     onIntent: (HomeIntent) -> Unit,
+    onRequestImportTemplate: () -> Unit = {},
+    onRequestImportFont: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val gridColumns = when (widthSizeClass) {
@@ -142,6 +196,26 @@ fun HomeScreen(
                             text = stringResource(R.string.home_subtitle),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.TEMPLATES)) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = stringResource(R.string.home_action_templates),
+                        )
+                    }
+                    IconButton(onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.FONTS)) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.FontDownload,
+                            contentDescription = stringResource(R.string.home_action_fonts),
+                        )
+                    }
+                    IconButton(onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.CLOUD_ACCOUNTS)) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Cloud,
+                            contentDescription = stringResource(R.string.home_action_cloud),
                         )
                     }
                 },
@@ -233,6 +307,32 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    when (uiState.activeVaultSheet) {
+        HomeVaultSheet.TEMPLATES -> TemplatesGallerySheet(
+            templates = uiState.templates,
+            onCreateFromTemplate = { onIntent(HomeIntent.CreateFromTemplate(it)) },
+            onRequestImportTemplate = onRequestImportTemplate,
+            onDeleteTemplate = { onIntent(HomeIntent.DeleteTemplate(it)) },
+            onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
+        )
+        HomeVaultSheet.FONTS -> CustomFontVaultSheet(
+            fonts = uiState.customFonts,
+            onRequestImportFont = onRequestImportFont,
+            onRemoveFont = { onIntent(HomeIntent.RemoveCustomFont(it)) },
+            onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
+        )
+        HomeVaultSheet.CLOUD_ACCOUNTS -> WebDavAccountsSheet(
+            accounts = uiState.webDavAccounts,
+            onAddAccount = { name, url, user, root ->
+                onIntent(HomeIntent.AddWebDavAccount(name, url, user, root))
+            },
+            onRemoveAccount = { onIntent(HomeIntent.RemoveWebDavAccount(it)) },
+            onScheduleSync = { onIntent(HomeIntent.TriggerWebDavSync(it)) },
+            onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
+        )
+        null -> Unit
     }
 }
 

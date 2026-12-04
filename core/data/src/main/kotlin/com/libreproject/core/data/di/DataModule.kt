@@ -7,6 +7,8 @@ import androidx.datastore.dataStoreFile
 import androidx.room.Room
 import com.libreproject.core.data.AndroidDocumentOriginConnector
 import com.libreproject.core.data.DocumentOriginConnector
+import com.libreproject.core.data.HttpUrlConnectionWebDavClient
+import com.libreproject.core.data.WebDavHttpClient
 import com.libreproject.core.data.db.LibreDatabase
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.SessionJournalDao
@@ -27,6 +29,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindOriginConnector(impl: AndroidDocumentOriginConnector): DocumentOriginConnector
+
+    @Binds
+    @Singleton
+    abstract fun bindWebDavHttpClient(impl: HttpUrlConnectionWebDavClient): WebDavHttpClient
 }
 
 @Module

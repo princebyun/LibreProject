@@ -1,14 +1,22 @@
 package com.libreproject.core.canvas
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
 import android.text.InputType
+import android.view.DragEvent
 import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -22,13 +30,22 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.viewinterop.AndroidView
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
@@ -72,11 +89,17 @@ fun DocumentTiledSurface(
     onSelectionHandleDrag: (SelectionHandleKind, LokEngineGateway.TouchAction, Twip, Twip) -> Unit = { _, _, _, _ -> },
     onHardwareShortcut: (UnoCommand) -> Unit = {},
     onDocumentEdited: () -> Unit = {},
+    onSecondaryContextClick: (screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _, _ -> },
+    onDroppedText: (text: String, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _ -> },
+    onDroppedImageUri: (uriRaw: String, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _ -> },
+    canvasAccessibilityDescription: String = "",
+    canvasAccessibilityStateDescription: String = "",
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tileCache = remember(session.sessionId) { HardwareBufferTileCache() }
     val viewportRevision = remember(session.sessionId) { mutableLongStateOf(0L) }
+    var activeHoverIcon by remember(session.sessionId) { mutableStateOf(PointerIcon.Default) }
 
     val latestSession by rememberUpdatedState(session)
     val latestSelectionOverlay by rememberUpdatedState(selectionOverlay)
@@ -85,6 +108,9 @@ fun DocumentTiledSurface(
     val latestOnDocumentTap by rememberUpdatedState(onDocumentTap)
     val latestOnDocumentDoubleTap by rememberUpdatedState(onDocumentDoubleTap)
     val latestOnDocumentLongPress by rememberUpdatedState(onDocumentLongPress)
+    val latestOnSecondaryContextClick by rememberUpdatedState(onSecondaryContextClick)
+    val latestOnDroppedText by rememberUpdatedState(onDroppedText)
+    val latestOnDroppedImageUri by rememberUpdatedState(onDroppedImageUri)
 
     val inputController = remember(session.sessionId) {
         LokInputController(
@@ -107,6 +133,8 @@ fun DocumentTiledSurface(
             tileCache = tileCache,
             inputController = inputController,
             scope = scope,
+            onDroppedText = { text, tx, ty -> latestOnDroppedText(text, tx, ty) },
+            onDroppedImageUri = { uriRaw, tx, ty -> latestOnDroppedImageUri(uriRaw, tx, ty) },
         )
     }
 
@@ -146,11 +174,31 @@ fun DocumentTiledSurface(
             }
     }
 
-    DisposableEffect(session.sessionId, viewportController) {
+    DisposableEffect(session.sessionId, viewportController, tileCache) {
         viewportController.setRevisionListener {
             viewportRevision.longValue += 1L
         }
+        val trimCallbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                val visibleKeys = viewportController
+                    .computeTileGrid(latestSession.primaryViewId, includePrefetchRing = false)
+                    .mapTo(HashSet()) { it.key }
+                tileCache.trimForMemoryLevel(level, visibleKeys)
+                scope.launch {
+                    lokEngineGateway.trimNativeMemory(level)
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            @Deprecated("Deprecated in Android API 34")
+            override fun onLowMemory() {
+                onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            }
+        }
+        context.applicationContext.registerComponentCallbacks(trimCallbacks)
         onDispose {
+            context.applicationContext.unregisterComponentCallbacks(trimCallbacks)
             viewportController.setRevisionListener(null)
             surfaceView.dismissMagnifier()
             surfaceView.hideSoftKeyboard()
@@ -162,6 +210,57 @@ fun DocumentTiledSurface(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .semantics {
+                if (canvasAccessibilityDescription.isNotBlank()) {
+                    contentDescription = canvasAccessibilityDescription
+                }
+                if (canvasAccessibilityStateDescription.isNotBlank()) {
+                    stateDescription = canvasAccessibilityStateDescription
+                }
+            }
+            .pointerHoverIcon(activeHoverIcon)
+            .pointerInput(session.sessionId) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        when (event.type) {
+                            PointerEventType.Press -> {
+                                if (event.buttons.isSecondaryPressed) {
+                                    val change = event.changes.firstOrNull()
+                                    if (change != null) {
+                                        val pos = change.position
+                                        val (tx, ty) = viewportController.screenPointToDocumentTwips(pos.x, pos.y)
+                                        change.consume()
+                                        latestOnSecondaryContextClick(pos.x, pos.y, tx, ty)
+                                    }
+                                }
+                            }
+                            PointerEventType.Enter,
+                            PointerEventType.Move -> {
+                                val pos = event.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    val (tx, ty) = viewportController.screenPointToDocumentTwips(pos.x, pos.y)
+                                    val graphicBounds = latestSelectionOverlay.graphicSelection?.bounds
+                                    val overGraphic = graphicBounds != null &&
+                                        !graphicBounds.isEmpty &&
+                                        tx.value in graphicBounds.x.value..graphicBounds.right.value &&
+                                        ty.value in graphicBounds.y.value..graphicBounds.bottom.value
+                                    activeHoverIcon = when {
+                                        overGraphic -> PointerIcon.Hand
+                                        latestSession.family == DocumentFamily.CALC -> PointerIcon.Crosshair
+                                        latestSession.family == DocumentFamily.WRITER -> PointerIcon.Text
+                                        else -> PointerIcon.Default
+                                    }
+                                }
+                            }
+                            PointerEventType.Exit -> {
+                                activeHoverIcon = PointerIcon.Default
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             .pointerInput(session.sessionId) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     if (zoom != 1f) {
@@ -255,7 +354,9 @@ private class LibreTiledSurfaceView(
     private val tileCache: HardwareBufferTileCache,
     private val inputController: LokInputController,
     private val scope: CoroutineScope,
-) : SurfaceView(context), SurfaceHolder.Callback {
+    private val onDroppedText: (String, Twip, Twip) -> Unit,
+    private val onDroppedImageUri: (String, Twip, Twip) -> Unit,
+) : SurfaceView(context), SurfaceHolder.Callback, View.OnDragListener {
 
     private val inFlightKeys = Collections.synchronizedSet(mutableSetOf<TileKey>())
     private val placeholderPaint = Paint().apply {
@@ -278,6 +379,84 @@ private class LibreTiledSurfaceView(
         setZOrderMediaOverlay(false)
         isFocusable = true
         isFocusableInTouchMode = true
+        setOnDragListener(this)
+    }
+
+    override fun onDrag(view: View, event: DragEvent): Boolean {
+        if (session.isReadOnly) return false
+        return when (event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> {
+                val desc = event.clipDescription ?: return false
+                desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+                    desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) ||
+                    desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST) ||
+                    (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+            }
+            DragEvent.ACTION_DRAG_ENTERED,
+            DragEvent.ACTION_DRAG_LOCATION,
+            DragEvent.ACTION_DRAG_EXITED,
+            DragEvent.ACTION_DRAG_ENDED -> true
+            DragEvent.ACTION_DROP -> {
+                val clipData = event.clipData ?: return false
+                val desc = event.clipDescription
+                val hasImageMime = desc != null &&
+                    (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+                val (tx, ty) = viewportController.screenPointToDocumentTwips(event.x, event.y)
+                val dragPermissions = findHostActivity(context)?.requestDragAndDropPermissions(event)
+                var handled = false
+                try {
+                    for (i in 0 until clipData.itemCount) {
+                        val item = clipData.getItemAt(i)
+                        val itemUri = item.uri
+                        if (itemUri != null && (hasImageMime || isLikelyImageUri(itemUri.toString()))) {
+                            onDroppedImageUri(itemUri.toString(), tx, ty)
+                            handled = true
+                        } else {
+                            val text = item.coerceToText(context)?.toString().orEmpty()
+                            if (text.isNotBlank()) {
+                                onDroppedText(text, tx, ty)
+                                handled = true
+                            }
+                        }
+                    }
+                } finally {
+                    dragPermissions?.release()
+                }
+                handled
+            }
+            else -> false
+        }
+    }
+
+    fun startCrossWindowTextDrag(selectedText: String): Boolean {
+        if (selectedText.isBlank()) return false
+        val clip = ClipData.newPlainText("LibreSelection", selectedText)
+        return startDragAndDrop(
+            clip,
+            DragShadowBuilder(this),
+            null,
+            View.DRAG_FLAG_GLOBAL,
+        )
+    }
+
+    private fun findHostActivity(ctx: Context): Activity? {
+        var current: Context? = ctx
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    private fun isLikelyImageUri(uriRaw: String): Boolean {
+        val lower = uriRaw.lowercase()
+        return lower.endsWith(".png") ||
+            lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") ||
+            lower.endsWith(".webp") ||
+            lower.endsWith(".gif") ||
+            lower.endsWith(".svg") ||
+            lower.contains("image")
     }
 
     fun updateSession(updated: DocumentSession) {

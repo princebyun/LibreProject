@@ -290,6 +290,26 @@ value class UnoCommand(val command: String) {
         val WRITER_INSERT_ROWS_AFTER = UnoCommand(".uno:InsertRowsAfter")
         val WRITER_INSERT_COLUMNS_AFTER = UnoCommand(".uno:InsertColumnsAfter")
         val WRITER_DELETE_TABLE = UnoCommand(".uno:DeleteTable")
+
+        // Security, X.509 signatures, StarBasic macros, encrypted SaveAs, and printing
+        val SIGNATURE_DIALOG = UnoCommand(".uno:Signature")
+        val MACRO_DIALOG = UnoCommand(".uno:MacroDialog")
+        val RUN_MACRO = UnoCommand(".uno:RunMacro")
+        val SET_DOCUMENT_PROPERTIES = UnoCommand(".uno:SetDocumentProperties")
+        val SAVE_AS = UnoCommand(".uno:SaveAs")
+        val PRINT_DEFAULT = UnoCommand(".uno:PrintDefault")
+
+        // Desktop clipboard, hyperlink, media drop, search & viewport zoom shortcuts
+        val COPY = UnoCommand(".uno:Copy")
+        val CUT = UnoCommand(".uno:Cut")
+        val PASTE = UnoCommand(".uno:Paste")
+        val PASTE_UNFORMATTED = UnoCommand(".uno:PasteUnformatted")
+        val HYPERLINK_DIALOG = UnoCommand(".uno:HyperlinkDialog")
+        val INSERT_GRAPHIC = UnoCommand(".uno:InsertGraphic")
+        val SEARCH_DIALOG = UnoCommand(".uno:SearchDialog")
+        val ZOOM_IN = UnoCommand(".uno:ZoomPlus")
+        val ZOOM_OUT = UnoCommand(".uno:ZoomMinus")
+        val ZOOM_RESET = UnoCommand(".uno:Zoom100Percent")
     }
 }
 
@@ -576,4 +596,119 @@ data class StarMathState(
     val markupText: String = "",
     val cursorPosition: Int = 0,
     val isDirty: Boolean = false,
+)
+
+// --- Milestone 6: Base Studio (.odb), Security/X.509, StarBasic Macros, Vaults & WebDAV ---
+
+data class OdbColumnSpec(
+    val name: String,
+    val type: String = "TEXT",
+    val isPrimaryKey: Boolean = false,
+)
+
+data class OdbTableData(
+    val name: String,
+    val columns: List<OdbColumnSpec>,
+    val rows: List<List<String>>,
+)
+
+data class OdbSavedQuery(
+    val name: String,
+    val sql: String,
+)
+
+data class OdbFormEntry(
+    val id: String,
+    val name: String,
+    val boundTable: String,
+    val fields: List<String>,
+)
+
+data class OdbReportEntry(
+    val id: String,
+    val name: String,
+    val sourceTableOrQuery: String,
+    val summaryColumns: List<String>,
+)
+
+data class OdbSqlQueryResult(
+    val sql: String,
+    val columns: List<String> = emptyList(),
+    val rows: List<List<String>> = emptyList(),
+    val affectedRows: Int = 0,
+    val message: String? = null,
+    val isError: Boolean = false,
+)
+
+data class OdbDatabaseDocument(
+    val uri: DocumentUri,
+    val summary: OdbArchiveSummary,
+    val tables: List<OdbTableData>,
+    val savedQueries: List<OdbSavedQuery>,
+    val forms: List<OdbFormEntry>,
+    val reports: List<OdbReportEntry>,
+)
+
+data class X509CertificateSummary(
+    val subjectDn: String,
+    val issuerDn: String,
+    val serialHex: String,
+    val validFromIso: String,
+    val validUntilIso: String,
+    val sha256Fingerprint: String,
+    val isTrusted: Boolean = true,
+)
+
+data class DocumentSecurityState(
+    val isPasswordEncrypted: Boolean = false,
+    val hasModifyPassword: Boolean = false,
+    val signatureState: SignatureState = SignatureState.NONE,
+    val signatures: List<X509CertificateSummary> = emptyList(),
+)
+
+enum class MacroExecutionPolicy {
+    BLOCK_ALL,
+    PROMPT_ALWAYS,
+    TRUSTED_ONLY,
+}
+
+data class StarBasicMacroEntry(
+    val library: String,
+    val module: String,
+    val macroName: String,
+    val scriptUri: String,
+    val sourcePreview: String,
+)
+
+data class DocumentTemplateItem(
+    val id: String,
+    val displayName: String,
+    val family: DocumentFamily,
+    val extension: String,
+    val localFilePath: String,
+    val isBuiltIn: Boolean = false,
+)
+
+data class CustomFontEntry(
+    val id: String,
+    val familyName: String,
+    val fileName: String,
+    val localFilePath: String,
+    val sizeBytes: Long,
+)
+
+data class WebDavAccount(
+    val id: String,
+    val displayName: String,
+    val serverBaseUrl: String,
+    val username: String,
+    val remoteRootPath: String = "/Documents",
+    val lastSyncEpochMillis: Long? = null,
+)
+
+data class CloudSyncConflict(
+    val originUri: DocumentUri,
+    val conflictCopyUri: DocumentUri,
+    val remoteDisplayName: String,
+    val detectedAtEpochMillis: Long,
 )

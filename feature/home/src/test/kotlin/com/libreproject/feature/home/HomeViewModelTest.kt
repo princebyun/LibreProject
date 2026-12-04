@@ -1,14 +1,18 @@
 package com.libreproject.feature.home
 
+import androidx.datastore.core.DataStore
 import app.cash.turbine.test
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
+import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.data.prefs.UserPreferences
+import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import kotlinx.coroutines.Dispatchers
@@ -56,17 +60,19 @@ class HomeViewModelTest {
         val viewModel = buildViewModel(recentDao)
 
         viewModel.uiState.test {
-            assertEquals(0, awaitItem().recentDocuments.size)
-            val initial = awaitItem()
-            assertEquals(2, initial.recentDocuments.size)
+            advanceUntilIdle()
+            val latest = expectMostRecentItem()
+            assertEquals(2, latest.recentDocuments.size)
 
             viewModel.onIntent(HomeIntent.SelectFamilyFilter(DocumentFamily.CALC))
-            val calcOnly = awaitItem()
+            advanceUntilIdle()
+            val calcOnly = expectMostRecentItem()
             assertEquals(1, calcOnly.recentDocuments.size)
             assertEquals("Budget.ods", calcOnly.recentDocuments[0].displayName)
 
             viewModel.onIntent(HomeIntent.UpdateSearchQuery("nonexistent"))
-            assertEquals(0, awaitItem().recentDocuments.size)
+            advanceUntilIdle()
+            assertEquals(0, expectMostRecentItem().recentDocuments.size)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -88,6 +94,32 @@ class HomeViewModelTest {
         }
     }
 
+    @Test
+    fun createFromTemplateAndWebDavAccountManagement_workEndToEnd() = runTest(testDispatcher) {
+        val viewModel = buildViewModel(FakeRecentDao(emptyList()))
+        advanceUntilIdle()
+
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.AddWebDavAccount("Work Cloud", "https://dav.example.com", "kim", "/Docs"))
+            advanceUntilIdle()
+            val state = expectMostRecentItem()
+            assertEquals(3, state.templates.size)
+            assertEquals(1, state.webDavAccounts.size)
+            assertEquals("Work Cloud", state.webDavAccounts[0].displayName)
+
+            val calcTemplate = state.templates.first { it.family == DocumentFamily.CALC }
+            viewModel.sideEffects.test {
+                viewModel.onIntent(HomeIntent.CreateFromTemplate(calcTemplate))
+                advanceUntilIdle()
+                val nav = awaitItem() as HomeSideEffect.NavigateToDocument
+                assertEquals(DocumentFamily.CALC, nav.family)
+                assertTrue(nav.uri.raw.endsWith(".ods"))
+                cancelAndIgnoreRemainingEvents()
+            }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private fun buildViewModel(recentDao: RecentDocumentDao): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
         val connector = object : DocumentOriginConnector {
@@ -105,7 +137,19 @@ class HomeViewModelTest {
         }
         val recentStore = RecentDocumentsStore(recentDao, journalDao, testDispatcher)
         val creator = SampleDocumentCreator(connector, testDispatcher)
-        return HomeViewModel(recentStore, creator)
+        val prefsStore = UserPreferencesStore(InMemoryPrefsDataStore())
+        val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
+        return HomeViewModel(recentStore, creator, vault, prefsStore)
+    }
+
+    private class InMemoryPrefsDataStore : DataStore<UserPreferences> {
+        private val flow = MutableStateFlow(UserPreferences())
+        override val data: Flow<UserPreferences> = flow
+        override suspend fun updateData(transform: suspend (t: UserPreferences) -> UserPreferences): UserPreferences {
+            val next = transform(flow.value)
+            flow.value = next
+            return next
+        }
     }
 
     private class FakeRecentDao(initial: List<RecentDocumentEntity>) : RecentDocumentDao {

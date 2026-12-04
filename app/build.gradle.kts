@@ -10,12 +10,31 @@ android {
     defaultConfig {
         applicationId = "com.libreproject.app"
         versionCode = 1
-        versionName = "0.1.0-m1"
+        versionName = "1.0.0"
+    }
+
+    androidResources {
+        // Keep LibreOffice UNO type registries, resources, and native libraries uncompressed for mmap loading.
+        noCompress += listOf("rdb", "res", "xcd", "so")
+    }
+
+    bundle {
+        abi {
+            enableSplit = true
+        }
+        density {
+            enableSplit = true
+        }
+        language {
+            // Preserve all locale resources for multi-language document editing and spell/UI switching.
+            enableSplit = false
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

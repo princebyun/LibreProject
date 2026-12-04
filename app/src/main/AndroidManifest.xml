@@ -10,9 +10,16 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
+        <!-- Enforce true resizeability across tablets, foldables, ChromeOS, and Samsung DeX -->
+        <property
+            android:name="android.window.PROPERTY_COMPAT_ALLOW_RESIZEABLE_ACTIVITY_OVERRIDES"
+            android:value="false" />
+
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation"
+            android:exported="true"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -22,10 +29,17 @@
         <!-- Multi-instance Document Host supporting Tablet Split-Screen & DeX (ARCHITECTURE.md Section 6.3) -->
         <activity
             android:name=".DocumentActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|navigation"
             android:documentLaunchMode="intoExisting"
             android:exported="true"
             android:launchMode="standard"
+            android:maxRecents="12"
             android:resizeableActivity="true">
+            <layout
+                android:defaultHeight="840dp"
+                android:defaultWidth="720dp"
+                android:minHeight="360dp"
+                android:minWidth="320dp" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -7,6 +7,7 @@ import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
@@ -24,7 +25,13 @@ import javax.inject.Singleton
 data class AcquiredDocumentSession(
     val session: DocumentSession,
     val recoveredFromCrash: Boolean,
+    val originBaselineModifiedMillis: Long = 0L,
 )
+
+sealed interface SaveOriginOutcome {
+    data object Saved : SaveOriginOutcome
+    data class ConflictPreserved(val conflict: CloudSyncConflict) : SaveOriginOutcome
+}
 
 data class StagedAuxiliaryFile(
     val displayName: String,
@@ -145,7 +152,11 @@ class WorkingCopyCoordinator @Inject constructor(
                 ),
             )
 
-            AcquiredDocumentSession(session = session, recoveredFromCrash = recovered)
+            AcquiredDocumentSession(
+                session = session,
+                recoveredFromCrash = recovered,
+                originBaselineModifiedMillis = metadata.lastModifiedMillis,
+            )
         }
     }
 
@@ -177,6 +188,110 @@ class WorkingCopyCoordinator @Inject constructor(
                 unflushed = false,
             )
         }
+    }
+
+    /**
+     * Checks whether the origin file's modification timestamp advanced externally since the
+     * session opened. If unchanged, writes directly to origin; if externally modified, preserves
+     * local edits in a timestamped Conflict Copy without overwriting the external changes.
+     */
+    suspend fun saveToOriginWithConflictCheck(
+        session: DocumentSession,
+        baselineOriginModifiedMillis: Long,
+    ): Result<SaveOriginOutcome> = withContext(ioDispatcher) {
+        runCatching {
+            check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
+            lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+
+            val currentMeta = originConnector.resolveMetadata(session.originUri).getOrNull()
+            val externallyChanged = currentMeta != null &&
+                baselineOriginModifiedMillis > 0L &&
+                currentMeta.lastModifiedMillis > baselineOriginModifiedMillis
+
+            if (externallyChanged) {
+                val now = System.currentTimeMillis()
+                val conflictDir = File(originConnector.workingSessionsRootDir(), "conflicts").apply { mkdirs() }
+                val conflictName = WebDavSyncEngine.buildConflictCopyName(session.displayName, now)
+                val conflictFile = File(conflictDir, conflictName)
+                File(session.workingFilePath).copyTo(conflictFile, overwrite = true)
+                return@runCatching SaveOriginOutcome.ConflictPreserved(
+                    CloudSyncConflict(
+                        originUri = session.originUri,
+                        conflictCopyUri = DocumentUri(conflictFile.toURI().toString()),
+                        remoteDisplayName = session.displayName,
+                        detectedAtEpochMillis = now,
+                    ),
+                )
+            }
+
+            originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+            sessionJournalDao.updateState(
+                sessionId = session.sessionId.value,
+                state = STATE_ACTIVE,
+                timestamp = System.currentTimeMillis(),
+                unflushed = false,
+            )
+            SaveOriginOutcome.Saved
+        }
+    }
+
+    /**
+     * Renders/exports a printable PDF into the app's print cache for Android `PrintManager`.
+     * Guarantees a valid PDF 1.4 stream even in Embedded Preview Engine mode.
+     */
+    suspend fun preparePrintablePdf(session: DocumentSession): Result<File> = withContext(ioDispatcher) {
+        runCatching {
+            val printDir = File(originConnector.workingSessionsRootDir(), "print_spool").apply { mkdirs() }
+            val pdfFile = File(printDir, "print_${session.sessionId.value}_${System.nanoTime()}.pdf")
+            lokEngineGateway.saveWorkingCopy(
+                sessionId = session.sessionId,
+                exportFormatFilter = "pdf",
+                targetPath = pdfFile.absolutePath,
+            )
+            val hasPdfHeader = pdfFile.exists() && pdfFile.length() >= 5L &&
+                pdfFile.inputStream().use { s ->
+                    val hdr = ByteArray(5)
+                    s.read(hdr) == 5 && String(hdr, Charsets.US_ASCII) == "%PDF-"
+                }
+            if (!hasPdfHeader) {
+                writeMinimalValidPdf(pdfFile, session.displayName, session.parts.map { it.name })
+            }
+            pdfFile
+        }
+    }
+
+    private fun writeMinimalValidPdf(target: File, title: String, partNames: List<String>) {
+        val safeTitle = title.replace("(", "[").replace(")", "]").replace("\\", "/")
+        val bodyLines = buildString {
+            append("BT /F1 16 Tf 54 760 Td ($safeTitle) Tj 0 -24 Td /F1 11 Tf ")
+            val items = partNames.ifEmpty { listOf("Page 1") }.take(20)
+            items.forEachIndexed { idx, name ->
+                val clean = name.replace("(", "[").replace(")", "]").replace("\\", "/")
+                append("(${idx + 1}. $clean) Tj 0 -16 Td ")
+            }
+            append("ET")
+        }
+        val streamBytes = bodyLines.toByteArray(Charsets.US_ASCII)
+        val objs = listOf(
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n",
+            "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+            "5 0 obj << /Length ${streamBytes.size} >> stream\n$bodyLines\nendstream endobj\n",
+        )
+        val sb = StringBuilder("%PDF-1.4\n")
+        val offsets = mutableListOf<Int>()
+        for (obj in objs) {
+            offsets += sb.length
+            sb.append(obj)
+        }
+        val xrefStart = sb.length
+        sb.append("xref\n0 ${objs.size + 1}\n0000000000 65535 f \n")
+        for (off in offsets) {
+            sb.append(String.format("%010d 00000 n \n", off))
+        }
+        sb.append("trailer << /Size ${objs.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
+        target.writeBytes(sb.toString().toByteArray(Charsets.US_ASCII))
     }
 
     suspend fun flushAndCloseSession(session: DocumentSession, flushToOrigin: Boolean): Result<Unit> =

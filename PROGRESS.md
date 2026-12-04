@@ -8,31 +8,51 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main` (`origin` = `https://github.com/princebyun/LibreProject.git`, Milestone 4 + Milestone 5 전체 구현 완료 및 푸시 마감)
-  - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과** (`./gradlew verifyModuleDependencies :core:model:test testDebugUnitTest :core:common:assembleDebug :core:jsdialog-compose:assembleDebug :core:data:assembleDebug :core:document-canvas:assembleDebug :feature:suite-editors:assembleDebug :feature:editor-shell:assembleDebug` → `BUILD SUCCESSFUL`, 332 tasks, **18 test suites / 76 tests Green**, `:app:compileDebugKotlin` 포함)
-  - **호스트 참고**: 이번 검증 호스트는 Linux `aarch64`여서 Kotlin/Compose 컴파일·단위 테스트·AAR 조립은 모두 검증되었으나, 공식 Android NDK(`ndk-build`)가 `x86_64` 호스트만 지원하므로 `x86_64` PC 복귀 시 `./gradlew :app:assembleDebug`로 최종 APK 조립을 1회 확인 권장 (Milestone 2~5 작업에서 C++ ABI 변경 없음).
-- **이번 세션 완료 항목 (Milestone 4 + Milestone 5 전체 구현 완료)**
-  - **Milestone 4 (Calc 스프레드시트 전체 기능 슬라이스)**:
-    - `:core:model` & `:core:lok-engine`: Calc 전용 `UnoCommand` 42종, `DocumentPart.tabColorHex`, `SelectionOverlayState.cellSelectionArea`·`cellAutoFillArea`, `CalcSpreadsheetState`·`CalcHeaderEntry`·`CalcFreezeMode`·`CalcHeaderAxis`, `LOK_CALLBACK_CELL_ADDRESS (32)`·`CELL_SELECTION_AREA (39)`·`CELL_AUTO_FILL_AREA (40)`·`INVALIDATE_HEADER (31)` 파싱 및 Embedded 시트 CRUD 동기화.
-    - `:core:document-canvas`: `SelectionOverlayCanvas` 다중 셀 범위·자동 채우기(AutoFill) 핸들 드래그 및 O(custom + visible) Draw-phase 무리컴포지션 `CalcHeadersOverlay`(행/열 헤더 터치 리사이즈·전체 선택·틀 고정선).
-    - `:feature:suite-editors/calc` & `:feature:editor-shell`: `WindowSizeClass` 적응형 `CalcFormulaBar`(Compact IME 상단 밀착 / Medium 상단 고정 / Expanded 다중 줄 + 이름 상자 드롭다운) + `CalcFunctionWizardSheet`(26종 카탈로그 + `.uno:FunctionDialog`), `CalcSheetTabBar`(추가·이름변경·복제·이동·색상·보호·삭제), `CalcToolbarStrip`(정렬·자동필터·틀 고정·피벗·인플레이스 `chart2` 바) 및 5개 덱 `CalcInspectorDecks` 통합.
-  - **Milestone 5 (Impress, Draw, Math 및 인플레이스 복합 OLE 편집 완성)**:
-    - `:core:model` & `:core:lok-engine`: Impress·Draw·Math·표/OLE 전용 `UnoCommand` 45종, `ImpressDrawState`·`DrawLayer`·`SlideshowState`·`PresentationInkStroke`·`PresentationLaserPoint`·`StarMathState`, Embedded Impress/Draw 슬라이드 CRUD 동기화.
-    - `:core:document-canvas`: `SelectionOverlayCanvas` 도형/OLE 8방향 리사이즈 + 상단 회전 핸들(`GRAPHIC_ROTATE`) 히트테스트·드래그, `DocumentTiledSurface` 도형/OLE 더블탭 인플레이스 진입 분기(`clickCount = 2`).
-    - `:feature:suite-editors` (`impress`, `draw`, `math`, `InPlaceOleContextualBar`) & `:feature:editor-shell`: 적응형 `ImpressSlideSorter`(Compact 캐러셀 시트 / Medium 120dp 접이식 레일 / Expanded 180dp 고정 패널), `ImpressSlideshowOverlay`(`DisplayManager`/`Presentation` 외부 모니터 듀얼 화면 발표자 콘솔·레이저·4색 판서·타이머·발표자 노트), `DrawShapeToolsAndInspector`(도형/베지어/커넥터/정렬·배분/레이어/전환·애니메이션), `StarMathEditorPanel`(36종 시각 기호 팔레트 + 마크업 편집기), `InPlaceOleContextualBar`(`EMBEDDED_MATH`/`EMBEDDED_CHART`/`WRITER_TABLE` 통합 인플레이스 편집) 및 `BackHandler` 슬라이드쇼 최우선 종료 통합.
-  - **단위 테스트**: Milestone 4~5에서 총 13개 테스트 신규 추가 → 전 모듈 **18개 스위트 76개 단위 테스트 전원 통과**.
+  - **브랜치**: `main` (`origin/main` = `https://github.com/princebyun/LibreProject.git`, Milestone 6~7 최종 반영 커밋 푸시 완료 기준)
+  - **빌드/테스트 상태**: **정상 빌드 및 전체 단위 테스트 통과 (전 마일스톤 1~7 완료)** — `./gradlew verifyModuleDependencies verify16KbPageAlignment :core:model:test testDebugUnitTest :core:common:assembleDebug :core:jsdialog-compose:assembleDebug :core:data:assembleDebug :core:document-canvas:assembleDebug :feature:suite-editors:assembleDebug :feature:editor-shell:assembleDebug :feature:home:assembleDebug :feature:base-studio:assembleDebug` → **`BUILD SUCCESSFUL`** (363 tasks, **21 test suites / 89 tests Green**, `:app:compileDebugKotlin` 및 `./scripts/verify_16kb_elf_alignment.sh` PASS)
+  - **호스트 참고**: 현재 검증 호스트는 Linux `aarch64`로 전 모듈 Kotlin/Compose 컴파일·단위 테스트·AAR 조립·16KB 빌드 플래그 검증은 정상 통과함. NDK `ndk-build` 최종 APK/AAB 바이너리 패키징(`:app:assembleDebug`, `:app:bundleRelease`)은 `x86_64` PC에서 수행 필요.
+- **이번 세션 완료 항목 (Milestone 6 + Milestone 7 최종 마감)**
+  - **Milestone 6 (Base 스튜디오, 보안·전자서명, 매크로, 템플릿/폰트 보관함, 인쇄·WebDAV 동기화)**:
+    - `:core:data`: `OdbDatabaseRepository`·`OdbSqlEngine`(`.odb` SQL 실행기 및 테이블/쿼리/폼/리포트 왕복 영속화), `DocumentSecurityInspector`(PBKDF2/AES-256-GCM 암호화, X.509 전자서명 검증/서명, StarBasic 매크로 스캐너), `TemplateAndFontVault`(템플릿 3종 및 커스텀 폰트 보관함), `WebDavSyncEngine`·`WebDavSyncWorker`(충돌 사본 보존 및 WorkManager 동기화), `WorkingCopyCoordinator.preparePrintablePdf()`.
+    - `:feature:base-studio` (`BaseStudioViewModel`, `BaseStudioScreen` 4탭 DB 스튜디오), `:feature:editor-shell` (`DocumentPrintAdapter`, `EditorSecurityDialogs`), `:feature:home` (`HomeVaultSheets`).
+  - **Milestone 7 (대화면 멀티윈도우, 데스크톱 입력·드롭·메모리 튜닝, 릴리스 패키징 & 16KB CI)**:
+    - `:core:model` & `:core:document-canvas`: 전체 데스크톱 단축키 `LokInputController`, `BoundedTilePool`·`TileMemoryTrimPolicy`·`TileCacheMetrics` 24 MiB VRAM 프로파일러, `DocumentTiledSurface` (`ComponentCallbacks2.onTrimMemory` 연동, 마우스 호버 커서 `PointerIcon`, 우클릭 컨텍스트 트리거, 분할 화면 교차 창 텍스트·이미지 Drag & Drop, TalkBack 시맨틱).
+    - `:feature:editor-shell`: `EditorViewModel`·`EditorScreen` 우클릭 Material 3 컨텍스트 메뉴, 단축키 라우팅, 드롭 텍스트/이미지 삽입, `LiveRegionMode.Polite`·`heading()` 시맨틱 보강.
+    - `:app` & CI: `AndroidManifest.xml`·`DocumentActivity`·`MainActivity` 분할 화면 `configChanges` 유지·`maxRecents="12"`·`FLAG_ACTIVITY_LAUNCH_ADJACENT`·창별 `TaskDescription`, `app/build.gradle.kts` (`versionName="1.0.0"`, R8/리소스 축소, AAB ABI/Density split, `noCompress`), `app/proguard-rules.pro`, `scripts/verify_16kb_elf_alignment.sh`, 루트 `verify16KbPageAlignment` 태스크.
+    - **테스트**: `PerformanceAndStressTest`(1,000페이지 Writer · 100,000행 Calc · 500타일 VRAM 회수 191ms 통과), 멀티 인스턴스 세션 격리 테스트 등 총 **21개 스위트 89개 단위 테스트 전원 통과**.
 - **중단 지점 및 주의사항**
-  - Milestone 4 + Milestone 5 범위가 미완성 코드·`TODO` 없이 완전히 마감되어 `main`에 반영됨.
-  - `x86_64` PC 복귀 시 `./gradlew :app:assembleDebug`로 최종 APK 조립 확인 권장.
-  - **아직 연결하지 않은 로직 (Milestone 6 대상)**: `:feature:base-studio` 내장 Firebird/SQLite `.odb` 테이블 그리드 편집·SQL 쿼리 실행기·폼/리포트 실행, 비밀번호 암호화 저장·X.509 전자서명(`xmlsecurity`), 사용자 승인 샌드박스 StarBasic 매크로 실행기, 템플릿(`.ott`/`.ots`/`.otp`)·커스텀 폰트 보관함, Android `PrintManager` 시스템 인쇄, WebDAV/Nextcloud `WorkManager` 백그라운드 동기화 및 오프라인 충돌 사본 비교 플로우.
+  - **ARCHITECTURE.md 로드맵 7개 전체 마일스톤(1~7) 구현 완료** (미완성 코드·`TODO` 없음, 작업 트리 클린 상태).
+  - 프리빌트 `liblo-native-code.so` 미번들 시 `NativeLokBridge`는 내장 C++20 `AHardwareBuffer` 타일 래스터라이저 모드로 안전 동작하며, 추후 크로스 컴파일된 `liblo-native-code.so`를 `core/lok-engine/src/main/jniLibs/arm64-v8a/`에 배치하면 자동 전환됨.
 - **다음 PC 첫 작업 지시서**
-  - **Milestone 6**(LibreOffice Base 스튜디오, 보안, 매크로 및 인쇄/클라우드 통합)에 착수하세요:
-    1. `feature/base-studio/`의 `.odb` 아카이브 파서·뷰모델을 확장해 테이블 데이터 그리드 CRUD, SQL 쿼리 빌더/실행기, 폼/리포트 실행 UI를 완성하고, `:core:data`에 템플릿/커스텀 폰트 보관함·WebDAV/Nextcloud `WorkManager` 동기화 및 오프라인 충돌 사본 감지 로직을 추가하세요.
-    2. `feature/editor-shell/`에 암호화 저장/X.509 전자서명 상태 배지·StarBasic 매크로 승인 샌드박스 다이얼로그·Android `PrintManager` PDF 인쇄 어댑터를 통합하세요.
+  - `x86_64` PC에서 `git pull origin main` 후 `./gradlew :app:assembleDebug :app:bundleRelease`로 최종 APK/AAB를 빌드하고, `./scripts/verify_16kb_elf_alignment.sh app/build/outputs/bundle/release/app-release.aab`로 16KB ELF 바이너리 정렬을 최종 검증한 뒤 실기기/태블릿 분할 화면 스모크 테스트를 진행하세요.
 
 ---
 
 ## 완료된 마일스톤
+
+### Milestone 7: 대화면 멀티윈도우 고도화, 극한 성능 튜닝 및 스토어 배포 패키징 ✅ (2026-12-04)
+- **데스크톱 입력·호버/컨텍스트 메뉴·교차 창 Drag & Drop·메모리 프로파일링 (`:core:model`, `:core:document-canvas`, `:feature:editor-shell`)**:
+  - `LokInputController`: 전체 데스크톱 단축키(`Ctrl+F/H/P/K/Shift+S/Shift+V/L/E/R/J/Alt+M/+/-/0`, `F5`, `F11`) 매핑 및 읽기 전용 모드 권한 분리.
+  - `HardwareBufferTileCache` / `BoundedTilePool` / `TileMemoryTrimPolicy`: 24 MiB(96타일) VRAM 상한·LRU 퇴거·`onTrimMemory` 수준별 회수 지표 계측 및 `DocumentTiledSurface` `ComponentCallbacks2` 실시간 연동.
+  - `DocumentTiledSurface` & `EditorScreen` & `EditorViewModel`: 마우스 호버 포인터 아이콘(`Text`/`Crosshair`/`Hand`), 우클릭(`isSecondaryPressed`) 포인터 위치 컨텍스트 메뉴, 분할 화면 교차 창 텍스트·이미지 Drag & Drop 삽입, TalkBack 시맨틱(`contentDescription`/`stateDescription`/`heading`/`LiveRegionMode.Polite`) 보강.
+- **멀티윈도우 분할 화면 격리·스토어 릴리스 패키징·16KB CI 검증 (`:app`, `scripts/`, `build.gradle.kts`)**:
+  - `AndroidManifest.xml` & `DocumentActivity` & `MainActivity`: 분할 화면·폴더블·DeX `configChanges` 세션 보존, `maxRecents="12"`, `FLAG_ACTIVITY_LAUNCH_ADJACENT`, 창별 `TaskDescription` 라벨.
+  - `app/build.gradle.kts` (`versionName="1.0.0"`, R8/리소스 축소, AAB ABI·밀도 분할, `noCompress`), `app/proguard-rules.pro` (JNI/Serialization/Room/WorkManager 보존 규칙), `scripts/verify_16kb_elf_alignment.sh` 및 `verify16KbPageAlignment` Gradle 태스크 구축.
+- **검증 결과**:
+  - `./gradlew verifyModuleDependencies verify16KbPageAlignment :core:model:test testDebugUnitTest :core:common:assembleDebug :core:jsdialog-compose:assembleDebug :core:data:assembleDebug :core:document-canvas:assembleDebug :feature:suite-editors:assembleDebug :feature:editor-shell:assembleDebug :feature:home:assembleDebug :feature:base-studio:assembleDebug` 전체 통과 (363 tasks, **21 test suites / 89 tests Green**, 1,000페이지 Writer · 100,000행 Calc · 500타일 VRAM 회수 스트레스 테스트 191ms 통과) 및 `./scripts/verify_16kb_elf_alignment.sh` 통과.
+
+### Milestone 6: LibreOffice Base 스튜디오, 보안(암호화·전자서명), 매크로 및 인쇄/클라우드 통합 ✅ (2026-12-03)
+- **Base 스튜디오·보안·템플릿/폰트 보관함·WebDAV 동기화 (`:core:model`, `:core:data`)**:
+  - `OdbDatabaseRepository` & `OdbSqlEngine`: `.odb` 테이블/쿼리/폼/리포트 왕복 영속화 및 SQL 실행기(`SELECT`/`WHERE`/`LIKE`/`ORDER BY`/`LIMIT`/`INSERT`/`UPDATE`/`DELETE`/`CREATE TABLE`).
+  - `DocumentSecurityInspector`: PBKDF2-HMAC-SHA256 + AES-256-GCM 암호화/복호화, X.509 `META-INF/documentsignatures.xml` 검증·서명, StarBasic 매크로 스캐너.
+  - `TemplateAndFontVault`: `.ott`/`.ots`/`.otp` 기본/사용자 템플릿 관리 및 `.ttf`/`.otf`/`.ttc` 매직 헤더 검증 커스텀 폰트 보관함.
+  - `WebDavSyncEngine` & `WebDavSyncWorker` & `WorkingCopyCoordinator`: ETag/타임스탬프 기반 오프라인 충돌 사본 보존, `WorkManager` Expedited 백그라운드 동기화, Android `PrintManager` PDF 인쇄 스테이징.
+- **UI 통합 (`:feature:base-studio`, `:feature:editor-shell`, `:feature:home`)**:
+  - `:feature:base-studio`: 4탭 인터랙티브 Base 스튜디오(테이블 그리드 CRUD, SQL 실행기, 레코드 폼 편집기, 요약 리포트).
+  - `:feature:editor-shell`: `LibrePdfPrintDocumentAdapter`(`PrintManager`), AES-256 암호화 다이얼로그, X.509 전자서명 시트, StarBasic 매크로 승인 샌드박스, 충돌 사본 `.uno:CompareDocuments` 다이얼로그 통합.
+  - `:feature:home`: 템플릿 갤러리·커스텀 폰트 보관함·WebDAV/Nextcloud 계정 및 동기화 예약 시트 통합.
+- **검증 결과**:
+  - `./gradlew verifyModuleDependencies :core:model:test testDebugUnitTest :core:common:assembleDebug :core:jsdialog-compose:assembleDebug :core:data:assembleDebug :core:document-canvas:assembleDebug :feature:suite-editors:assembleDebug :feature:editor-shell:assembleDebug :feature:home:assembleDebug :feature:base-studio:assembleDebug` 전체 통과 (362 tasks, **20 test suites / 83 tests Green**).
 
 ### Milestone 5: Impress, Draw, Math 및 인플레이스 복합 OLE 편집 완성 ✅ (2026-12-03)
 - **도메인 모델·엔진 동기화·도형/OLE 조작 핸들**:

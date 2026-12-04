@@ -169,10 +169,38 @@ class SampleDocumentCreator @Inject constructor(
 
                     if (family == DocumentFamily.BASE) {
                         zip.putNextEntry(ZipEntry("database/firebird.fdb"))
-                        zip.write("FIREBIRD_SCHEMA_PLACEHOLDER".toByteArray(Charsets.UTF_8))
+                        zip.write("FIREBIRD_EMBEDDED_STORE".toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                        zip.putNextEntry(ZipEntry(OdbDatabaseRepository.TABLES_JSON_ENTRY))
+                        zip.write(
+                            """
+                            {
+                              "tables": [
+                                {
+                                  "name": "ITEMS",
+                                  "columns": [
+                                    {"name": "ID", "type": "INTEGER", "isPrimaryKey": true},
+                                    {"name": "NAME", "type": "TEXT", "isPrimaryKey": false},
+                                    {"name": "CATEGORY", "type": "TEXT", "isPrimaryKey": false},
+                                    {"name": "QTY", "type": "INTEGER", "isPrimaryKey": false},
+                                    {"name": "PRICE", "type": "REAL", "isPrimaryKey": false}
+                                  ],
+                                  "rows": [
+                                    ["1", "Android Tablet Pro", "Hardware", "14", "890000"],
+                                    ["2", "Stylus Pen Gen2", "Accessory", "42", "129000"],
+                                    ["3", "USB-C Dock 4K", "Accessory", "8", "78000"]
+                                  ]
+                                }
+                              ]
+                            }
+                            """.trimIndent().toByteArray(Charsets.UTF_8),
+                        )
                         zip.closeEntry()
                         zip.putNextEntry(ZipEntry("forms/Obj11/content.xml"))
-                        zip.write("<form name=\"MainForm\"/>".toByteArray(Charsets.UTF_8))
+                        zip.write("""<form name="MainForm" table="ITEMS"/>""".toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                        zip.putNextEntry(ZipEntry("reports/Rep11/content.xml"))
+                        zip.write("""<report name="InventorySummary" source="ITEMS"/>""".toByteArray(Charsets.UTF_8))
                         zip.closeEntry()
                     }
                 }

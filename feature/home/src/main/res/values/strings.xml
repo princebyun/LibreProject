@@ -13,4 +13,24 @@
     <string name="home_action_unpin">고정 해제</string>
     <string name="home_action_remove_recent">목록에서 제거</string>
     <string name="home_error_create_failed">문서를 생성하지 못했습니다: %1$s</string>
+    <string name="home_action_templates">템플릿 갤러리 (.ott/.ots/.otp)</string>
+    <string name="home_action_fonts">커스텀 폰트 보관함</string>
+    <string name="home_action_cloud">WebDAV · Nextcloud 계정</string>
+    <string name="home_templates_title">문서 템플릿 (.ott · .ots · .otp)</string>
+    <string name="home_templates_import">템플릿 가져오기</string>
+    <string name="home_templates_builtin_badge">기본 제공</string>
+    <string name="home_fonts_title">커스텀 폰트 보관함 (.ttf · .otf · .ttc)</string>
+    <string name="home_fonts_subtitle">등록된 폰트는 LibreOffice 네이티브 fontconfig 경로에 자동 마운트됩니다.</string>
+    <string name="home_fonts_import">폰트 파일 등록</string>
+    <string name="home_fonts_empty">등록된 사용자 폰트가 없습니다.</string>
+    <string name="home_cloud_title">WebDAV · Nextcloud 스토리지</string>
+    <string name="home_cloud_name_hint">계정 이름 (예: 회사 Nextcloud)</string>
+    <string name="home_cloud_url_hint">WebDAV URL (https://cloud.example.com/remote.php/dav/files/user)</string>
+    <string name="home_cloud_user_hint">사용자 이름</string>
+    <string name="home_cloud_root_hint">원격 폴더 경로 (예: /Documents)</string>
+    <string name="home_cloud_add_account">계정 추가</string>
+    <string name="home_cloud_sync_now">WorkManager 동기화</string>
+    <string name="home_cloud_empty">연결된 WebDAV/Nextcloud 계정이 없습니다.</string>
+    <string name="home_cloud_sync_scheduled">백그라운드 WebDAV 동기화가 예약되었습니다 (%1$s).</string>
+    <string name="home_vault_notice_imported">항목을 성공적으로 등록했습니다: %1$s</string>
 </resources>

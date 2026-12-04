@@ -364,8 +364,69 @@ class DefaultLokEngineGatewayTest {
         }
     }
 
+    @Test
+    fun multiInstanceSplitScreenSessions_isolateCallbacksStateAndForwardTrimMemory() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+
+        val writerFile = tempFolder.newFile("report.txt").apply { writeText("Quarter summary") }
+        val calcFile = tempFolder.newFile("budget.csv").apply { writeText("Item,Cost\nCloud,120") }
+
+        gateway.events.test {
+            val writerSession = gateway.openSession(
+                sessionId = SessionId("win-writer"),
+                workingFilePath = writerFile.absolutePath,
+                displayName = "report.txt",
+                mimeType = "text/plain",
+                originUriRaw = writerFile.toURI().toString(),
+            ).getOrThrow()
+            assertEquals(SessionId("win-writer"), (awaitItem() as LokCallbackEvent.ContextChanged).sessionId)
+
+            val calcSession = gateway.openSession(
+                sessionId = SessionId("win-calc"),
+                workingFilePath = calcFile.absolutePath,
+                displayName = "budget.csv",
+                mimeType = "text/csv",
+                originUriRaw = calcFile.toURI().toString(),
+            ).getOrThrow()
+            assertEquals(SessionId("win-calc"), (awaitItem() as LokCallbackEvent.ContextChanged).sessionId)
+            assertEquals(SessionId("win-writer"), writerSession.sessionId)
+            assertEquals(SessionId("win-calc"), calcSession.sessionId)
+
+            // Interleave callbacks from both side-by-side split-screen instances
+            fakeBackend.emitNativeCallback("win-writer", 0, LokSelectionCallbackParser.CALLBACK_TEXT_SELECTION, "100, 200, 1400, 280")
+            val writerSel = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertEquals(SessionId("win-writer"), writerSel.sessionId)
+            assertEquals(1, writerSel.overlay.textSelectionRects.size)
+
+            fakeBackend.emitNativeCallback("win-calc", 0, LokSelectionCallbackParser.CALLBACK_CELL_FORMULA, "=SUM(B2:B10)")
+            val calcFormula = awaitItem() as LokCallbackEvent.CalcFormulaOrAddressChanged
+            assertEquals(SessionId("win-calc"), calcFormula.sessionId)
+            assertEquals("=SUM(B2:B10)", calcFormula.formulaText)
+
+            // Closing window 1 must not disrupt window 2's active native handle or callbacks
+            gateway.closeSession(SessionId("win-writer"))
+            assertEquals(1, fakeBackend.closedHandles.size)
+
+            fakeBackend.emitNativeCallback("win-calc", 0, LokSelectionCallbackParser.CALLBACK_CELL_ADDRESS, "B2")
+            val calcAddr = awaitItem() as LokCallbackEvent.CalcFormulaOrAddressChanged
+            assertEquals(SessionId("win-calc"), calcAddr.sessionId)
+            assertEquals("B2", calcAddr.addressLabel)
+
+            // OS onTrimMemory forwards directly to native LOK engine
+            gateway.trimNativeMemory(level = 15)
+            assertEquals(listOf(15), fakeBackend.trimmedLevels)
+
+            gateway.closeSession(SessionId("win-calc"))
+            assertEquals(2, fakeBackend.closedHandles.size)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private class FakeLokNativeBackend : LokNativeBackend {
+        private var nextHandle = 101L
         val closedHandles = mutableListOf<Long>()
+        val trimmedLevels = mutableListOf<Int>()
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
         fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
@@ -388,7 +449,7 @@ class DefaultLokEngineGatewayTest {
             heightTwips: Long,
             partNames: Array<String>,
             partLineBlocks: Array<String>,
-        ): Long = 101L
+        ): Long = nextHandle++
 
         override fun paintTileToHardwareBuffer(
             docHandle: Long,
@@ -407,7 +468,9 @@ class DefaultLokEngineGatewayTest {
         override fun postExtTextInput(docHandle: Long, phase: Int, text: String) = Unit
         override fun sendDialogEvent(windowId: Long, argsJson: String) = Unit
         override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean = true
-        override fun trimMemory(level: Int) = Unit
+        override fun trimMemory(level: Int) {
+            trimmedLevels += level
+        }
         override fun closeDocument(docHandle: Long) {
             closedHandles += docHandle
         }

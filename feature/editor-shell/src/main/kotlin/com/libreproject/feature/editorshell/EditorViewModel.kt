@@ -6,13 +6,18 @@ import androidx.lifecycle.viewModelScope
 import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.common.JsDialogTreeMerger
+import com.libreproject.core.data.DocumentSecurityInspector
+import com.libreproject.core.data.SaveOriginOutcome
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentSecurityState
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.DrawLayer
@@ -24,11 +29,12 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
-import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.StarBasicMacroEntry
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
@@ -76,8 +82,13 @@ data class EditorUiState(
     val isInPlaceOleActive: Boolean = false,
     val syncStatus: SyncBadgeState = SyncBadgeState.SAVED,
     val isExporting: Boolean = false,
+    val isPrinting: Boolean = false,
     val searchBarState: SearchBarState? = null,
     val recoveredFromCrash: Boolean = false,
+    val securityState: DocumentSecurityState = DocumentSecurityState(),
+    val detectedMacros: List<StarBasicMacroEntry> = emptyList(),
+    val macroPolicy: MacroExecutionPolicy = MacroExecutionPolicy.PROMPT_ALWAYS,
+    val activeConflict: CloudSyncConflict? = null,
 ) {
     sealed interface LoadingPhase {
         data object Initializing : LoadingPhase
@@ -170,6 +181,18 @@ sealed interface EditorIntent {
     data class UpdateStarMathMarkup(val markup: String) : EditorIntent
     data class InsertStarMathSymbol(val token: String) : EditorIntent
     data class CommitStarMathMarkup(val markup: String) : EditorIntent
+    // Milestone 6: Security, X.509 Signatures, StarBasic Macros, Print & Conflict Compare
+    data object PrintDocument : EditorIntent
+    data class SaveEncryptedCopy(val password: String) : EditorIntent
+    data class SignDocumentWithX509(val signerCommonName: String) : EditorIntent
+    data class SetMacroPolicy(val policy: MacroExecutionPolicy) : EditorIntent
+    data class ApproveAndRunMacro(val macro: StarBasicMacroEntry) : EditorIntent
+    data object ResolveConflictByCompare : EditorIntent
+    data object DismissConflictDialog : EditorIntent
+    // Milestone 7: Cross-Window Drag & Drop & Desktop Shortcut Routing
+    data class HandleDroppedText(val text: String, val xTwip: Twip, val yTwip: Twip) : EditorIntent
+    data class HandleDroppedImage(val imageUri: DocumentUri, val xTwip: Twip, val yTwip: Twip) : EditorIntent
+    data class HandleDesktopShortcut(val command: UnoCommand) : EditorIntent
     data class DispatchJsDialogEvent(
         val dialogId: String,
         val widgetId: String,
@@ -184,7 +207,14 @@ sealed interface EditorIntent {
 sealed interface EditorSideEffect {
     data class ShowRecoveryBanner(val message: String) : EditorSideEffect
     data object ShowSavedToast : EditorSideEffect
+    data object ShowEncryptedToast : EditorSideEffect
+    data object ShowSignedToast : EditorSideEffect
+    data class ShowMacroExecutedToast(val macroName: String) : EditorSideEffect
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
+    data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect
+    data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect
+    data object ShowDroppedTextToast : EditorSideEffect
+    data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
     data class ShowError(val message: String) : EditorSideEffect
     data object FinishDocumentActivity : EditorSideEffect
 }
@@ -193,6 +223,7 @@ sealed interface EditorSideEffect {
 class EditorViewModel @Inject constructor(
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     val lokEngineGateway: LokEngineGateway,
+    private val securityInspector: DocumentSecurityInspector,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -202,6 +233,7 @@ class EditorViewModel @Inject constructor(
     val sideEffects: Flow<EditorSideEffect> = _sideEffects.receiveAsFlow()
 
     private var currentUri: DocumentUri? = null
+    private var originBaselineModifiedMillis: Long = 0L
     private var callbackCollectorJob: Job? = null
     private var idleCheckpointJob: Job? = null
     private val persistenceMutex = Mutex()
@@ -1275,6 +1307,51 @@ class EditorViewModel @Inject constructor(
                 }
                 markModifiedAndScheduleCheckpoint()
             }
+            EditorIntent.PrintDocument -> {
+                prepareAndLaunchPrintJob()
+            }
+            is EditorIntent.SaveEncryptedCopy -> {
+                encryptAndSaveCurrentSession(intent.password)
+            }
+            is EditorIntent.SignDocumentWithX509 -> {
+                signCurrentSessionWithX509(intent.signerCommonName)
+            }
+            is EditorIntent.SetMacroPolicy -> {
+                _uiState.update { it.copy(macroPolicy = intent.policy) }
+            }
+            is EditorIntent.ApproveAndRunMacro -> {
+                val session = _uiState.value.session ?: return
+                if (_uiState.value.macroPolicy == MacroExecutionPolicy.BLOCK_ALL) {
+                    _sideEffects.trySend(EditorSideEffect.ShowError("Macro execution is blocked by current policy"))
+                    return
+                }
+                viewModelScope.launch {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.RUN_MACRO,
+                        args = mapOf("ScriptUri" to UnoArgValue.Str(intent.macro.scriptUri)),
+                    )
+                    _sideEffects.trySend(EditorSideEffect.ShowMacroExecutedToast(intent.macro.macroName))
+                }
+            }
+            EditorIntent.ResolveConflictByCompare -> {
+                val conflict = _uiState.value.activeConflict ?: return
+                _uiState.update { it.copy(activeConflict = null) }
+                compareWithSecondaryDocument(conflict.conflictCopyUri)
+            }
+            EditorIntent.DismissConflictDialog -> {
+                _uiState.update { it.copy(activeConflict = null) }
+            }
+            is EditorIntent.HandleDroppedText -> {
+                insertDroppedTextAt(intent.text, intent.xTwip, intent.yTwip)
+            }
+            is EditorIntent.HandleDroppedImage -> {
+                insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip)
+            }
+            is EditorIntent.HandleDesktopShortcut -> {
+                handleDesktopShortcut(intent.command)
+            }
             is EditorIntent.DispatchJsDialogEvent -> {
                 val session = _uiState.value.session ?: return
                 viewModelScope.launch {
@@ -1377,21 +1454,137 @@ class EditorViewModel @Inject constructor(
             persistenceMutex.withLock {
                 val activeSession = _uiState.value.session ?: return@withLock
                 _uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                workingCopyCoordinator.saveToOrigin(activeSession)
-                    .onSuccess {
-                        hasUncheckpointedEdits = false
-                        _uiState.update { current ->
-                            current.copy(
-                                session = current.session?.copy(isModified = false),
-                                syncStatus = SyncBadgeState.SAVED,
-                            )
+                workingCopyCoordinator.saveToOriginWithConflictCheck(
+                    session = activeSession,
+                    baselineOriginModifiedMillis = originBaselineModifiedMillis,
+                )
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            SaveOriginOutcome.Saved -> {
+                                hasUncheckpointedEdits = false
+                                originBaselineModifiedMillis = System.currentTimeMillis()
+                                _uiState.update { current ->
+                                    current.copy(
+                                        session = current.session?.copy(isModified = false),
+                                        syncStatus = SyncBadgeState.SAVED,
+                                        activeConflict = null,
+                                    )
+                                }
+                                _sideEffects.trySend(EditorSideEffect.ShowSavedToast)
+                            }
+                            is SaveOriginOutcome.ConflictPreserved -> {
+                                hasUncheckpointedEdits = false
+                                _uiState.update { current ->
+                                    current.copy(
+                                        syncStatus = SyncBadgeState.CONFLICT,
+                                        activeConflict = outcome.conflict,
+                                    )
+                                }
+                                _sideEffects.trySend(
+                                    EditorSideEffect.OpenConflictComparison(
+                                        originalUri = outcome.conflict.originUri,
+                                        conflictCopyUri = outcome.conflict.conflictCopyUri,
+                                    ),
+                                )
+                            }
                         }
-                        _sideEffects.trySend(EditorSideEffect.ShowSavedToast)
                     }
                     .onFailure { err ->
                         _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
                         _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Failed to save document"))
                     }
+            }
+        }
+    }
+
+    private fun prepareAndLaunchPrintJob() {
+        val session = _uiState.value.session ?: return
+        if (_uiState.value.isPrinting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPrinting = true) }
+            workingCopyCoordinator.preparePrintablePdf(session)
+                .onSuccess { pdfFile ->
+                    _uiState.update { it.copy(isPrinting = false) }
+                    _sideEffects.trySend(
+                        EditorSideEffect.LaunchSystemPrintJob(
+                            jobName = session.displayName,
+                            pdfTempPath = pdfFile.absolutePath,
+                        ),
+                    )
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isPrinting = false) }
+                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Failed to prepare PDF for printing"))
+                }
+        }
+    }
+
+    private fun encryptAndSaveCurrentSession(password: String) {
+        val session = _uiState.value.session ?: return
+        if (session.isReadOnly || password.isBlank()) return
+        viewModelScope.launch {
+            persistenceMutex.withLock {
+                val active = _uiState.value.session ?: return@withLock
+                _uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+                workingCopyCoordinator.checkpointWorkingCopy(active)
+                val workingFile = java.io.File(active.workingFilePath)
+                securityInspector.savePasswordProtectedArchive(
+                    sourceFile = workingFile,
+                    targetFile = workingFile,
+                    password = password,
+                ).onSuccess {
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = active.sessionId,
+                        viewId = active.primaryViewId,
+                        command = UnoCommand.SAVE_AS,
+                        args = mapOf("Password" to UnoArgValue.Str(password)),
+                    )
+                    workingCopyCoordinator.saveToOrigin(active)
+                    val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
+                    hasUncheckpointedEdits = false
+                    _uiState.update { current ->
+                        current.copy(
+                            session = current.session?.copy(isModified = false),
+                            syncStatus = SyncBadgeState.SAVED,
+                            securityState = refreshedSecurity.copy(isPasswordEncrypted = true),
+                        )
+                    }
+                    _sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
+                }.onFailure { err ->
+                    _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
+                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Encryption failed"))
+                }
+            }
+        }
+    }
+
+    private fun signCurrentSessionWithX509(signerCommonName: String) {
+        val session = _uiState.value.session ?: return
+        if (session.isReadOnly) return
+        viewModelScope.launch {
+            persistenceMutex.withLock {
+                val active = _uiState.value.session ?: return@withLock
+                workingCopyCoordinator.checkpointWorkingCopy(active)
+                securityInspector.signDocumentArchive(
+                    workingFilePath = active.workingFilePath,
+                    signerCommonName = signerCommonName,
+                ).onSuccess { updatedSecurity ->
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = active.sessionId,
+                        viewId = active.primaryViewId,
+                        command = UnoCommand.SIGNATURE_DIALOG,
+                    )
+                    _uiState.update { current ->
+                        current.copy(
+                            session = current.session?.copy(signatureState = updatedSecurity.signatureState),
+                            securityState = updatedSecurity,
+                        )
+                    }
+                    markModifiedAndScheduleCheckpoint()
+                    _sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                }.onFailure { err ->
+                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Signing failed"))
+                }
             }
         }
     }
@@ -1510,12 +1703,18 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             workingCopyCoordinator.acquireAndOpenSession(uri, password = password)
                 .onSuccess { acquired ->
+                    originBaselineModifiedMillis = acquired.originBaselineModifiedMillis
                     val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
+                    val security = securityInspector.inspectSecurity(session.workingFilePath)
+                    val macros = securityInspector.scanStarBasicMacros(session.workingFilePath)
+                    val enrichedSession = session.copy(signatureState = security.signatureState)
                     _uiState.update {
                         it.copy(
                             loadingPhase = EditorUiState.LoadingPhase.Ready,
-                            session = session,
+                            session = enrichedSession,
                             recoveredFromCrash = acquired.recoveredFromCrash,
+                            securityState = security,
+                            detectedMacros = macros,
                             syncStatus = if (acquired.recoveredFromCrash) {
                                 SyncBadgeState.MODIFIED_LOCAL
                             } else {
@@ -1524,9 +1723,9 @@ class EditorViewModel @Inject constructor(
                         )
                     }
                     if (acquired.recoveredFromCrash) {
-                        _sideEffects.trySend(EditorSideEffect.ShowRecoveryBanner(session.displayName))
+                        _sideEffects.trySend(EditorSideEffect.ShowRecoveryBanner(enrichedSession.displayName))
                     }
-                    subscribeToLokCallbacks(session)
+                    subscribeToLokCallbacks(enrichedSession)
                 }
                 .onFailure { error ->
                     _uiState.update {
@@ -1827,8 +2026,131 @@ class EditorViewModel @Inject constructor(
         ".uno:ChangeFont",
         ".uno:ChangeFontSize",
         ".uno:ChangeDistance",
-        ".uno:ChangeAlignment" -> false
+        ".uno:ChangeAlignment",
+        ".uno:Signature",
+        ".uno:MacroDialog",
+        ".uno:PrintDefault",
+        ".uno:SearchDialog",
+        ".uno:HyperlinkDialog",
+        ".uno:SaveAs",
+        ".uno:ZoomPlus",
+        ".uno:ZoomMinus",
+        ".uno:Zoom100Percent" -> false
         else -> true
+    }
+
+    private fun handleDesktopShortcut(command: UnoCommand) {
+        val session = _uiState.value.session ?: return
+        when (command) {
+            UnoCommand.SAVE -> saveCurrentSessionToOrigin()
+            UnoCommand.PRINT_DEFAULT -> prepareAndLaunchPrintJob()
+            UnoCommand.SEARCH_DIALOG -> {
+                _uiState.update { current ->
+                    val existing = current.searchBarState ?: SearchBarState()
+                    current.copy(searchBarState = existing.copy(isReplaceExpanded = false))
+                }
+            }
+            UnoCommand.EXECUTE_SEARCH -> {
+                _uiState.update { current ->
+                    val existing = current.searchBarState ?: SearchBarState()
+                    current.copy(searchBarState = existing.copy(isReplaceExpanded = true))
+                }
+            }
+            UnoCommand.IMPRESS_PRESENTATION -> {
+                if (session.family == DocumentFamily.IMPRESS) {
+                    onIntent(EditorIntent.StartSlideshow)
+                }
+            }
+            UnoCommand.DESIGNER_DIALOG -> {
+                _uiState.update { current ->
+                    val nextDeck = if (current.activeInspectorSheet == InspectorDeckType.STYLES) {
+                        null
+                    } else {
+                        InspectorDeckType.STYLES
+                    }
+                    current.copy(activeInspectorSheet = nextDeck)
+                }
+            }
+            UnoCommand.INSERT_ANNOTATION -> {
+                _uiState.update { current ->
+                    current.copy(activeInspectorSheet = InspectorDeckType.COMMENTS)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun insertDroppedTextAt(text: String, xTwip: Twip, yTwip: Twip) {
+        val session = _uiState.value.session ?: return
+        val normalized = text.trim()
+        if (session.isReadOnly || normalized.isEmpty()) return
+        viewModelScope.launch {
+            lokEngineGateway.postTouchEvent(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                action = LokEngineGateway.TouchAction.DOWN,
+                xTwip = xTwip,
+                yTwip = yTwip,
+            )
+            lokEngineGateway.postTouchEvent(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                action = LokEngineGateway.TouchAction.UP,
+                xTwip = xTwip,
+                yTwip = yTwip,
+            )
+            lokEngineGateway.postImeExtTextInput(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                phase = LokEngineGateway.ImeCompositionPhase.COMPOSING,
+                text = normalized,
+            )
+            lokEngineGateway.postImeExtTextInput(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                phase = LokEngineGateway.ImeCompositionPhase.COMMITTED,
+                text = normalized,
+            )
+            _sideEffects.trySend(EditorSideEffect.ShowDroppedTextToast)
+        }
+        markModifiedAndScheduleCheckpoint()
+    }
+
+    private fun insertDroppedImageAt(imageUri: DocumentUri, xTwip: Twip, yTwip: Twip) {
+        val session = _uiState.value.session ?: return
+        if (session.isReadOnly) return
+        viewModelScope.launch {
+            workingCopyCoordinator.stageComparisonFile(imageUri)
+                .onSuccess { staged ->
+                    lokEngineGateway.postTouchEvent(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        action = LokEngineGateway.TouchAction.DOWN,
+                        xTwip = xTwip,
+                        yTwip = yTwip,
+                    )
+                    lokEngineGateway.postTouchEvent(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        action = LokEngineGateway.TouchAction.UP,
+                        xTwip = xTwip,
+                        yTwip = yTwip,
+                    )
+                    lokEngineGateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.INSERT_GRAPHIC,
+                        args = mapOf("FileName" to UnoArgValue.Str("file://${staged.localFilePath}")),
+                    )
+                    markModifiedAndScheduleCheckpoint()
+                    _sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
+                }
+                .onFailure { err ->
+                    _sideEffects.trySend(
+                        EditorSideEffect.ShowError(err.message ?: "Failed to insert dropped image"),
+                    )
+                }
+        }
     }
 
     private fun exitActiveOleObject() {

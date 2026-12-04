@@ -23,9 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -57,10 +61,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -179,9 +189,37 @@ fun EditorRoute(
                 EditorSideEffect.ShowSavedToast -> {
                     snackbarHostState.showSnackbar(context.getString(R.string.editor_saved_notice))
                 }
+                EditorSideEffect.ShowEncryptedToast -> {
+                    snackbarHostState.showSnackbar(context.getString(R.string.editor_encrypted_notice))
+                }
+                EditorSideEffect.ShowSignedToast -> {
+                    snackbarHostState.showSnackbar(context.getString(R.string.editor_signed_notice))
+                }
+                is EditorSideEffect.ShowMacroExecutedToast -> {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.editor_macro_executed_notice, effect.macroName),
+                    )
+                }
                 is EditorSideEffect.ShowExportedToast -> {
                     snackbarHostState.showSnackbar(
                         context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()),
+                    )
+                }
+                is EditorSideEffect.LaunchSystemPrintJob -> {
+                    val launched = launchSystemPrintJob(context, effect.jobName, effect.pdfTempPath)
+                    if (!launched) {
+                        snackbarHostState.showSnackbar(context.getString(R.string.editor_print_unavailable))
+                    }
+                }
+                is EditorSideEffect.OpenConflictComparison -> {
+                    snackbarHostState.showSnackbar(context.getString(R.string.editor_conflict_title))
+                }
+                EditorSideEffect.ShowDroppedTextToast -> {
+                    snackbarHostState.showSnackbar(context.getString(R.string.editor_dropped_text_notice))
+                }
+                is EditorSideEffect.ShowDroppedImageToast -> {
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.editor_dropped_image_notice, effect.fileName),
                     )
                 }
                 is EditorSideEffect.ShowError -> {
@@ -234,51 +272,193 @@ fun EditorRoute(
             viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
         },
         canvasSlot = { session ->
-            DocumentTiledSurface(
-                session = session,
-                lokEngineGateway = viewModel.lokEngineGateway,
-                viewportController = viewportController,
-                selectionOverlay = uiState.selectionOverlay,
-                comments = uiState.comments,
-                selectedCommentId = uiState.selectedCommentId,
-                onCommentPinClick = { comment ->
-                    viewModel.onIntent(EditorIntent.SelectComment(comment.id))
-                },
-                calcState = if (session.family == DocumentFamily.CALC) uiState.calcState else null,
-                onCalcHeaderResize = { axis, index, newSizeTwips ->
-                    viewModel.onIntent(EditorIntent.ResizeCalcHeader(axis, index, newSizeTwips))
-                },
-                onCalcHeaderTap = { axis, index ->
-                    viewModel.onIntent(EditorIntent.SelectCalcHeader(axis, index))
-                },
-                onCalcSelectAll = {
-                    viewModel.onIntent(EditorIntent.SelectAllCalcCells)
-                },
-                onZoomChanged = { zoomMilli ->
-                    viewModel.onIntent(EditorIntent.UpdateZoomMilli(zoomMilli))
-                },
-                onDocumentTap = { tx, ty ->
-                    viewModel.onIntent(EditorIntent.SendDocumentTap(tx, ty))
-                },
-                onDocumentDoubleTap = { tx, ty ->
-                    viewModel.onIntent(EditorIntent.SendDocumentDoubleTap(tx, ty))
-                },
-                onDocumentLongPress = { tx, ty ->
-                    viewModel.onIntent(EditorIntent.SendDocumentLongPress(tx, ty))
-                },
-                onSelectionHandleDrag = { handle, action, tx, ty ->
-                    viewModel.onIntent(EditorIntent.DragSelectionHandle(handle, action, tx, ty))
-                },
-                onHardwareShortcut = { command ->
-                    if (command == UnoCommand.SAVE) {
-                        viewModel.onIntent(EditorIntent.SaveToOrigin)
-                    }
-                },
-                onDocumentEdited = {
-                    viewModel.onIntent(EditorIntent.MarkDocumentModified)
-                },
-                modifier = Modifier.fillMaxSize(),
+            val density = LocalDensity.current
+            var contextMenuAnchor by remember(session.sessionId) { mutableStateOf<DpOffset?>(null) }
+            val currentPartName = session.parts.getOrNull(session.currentPartIndex)?.name
+                ?: (session.currentPartIndex + 1).toString()
+            val canvasA11yDesc = stringResource(
+                R.string.editor_canvas_a11y_desc,
+                session.displayName,
+                session.family.name,
             )
+            val canvasA11yState = if (session.family == DocumentFamily.CALC) {
+                stringResource(
+                    R.string.editor_canvas_a11y_state_calc,
+                    currentPartName,
+                    uiState.calcState.activeAddressLabel,
+                    uiState.zoomPercent,
+                )
+            } else {
+                stringResource(
+                    R.string.editor_canvas_a11y_state,
+                    currentPartName,
+                    uiState.zoomPercent,
+                )
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                DocumentTiledSurface(
+                    session = session,
+                    lokEngineGateway = viewModel.lokEngineGateway,
+                    viewportController = viewportController,
+                    selectionOverlay = uiState.selectionOverlay,
+                    comments = uiState.comments,
+                    selectedCommentId = uiState.selectedCommentId,
+                    onCommentPinClick = { comment ->
+                        viewModel.onIntent(EditorIntent.SelectComment(comment.id))
+                    },
+                    calcState = if (session.family == DocumentFamily.CALC) uiState.calcState else null,
+                    onCalcHeaderResize = { axis, index, newSizeTwips ->
+                        viewModel.onIntent(EditorIntent.ResizeCalcHeader(axis, index, newSizeTwips))
+                    },
+                    onCalcHeaderTap = { axis, index ->
+                        viewModel.onIntent(EditorIntent.SelectCalcHeader(axis, index))
+                    },
+                    onCalcSelectAll = {
+                        viewModel.onIntent(EditorIntent.SelectAllCalcCells)
+                    },
+                    onZoomChanged = { zoomMilli ->
+                        viewModel.onIntent(EditorIntent.UpdateZoomMilli(zoomMilli))
+                    },
+                    onDocumentTap = { tx, ty ->
+                        contextMenuAnchor = null
+                        viewModel.onIntent(EditorIntent.SendDocumentTap(tx, ty))
+                    },
+                    onDocumentDoubleTap = { tx, ty ->
+                        viewModel.onIntent(EditorIntent.SendDocumentDoubleTap(tx, ty))
+                    },
+                    onDocumentLongPress = { tx, ty ->
+                        viewModel.onIntent(EditorIntent.SendDocumentLongPress(tx, ty))
+                    },
+                    onSelectionHandleDrag = { handle, action, tx, ty ->
+                        viewModel.onIntent(EditorIntent.DragSelectionHandle(handle, action, tx, ty))
+                    },
+                    onHardwareShortcut = { command ->
+                        when (command) {
+                            UnoCommand.ZOOM_IN -> {
+                                val current = viewportController.currentSnapshot().zoomMilli
+                                val updated = viewportController.setZoomMilli(current + 200)
+                                viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
+                            }
+                            UnoCommand.ZOOM_OUT -> {
+                                val current = viewportController.currentSnapshot().zoomMilli
+                                val updated = viewportController.setZoomMilli(current - 200)
+                                viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
+                            }
+                            UnoCommand.ZOOM_RESET -> {
+                                val updated = viewportController.setZoomMilli(1000)
+                                viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
+                            }
+                            UnoCommand.SAVE_AS -> {
+                                val defaultExport = ExportFormat.supportedFor(session.family).first()
+                                pendingExportFormat = defaultExport
+                                exportDocumentLauncher.launch(
+                                    SafExportRequest(
+                                        format = defaultExport,
+                                        suggestedFileName = defaultExport.suggestedFileName(session.displayName),
+                                    ),
+                                )
+                            }
+                            else -> viewModel.onIntent(EditorIntent.HandleDesktopShortcut(command))
+                        }
+                    },
+                    onDocumentEdited = {
+                        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+                    },
+                    onSecondaryContextClick = { screenX, screenY, tx, ty ->
+                        viewModel.onIntent(EditorIntent.SendDocumentTap(tx, ty))
+                        contextMenuAnchor = with(density) {
+                            DpOffset(x = screenX.toDp(), y = screenY.toDp())
+                        }
+                    },
+                    onDroppedText = { text, tx, ty ->
+                        viewModel.onIntent(EditorIntent.HandleDroppedText(text, tx, ty))
+                    },
+                    onDroppedImageUri = { uriRaw, tx, ty ->
+                        viewModel.onIntent(EditorIntent.HandleDroppedImage(DocumentUri(uriRaw), tx, ty))
+                    },
+                    canvasAccessibilityDescription = canvasA11yDesc,
+                    canvasAccessibilityStateDescription = canvasA11yState,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                val menuAnchor = contextMenuAnchor
+                DropdownMenu(
+                    expanded = menuAnchor != null,
+                    onDismissRequest = { contextMenuAnchor = null },
+                    offset = menuAnchor ?: DpOffset.Zero,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_context_copy)) },
+                        onClick = {
+                            contextMenuAnchor = null
+                            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.COPY))
+                        },
+                    )
+                    if (!session.isReadOnly) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_context_cut)) },
+                            onClick = {
+                                contextMenuAnchor = null
+                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.CUT))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_context_paste)) },
+                            onClick = {
+                                contextMenuAnchor = null
+                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_context_paste_unformatted)) },
+                            onClick = {
+                                contextMenuAnchor = null
+                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE_UNFORMATTED))
+                            },
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_context_select_all)) },
+                        onClick = {
+                            contextMenuAnchor = null
+                            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.SELECT_ALL))
+                        },
+                    )
+                    if (!session.isReadOnly) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_context_insert_comment)) },
+                            onClick = {
+                                contextMenuAnchor = null
+                                viewModel.onIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.COMMENTS))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_context_hyperlink)) },
+                            onClick = {
+                                contextMenuAnchor = null
+                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.HYPERLINK_DIALOG))
+                            },
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_context_find)) },
+                        onClick = {
+                            contextMenuAnchor = null
+                            viewModel.onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_context_print)) },
+                        onClick = {
+                            contextMenuAnchor = null
+                            viewModel.onIntent(EditorIntent.PrintDocument)
+                        },
+                    )
+                }
+            }
         },
     )
 }
@@ -304,7 +484,11 @@ fun EditorScreen(
         uiState.session?.family == DocumentFamily.DRAW
     val isMath = uiState.session?.family == DocumentFamily.MATH
     var showExportMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var showCalcFunctionWizard by remember { mutableStateOf(false) }
+    var showEncryptDialog by remember { mutableStateOf(false) }
+    var showSignatureSheet by remember { mutableStateOf(false) }
+    var showMacroSandboxSheet by remember { mutableStateOf(false) }
 
     if (uiState.impressDrawState.slideshow.isActive && uiState.session != null) {
         val activeSession = uiState.session
@@ -360,9 +544,31 @@ fun EditorScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .semantics { heading() },
                             )
                             SyncStatusPill(syncStatus = uiState.syncStatus)
+                            if (uiState.securityState.isPasswordEncrypted) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = stringResource(R.string.editor_action_encrypt),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            if (uiState.securityState.signatureState != SignatureState.NONE) {
+                                Icon(
+                                    imageVector = Icons.Outlined.VerifiedUser,
+                                    contentDescription = stringResource(R.string.editor_action_signature),
+                                    tint = if (uiState.securityState.signatureState == SignatureState.VALID) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 },
@@ -483,6 +689,61 @@ fun EditorScreen(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
+                        }
+
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = stringResource(R.string.editor_action_more),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Print, contentDescription = null) },
+                                    text = { Text(stringResource(R.string.editor_action_print)) },
+                                    enabled = !uiState.isPrinting,
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onIntent(EditorIntent.PrintDocument)
+                                    },
+                                )
+                                if (!session.isReadOnly) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                                        text = { Text(stringResource(R.string.editor_action_encrypt)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showEncryptDialog = true
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
+                                    text = { Text(stringResource(R.string.editor_action_signature)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showSignatureSheet = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                R.string.editor_action_macros,
+                                                uiState.detectedMacros.size,
+                                            ),
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showMacroSandboxSheet = true
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -969,6 +1230,52 @@ fun EditorScreen(
                     onDismiss = { dialogId -> onIntent(EditorIntent.DismissJsDialog(dialogId)) },
                 )
             }
+
+            if (showEncryptDialog) {
+                EncryptDocumentDialog(
+                    onConfirmPassword = { pw ->
+                        showEncryptDialog = false
+                        onIntent(EditorIntent.SaveEncryptedCopy(pw))
+                    },
+                    onDismiss = { showEncryptDialog = false },
+                )
+            }
+
+            if (showSignatureSheet) {
+                DigitalSignatureSheet(
+                    securityState = uiState.securityState,
+                    isReadOnly = uiState.session?.isReadOnly == true,
+                    onSignDocument = { signer ->
+                        onIntent(EditorIntent.SignDocumentWithX509(signer))
+                    },
+                    onOpenNativeSignatureDialog = {
+                        showSignatureSheet = false
+                        onIntent(EditorIntent.ExecuteUno(UnoCommand.SIGNATURE_DIALOG))
+                    },
+                    onDismiss = { showSignatureSheet = false },
+                )
+            }
+
+            if (showMacroSandboxSheet) {
+                MacroSandboxSheet(
+                    macros = uiState.detectedMacros,
+                    policy = uiState.macroPolicy,
+                    onChangePolicy = { onIntent(EditorIntent.SetMacroPolicy(it)) },
+                    onApproveAndRun = { macro ->
+                        showMacroSandboxSheet = false
+                        onIntent(EditorIntent.ApproveAndRunMacro(macro))
+                    },
+                    onDismiss = { showMacroSandboxSheet = false },
+                )
+            }
+
+            uiState.activeConflict?.let { conflict ->
+                SyncConflictDialog(
+                    conflict = conflict,
+                    onCompareNow = { onIntent(EditorIntent.ResolveConflictByCompare) },
+                    onDismiss = { onIntent(EditorIntent.DismissConflictDialog) },
+                )
+            }
         }
     }
 }
@@ -989,6 +1296,16 @@ private fun SyncStatusPill(
             MaterialTheme.colorScheme.tertiaryContainer,
             MaterialTheme.colorScheme.onTertiaryContainer,
         )
+        SyncBadgeState.OFFLINE_QUEUED -> Triple(
+            R.string.editor_sync_offline_queued,
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SyncBadgeState.CONFLICT -> Triple(
+            R.string.editor_sync_conflict,
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+        )
         else -> Triple(
             R.string.editor_sync_modified,
             MaterialTheme.colorScheme.primaryContainer,
@@ -997,7 +1314,9 @@ private fun SyncStatusPill(
     }
 
     Surface(
-        modifier = modifier,
+        modifier = modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+        },
         shape = RoundedCornerShape(6.dp),
         color = containerColor,
     ) {

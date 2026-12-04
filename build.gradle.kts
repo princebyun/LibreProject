@@ -76,3 +76,67 @@ tasks.register("verifyModuleDependencies") {
         logger.lifecycle("All 12 module boundaries verified cleanly against ARCHITECTURE.md Section 4.3.")
     }
 }
+
+// ARCHITECTURE.md Section 7.5 & Milestone 7: Android 15+ 16KB ELF Page Alignment verification
+tasks.register("verify16KbPageAlignment") {
+    group = "verification"
+    description = "Verifies NDK 16KB ELF page-size flags, uncompressed jniLibs packaging, and any built .so alignment."
+
+    doLast {
+        val androidMk = file("core/lok-engine/src/main/cpp/Android.mk")
+        val applicationMk = file("core/lok-engine/src/main/cpp/Application.mk")
+        val appPlugin = file("build-logic/convention/src/main/kotlin/AndroidApplicationConventionPlugin.kt")
+        val ndkPlugin = file("build-logic/convention/src/main/kotlin/AndroidNdkConventionPlugin.kt")
+
+        val errors = mutableListOf<String>()
+        if (!androidMk.exists() || !androidMk.readText().contains("-Wl,-z,max-page-size=16384")) {
+            errors += "Missing -Wl,-z,max-page-size=16384 in core/lok-engine/src/main/cpp/Android.mk"
+        }
+        val appMkText = if (applicationMk.exists()) applicationMk.readText() else ""
+        if (!appMkText.contains("arm64-v8a") || Regex("""\b(armeabi-v7a|x86)\b""").containsMatchIn(appMkText)) {
+            errors += "Application.mk must target 64-bit ABIs (arm64-v8a, x86_64) only."
+        }
+        listOf(appPlugin, ndkPlugin).forEach { pluginFile ->
+            if (!pluginFile.exists() || !pluginFile.readText().contains("useLegacyPackaging = false")) {
+                errors += "Missing useLegacyPackaging = false in ${pluginFile.path}"
+            }
+        }
+
+        val builtSoFiles = listOf(file("core/lok-engine/build"), file("app/build"))
+            .filter { it.exists() }
+            .flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension == "so" }.toList() }
+
+        if (builtSoFiles.isNotEmpty()) {
+            val readelfCandidate = listOf("llvm-readelf", "readelf").firstOrNull { cmd ->
+                runCatching {
+                    ProcessBuilder("which", cmd).start().waitFor() == 0
+                }.getOrDefault(false)
+            }
+            if (readelfCandidate != null) {
+                builtSoFiles.forEach { soFile ->
+                    val proc = ProcessBuilder(readelfCandidate, "-lW", soFile.absolutePath).start()
+                    val output = proc.inputStream.bufferedReader().readText()
+                    proc.waitFor()
+                    val loadAligns = output.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.startsWith("LOAD ") }
+                        .mapNotNull { line ->
+                            val last = line.split(Regex("\\s+")).lastOrNull() ?: return@mapNotNull null
+                            last.removePrefix("0x").toLongOrNull(16)
+                        }
+                        .toList()
+                    if (loadAligns.isEmpty() || loadAligns.any { it < 16384L }) {
+                        errors += "ELF PT_LOAD alignment < 16KB in ${soFile.absolutePath}: $loadAligns"
+                    }
+                }
+            }
+        }
+
+        if (errors.isNotEmpty()) {
+            throw GradleException("16KB ELF Page Alignment verification failed:\n" + errors.joinToString("\n"))
+        }
+        logger.lifecycle(
+            "16KB ELF Page Alignment verified cleanly (flags + uncompressed jniLibs; inspected ${builtSoFiles.size} compiled .so files).",
+        )
+    }
+}

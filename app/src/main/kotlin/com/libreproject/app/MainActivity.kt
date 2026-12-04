@@ -1,7 +1,5 @@
 package com.libreproject.app
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -36,17 +34,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDocumentWindow(uri: DocumentUri, family: DocumentFamily?) {
-        val intent = Intent(this, DocumentActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            data = Uri.parse(uri.raw)
-            family?.let { putExtra(DocumentActivity.EXTRA_DOCUMENT_FAMILY, it.name) }
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
-                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
-            )
-        }
+        val intent = DocumentActivity.createWindowIntent(
+            context = this,
+            uri = uri,
+            family = family,
+            launchAdjacent = isInMultiWindowMode,
+        )
         startActivity(intent)
     }
 }

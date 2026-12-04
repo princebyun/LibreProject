@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
  */
 object LokVclKeyCodes {
     const val KEY_F2 = 769
+    const val KEY_F5 = 772
+    const val KEY_F11 = 778
     const val KEY_DOWN = 1024
     const val KEY_UP = 1025
     const val KEY_LEFT = 1026
@@ -287,16 +289,30 @@ class LokInputController(
         }
         if (action != KeyEvent.ACTION_DOWN) return false
 
-        // 1. Hardware Ctrl+Key shortcuts (ARCHITECTURE.md Section 7.3)
+        // 1. Hardware Ctrl+Alt shortcuts (e.g. Ctrl+Alt+M insert comment)
+        if (isCtrlPressed && isAltPressed) {
+            if (androidKeyCode == KeyEvent.KEYCODE_M) {
+                if (isReadOnlyProvider()) return false
+                onFinishComposingText()
+                enqueueUno(UnoCommand.INSERT_ANNOTATION)
+                onHardwareShortcut(UnoCommand.INSERT_ANNOTATION)
+                onDocumentEdited()
+                return true
+            }
+        }
+
+        // 2. Hardware Ctrl+Key shortcuts (ARCHITECTURE.md Section 7.3)
         if (isCtrlPressed && !isAltPressed) {
             val shortcut = mapCtrlShortcut(androidKeyCode, isShiftPressed)
             if (shortcut != null) {
-                val isReadOnlyAllowed = shortcut.command == ".uno:Copy" || shortcut.command == ".uno:SelectAll"
+                val isReadOnlyAllowed = isReadOnlyAllowedShortcut(shortcut)
                 if (!isReadOnlyAllowed && isReadOnlyProvider()) return false
                 onFinishComposingText()
-                enqueueUno(shortcut)
+                if (!isShellOrchestratedOnly(shortcut)) {
+                    enqueueUno(shortcut)
+                }
                 onHardwareShortcut(shortcut)
-                if (!isReadOnlyAllowed && shortcut != UnoCommand.SAVE) {
+                if (!isNonMutatingShortcut(shortcut)) {
                     onDocumentEdited()
                 }
                 return true
@@ -305,8 +321,22 @@ class LokInputController(
 
         val vclMod = computeVclModifiers(isShiftPressed, isCtrlPressed, isAltPressed)
 
-        // 2. Special editing & navigation keys
+        // 3. Special editing, desktop function & navigation keys
         when (androidKeyCode) {
+            KeyEvent.KEYCODE_F5 -> {
+                if (!isCtrlPressed && !isAltPressed && !isShiftPressed) {
+                    onFinishComposingText()
+                    onHardwareShortcut(UnoCommand.IMPRESS_PRESENTATION)
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_F11 -> {
+                if (!isCtrlPressed && !isAltPressed && !isShiftPressed) {
+                    onFinishComposingText()
+                    onHardwareShortcut(UnoCommand.DESIGNER_DIALOG)
+                    return true
+                }
+            }
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 if (isReadOnlyProvider()) return false
@@ -449,12 +479,60 @@ class LokInputController(
         KeyEvent.KEYCODE_U -> UnoCommand.UNDERLINE
         KeyEvent.KEYCODE_Z -> if (isShiftPressed) UnoCommand.REDO else UnoCommand.UNDO
         KeyEvent.KEYCODE_Y -> UnoCommand.REDO
-        KeyEvent.KEYCODE_C -> UnoCommand(".uno:Copy")
-        KeyEvent.KEYCODE_X -> UnoCommand(".uno:Cut")
-        KeyEvent.KEYCODE_V -> UnoCommand(".uno:Paste")
-        KeyEvent.KEYCODE_A -> UnoCommand(".uno:SelectAll")
-        KeyEvent.KEYCODE_S -> UnoCommand.SAVE
+        KeyEvent.KEYCODE_C -> UnoCommand.COPY
+        KeyEvent.KEYCODE_X -> UnoCommand.CUT
+        KeyEvent.KEYCODE_V -> if (isShiftPressed) UnoCommand.PASTE_UNFORMATTED else UnoCommand.PASTE
+        KeyEvent.KEYCODE_A -> UnoCommand.SELECT_ALL
+        KeyEvent.KEYCODE_S -> if (isShiftPressed) UnoCommand.SAVE_AS else UnoCommand.SAVE
+        KeyEvent.KEYCODE_F -> UnoCommand.SEARCH_DIALOG
+        KeyEvent.KEYCODE_H -> UnoCommand.EXECUTE_SEARCH
+        KeyEvent.KEYCODE_P -> UnoCommand.PRINT_DEFAULT
+        KeyEvent.KEYCODE_K -> UnoCommand.HYPERLINK_DIALOG
+        KeyEvent.KEYCODE_L -> UnoCommand.LEFT_PARA
+        KeyEvent.KEYCODE_E -> UnoCommand.CENTER_PARA
+        KeyEvent.KEYCODE_R -> UnoCommand.RIGHT_PARA
+        KeyEvent.KEYCODE_J -> UnoCommand.JUSTIFY_PARA
+        KeyEvent.KEYCODE_EQUALS,
+        KeyEvent.KEYCODE_PLUS,
+        KeyEvent.KEYCODE_NUMPAD_ADD -> UnoCommand.ZOOM_IN
+        KeyEvent.KEYCODE_MINUS,
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> UnoCommand.ZOOM_OUT
+        KeyEvent.KEYCODE_0,
+        KeyEvent.KEYCODE_NUMPAD_0 -> UnoCommand.ZOOM_RESET
         else -> null
+    }
+
+    private fun isReadOnlyAllowedShortcut(command: UnoCommand): Boolean = when (command) {
+        UnoCommand.COPY,
+        UnoCommand.SELECT_ALL,
+        UnoCommand.SEARCH_DIALOG,
+        UnoCommand.EXECUTE_SEARCH,
+        UnoCommand.PRINT_DEFAULT,
+        UnoCommand.ZOOM_IN,
+        UnoCommand.ZOOM_OUT,
+        UnoCommand.ZOOM_RESET,
+        UnoCommand.IMPRESS_PRESENTATION,
+        UnoCommand.DESIGNER_DIALOG -> true
+        else -> false
+    }
+
+    private fun isNonMutatingShortcut(command: UnoCommand): Boolean =
+        isReadOnlyAllowedShortcut(command) ||
+            command == UnoCommand.SAVE ||
+            command == UnoCommand.SAVE_AS ||
+            command == UnoCommand.HYPERLINK_DIALOG
+
+    private fun isShellOrchestratedOnly(command: UnoCommand): Boolean = when (command) {
+        UnoCommand.SEARCH_DIALOG,
+        UnoCommand.EXECUTE_SEARCH,
+        UnoCommand.PRINT_DEFAULT,
+        UnoCommand.SAVE_AS,
+        UnoCommand.ZOOM_IN,
+        UnoCommand.ZOOM_OUT,
+        UnoCommand.ZOOM_RESET,
+        UnoCommand.IMPRESS_PRESENTATION,
+        UnoCommand.DESIGNER_DIALOG -> true
+        else -> false
     }
 
     private fun computeVclModifiers(shift: Boolean, ctrl: Boolean, alt: Boolean): Int {
@@ -482,6 +560,7 @@ class LokInputController(
         isCtrlPressed: Boolean,
         isAltPressed: Boolean,
     ): Boolean {
+        if (isCtrlPressed && isAltPressed && keyCode == KeyEvent.KEYCODE_M) return true
         if (isCtrlPressed && !isAltPressed && mapCtrlShortcut(keyCode, false) != null) return true
         return when (keyCode) {
             KeyEvent.KEYCODE_ENTER,
@@ -491,6 +570,8 @@ class LokInputController(
             KeyEvent.KEYCODE_TAB,
             KeyEvent.KEYCODE_ESCAPE,
             KeyEvent.KEYCODE_F2,
+            KeyEvent.KEYCODE_F5,
+            KeyEvent.KEYCODE_F11,
             KeyEvent.KEYCODE_DPAD_LEFT,
             KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_DPAD_UP,
