@@ -7,7 +7,8 @@ import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
-import com.libreproject.core.data.WebDavSyncEngine
+import com.libreproject.core.data.WebDavSyncRequest
+import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
@@ -22,12 +23,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.File
-import java.net.URI
 import java.util.UUID
 import javax.inject.Inject
 
@@ -81,12 +79,8 @@ sealed interface HomeIntent {
 sealed interface HomeSideEffect {
     data object LaunchSystemFilePicker : HomeSideEffect
     data class NavigateToDocument(val uri: DocumentUri, val family: DocumentFamily?) : HomeSideEffect
-    /** Upload [localFilePath] to [remoteUrl] in the background; the worker reads the secret itself. */
-    data class ScheduleWebDavWork(
-        val account: WebDavAccount,
-        val localFilePath: String,
-        val remoteUrl: String,
-    ) : HomeSideEffect
+    /** A background upload to [account] was queued. */
+    data class WebDavSyncScheduled(val account: WebDavAccount) : HomeSideEffect
 
     /** Nothing can be synced to [account]: no recent document is a local file the worker can read. */
     data class WebDavNothingToSync(val account: WebDavAccount) : HomeSideEffect
@@ -101,6 +95,7 @@ class HomeViewModel @Inject constructor(
     private val templateAndFontVault: TemplateAndFontVault,
     private val preferencesStore: UserPreferencesStore,
     private val credentialStore: WebDavCredentialStore,
+    private val webDavSyncScheduler: WebDavSyncScheduler,
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -262,24 +257,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Picks the most recent document the background worker can read by path (a local file) and
-     * schedules its upload; documents opened through the system picker (content://) are not
-     * readable there, so nothing is promised when no local file is available.
-     */
     private suspend fun scheduleWebDavSync(account: WebDavAccount) {
-        val local = recentDocumentsStore.observeRecentDocuments().first()
-            .asSequence()
-            .filter { it.uri.raw.startsWith("file:") }
-            .mapNotNull { doc -> runCatching { File(URI(doc.uri.raw)) }.getOrNull()?.takeIf { it.isFile }?.let { doc to it } }
-            .firstOrNull()
-        if (local == null) {
-            _sideEffects.trySend(HomeSideEffect.WebDavNothingToSync(account))
-            return
+        val effect = when (webDavSyncScheduler.syncMostRecentLocalDocument(account)) {
+            is WebDavSyncRequest.Scheduled -> HomeSideEffect.WebDavSyncScheduled(account)
+            WebDavSyncRequest.NothingToSync -> HomeSideEffect.WebDavNothingToSync(account)
         }
-        val (doc, file) = local
-        val remoteUrl = WebDavSyncEngine.buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, doc.displayName)
-        _sideEffects.trySend(HomeSideEffect.ScheduleWebDavWork(account, file.absolutePath, remoteUrl))
+        _sideEffects.trySend(effect)
     }
 
     private fun refreshCredentials() {

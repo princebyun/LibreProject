@@ -55,7 +55,7 @@ LibreOffice는 OpenOffice.org 코드베이스에서 분기하여 The Document Fo
   - **`LibreOfficeKit (LOK)`**: 데스크톱 창 루프를 우회해 타일 렌더링(`paintPartTile`), 입력 주입, `.uno:*` 커맨드 디스패치, 비동기 상태 콜백(`LOK_CALLBACK_*`)을 제공하는 C/C++ API.
   - **`vcl/jsdialog`**: 데스크톱의 500개 이상 복합 대화상자(`.ui`)와 사이드바를 JSON 위젯 트리로 직렬화(`LOK_CALLBACK_JSDIALOG`)하고 이벤트를 역전송(`sendDialogEvent`)하는 메커니즘. 본 프로젝트는 이를 Material 3 Compose 위젯으로 실시간 변환함으로써 수백 개 고급 데스크톱 대화상자를 모바일 네이티브 UI로 100% 구현합니다.
 
-> 데스크톱 패턴 → 안드로이드 네이티브 전환 매핑, 좌표계(Twips ↔ Pixel), 상태 관리 규약, 기술 난제 해결 전략의 전체 상세 내용은 **[ARCHITECTURE.md](file:///d:/princebyun/Android/LibreProject/ARCHITECTURE.md)**를 참고하세요.
+> 데스크톱 패턴 → 안드로이드 네이티브 전환 매핑, 좌표계(Twips ↔ Pixel), 상태 관리 규약, 기술 난제 해결 전략의 전체 상세 내용은 **[ARCHITECTURE.md](ARCHITECTURE.md)**를 참고하세요.
 
 ---
 
@@ -84,21 +84,22 @@ LibreProject/
 
 ### 네이티브 엔진 듀얼 런타임 동작 방식 (`:core:lok-engine`)
 - **Full LibreOfficeKit 모드**: `core/lok-engine/src/main/jniLibs/<abi>/liblo-native-code.so` 프리빌트 바이너리가 배치되면 `liblok_bridge.so`가 런타임 `dlopen`으로 공식 `LibreOfficeKit` C ABI를 자동 활성화합니다.
-- **Embedded C++20 프리뷰 모드**: 거대한 `liblo-native-code.so` 크로스 컴파일 바이너리가 아직 없는 개발·CI 환경에서도 즉시 앱을 실행하고 검증할 수 있도록, C++20 내장 타일 래스터라이저가 `AHardwareBuffer` 경로를 동일하게 구동하며 실제 `.odt`/`.ods`/`.odp`/`.docx`/`.xlsx`/`.pptx`/`.csv`/`.pdf`/`.txt` 파일을 파싱·렌더링합니다.
+- **내장 미리보기(Embedded Preview) 모드**: `liblo-native-code.so`가 없는 개발·CI 환경에서도 앱을 실행·검증할 수 있도록, 문서에서 추출한 텍스트를 Android 텍스트 스택(`EmbeddedPreviewRenderer`)으로 그려 같은 `AHardwareBuffer` 타일 경로로 표시합니다. 한글·CJK 등 시스템 글꼴이 지원하는 모든 문자가 실제 글리프로 그려지며, 이 모드의 문서는 **읽기 전용**입니다(편집·저장은 Full LibreOfficeKit 모드에서만 가능).
 
 ---
 
 ## 5. 개발 로드맵 및 현재 진행 현황
 
-상세 작업 이력과 다음 마일스톤 인계 메모는 **[PROGRESS.md](file:///d:/princebyun/Android/LibreProject/PROGRESS.md)**에서 관리합니다.
+상세 작업 이력과 다음 마일스톤 인계 메모는 **[PROGRESS.md](PROGRESS.md)**에서 관리합니다.
 
 - [x] **Milestone 1**: 프로젝트 기반 구축, 12개 모듈 경계 검증, NDK C++20 `liblok_bridge.so`(16KB 정렬) 및 `AHardwareBuffer` 타일 뷰어·SAF 워킹 카피 파이프라인 완성
-- [ ] **Milestone 2**: 코어 인터랙티브 편집, 한글/CJK 조합 IME(`LokInputConnection`), 커서·선택 핸들·돋보기, 반응형 서식 바, 자동 저장/복구 및 SAF 원본 저장·PDF/ODF/OOXML 내보내기
-- [ ] **Milestone 3**: `JSDialog` 동적 Compose 엔진 완성 및 Writer 100% 고급 기능(탐색기, 찾기/바꾸기, 주석, 변경 내용 추적, 문서 비교)
-- [ ] **Milestone 4**: Calc 스프레드시트 전체 기능(시트 탭, 수식 입력줄, 자동 채우기, 틀 고정, 피벗 테이블, 조건부 서식, `chart2` 차트)
-- [ ] **Milestone 5**: Impress·Draw·Math 전체 기능(마스터 슬라이드, 애니메이션, 듀얼 화면 발표자 콘솔, 벡터 레이어, StarMath 수식, 인플레이스 OLE 편집)
-- [ ] **Milestone 6**: Base 스튜디오(Embedded Firebird), 암호화·X.509 전자서명, StarBasic 매크로 샌드박스, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
-- [ ] **Milestone 7**: 태블릿/폴더블/DeX 멀티윈도우 고도화, 1,000페이지/10만 행 스트레스 튜닝, Play Asset Delivery 패키징 및 최종 릴리즈 검증
+- [x] **Milestone 2**: 코어 인터랙티브 편집, 한글/CJK 조합 IME(`LokInputConnection`), 커서·선택 핸들·돋보기, 반응형 서식 바, 자동 저장/복구 및 SAF 원본 저장·PDF/ODF/OOXML 내보내기
+- [x] **Milestone 3**: `JSDialog` 동적 Compose 엔진 완성 및 Writer 100% 고급 기능(탐색기, 찾기/바꾸기, 주석, 변경 내용 추적, 문서 비교)
+- [x] **Milestone 4**: Calc 스프레드시트 전체 기능(시트 탭, 수식 입력줄, 자동 채우기, 틀 고정, 피벗 테이블, 조건부 서식, `chart2` 차트)
+- [x] **Milestone 5**: Impress·Draw·Math 전체 기능(마스터 슬라이드, 애니메이션, 듀얼 화면 발표자 콘솔, 벡터 레이어, StarMath 수식, 인플레이스 OLE 편집)
+- [x] **Milestone 6**: Base 스튜디오(Embedded Firebird), 암호화·X.509 전자서명, StarBasic 매크로 샌드박스, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
+- [x] **Milestone 7**: 태블릿/폴더블/DeX 멀티윈도우 고도화, 1,000페이지/10만 행 스트레스 튜닝, Play Asset Delivery 패키징 및 최종 릴리즈 검증
+- [ ] **감사(Audit) 후속 수정**: 묶음 1~3(데이터 무결성·입력·엔진 ABI·UX·기능 연결) 완료, 묶음 4(아키텍처 준수·대형 파일 분할) 진행 중 — 세부 현황은 PROGRESS.md 참고
 
 ---
 

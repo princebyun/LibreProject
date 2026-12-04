@@ -104,7 +104,10 @@ fun BaseStudioRoute(
                     snackbarHostState.showSnackbar(context.getString(R.string.base_saved_notice))
                 }
                 is BaseStudioSideEffect.ShowMessage -> {
-                    snackbarHostState.showSnackbar(effect.message)
+                    val arg = effect.arg
+                    snackbarHostState.showSnackbar(
+                        if (arg == null) context.getString(effect.messageRes) else context.getString(effect.messageRes, arg),
+                    )
                 }
                 BaseStudioSideEffect.CloseStudio -> onClose()
             }
@@ -182,7 +185,7 @@ fun BaseStudioScreen(
                     ) {
                         DocumentFamilyBadge(family = DocumentFamily.BASE)
                         Text(
-                            text = loaded?.document?.summary?.displayName ?: "LibreOffice Base",
+                            text = loaded?.document?.summary?.displayName ?: stringResource(R.string.base_title_fallback),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -220,7 +223,7 @@ fun BaseStudioScreen(
             )
             is BaseStudioUiState.Error -> LibreErrorState(
                 title = stringResource(R.string.base_error_title),
-                detail = uiState.message,
+                detail = uiState.message ?: stringResource(R.string.base_error_open),
                 onRetry = onRetry,
                 modifier = Modifier.padding(innerPadding),
             )
@@ -281,7 +284,7 @@ private fun BaseTablesTab(
                     FilterChip(
                         selected = table.name == activeTable?.name,
                         onClick = { onIntent(BaseStudioIntent.SelectTable(table.name)) },
-                        label = { Text("${table.name} (${table.rows.size})") },
+                        label = { Text(stringResource(R.string.base_table_chip, table.name, table.rows.size)) },
                     )
                 }
             }
@@ -292,7 +295,7 @@ private fun BaseTablesTab(
         }
 
         Text(
-            text = "${stringResource(R.string.base_section_engine)}: ${state.document.summary.databaseEngine}",
+            text = stringResource(R.string.base_engine_label, state.document.summary.databaseEngine),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -416,11 +419,14 @@ private fun BaseSqlQueriesTab(
 ) {
     var showSaveQueryDialog by remember { mutableStateOf(false) }
     val defaultTable = state.activeTable?.name ?: "ITEMS"
+    // One empty literal per column of the active table, so the template runs as-is once filled in.
+    val insertPlaceholders = state.activeTable?.columns?.takeIf { it.isNotEmpty() }
+        ?.joinToString(", ") { "''" } ?: "''"
     val quickTemplates = listOf(
         "SELECT *" to "SELECT * FROM $defaultTable",
         "WHERE" to "SELECT * FROM $defaultTable WHERE QTY > 10",
         "ORDER BY" to "SELECT * FROM $defaultTable ORDER BY ID DESC LIMIT 10",
-        "INSERT" to "INSERT INTO $defaultTable VALUES ('99', 'New Item', 'General', '5', '15000')",
+        "INSERT" to "INSERT INTO $defaultTable VALUES ($insertPlaceholders)",
     )
 
     LazyColumn(
@@ -503,7 +509,7 @@ private fun BaseSqlQueriesTab(
                         verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                     ) {
                         Text(
-                            text = "${stringResource(R.string.base_sql_result_header)}: ${res.message.orEmpty()}",
+                            text = stringResource(R.string.base_sql_result_label, res.message.orEmpty()),
                             style = MaterialTheme.typography.titleSmall,
                             color = if (res.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         )
@@ -631,7 +637,7 @@ private fun BaseFormsTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "${activeForm.name} → ${boundTable.name}",
+                                text = stringResource(R.string.base_form_binding, activeForm.name, boundTable.name),
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
@@ -647,7 +653,7 @@ private fun BaseFormsTab(
                                 onValueChange = { next ->
                                     if (colIdx < fieldValues.size) fieldValues[colIdx] = next
                                 },
-                                label = { Text("${col.name} (${col.type})") },
+                                label = { Text(stringResource(R.string.base_column_label, col.name, col.type)) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )

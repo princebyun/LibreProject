@@ -473,7 +473,8 @@ class EditorViewModelTest {
             viewModel.onIntent(EditorIntent.RequestNavigateBack)
             runCurrent()
             val firstError = awaitItem() as EditorSideEffect.ShowError
-            assertTrue(firstError.message.contains("ENOSPC"))
+            assertEquals(R.string.editor_error_close_save, firstError.messageRes)
+            assertTrue(firstError.detail.orEmpty().contains("ENOSPC"))
             assertNotNull(viewModel.uiState.value.session)
             assertTrue(viewModel.uiState.value.session!!.isModified)
             assertEquals(0, fakeLok.closeSessionCount)

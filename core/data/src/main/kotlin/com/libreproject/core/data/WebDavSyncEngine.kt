@@ -1,15 +1,5 @@
 package com.libreproject.core.data
 
-import android.content.Context
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentUri
@@ -265,96 +255,6 @@ class WebDavSyncEngine @Inject constructor(
             } else {
                 "${base}_conflict_$timestampMillis"
             }
-        }
-    }
-}
-
-/**
- * Expedited WorkManager worker synchronizing queued local WorkingCopy edits back to a
- * WebDAV/Nextcloud endpoint whenever network connectivity is available.
- */
-class WebDavSyncWorker(
-    appContext: Context,
-    params: WorkerParameters,
-) : CoroutineWorker(appContext, params) {
-
-    override suspend fun doWork(): Result {
-        val remoteUrl = inputData.getString(KEY_REMOTE_URL).orEmpty()
-        val localPath = inputData.getString(KEY_LOCAL_FILE_PATH).orEmpty()
-        val username = inputData.getString(KEY_USERNAME).orEmpty()
-        // Read from the Keystore-backed store: WorkManager keeps input data in plain text on disk.
-        val password = inputData.getString(KEY_ACCOUNT_ID)
-            ?.let { KeystoreWebDavCredentialStore(applicationContext, kotlinx.coroutines.Dispatchers.IO).load(it) }
-            .orEmpty()
-        val expectedEtag = inputData.getString(KEY_EXPECTED_ETAG)
-
-        val localFile = File(localPath)
-        if (remoteUrl.isBlank() || !localFile.exists()) return Result.failure()
-
-        val client = HttpUrlConnectionWebDavClient(kotlinx.coroutines.Dispatchers.IO)
-        val head = client.headMetadata(remoteUrl, username, password).getOrNull()
-            ?: return Result.retry()
-
-        val etagChanged = !expectedEtag.isNullOrBlank() &&
-            !head.etag.isNullOrBlank() &&
-            head.etag != expectedEtag
-
-        val targetUrl = if (etagChanged) {
-            val name = remoteUrl.substringAfterLast('/')
-            val parent = remoteUrl.substringBeforeLast('/')
-            "$parent/${WebDavSyncEngine.buildConflictCopyName(name, System.currentTimeMillis())}"
-        } else {
-            remoteUrl
-        }
-
-        return client.uploadFile(
-            url = targetUrl,
-            username = username,
-            password = password,
-            sourceFile = localFile,
-            ifMatchEtag = if (etagChanged) null else expectedEtag,
-        ).fold(
-            onSuccess = { Result.success() },
-            onFailure = { Result.retry() },
-        )
-    }
-
-    companion object {
-        const val KEY_REMOTE_URL = "remote_url"
-        const val KEY_LOCAL_FILE_PATH = "local_file_path"
-        const val KEY_USERNAME = "username"
-        const val KEY_ACCOUNT_ID = "account_id"
-        const val KEY_EXPECTED_ETAG = "expected_etag"
-
-        fun enqueueExpeditedSync(
-            context: Context,
-            uniqueWorkName: String,
-            remoteUrl: String,
-            localFilePath: String,
-            username: String,
-            accountId: String,
-            expectedEtag: String? = null,
-        ) {
-            val input = Data.Builder()
-                .putString(KEY_REMOTE_URL, remoteUrl)
-                .putString(KEY_LOCAL_FILE_PATH, localFilePath)
-                .putString(KEY_USERNAME, username)
-                .putString(KEY_ACCOUNT_ID, accountId)
-                .putString(KEY_EXPECTED_ETAG, expectedEtag)
-                .build()
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val request = OneTimeWorkRequestBuilder<WebDavSyncWorker>()
-                .setInputData(input)
-                .setConstraints(constraints)
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                uniqueWorkName,
-                ExistingWorkPolicy.REPLACE,
-                request,
-            )
         }
     }
 }

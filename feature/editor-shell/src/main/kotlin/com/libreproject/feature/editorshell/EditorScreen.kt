@@ -253,7 +253,11 @@ fun EditorRoute(
                     )
                 }
                 is EditorSideEffect.ShowError -> {
-                    snackbarHostState.showSnackbar(effect.message)
+                    val message = context.getString(effect.messageRes)
+                    val detail = effect.detail?.takeIf { it.isNotBlank() }
+                    snackbarHostState.showSnackbar(
+                        if (detail == null) message else context.getString(R.string.editor_error_with_detail, message, detail),
+                    )
                 }
                 EditorSideEffect.FinishDocumentActivity -> onCloseDocument()
             }
@@ -935,7 +939,7 @@ fun EditorScreen(
                 is EditorUiState.LoadingPhase.FatalError -> {
                     LibreErrorState(
                         title = stringResource(R.string.editor_error_title),
-                        detail = phase.reason,
+                        detail = phase.reason ?: stringResource(R.string.editor_error_unknown),
                         onRetry = { onIntent(EditorIntent.RetryOpen) },
                     )
                 }

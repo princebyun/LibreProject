@@ -3,7 +3,6 @@ package com.libreproject.feature.suite.impress
 import android.app.Presentation
 import android.content.Context
 import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.hardware.display.DisplayManager
@@ -20,6 +19,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.Canvas
@@ -86,6 +86,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.designsystem.SlideshowColorTokens
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
@@ -525,7 +526,7 @@ private fun InteractiveSlideStage(
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF101418),
+        color = SlideshowColorTokens.Stage,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         // Largest slide-shaped box that fits: letterboxed rather than cropped or overflowing.
         modifier = Modifier
@@ -536,7 +537,7 @@ private fun InteractiveSlideStage(
             if (slideImage != null) {
                 Image(
                     bitmap = slideImage,
-                    contentDescription = slideName.ifBlank { "Slide $slideNumber" },
+                    contentDescription = slideName.ifBlank { stringResource(R.string.suite_impress_slide_fallback, slideNumber) },
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -548,15 +549,15 @@ private fun InteractiveSlideStage(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = slideName.ifBlank { "Slide $slideNumber" },
+                    text = slideName.ifBlank { stringResource(R.string.suite_impress_slide_fallback, slideNumber) },
                     style = MaterialTheme.typography.headlineMedium,
-                    color = Color.White,
+                    color = SlideshowColorTokens.OnStage,
                     textAlign = TextAlign.Center,
                 )
                 Text(
                     text = "$documentTitle · $slideNumber / $totalSlides",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFB0BEC5),
+                    color = SlideshowColorTokens.OnStageMuted,
                     modifier = Modifier.padding(top = LibreSpacing.sm),
                 )
             }
@@ -662,9 +663,9 @@ private fun InteractiveSlideStage(
                 if (isLaserActive && laserPoint != null) {
                     val cx = laserPoint.normX * size.width
                     val cy = laserPoint.normY * size.height
-                    drawCircle(color = Color(0x55FF1744), radius = 16.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(color = Color(0xFFFF1744), radius = 6.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(color = Color.White, radius = 2.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(color = SlideshowColorTokens.LaserHalo, radius = 16.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(color = SlideshowColorTokens.Laser, radius = 6.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(color = SlideshowColorTokens.OnStage, radius = 2.dp.toPx(), center = Offset(cx, cy))
                 }
             }
         }
@@ -787,12 +788,12 @@ private class ExternalSlidePresentation(
 private class ExternalSlideStageView(context: Context) : View(context) {
     private var frame: ExternalSlideFrame? = null
     private val titlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.WHITE
+        color = SlideshowColorTokens.OnStage.toArgb()
         textAlign = AndroidPaint.Align.CENTER
         textSize = 72f
     }
     private val subtitlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.LTGRAY
+        color = SlideshowColorTokens.SlideBorder.toArgb()
         textAlign = AndroidPaint.Align.CENTER
         textSize = 32f
     }
@@ -802,13 +803,13 @@ private class ExternalSlideStageView(context: Context) : View(context) {
         strokeJoin = AndroidPaint.Join.ROUND
     }
     private val laserGlowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.argb(96, 255, 23, 68)
+        color = SlideshowColorTokens.LaserHaloExternal.toArgb()
         style = AndroidPaint.Style.FILL
     }
     private val bitmapPaint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
     private val slideRect = android.graphics.RectF()
     private val laserCorePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.rgb(255, 23, 68)
+        color = SlideshowColorTokens.Laser.toArgb()
         style = AndroidPaint.Style.FILL
     }
 
@@ -819,7 +820,7 @@ private class ExternalSlideStageView(context: Context) : View(context) {
 
     override fun onDraw(canvas: AndroidCanvas) {
         super.onDraw(canvas)
-        canvas.drawColor(AndroidColor.rgb(16, 20, 24))
+        canvas.drawColor(SlideshowColorTokens.Stage.toArgb())
         val f = frame ?: return
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
@@ -833,7 +834,7 @@ private class ExternalSlideStageView(context: Context) : View(context) {
             slideRect.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
             canvas.drawBitmap(bitmap, null, slideRect, bitmapPaint)
         } else {
-            canvas.drawText(f.slideName.ifBlank { "Slide ${f.slideNumber}" }, w * 0.5f, h * 0.48f, titlePaint)
+            canvas.drawText(f.slideName.ifBlank { context.getString(R.string.suite_impress_slide_fallback, f.slideNumber) }, w * 0.5f, h * 0.48f, titlePaint)
             canvas.drawText("${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}", w * 0.5f, h * 0.58f, subtitlePaint)
         }
 

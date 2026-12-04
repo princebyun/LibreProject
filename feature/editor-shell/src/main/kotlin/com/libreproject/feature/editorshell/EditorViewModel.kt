@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -104,7 +105,7 @@ data class EditorUiState(
             val wrongPassword: Boolean = false,
         ) : LoadingPhase
         data object Ready : LoadingPhase
-        data class FatalError(val reason: String) : LoadingPhase
+        data class FatalError(val reason: String?) : LoadingPhase
     }
 }
 
@@ -237,7 +238,8 @@ sealed interface EditorSideEffect {
     data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect
     data object ShowDroppedTextToast : EditorSideEffect
     data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
-    data class ShowError(val message: String) : EditorSideEffect
+    /** A localized error; [detail] is the technical cause (e.g. an exception message), if any. */
+    data class ShowError(@StringRes val messageRes: Int, val detail: String? = null) : EditorSideEffect
     data object FinishDocumentActivity : EditorSideEffect
 }
 
@@ -1330,7 +1332,7 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.ApproveAndRunMacro -> {
                 val session = _uiState.value.session ?: return
                 if (_uiState.value.macroPolicy == MacroExecutionPolicy.BLOCK_ALL) {
-                    _sideEffects.trySend(EditorSideEffect.ShowError("Macro execution is blocked by current policy"))
+                    _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_macro_blocked))
                     return
                 }
                 viewModelScope.launch {
@@ -1417,7 +1419,7 @@ class EditorViewModel @Inject constructor(
                 }
                 .onFailure { err ->
                     _sideEffects.trySend(
-                        EditorSideEffect.ShowError(err.message ?: "Failed to stage comparison document"),
+                        EditorSideEffect.ShowError(R.string.editor_error_compare_stage, err.message),
                     )
                 }
         }
@@ -1473,7 +1475,7 @@ class EditorViewModel @Inject constructor(
                     editTracker.markCheckpointed(snapshot)
                 }
                 .onFailure { err ->
-                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Auto-save checkpoint failed"))
+                    _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_autosave, err.message))
                 }
         }
     }
@@ -1521,7 +1523,7 @@ class EditorViewModel @Inject constructor(
                     }
                     .onFailure { err ->
                         _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
-                        _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Failed to save document"))
+                        _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_save, err.message))
                         if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
                     }
             }
@@ -1545,7 +1547,7 @@ class EditorViewModel @Inject constructor(
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(isPrinting = false) }
-                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Failed to prepare PDF for printing"))
+                    _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_print, err.message))
                 }
         }
     }
@@ -1579,7 +1581,7 @@ class EditorViewModel @Inject constructor(
                     .onFailure { err ->
                         publishPersistenceState()
                         _sideEffects.trySend(
-                            EditorSideEffect.ShowError(err.message ?: "Failed to save the encrypted document"),
+                            EditorSideEffect.ShowError(R.string.editor_error_encrypt_save, err.message),
                         )
                     }
             }
@@ -1601,7 +1603,7 @@ class EditorViewModel @Inject constructor(
                 if (sessionReleased) return@withLock
                 val snapshot = editTracker.snapshot()
                 workingCopyCoordinator.checkpointWorkingCopy(active).onFailure { err ->
-                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Signing failed"))
+                    _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_sign, err.message))
                     return@withLock
                 }
                 editTracker.markCheckpointed(snapshot)
@@ -1627,12 +1629,12 @@ class EditorViewModel @Inject constructor(
                         }
                         .onFailure { err ->
                             _sideEffects.trySend(
-                                EditorSideEffect.ShowError(err.message ?: "Failed to save the signed document"),
+                                EditorSideEffect.ShowError(R.string.editor_error_signed_save, err.message),
                             )
                         }
                     publishPersistenceState()
                 }.onFailure { err ->
-                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Signing failed"))
+                    _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_sign, err.message))
                 }
             }
         }
@@ -1653,7 +1655,7 @@ class EditorViewModel @Inject constructor(
                     _sideEffects.trySend(EditorSideEffect.ShowExportedToast(format))
                 }.onFailure { err ->
                     _uiState.update { it.copy(isExporting = false) }
-                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Failed to export document"))
+                    _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_export, err.message))
                 }
             }
         }
@@ -1764,10 +1766,7 @@ class EditorViewModel @Inject constructor(
                 .onFailure { err ->
                     _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
                     _sideEffects.trySend(
-                        EditorSideEffect.ShowError(
-                            "Could not save to the original file (${err.message ?: "unknown error"}). " +
-                                "Press Back again to close and keep your changes for recovery.",
-                        ),
+                        EditorSideEffect.ShowError(R.string.editor_error_close_save, err.message),
                     )
                     if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
                 }
@@ -1823,7 +1822,7 @@ class EditorViewModel @Inject constructor(
                                 )
                             } else {
                                 EditorUiState.LoadingPhase.FatalError(
-                                    reason = error.message ?: "Unknown document error",
+                                    reason = error.message,
                                 )
                             },
                         )
@@ -1972,7 +1971,7 @@ class EditorViewModel @Inject constructor(
                             }
                         }
                         is LokCallbackEvent.ErrorOccurred -> {
-                            _sideEffects.trySend(EditorSideEffect.ShowError(event.message))
+                            _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_engine, event.message))
                         }
                         else -> Unit
                     }
@@ -2360,7 +2359,7 @@ class EditorViewModel @Inject constructor(
                 }
                 .onFailure { err ->
                     _sideEffects.trySend(
-                        EditorSideEffect.ShowError(err.message ?: "Failed to insert dropped image"),
+                        EditorSideEffect.ShowError(R.string.editor_error_drop_image, err.message),
                     )
                 }
         }.invokeOnCompletion { releaseSource() }

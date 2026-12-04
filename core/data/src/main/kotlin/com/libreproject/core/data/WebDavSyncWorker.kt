@@ -1,0 +1,152 @@
+package com.libreproject.core.data
+
+import android.content.Context
+import androidx.hilt.work.HiltWorker
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.model.WebDavAccount
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URI
+import javax.inject.Inject
+
+/**
+ * Expedited WorkManager worker uploading a local working file to a WebDAV/Nextcloud endpoint
+ * whenever network connectivity is available. Built by Hilt's worker factory, so the HTTP client
+ * and the Keystore-backed secret store come from the graph (with their injected dispatchers).
+ */
+@HiltWorker
+class WebDavSyncWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val httpClient: WebDavHttpClient,
+    private val credentialStore: WebDavCredentialStore,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val remoteUrl = inputData.getString(KEY_REMOTE_URL).orEmpty()
+        val localPath = inputData.getString(KEY_LOCAL_FILE_PATH).orEmpty()
+        val username = inputData.getString(KEY_USERNAME).orEmpty()
+        // Read from the Keystore-backed store: WorkManager keeps input data in plain text on disk.
+        val password = inputData.getString(KEY_ACCOUNT_ID)?.let { credentialStore.load(it) }.orEmpty()
+        val expectedEtag = inputData.getString(KEY_EXPECTED_ETAG)
+
+        val localFile = File(localPath)
+        if (remoteUrl.isBlank() || !localFile.exists()) return Result.failure()
+
+        val head = httpClient.headMetadata(remoteUrl, username, password).getOrNull()
+            ?: return Result.retry()
+
+        val etagChanged = !expectedEtag.isNullOrBlank() &&
+            !head.etag.isNullOrBlank() &&
+            head.etag != expectedEtag
+
+        val targetUrl = if (etagChanged) {
+            val name = remoteUrl.substringAfterLast('/')
+            val parent = remoteUrl.substringBeforeLast('/')
+            "$parent/${WebDavSyncEngine.buildConflictCopyName(name, System.currentTimeMillis())}"
+        } else {
+            remoteUrl
+        }
+
+        return httpClient.uploadFile(
+            url = targetUrl,
+            username = username,
+            password = password,
+            sourceFile = localFile,
+            ifMatchEtag = if (etagChanged) null else expectedEtag,
+        ).fold(
+            onSuccess = { Result.success() },
+            onFailure = { Result.retry() },
+        )
+    }
+
+    companion object {
+        const val KEY_REMOTE_URL = "remote_url"
+        const val KEY_LOCAL_FILE_PATH = "local_file_path"
+        const val KEY_USERNAME = "username"
+        const val KEY_ACCOUNT_ID = "account_id"
+        const val KEY_EXPECTED_ETAG = "expected_etag"
+    }
+}
+
+/** Where background WebDAV uploads are queued; a fake in tests, WorkManager in the app. */
+interface WebDavUploadQueue {
+    fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String)
+}
+
+class WorkManagerWebDavUploadQueue @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : WebDavUploadQueue {
+
+    override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String) {
+        // Only the account id travels in the request: the worker loads the secret from the Keystore.
+        val input = Data.Builder()
+            .putString(WebDavSyncWorker.KEY_REMOTE_URL, remoteUrl)
+            .putString(WebDavSyncWorker.KEY_LOCAL_FILE_PATH, localFilePath)
+            .putString(WebDavSyncWorker.KEY_USERNAME, account.username)
+            .putString(WebDavSyncWorker.KEY_ACCOUNT_ID, account.id)
+            .build()
+        val request = OneTimeWorkRequestBuilder<WebDavSyncWorker>()
+            .setInputData(input)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "webdav_${account.id}",
+            ExistingWorkPolicy.REPLACE,
+            request,
+        )
+    }
+}
+
+/** What [WebDavSyncScheduler.syncMostRecentLocalDocument] did. */
+sealed interface WebDavSyncRequest {
+    data class Scheduled(val localFilePath: String, val remoteUrl: String) : WebDavSyncRequest
+
+    /** No recent document is a local file the worker can read by path (SAF documents are not). */
+    data object NothingToSync : WebDavSyncRequest
+}
+
+/**
+ * Decides what an account sync uploads and queues it, keeping file-system and WorkManager access
+ * out of the UI layer.
+ */
+class WebDavSyncScheduler @Inject constructor(
+    private val recentDocumentsStore: RecentDocumentsStore,
+    private val uploadQueue: WebDavUploadQueue,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) {
+
+    /** Queues the most recent local (`file:`) document for upload to [account]. */
+    suspend fun syncMostRecentLocalDocument(account: WebDavAccount): WebDavSyncRequest {
+        val recents = recentDocumentsStore.observeRecentDocuments().first()
+        val local = withContext(ioDispatcher) {
+            recents.asSequence()
+                .filter { it.uri.raw.startsWith("file:") }
+                .mapNotNull { doc ->
+                    runCatching { File(URI(doc.uri.raw)) }.getOrNull()
+                        ?.takeIf { it.isFile }
+                        ?.let { doc to it }
+                }
+                .firstOrNull()
+        } ?: return WebDavSyncRequest.NothingToSync
+        val (doc, file) = local
+        val remoteUrl = WebDavSyncEngine.buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, doc.displayName)
+        uploadQueue.enqueue(account, file.absolutePath, remoteUrl)
+        return WebDavSyncRequest.Scheduled(file.absolutePath, remoteUrl)
+    }
+}

@@ -269,4 +269,32 @@
     <string name="suite_ole_table_add_col">열 추가</string>
     <string name="suite_ole_table_delete">표 삭제</string>
     <string name="suite_ole_exit_edit">편집 종료</string>
+    <string name="suite_impress_slide_fallback">슬라이드 %1$d</string>
+    <!-- Calc function wizard descriptions -->
+    <string name="suite_calc_fx_desc_sum">선택한 셀 범위의 합계를 구합니다.</string>
+    <string name="suite_calc_fx_desc_sumif">조건을 만족하는 셀의 합계를 구합니다.</string>
+    <string name="suite_calc_fx_desc_sumifs">여러 조건을 모두 만족하는 셀의 합계를 구합니다.</string>
+    <string name="suite_calc_fx_desc_round">숫자를 지정한 자릿수로 반올림합니다.</string>
+    <string name="suite_calc_fx_desc_product">인수의 곱을 계산합니다.</string>
+    <string name="suite_calc_fx_desc_abs">숫자의 절댓값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_average">범위의 산술 평균을 계산합니다.</string>
+    <string name="suite_calc_fx_desc_count">숫자가 포함된 셀의 개수를 셉니다.</string>
+    <string name="suite_calc_fx_desc_counta">비어 있지 않은 셀의 개수를 셉니다.</string>
+    <string name="suite_calc_fx_desc_countif">조건에 맞는 셀의 개수를 셉니다.</string>
+    <string name="suite_calc_fx_desc_min">범위에서 최솟값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_max">범위에서 최댓값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_if">조건의 참/거짓에 따라 다른 값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_ifs">여러 조건을 순서대로 평가해 첫 참 값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_iferror">수식 오류 시 지정한 대체 값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_and">모든 인수가 참이면 TRUE를 반환합니다.</string>
+    <string name="suite_calc_fx_desc_or">하나 이상의 인수가 참이면 TRUE를 반환합니다.</string>
+    <string name="suite_calc_fx_desc_vlookup">표의 첫 열에서 값을 찾아 지정 열 값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_xlookup">행 또는 열 범위에서 값을 검색해 대응 값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_index">지정된 행과 열 위치의 셀 값을 반환합니다.</string>
+    <string name="suite_calc_fx_desc_match">범위에서 항목의 상대 위치 인덱스를 반환합니다.</string>
+    <string name="suite_calc_fx_desc_concat">여러 문자열과 범위를 하나로 결합합니다.</string>
+    <string name="suite_calc_fx_desc_text">숫자를 지정된 서식 문자열로 변환합니다.</string>
+    <string name="suite_calc_fx_desc_left">문자열 왼쪽에서 지정 개수만큼 추출합니다.</string>
+    <string name="suite_calc_fx_desc_today">현재 시스템 날짜를 반환합니다.</string>
+    <string name="suite_calc_fx_desc_now">현재 날짜와 시간을 반환합니다.</string>
 </resources>

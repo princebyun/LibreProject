@@ -9,7 +9,10 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +45,47 @@ object DocumentFamilyTokens {
         DocumentFamily.MATH -> MathAccent
         DocumentFamily.BASE -> BaseAccent
     }
+}
+
+/** Colours of the document canvas around and under the rendered tiles (the pages stay as the engine draws them). */
+@Immutable
+data class DocumentCanvasColors(
+    val desk: Color,
+    val tilePlaceholder: Color,
+    val tileBorder: Color,
+) {
+    companion object {
+        val Light = DocumentCanvasColors(
+            desk = Color(0xFFECEFF1),
+            tilePlaceholder = Color(0xFFF8FAFC),
+            tileBorder = Color(0xFFE2E8F0),
+        )
+        val Dark = DocumentCanvasColors(
+            desk = Color(0xFF1B1F23),
+            tilePlaceholder = Color(0xFF262B31),
+            tileBorder = Color(0xFF3A4048),
+        )
+
+        /** The set matching the current [MaterialTheme] (dark when its surface is dark). */
+        @Composable
+        @ReadOnlyComposable
+        fun current(): DocumentCanvasColors =
+            if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Dark else Light
+    }
+}
+
+/**
+ * Slideshow colours. A running show is always on a dark stage, whatever the app theme, so these are
+ * deliberately theme-independent.
+ */
+object SlideshowColorTokens {
+    val Stage = Color(0xFF101418)
+    val OnStage = Color(0xFFFFFFFF)
+    val OnStageMuted = Color(0xFFB0BEC5)
+    val SlideBorder = Color(0xFFCCCCCC)
+    val Laser = Color(0xFFFF1744)
+    val LaserHalo = Color(0x55FF1744)
+    val LaserHaloExternal = Color(0x60FF1744)
 }
 
 private val LightColorScheme = lightColorScheme(

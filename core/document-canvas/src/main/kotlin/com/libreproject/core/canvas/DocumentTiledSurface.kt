@@ -7,7 +7,6 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
@@ -39,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.viewinterop.AndroidView
+import com.libreproject.core.designsystem.DocumentCanvasColors
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CalcHeaderAxis
@@ -144,6 +145,7 @@ fun DocumentTiledSurface(
 
     val inputSequencer = remember(session.sessionId) { CanvasInputSequencer(scope, inputController) }
 
+    val canvasColors = DocumentCanvasColors.current()
     val surfaceView = remember(session.sessionId) {
         LibreTiledSurfaceView(
             context = context,
@@ -369,6 +371,7 @@ fun DocumentTiledSurface(
         AndroidView(
             factory = { surfaceView },
             modifier = Modifier.fillMaxSize(),
+            update = { view -> view.setCanvasColors(canvasColors) },
         )
         SelectionOverlayCanvas(
             overlay = selectionOverlay,
@@ -427,15 +430,29 @@ private class LibreTiledSurfaceView(
 
     private val inFlightKeys = Collections.synchronizedSet(mutableSetOf<TileKey>())
     private val placeholderPaint = Paint().apply {
-        color = Color.rgb(248, 250, 252)
+        color = DocumentCanvasColors.Light.tilePlaceholder.toArgb()
         style = Paint.Style.FILL
     }
     private val tileBorderPaint = Paint().apply {
-        color = Color.rgb(226, 232, 240)
+        color = DocumentCanvasColors.Light.tileBorder.toArgb()
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }
-    private val deskBackgroundColor = Color.rgb(236, 239, 241)
+
+    @Volatile
+    private var deskBackgroundColor = DocumentCanvasColors.Light.desk.toArgb()
+
+    /** Applies the theme's desk/placeholder colours (light or dark) and repaints if they changed. */
+    fun setCanvasColors(colors: DocumentCanvasColors) {
+        val desk = colors.desk.toArgb()
+        val placeholder = colors.tilePlaceholder.toArgb()
+        val border = colors.tileBorder.toArgb()
+        if (desk == deskBackgroundColor && placeholder == placeholderPaint.color && border == tileBorderPaint.color) return
+        deskBackgroundColor = desk
+        placeholderPaint.color = placeholder
+        tileBorderPaint.color = border
+        requestRedrawAndTiles()
+    }
 
     @Volatile
     private var surfaceReady = false

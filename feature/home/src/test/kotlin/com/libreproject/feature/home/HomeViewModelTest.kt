@@ -8,6 +8,8 @@ import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
+import com.libreproject.core.data.WebDavSyncScheduler
+import com.libreproject.core.data.WebDavUploadQueue
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
@@ -16,6 +18,7 @@ import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,7 +140,8 @@ class HomeViewModelTest {
             ),
         )
         val credentials = InMemoryCredentialStore()
-        val viewModel = buildViewModel(recents, credentials)
+        val uploads = RecordingUploadQueue()
+        val viewModel = buildViewModel(recents, credentials, uploads)
         advanceUntilIdle()
 
         viewModel.uiState.test {
@@ -153,6 +157,7 @@ class HomeViewModelTest {
                 viewModel.onIntent(HomeIntent.TriggerWebDavSync(account))
                 advanceUntilIdle()
                 assertEquals(HomeSideEffect.WebDavNothingToSync(account), awaitItem())
+                assertTrue(uploads.requests.isEmpty())
 
                 recents.upsert(
                     RecentDocumentEntity(
@@ -166,9 +171,11 @@ class HomeViewModelTest {
                 )
                 viewModel.onIntent(HomeIntent.TriggerWebDavSync(account))
                 advanceUntilIdle()
-                val scheduled = awaitItem() as HomeSideEffect.ScheduleWebDavWork
-                assertEquals(localDoc.absolutePath, scheduled.localFilePath)
-                assertEquals("https://dav.example.com/Docs/budget.ods", scheduled.remoteUrl)
+                assertEquals(HomeSideEffect.WebDavSyncScheduled(account), awaitItem())
+                val (queuedAccount, queuedPath, queuedUrl) = uploads.requests.single()
+                assertEquals(account.id, queuedAccount.id)
+                assertEquals(localDoc.absolutePath, queuedPath)
+                assertEquals("https://dav.example.com/Docs/budget.ods", queuedUrl)
                 cancelAndIgnoreRemainingEvents()
             }
 
@@ -196,9 +203,17 @@ class HomeViewModelTest {
         override suspend fun accountsWithSecret(): Set<String> = secrets.keys.toSet()
     }
 
+    private class RecordingUploadQueue : WebDavUploadQueue {
+        val requests = mutableListOf<Triple<WebDavAccount, String, String>>()
+        override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String) {
+            requests += Triple(account, localFilePath, remoteUrl)
+        }
+    }
+
     private fun buildViewModel(
         recentDao: RecentDocumentDao,
         credentials: WebDavCredentialStore = InMemoryCredentialStore(),
+        uploads: WebDavUploadQueue = RecordingUploadQueue(),
     ): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
         val connector = object : DocumentOriginConnector {
@@ -218,7 +233,8 @@ class HomeViewModelTest {
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val prefsStore = UserPreferencesStore(InMemoryPrefsDataStore())
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
-        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials)
+        val syncScheduler = WebDavSyncScheduler(recentStore, uploads, testDispatcher)
+        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler)
     }
 
     private class InMemoryPrefsDataStore : DataStore<UserPreferences> {

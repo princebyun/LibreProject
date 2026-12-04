@@ -1,5 +1,6 @@
 package com.libreproject.feature.basestudio
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -31,7 +32,8 @@ enum class BaseStudioTab {
 @Immutable
 sealed interface BaseStudioUiState {
     data object Loading : BaseStudioUiState
-    data class Error(val message: String) : BaseStudioUiState
+    /** [message] is the technical cause when known; the screen shows a localized fallback otherwise. */
+    data class Error(val message: String?) : BaseStudioUiState
     data class Loaded(
         val document: OdbDatabaseDocument,
         val activeTab: BaseStudioTab = BaseStudioTab.TABLES,
@@ -80,7 +82,8 @@ sealed interface BaseStudioIntent {
 
 sealed interface BaseStudioSideEffect {
     data object ShowSavedNotice : BaseStudioSideEffect
-    data class ShowMessage(val message: String) : BaseStudioSideEffect
+    /** A localized message; [arg] fills its `%1$s` placeholder when the string has one. */
+    data class ShowMessage(@StringRes val messageRes: Int, val arg: String? = null) : BaseStudioSideEffect
     data object CloseStudio : BaseStudioSideEffect
 }
 
@@ -125,7 +128,7 @@ class BaseStudioViewModel @Inject constructor(
                 if (cleanName.isEmpty() || cols.isEmpty()) return
                 updateLoaded { loaded ->
                     if (loaded.document.tables.any { it.name.equals(cleanName, ignoreCase = true) }) {
-                        _sideEffects.trySend(BaseStudioSideEffect.ShowMessage("Table already exists: $cleanName"))
+                        _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, cleanName))
                         return@updateLoaded loaded
                     }
                     val newTable = OdbTableData(
@@ -230,7 +233,7 @@ class BaseStudioViewModel @Inject constructor(
         when {
             loaded == null -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
             // Leaving now could cancel the write half-way; let it finish first.
-            loaded.isSaving -> _sideEffects.trySend(BaseStudioSideEffect.ShowMessage("Saving the database, please wait…"))
+            loaded.isSaving -> _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_notice_saving_wait))
             loaded.isDirty -> updateLoaded { it.copy(showUnsavedChangesDialog = true) }
             else -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
         }
@@ -253,7 +256,7 @@ class BaseStudioViewModel @Inject constructor(
                     )
                 }
                 .onFailure { err ->
-                    _uiState.value = BaseStudioUiState.Error(err.message ?: "Failed to open .odb database")
+                    _uiState.value = BaseStudioUiState.Error(err.message)
                 }
         }
     }
@@ -283,7 +286,14 @@ class BaseStudioViewModel @Inject constructor(
                 }
                 .onFailure { err ->
                     updateLoaded { it.copy(isSaving = false) }
-                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(err.message ?: "Failed to save .odb"))
+                    val detail = err.message?.takeIf { it.isNotBlank() }
+                    _sideEffects.trySend(
+                        if (detail != null) {
+                            BaseStudioSideEffect.ShowMessage(R.string.base_error_save_detail, detail)
+                        } else {
+                            BaseStudioSideEffect.ShowMessage(R.string.base_error_save)
+                        },
+                    )
                 }
         }
     }

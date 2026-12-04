@@ -1,25 +1,41 @@
 package com.libreproject.app
 
 import android.app.Application
+import androidx.hilt.work.HiltWorkerFactory
+import androidx.work.Configuration
+import com.libreproject.core.common.DefaultDispatcher
 import com.libreproject.core.lok.LokEngineGateway
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
-class LibreApplication : Application() {
+class LibreApplication : Application(), Configuration.Provider {
 
     @Inject
     lateinit var lokEngineGateway: LokEngineGateway
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Inject
+    lateinit var workerFactory: HiltWorkerFactory
+
+    @Inject
+    @DefaultDispatcher
+    lateinit var defaultDispatcher: CoroutineDispatcher
+
+    private val appScope by lazy { CoroutineScope(SupervisorJob() + defaultDispatcher) }
+
+    /** Lets WorkManager build @HiltWorker workers (e.g. WebDAV sync) with their injected dependencies. */
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setWorkerFactory(workerFactory)
+            .build()
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (::lokEngineGateway.isInitialized) {
+        if (::lokEngineGateway.isInitialized && ::defaultDispatcher.isInitialized) {
             appScope.launch {
                 lokEngineGateway.trimNativeMemory(level)
             }

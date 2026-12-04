@@ -1,5 +1,6 @@
 package com.libreproject.feature.suite.calc
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,36 +73,36 @@ data class CalcFunctionSpec(
     val name: String,
     val signature: String,
     val category: CalcFunctionCategory,
-    val description: String,
+    @StringRes val descriptionRes: Int,
 )
 
 val CALC_FUNCTION_CATALOG: List<CalcFunctionSpec> = listOf(
-    CalcFunctionSpec("SUM", "SUM(number1; number2; ...)", CalcFunctionCategory.MATH, "선택한 셀 범위의 합계를 구합니다."),
-    CalcFunctionSpec("SUMIF", "SUMIF(range; criteria; [sum_range])", CalcFunctionCategory.MATH, "조건을 만족하는 셀의 합계를 구합니다."),
-    CalcFunctionSpec("SUMIFS", "SUMIFS(sum_range; criteria_range1; criteria1; ...)", CalcFunctionCategory.MATH, "여러 조건을 모두 만족하는 셀의 합계를 구합니다."),
-    CalcFunctionSpec("ROUND", "ROUND(number; count)", CalcFunctionCategory.MATH, "숫자를 지정한 자릿수로 반올림합니다."),
-    CalcFunctionSpec("PRODUCT", "PRODUCT(number1; number2; ...)", CalcFunctionCategory.MATH, "인수의 곱을 계산합니다."),
-    CalcFunctionSpec("ABS", "ABS(number)", CalcFunctionCategory.MATH, "숫자의 절댓값을 반환합니다."),
-    CalcFunctionSpec("AVERAGE", "AVERAGE(number1; number2; ...)", CalcFunctionCategory.STATISTICAL, "범위의 산술 평균을 계산합니다."),
-    CalcFunctionSpec("COUNT", "COUNT(value1; value2; ...)", CalcFunctionCategory.STATISTICAL, "숫자가 포함된 셀의 개수를 셉니다."),
-    CalcFunctionSpec("COUNTA", "COUNTA(value1; value2; ...)", CalcFunctionCategory.STATISTICAL, "비어 있지 않은 셀의 개수를 셉니다."),
-    CalcFunctionSpec("COUNTIF", "COUNTIF(range; criteria)", CalcFunctionCategory.STATISTICAL, "조건에 맞는 셀의 개수를 셉니다."),
-    CalcFunctionSpec("MIN", "MIN(number1; number2; ...)", CalcFunctionCategory.STATISTICAL, "범위에서 최솟값을 반환합니다."),
-    CalcFunctionSpec("MAX", "MAX(number1; number2; ...)", CalcFunctionCategory.STATISTICAL, "범위에서 최댓값을 반환합니다."),
-    CalcFunctionSpec("IF", "IF(test; then_value; otherwise_value)", CalcFunctionCategory.LOGICAL, "조건의 참/거짓에 따라 다른 값을 반환합니다."),
-    CalcFunctionSpec("IFS", "IFS(test1; value1; test2; value2; ...)", CalcFunctionCategory.LOGICAL, "여러 조건을 순서대로 평가해 첫 참 값을 반환합니다."),
-    CalcFunctionSpec("IFERROR", "IFERROR(value; value_if_error)", CalcFunctionCategory.LOGICAL, "수식 오류 시 지정한 대체 값을 반환합니다."),
-    CalcFunctionSpec("AND", "AND(logical1; logical2; ...)", CalcFunctionCategory.LOGICAL, "모든 인수가 참이면 TRUE를 반환합니다."),
-    CalcFunctionSpec("OR", "OR(logical1; logical2; ...)", CalcFunctionCategory.LOGICAL, "하나 이상의 인수가 참이면 TRUE를 반환합니다."),
-    CalcFunctionSpec("VLOOKUP", "VLOOKUP(criterion; array; index; [sorted])", CalcFunctionCategory.LOOKUP, "표의 첫 열에서 값을 찾아 지정 열 값을 반환합니다."),
-    CalcFunctionSpec("XLOOKUP", "XLOOKUP(criterion; search_array; result_array; [if_not_found])", CalcFunctionCategory.LOOKUP, "행 또는 열 범위에서 값을 검색해 대응 값을 반환합니다."),
-    CalcFunctionSpec("INDEX", "INDEX(reference; row; [column])", CalcFunctionCategory.LOOKUP, "지정된 행과 열 위치의 셀 값을 반환합니다."),
-    CalcFunctionSpec("MATCH", "MATCH(criterion; lookup_array; [type])", CalcFunctionCategory.LOOKUP, "범위에서 항목의 상대 위치 인덱스를 반환합니다."),
-    CalcFunctionSpec("CONCAT", "CONCAT(text1; text2; ...)", CalcFunctionCategory.TEXT, "여러 문자열과 범위를 하나로 결합합니다."),
-    CalcFunctionSpec("TEXT", "TEXT(number; format)", CalcFunctionCategory.TEXT, "숫자를 지정된 서식 문자열로 변환합니다."),
-    CalcFunctionSpec("LEFT", "LEFT(text; [number])", CalcFunctionCategory.TEXT, "문자열 왼쪽에서 지정 개수만큼 추출합니다."),
-    CalcFunctionSpec("TODAY", "TODAY()", CalcFunctionCategory.DATE, "현재 시스템 날짜를 반환합니다."),
-    CalcFunctionSpec("NOW", "NOW()", CalcFunctionCategory.DATE, "현재 날짜와 시간을 반환합니다."),
+    CalcFunctionSpec("SUM", "SUM(number1; number2; ...)", CalcFunctionCategory.MATH, R.string.suite_calc_fx_desc_sum),
+    CalcFunctionSpec("SUMIF", "SUMIF(range; criteria; [sum_range])", CalcFunctionCategory.MATH, R.string.suite_calc_fx_desc_sumif),
+    CalcFunctionSpec("SUMIFS", "SUMIFS(sum_range; criteria_range1; criteria1; ...)", CalcFunctionCategory.MATH, R.string.suite_calc_fx_desc_sumifs),
+    CalcFunctionSpec("ROUND", "ROUND(number; count)", CalcFunctionCategory.MATH, R.string.suite_calc_fx_desc_round),
+    CalcFunctionSpec("PRODUCT", "PRODUCT(number1; number2; ...)", CalcFunctionCategory.MATH, R.string.suite_calc_fx_desc_product),
+    CalcFunctionSpec("ABS", "ABS(number)", CalcFunctionCategory.MATH, R.string.suite_calc_fx_desc_abs),
+    CalcFunctionSpec("AVERAGE", "AVERAGE(number1; number2; ...)", CalcFunctionCategory.STATISTICAL, R.string.suite_calc_fx_desc_average),
+    CalcFunctionSpec("COUNT", "COUNT(value1; value2; ...)", CalcFunctionCategory.STATISTICAL, R.string.suite_calc_fx_desc_count),
+    CalcFunctionSpec("COUNTA", "COUNTA(value1; value2; ...)", CalcFunctionCategory.STATISTICAL, R.string.suite_calc_fx_desc_counta),
+    CalcFunctionSpec("COUNTIF", "COUNTIF(range; criteria)", CalcFunctionCategory.STATISTICAL, R.string.suite_calc_fx_desc_countif),
+    CalcFunctionSpec("MIN", "MIN(number1; number2; ...)", CalcFunctionCategory.STATISTICAL, R.string.suite_calc_fx_desc_min),
+    CalcFunctionSpec("MAX", "MAX(number1; number2; ...)", CalcFunctionCategory.STATISTICAL, R.string.suite_calc_fx_desc_max),
+    CalcFunctionSpec("IF", "IF(test; then_value; otherwise_value)", CalcFunctionCategory.LOGICAL, R.string.suite_calc_fx_desc_if),
+    CalcFunctionSpec("IFS", "IFS(test1; value1; test2; value2; ...)", CalcFunctionCategory.LOGICAL, R.string.suite_calc_fx_desc_ifs),
+    CalcFunctionSpec("IFERROR", "IFERROR(value; value_if_error)", CalcFunctionCategory.LOGICAL, R.string.suite_calc_fx_desc_iferror),
+    CalcFunctionSpec("AND", "AND(logical1; logical2; ...)", CalcFunctionCategory.LOGICAL, R.string.suite_calc_fx_desc_and),
+    CalcFunctionSpec("OR", "OR(logical1; logical2; ...)", CalcFunctionCategory.LOGICAL, R.string.suite_calc_fx_desc_or),
+    CalcFunctionSpec("VLOOKUP", "VLOOKUP(criterion; array; index; [sorted])", CalcFunctionCategory.LOOKUP, R.string.suite_calc_fx_desc_vlookup),
+    CalcFunctionSpec("XLOOKUP", "XLOOKUP(criterion; search_array; result_array; [if_not_found])", CalcFunctionCategory.LOOKUP, R.string.suite_calc_fx_desc_xlookup),
+    CalcFunctionSpec("INDEX", "INDEX(reference; row; [column])", CalcFunctionCategory.LOOKUP, R.string.suite_calc_fx_desc_index),
+    CalcFunctionSpec("MATCH", "MATCH(criterion; lookup_array; [type])", CalcFunctionCategory.LOOKUP, R.string.suite_calc_fx_desc_match),
+    CalcFunctionSpec("CONCAT", "CONCAT(text1; text2; ...)", CalcFunctionCategory.TEXT, R.string.suite_calc_fx_desc_concat),
+    CalcFunctionSpec("TEXT", "TEXT(number; format)", CalcFunctionCategory.TEXT, R.string.suite_calc_fx_desc_text),
+    CalcFunctionSpec("LEFT", "LEFT(text; [number])", CalcFunctionCategory.TEXT, R.string.suite_calc_fx_desc_left),
+    CalcFunctionSpec("TODAY", "TODAY()", CalcFunctionCategory.DATE, R.string.suite_calc_fx_desc_today),
+    CalcFunctionSpec("NOW", "NOW()", CalcFunctionCategory.DATE, R.string.suite_calc_fx_desc_now),
 )
 
 /**
@@ -312,14 +314,15 @@ fun CalcFunctionWizardSheet(
 ) {
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(CalcFunctionCategory.ALL) }
+    val resources = LocalContext.current.resources
 
-    val filtered = remember(query, selectedCategory) {
+    val filtered = remember(query, selectedCategory, resources) {
         val needle = query.trim().lowercase()
         CALC_FUNCTION_CATALOG.filter { spec ->
             val catOk = selectedCategory == CalcFunctionCategory.ALL || spec.category == selectedCategory
             val queryOk = needle.isEmpty() ||
                 spec.name.lowercase().contains(needle) ||
-                spec.description.lowercase().contains(needle)
+                resources.getString(spec.descriptionRes).lowercase().contains(needle)
             catOk && queryOk
         }
     }
@@ -389,7 +392,7 @@ fun CalcFunctionWizardSheet(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         },
-                        supportingContent = { Text(text = spec.description) },
+                        supportingContent = { Text(text = stringResource(spec.descriptionRes)) },
                         modifier = Modifier.clickable {
                             onSelectFunction(spec)
                             onDismiss()

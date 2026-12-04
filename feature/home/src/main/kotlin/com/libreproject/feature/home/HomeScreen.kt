@@ -58,7 +58,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.libreproject.core.data.WebDavSyncWorker
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
 import com.libreproject.core.designsystem.LibreSpacing
@@ -118,18 +117,9 @@ fun HomeRoute(
                 is HomeSideEffect.NavigateToDocument -> {
                     onOpenDocument(effect.uri, effect.family)
                 }
-                is HomeSideEffect.ScheduleWebDavWork -> {
-                    val account = effect.account
-                    WebDavSyncWorker.enqueueExpeditedSync(
-                        context = context,
-                        uniqueWorkName = "webdav_${account.id}",
-                        remoteUrl = effect.remoteUrl,
-                        localFilePath = effect.localFilePath,
-                        username = account.username,
-                        accountId = account.id,
-                    )
+                is HomeSideEffect.WebDavSyncScheduled -> {
                     snackbarHostState.showSnackbar(
-                        context.getString(R.string.home_cloud_sync_scheduled, account.displayName),
+                        context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName),
                     )
                 }
                 is HomeSideEffect.WebDavNothingToSync -> {

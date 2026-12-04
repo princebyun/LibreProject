@@ -13,6 +13,8 @@ import com.libreproject.core.data.KeystoreWebDavCredentialStore
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavHttpClient
+import com.libreproject.core.data.WebDavUploadQueue
+import com.libreproject.core.data.WorkManagerWebDavUploadQueue
 import com.libreproject.core.data.db.LibreDatabase
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.SessionJournalDao
@@ -41,6 +43,9 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindWebDavCredentialStore(impl: KeystoreWebDavCredentialStore): WebDavCredentialStore
+
+    @Binds
+    abstract fun bindWebDavUploadQueue(impl: WorkManagerWebDavUploadQueue): WebDavUploadQueue
 
     @Binds
     abstract fun bindCustomFontCatalog(impl: TemplateAndFontVault): CustomFontCatalog

@@ -20,6 +20,8 @@ dependencies {
     implementation(libs.androidx.datastore)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
