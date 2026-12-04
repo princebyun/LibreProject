@@ -2,7 +2,7 @@ package com.libreproject.feature.editorshell
 
 import android.hardware.HardwareBuffer
 import app.cash.turbine.test
-import com.libreproject.core.canvas.LokVclKeyCodes
+import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.DocumentSecurityInspector
@@ -213,7 +213,7 @@ class EditorViewModelTest {
             listOf(
                 "TOUCH:DOWN:1500,1500:count=2:mod=0",
                 "TOUCH:UP:1500,1500:count=2:mod=0",
-                "TOUCH:MOVE:4200,1500:count=1:mod=${LokVclKeyCodes.MOD_SHIFT}",
+                "SELECT_TEXT:END:4200,1500",
             ),
             fakeLok.touchLog,
         )
@@ -728,7 +728,7 @@ class EditorViewModelTest {
         )
         runCurrent()
         assertTrue(fakeLok.touchLog.any { it == "TOUCH:UP:1280,1536:count=1:mod=0" })
-        assertTrue(fakeLok.touchLog.any { it == "TOUCH:MOVE:0,0:count=1:mod=${LokVclKeyCodes.MOD_SHIFT}" })
+        assertTrue(fakeLok.touchLog.any { it == "SELECT_TEXT:START:0,0" })
 
         // 5. In-place Chart2 editing activates & exits cleanly
         fakeLok.eventsFlow.emit(LokCallbackEvent.ContextChanged(session.sessionId, ViewId(0), EditingContext.EMBEDDED_CHART))
@@ -778,7 +778,7 @@ class EditorViewModelTest {
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertPage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideMasterPage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideChangeWindow:") && "fade" in it })
-        assertTrue(fakeLok.touchLog.any { it == "TOUCH:UP:2400,1200:count=1:mod=0" })
+        assertTrue(fakeLok.touchLog.any { it == "SELECT_GRAPHIC:END:2400,1200" })
 
         // 2. Draw Layers add, toggle visibility, delete
         viewModel.onIntent(EditorIntent.AddDrawLayer("Annotations"))
@@ -913,6 +913,42 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun passwordProtectedDocument_promptsThenReportsWrongPasswordThenOpens() = runTest(testDispatcher) {
+        val plain = tempFolder.newFile("vault_plain.odt")
+        java.util.zip.ZipOutputStream(plain.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("mimetype"))
+            zip.write("application/vnd.oasis.opendocument.text".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+            zip.write("<office:document-content>secret</office:document-content>".toByteArray())
+            zip.closeEntry()
+        }
+        val docFile = tempFolder.newFile("vault.odt")
+        DocumentSecurityInspector(testDispatcher).savePasswordProtectedArchive(plain, docFile, "right").getOrThrow()
+        val fakeLok = TestLokGateway()
+        val viewModel = EditorViewModel(createCoordinator(docFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        advanceUntilIdle()
+        assertEquals(
+            EditorUiState.LoadingPhase.PasswordPrompt(isToModify = false, wrongPassword = false),
+            viewModel.uiState.value.loadingPhase,
+        )
+
+        viewModel.onIntent(EditorIntent.SubmitPassword("wrong"))
+        advanceUntilIdle()
+        assertEquals(
+            EditorUiState.LoadingPhase.PasswordPrompt(isToModify = false, wrongPassword = true),
+            viewModel.uiState.value.loadingPhase,
+        )
+
+        viewModel.onIntent(EditorIntent.SubmitPassword("right"))
+        advanceUntilIdle()
+        assertEquals(EditorUiState.LoadingPhase.Ready, viewModel.uiState.value.loadingPhase)
+        assertTrue(viewModel.uiState.value.securityState.isPasswordEncrypted)
+    }
+
+    @Test
     fun milestone7_crossWindowDragDropAndDesktopShortcuts_insertContentAndRouteShellActions() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("split_doc.odt").apply { writeText("Initial doc") }
         val droppedImage = tempFolder.newFile("diagram.png").apply { writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)) }
@@ -976,6 +1012,7 @@ class EditorViewModelTest {
         lok: LokEngineGateway,
         journalUpdates: MutableList<Pair<String, Boolean>> = mutableListOf(),
         onOriginWritten: () -> Unit = {},
+        onWorkingCopy: (DocumentUri) -> Unit = {},
         // Kept last so existing call sites can pass it as a trailing lambda.
         originLastModifiedProvider: () -> Long = { 100L },
     ): WorkingCopyCoordinator {
@@ -995,6 +1032,7 @@ class EditorViewModelTest {
                 val source = runCatching { File(java.net.URI(uri.raw)) }.getOrDefault(file)
                 destinationFile.parentFile?.mkdirs()
                 source.copyTo(destinationFile, overwrite = true)
+                onWorkingCopy(uri)
                 destinationFile.length()
             }
             override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> =
@@ -1016,6 +1054,135 @@ class EditorViewModelTest {
             override suspend fun delete(sessionId: String) = Unit
         }
         return WorkingCopyCoordinator(connector, recentDao, journalDao, lok, testDispatcher)
+    }
+
+    @Test
+    fun longPressDragInText_selectsWordThenMovesOnlyTheSelectionEnd() = runTest {
+        val sampleFile = tempFolder.newFile("drag.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        advanceUntilIdle()
+
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(100), Twip(200)))
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(900), Twip(200)))
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(1500), Twip(600)))
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.END, Twip(1500), Twip(600)))
+        // A stray MOVE after the gesture ended must not touch the selection.
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(1), Twip(1)))
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "TOUCH:DOWN:100,200:count=2:mod=0",
+                "TOUCH:UP:100,200:count=2:mod=0",
+                "SELECT_TEXT:END:900,200",
+                "SELECT_TEXT:END:1500,600",
+            ),
+            fakeLok.touchLog,
+        )
+    }
+
+    @Test
+    fun longPressDragInCalc_isAMouseDragAndCancelStillReleasesTheButton() = runTest {
+        val calcFile = tempFolder.newFile("range.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = EditorViewModel(createCoordinator(calcFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        advanceUntilIdle()
+
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(10), Twip(20)))
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(3000), Twip(900)))
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.CANCEL, Twip(0), Twip(0)))
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "TOUCH:DOWN:10,20:count=1:mod=0",
+                "TOUCH:MOVE:3000,900:count=1:mod=0",
+                "TOUCH:UP:3000,900:count=1:mod=0",
+            ),
+            fakeLok.touchLog,
+        )
+    }
+
+    @Test
+    fun graphicHandleDrag_grabsOnDownDropsOnUpAndMarksModified() = runTest {
+        val deckFile = tempFolder.newFile("shape.odp").apply { writeText("slides") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        val viewModel = EditorViewModel(createCoordinator(deckFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(deckFile.toURI().toString())))
+        advanceUntilIdle()
+
+        for ((action, x) in listOf(
+            LokEngineGateway.TouchAction.DOWN to 100L,
+            LokEngineGateway.TouchAction.MOVE to 400L,
+            LokEngineGateway.TouchAction.UP to 800L,
+        )) {
+            viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.GRAPHIC_SE, action, Twip(x), Twip(50)))
+        }
+        advanceUntilIdle()
+
+        assertEquals(listOf("SELECT_GRAPHIC:START:100,50", "SELECT_GRAPHIC:END:800,50"), fakeLok.touchLog)
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+    }
+
+    @Test
+    fun textHandleDrag_movesTheMatchingEndAndIgnoresTheDown() = runTest {
+        val sampleFile = tempFolder.newFile("handles.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        advanceUntilIdle()
+
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.START, LokEngineGateway.TouchAction.DOWN, Twip(5), Twip(5)))
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.START, LokEngineGateway.TouchAction.MOVE, Twip(40), Twip(5)))
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.START, LokEngineGateway.TouchAction.UP, Twip(60), Twip(5)))
+        advanceUntilIdle()
+
+        assertEquals(listOf("SELECT_TEXT:START:40,5", "SELECT_TEXT:START:60,5"), fakeLok.touchLog)
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+    }
+
+    @Test
+    fun droppedImage_releasesTheDropGrantOnlyAfterTheImageWasCopied() = runTest {
+        val docFile = tempFolder.newFile("host.odt").apply { writeText("content") }
+        val image = tempFolder.newFile("photo.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val events = mutableListOf<String>()
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(
+            docFile,
+            fakeLok,
+            onWorkingCopy = { uri -> if (uri.raw.endsWith("photo.png")) events += "COPY" },
+        )
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        advanceUntilIdle()
+
+        viewModel.onIntent(
+            EditorIntent.HandleDroppedImage(DocumentUri(image.toURI().toString()), Twip(10), Twip(20)) {
+                events += "RELEASE"
+            },
+        )
+        // The drop callback has returned, but the copy has not run yet: the grant must still be held.
+        assertTrue(events.isEmpty())
+        advanceUntilIdle()
+
+        assertEquals(listOf("COPY", "RELEASE"), events)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertGraphic:") })
+    }
+
+    @Test
+    fun droppedImageWithoutAnOpenDocument_releasesTheGrantAtOnce() = runTest {
+        val docFile = tempFolder.newFile("none.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = EditorViewModel(createCoordinator(docFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        var releases = 0
+
+        viewModel.onIntent(EditorIntent.HandleDroppedImage(DocumentUri("file:///x.png"), Twip(1), Twip(1)) { releases++ })
+        advanceUntilIdle()
+
+        assertEquals(1, releases)
     }
 
     private class TestLokGateway(
@@ -1077,6 +1244,12 @@ class EditorViewModelTest {
         }
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {
             touchLog += "TOUCH:${action.name}:${xTwip.value},${yTwip.value}:count=$clickCount:mod=$modifiers"
+        }
+        override suspend fun setTextSelection(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.TextSelectionType, xTwip: Twip, yTwip: Twip) {
+            touchLog += "SELECT_TEXT:${type.name}:${xTwip.value},${yTwip.value}"
+        }
+        override suspend fun setGraphicSelection(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.GraphicSelectionType, xTwip: Twip, yTwip: Twip) {
+            touchLog += "SELECT_GRAPHIC:${type.name}:${xTwip.value},${yTwip.value}"
         }
         override suspend fun postImeExtTextInput(sessionId: SessionId, viewId: ViewId, phase: LokEngineGateway.ImeCompositionPhase, text: String) {
             imeLog += "${phase.name}:$text"

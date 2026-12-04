@@ -58,10 +58,7 @@ struct _LibreOfficeKitClass {
         const unsigned char* pPrivateKeyBinary,
         const int nPrivateKeyBinarySize);
     void (*runLoop)(LibreOfficeKit* pThis, void* pPollCallback, void* pWakeCallback, void* pData);
-    void (*sendDialogEvent)(
-        LibreOfficeKit* pThis,
-        unsigned long long nWindowId,
-        const char* pArguments);
+    // Upstream master has no sendDialogEvent here (an extra slot shifted setOption..trimMemory).
     void (*setOption)(LibreOfficeKit* pThis, const char* pOption, const char* pValue);
     void (*dumpState)(LibreOfficeKit* pThis, const char* pOptions, char** pState);
     void (*extractRequest)(LibreOfficeKit* pThis, const char* pFilePath);
@@ -156,6 +153,15 @@ struct _LibreOfficeKitDocumentClass {
         const int nTilePosY,
         const int nTileWidth,
         const int nTileHeight);
+    // Slots between paintPartTile and postWindowExtTextInputEvent: declared only to keep the offsets
+    // of the members after them identical to upstream. Never called from this bridge.
+    void* getViewIds;
+    void* setOutlineState;
+    void* paintWindow;
+    void* postWindow;
+    void* postWindowKeyEvent;
+    void* postWindowMouseEvent;
+    void* setViewLanguage;
     void (*postWindowExtTextInputEvent)(
         LibreOfficeKitDocument* pThis,
         unsigned nWindowId,
@@ -166,6 +172,7 @@ struct _LibreOfficeKitDocumentClass {
 typedef LibreOfficeKit* (*LokInit2Fn)(const char* pInstallPath, const char* pUserProfileUrl);
 typedef LibreOfficeKit* (*LokInitFn)(const char* pInstallPath);
 
+// Values as in upstream include/LibreOfficeKit/LibreOfficeKitEnums.h.
 constexpr int LOK_CALLBACK_INVALIDATE_TILES = 0;
 constexpr int LOK_CALLBACK_INVALIDATE_VISIBLE_CURSOR = 1;
 constexpr int LOK_CALLBACK_TEXT_SELECTION = 2;
@@ -174,15 +181,21 @@ constexpr int LOK_CALLBACK_TEXT_SELECTION_END = 4;
 constexpr int LOK_CALLBACK_CURSOR_VISIBLE = 5;
 constexpr int LOK_CALLBACK_GRAPHIC_SELECTION = 6;
 constexpr int LOK_CALLBACK_STATE_CHANGED = 8;
+constexpr int LOK_CALLBACK_SEARCH_NOT_FOUND = 12;
 constexpr int LOK_CALLBACK_DOCUMENT_SIZE_CHANGED = 13;
 constexpr int LOK_CALLBACK_SET_PART = 14;
-constexpr int LOK_CALLBACK_SEARCH_RESULT_SELECTION = 16;
-constexpr int LOK_CALLBACK_CELL_CURSOR = 21;
-constexpr int LOK_CALLBACK_CELL_FORMULA = 22;
-constexpr int LOK_CALLBACK_DOCUMENT_PASSWORD = 23;
-constexpr int LOK_CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 24;
-constexpr int LOK_CALLBACK_CONTEXT_CHANGED = 25;
-constexpr int LOK_CALLBACK_JSDIALOG = 50;
+constexpr int LOK_CALLBACK_SEARCH_RESULT_SELECTION = 15;
+constexpr int LOK_CALLBACK_CELL_CURSOR = 17;
+constexpr int LOK_CALLBACK_CELL_FORMULA = 19;
+constexpr int LOK_CALLBACK_DOCUMENT_PASSWORD = 20;
+constexpr int LOK_CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 21;
+constexpr int LOK_CALLBACK_CONTEXT_CHANGED = 39;
+
+constexpr int LOK_TILEMODE_RGBA = 0;
+constexpr int LOK_TILEMODE_BGRA = 1;
+
+constexpr unsigned long long LOK_FEATURE_DOCUMENT_PASSWORD = 1ULL << 0;
+constexpr unsigned long long LOK_FEATURE_DOCUMENT_PASSWORD_TO_MODIFY = 1ULL << 1;
 
 constexpr int LOK_EXT_TEXTINPUT = 0;
 constexpr int LOK_EXT_TEXTINPUT_END = 1;

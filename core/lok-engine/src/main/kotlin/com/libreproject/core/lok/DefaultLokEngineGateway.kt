@@ -37,7 +37,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val docHandle: Long,
         val workingFilePath: String,
         val family: DocumentFamily,
-        val sizeTwips: TwipRect,
+        /** Follows LOK_CALLBACK_DOCUMENT_SIZE_CHANGED, so part switches never report a stale size. */
+        @Volatile var sizeTwips: TwipRect,
         @Volatile var parts: List<DocumentPart>,
         @Volatile var currentPartIndex: Int = 0,
         val partsLock: Any = Any(),
@@ -92,15 +93,34 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 heightTwips = parsed.sizeTwips.height.value,
                 partNames = partNames,
                 partLineBlocks = partLineBlocks,
+                password = password,
             )
+            when (handle) {
+                LokOpenResult.PASSWORD_REQUIRED, LokOpenResult.PASSWORD_TO_MODIFY_REQUIRED ->
+                    throw DocumentPasswordRequiredException(
+                        isToModify = handle == LokOpenResult.PASSWORD_TO_MODIFY_REQUIRED,
+                        wrongPassword = false,
+                    )
+                LokOpenResult.WRONG_PASSWORD, LokOpenResult.WRONG_PASSWORD_TO_MODIFY ->
+                    throw DocumentPasswordRequiredException(
+                        isToModify = handle == LokOpenResult.WRONG_PASSWORD_TO_MODIFY,
+                        wrongPassword = true,
+                    )
+            }
             require(handle > 0L) { "Native engine failed to load document: $displayName" }
+
+            // The full engine knows the real laid-out size; the parser's size is only an estimate.
+            val sizeTwips = nativeBackend.getDocumentSizeTwips(handle)
+                ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+                ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+                ?: parsed.sizeTwips
 
             val parts = parsed.parts.map { it.part }
             sessions[sessionId] = ActiveSessionRecord(
                 docHandle = handle,
                 workingFilePath = workingFilePath,
                 family = parsed.family,
-                sizeTwips = parsed.sizeTwips,
+                sizeTwips = sizeTwips,
                 parts = parts,
             )
 
@@ -126,8 +146,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 pageOrPartCount = parts.size,
                 currentPartIndex = 0,
                 parts = parts,
-                documentSizeTwips = parsed.sizeTwips,
-                isReadOnly = readOnly,
+                documentSizeTwips = sizeTwips,
+                // The embedded preview runtime cannot edit or save documents: it is a viewer, and
+                // presenting it as editable would silently lose every change.
+                isReadOnly = readOnly || runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
                 isModified = false,
                 signatureState = SignatureState.NONE,
                 runtimeMode = runtimeMode,
@@ -268,6 +290,42 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
     }
 
+    override suspend fun setTextSelection(
+        sessionId: SessionId,
+        viewId: ViewId,
+        type: LokEngineGateway.TextSelectionType,
+        xTwip: Twip,
+        yTwip: Twip,
+    ) {
+        val record = sessions[sessionId] ?: return
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            nativeBackend.setTextSelection(
+                docHandle = record.docHandle,
+                type = type.lokValue,
+                xTwip = xTwip.value.toInt(),
+                yTwip = yTwip.value.toInt(),
+            )
+        }
+    }
+
+    override suspend fun setGraphicSelection(
+        sessionId: SessionId,
+        viewId: ViewId,
+        type: LokEngineGateway.GraphicSelectionType,
+        xTwip: Twip,
+        yTwip: Twip,
+    ) {
+        val record = sessions[sessionId] ?: return
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            nativeBackend.setGraphicSelection(
+                docHandle = record.docHandle,
+                type = type.lokValue,
+                xTwip = xTwip.value.toInt(),
+                yTwip = yTwip.value.toInt(),
+            )
+        }
+    }
+
     override suspend fun postImeExtTextInput(
         sessionId: SessionId,
         viewId: ViewId,
@@ -304,20 +362,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         data: String?,
     ) {
         val windowId = dialogId.toLongOrNull() ?: 0L
-        val escapedData = data?.replace("\"", "\\\"")
-        val argsJson = buildString {
-            append("{\"id\":\"")
-            append(widgetId.replace("\"", "\\\""))
-            append("\",\"cmd\":\"")
-            append(action.replace("\"", "\\\""))
-            append("\"")
-            if (escapedData != null) {
-                append(",\"data\":\"")
-                append(escapedData)
-                append("\"")
-            }
-            append("}")
-        }
+        val argsJson = LokJson.dialogEvent(widgetId, action, data)
         dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
             nativeBackend.sendDialogEvent(windowId, argsJson)
         }
@@ -330,6 +375,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
     ): Result<Unit> = runCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val destination = targetPath ?: record.workingFilePath
+        if (initializedMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE) {
+            // The preview runtime never changes the document: "saving" it is copying the working
+            // file, and converting it to another format is impossible without the full engine.
+            if (!exportFormatFilter.isNullOrBlank()) {
+                throw UnsupportedOperationException("Export to $exportFormatFilter needs the full LibreOffice engine")
+            }
+            if (destination != record.workingFilePath) {
+                File(record.workingFilePath).copyTo(File(destination), overwrite = true)
+            }
+            return@runCatching
+        }
         val saved = dispatcher.execute(LokCommandPriority.P2_BACKGROUND) {
             nativeBackend.saveAs(record.docHandle, destination, exportFormatFilter.orEmpty())
         }
@@ -412,11 +468,13 @@ internal class DefaultLokEngineGateway @Inject constructor(
             CALLBACK_DOCUMENT_SIZE_CHANGED -> {
                 val parts = payload.split(',').mapNotNull { it.trim().toLongOrNull() }
                 if (parts.size >= 2 && record != null) {
+                    val newSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(parts[0]), Twip(parts[1]))
+                    record.sizeTwips = newSize
                     _events.tryEmit(
                         LokCallbackEvent.DocumentSizeOrPartsChanged(
                             sessionId = sessionId,
                             viewId = viewId,
-                            sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(parts[0]), Twip(parts[1])),
+                            sizeTwips = newSize,
                             currentPart = record.currentPartIndex,
                             parts = record.parts,
                         ),
@@ -694,29 +752,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
     }
 
-    private fun serializeUnoArgs(args: Map<String, UnoArgValue>): String {
-        if (args.isEmpty()) return ""
-        return args.entries.joinToString(prefix = "{", postfix = "}") { (key, value) ->
-            val (typeName, serializedVal) = when (value) {
-                is UnoArgValue.Str -> "string" to "\"${value.value.replace("\"", "\\\"")}\""
-                is UnoArgValue.Int32 -> "long" to value.value.toString()
-                is UnoArgValue.Float64 -> "double" to value.value.toString()
-                is UnoArgValue.Bool -> "boolean" to value.value.toString()
-                is UnoArgValue.UnsignedInt32 -> "unsigned long" to value.value.toString()
-            }
-            "\"$key\":{\"type\":\"$typeName\",\"value\":$serializedVal}"
-        }
-    }
+    private fun serializeUnoArgs(args: Map<String, UnoArgValue>): String = LokJson.unoArgs(args)
 
     companion object {
         private const val CALLBACK_INVALIDATE_TILES = 0
         private const val CALLBACK_STATE_CHANGED = 8
         private const val CALLBACK_DOCUMENT_SIZE_CHANGED = 13
-        private const val CALLBACK_SEARCH_NOT_FOUND = 15
-        private const val CALLBACK_DOCUMENT_PASSWORD = 23
-        private const val CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 24
-        private const val CALLBACK_CONTEXT_CHANGED = 25
-        private const val CALLBACK_INVALIDATE_HEADER = 31
+        private const val CALLBACK_SEARCH_NOT_FOUND = 12
+        private const val CALLBACK_DOCUMENT_PASSWORD = 20
+        private const val CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 21
+        private const val CALLBACK_CONTEXT_CHANGED = 39
+        private const val CALLBACK_INVALIDATE_HEADER = 33
         private const val CALLBACK_JSDIALOG = 50
     }
 }

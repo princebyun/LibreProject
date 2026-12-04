@@ -4,6 +4,7 @@ import android.hardware.HardwareBuffer
 import app.cash.turbine.test
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
@@ -197,7 +198,7 @@ class DefaultLokEngineGatewayTest {
             assertTrue(removed.comments.isEmpty())
 
             // LOK_CALLBACK_SEARCH_NOT_FOUND (15)
-            fakeBackend.emitNativeCallback("sess-m3", 0, 15, "nonexistent")
+            fakeBackend.emitNativeCallback("sess-m3", 0, 12, "nonexistent")
             val notFound = awaitItem() as LokCallbackEvent.SearchNotFound
             assertEquals("nonexistent", notFound.query)
 
@@ -232,7 +233,7 @@ class DefaultLokEngineGatewayTest {
             assertEquals("B12", addrEvt.addressLabel)
 
             // Header invalidation callback (31)
-            fakeBackend.emitNativeCallback("sess-calc", 0, 31, "column")
+            fakeBackend.emitNativeCallback("sess-calc", 0, 33, "column")
             val hdrEvt = awaitItem() as LokCallbackEvent.CalcHeadersInvalidated
             assertEquals("column", hdrEvt.axis)
 
@@ -365,6 +366,98 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun selectionEndpointDrags_forwardLokTypesToTheSessionHandle() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val file = tempFolder.newFile("notes.txt").apply { writeText("Hello world") }
+        val session = gateway.openSession(
+            sessionId = SessionId("sel"),
+            workingFilePath = file.absolutePath,
+            displayName = "notes.txt",
+            mimeType = "text/plain",
+            originUriRaw = file.toURI().toString(),
+        ).getOrThrow()
+
+        gateway.setTextSelection(session.sessionId, ViewId(0), LokEngineGateway.TextSelectionType.START, Twip(10), Twip(20))
+        gateway.setTextSelection(session.sessionId, ViewId(0), LokEngineGateway.TextSelectionType.END, Twip(30), Twip(40))
+        gateway.setGraphicSelection(session.sessionId, ViewId(0), LokEngineGateway.GraphicSelectionType.START, Twip(50), Twip(60))
+        gateway.setGraphicSelection(session.sessionId, ViewId(0), LokEngineGateway.GraphicSelectionType.END, Twip(70), Twip(80))
+        // Unknown sessions are ignored instead of reaching native code with a stale handle.
+        gateway.setTextSelection(SessionId("missing"), ViewId(0), LokEngineGateway.TextSelectionType.END, Twip(1), Twip(1))
+
+        assertEquals(listOf("text:0:10:20", "text:1:30:40", "graphic:0:50:60", "graphic:1:70:80"), fakeBackend.selectionCalls)
+        gateway.closeSession(session.sessionId)
+    }
+
+    private suspend fun openTextSession(
+        gateway: DefaultLokEngineGateway,
+        id: String,
+        password: String? = null,
+    ): Result<com.libreproject.core.model.DocumentSession> {
+        val file = tempFolder.newFile("$id.txt").apply { writeText("Hello") }
+        return gateway.openSession(
+            sessionId = SessionId(id),
+            workingFilePath = file.absolutePath,
+            displayName = "$id.txt",
+            mimeType = "text/plain",
+            originUriRaw = file.toURI().toString(),
+            password = password,
+        )
+    }
+
+    @Test
+    fun passwordAskedDuringLoad_surfacesAsTypedExceptionAndThePasswordReachesNative() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            openResults += LokOpenResult.PASSWORD_REQUIRED
+            openResults += LokOpenResult.WRONG_PASSWORD_TO_MODIFY
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+
+        val required = openTextSession(gateway, "locked").exceptionOrNull() as DocumentPasswordRequiredException
+        assertTrue(!required.wrongPassword && !required.isToModify)
+
+        val wrong = openTextSession(gateway, "locked2", password = "secret").exceptionOrNull() as DocumentPasswordRequiredException
+        assertTrue(wrong.wrongPassword && wrong.isToModify)
+        assertEquals(listOf(null, "secret"), fakeBackend.openPasswords)
+    }
+
+    @Test
+    fun fullEngine_usesTheEngineDocumentSizeAndFollowsSizeChanges() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            reportedSize = longArrayOf(12_000L, 40_000L)
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = openTextSession(gateway, "sized").getOrThrow()
+        assertEquals(Twip(40_000L), session.documentSizeTwips.height)
+        assertTrue(!session.isReadOnly)
+
+        gateway.events.test {
+            fakeBackend.emitNativeCallback("sized", 0, 13, "12000, 55000")
+            assertEquals(Twip(55_000L), (awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged).sizeTwips.height)
+            // A later part switch must report the new size, not the size at open time.
+            gateway.selectPart(session.sessionId, 0)
+            assertEquals(Twip(55_000L), (awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged).sizeTwips.height)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun embeddedPreview_isReadOnlyCopiesInsteadOfSavingAndRefusesExport() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = openTextSession(gateway, "preview").getOrThrow()
+        assertTrue(session.isReadOnly)
+
+        val copy = java.io.File(tempFolder.root, "copy.txt")
+        assertTrue(gateway.saveWorkingCopy(session.sessionId, targetPath = copy.absolutePath).isSuccess)
+        assertEquals("Hello", copy.readText())
+        assertTrue(gateway.saveWorkingCopy(session.sessionId, exportFormatFilter = "pdf").isFailure)
+        assertTrue("nothing may reach the native no-op save", fakeBackend.savedTargets.isEmpty())
+    }
+
+    @Test
     fun multiInstanceSplitScreenSessions_isolateCallbacksStateAndForwardTrimMemory() = runTest {
         val fakeBackend = FakeLokNativeBackend()
         val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
@@ -427,6 +520,13 @@ class DefaultLokEngineGatewayTest {
         private var nextHandle = 101L
         val closedHandles = mutableListOf<Long>()
         val trimmedLevels = mutableListOf<Int>()
+        val selectionCalls = mutableListOf<String>()
+        val openPasswords = mutableListOf<String?>()
+        /** Results the next openDocument calls return instead of a fresh handle. */
+        val openResults = ArrayDeque<Long>()
+        var reportedSize: LongArray? = null
+        var mode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
+        val savedTargets = mutableListOf<String>()
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
         fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
@@ -437,8 +537,7 @@ class DefaultLokEngineGatewayTest {
             cb = listener
         }
 
-        override fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode =
-            EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
+        override fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode = mode
 
         override fun openDocument(
             sessionId: String,
@@ -449,7 +548,13 @@ class DefaultLokEngineGatewayTest {
             heightTwips: Long,
             partNames: Array<String>,
             partLineBlocks: Array<String>,
-        ): Long = nextHandle++
+            password: String?,
+        ): Long {
+            openPasswords += password
+            return openResults.removeFirstOrNull() ?: nextHandle++
+        }
+
+        override fun getDocumentSizeTwips(docHandle: Long): LongArray? = reportedSize
 
         override fun paintTileToHardwareBuffer(
             docHandle: Long,
@@ -464,10 +569,19 @@ class DefaultLokEngineGatewayTest {
         override fun setPart(docHandle: Long, partIndex: Int) = Unit
         override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) = Unit
         override fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int) = Unit
+        override fun setTextSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {
+            selectionCalls += "text:$type:$xTwip:$yTwip"
+        }
+        override fun setGraphicSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {
+            selectionCalls += "graphic:$type:$xTwip:$yTwip"
+        }
         override fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int) = Unit
         override fun postExtTextInput(docHandle: Long, phase: Int, text: String) = Unit
         override fun sendDialogEvent(windowId: Long, argsJson: String) = Unit
-        override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean = true
+        override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean {
+            savedTargets += "$targetPath|$formatFilter"
+            return true
+        }
         override fun trimMemory(level: Int) {
             trimmedLevels += level
         }

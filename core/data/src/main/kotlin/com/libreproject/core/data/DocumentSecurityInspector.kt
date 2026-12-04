@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
@@ -20,7 +23,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -156,8 +159,10 @@ class DocumentSecurityInspector @Inject constructor(
             val file = File(workingFilePath)
             require(file.exists()) { "Document working copy not found" }
             val cleanSigner = signerCommonName.trim().ifEmpty { "LibreProject Signer" }
-            val entries = readZipEntriesSafe(file).toMutableMap()
-            val contentBytes = entries["content.xml"] ?: file.readBytes()
+            val entries = OdfPackage.readEntries(file)
+            val contentBytes = entries.firstOrNull { it.name == CONTENT_ENTRY }?.bytes
+                ?: entries.firstOrNull { it.name == ENCRYPTED_CONTENT_ENTRY }?.bytes
+                ?: file.readBytes()
             val digestB64 = Base64.getEncoder().encodeToString(sha256(contentBytes))
 
             val now = Instant.now()
@@ -189,8 +194,13 @@ class DocumentSecurityInspector @Inject constructor(
                 </document-signatures>
             """.trimIndent()
 
-            entries[SIGNATURES_ENTRY] = signatureXml.toByteArray(Charsets.UTF_8)
-            writeZipEntriesAtomically(file, entries)
+            val signatureEntry = OdfPackage.Entry(SIGNATURES_ENTRY, signatureXml.toByteArray(Charsets.UTF_8))
+            val signed = if (entries.any { it.name == SIGNATURES_ENTRY }) {
+                entries.map { if (it.name == SIGNATURES_ENTRY) signatureEntry else it }
+            } else {
+                entries + signatureEntry
+            }
+            writeEntriesAtomically(file, signed)
             inspectSecurity(workingFilePath)
         }
     }
@@ -198,6 +208,11 @@ class DocumentSecurityInspector @Inject constructor(
     /**
      * Encrypts the document's `content.xml` payload with PBKDF2-HMAC-SHA256 + AES-256-GCM
      * and writes ODF `META-INF/manifest.xml` encryption metadata into [targetFile].
+     *
+     * The package keeps its ODF shape: `mimetype` stays the first, STORED entry, every other entry
+     * keeps its order and compression, and the original manifest is kept with one extra file-entry
+     * for the encrypted stream, so [restorePasswordProtectedArchive] can give back the exact package.
+     * A package that is already sealed (no plain `content.xml`) is left as it is.
      */
     suspend fun savePasswordProtectedArchive(
         sourceFile: File,
@@ -208,8 +223,17 @@ class DocumentSecurityInspector @Inject constructor(
             require(password.isNotEmpty()) { "Encryption password must not be empty" }
             require(sourceFile.exists()) { "Source document not found" }
 
-            val entries = readZipEntriesSafe(sourceFile).toMutableMap()
-            val plainContent = entries.remove("content.xml") ?: sourceFile.readBytes()
+            val entries = OdfPackage.readEntries(sourceFile)
+            val plainContent = entries.firstOrNull { it.name == CONTENT_ENTRY }?.bytes
+            if (plainContent == null) {
+                require(entries.any { it.name == ENCRYPTED_CONTENT_ENTRY }) {
+                    "Only OpenDocument files can be password-protected"
+                }
+                if (sourceFile.canonicalPath != targetFile.canonicalPath) {
+                    sourceFile.copyTo(targetFile, overwrite = true)
+                }
+                return@runCatching
+            }
 
             val random = SecureRandom()
             val salt = ByteArray(16).also(random::nextBytes)
@@ -222,21 +246,72 @@ class DocumentSecurityInspector @Inject constructor(
 
             val saltB64 = Base64.getEncoder().encodeToString(salt)
             val ivB64 = Base64.getEncoder().encodeToString(iv)
-            val manifestXml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
-                  <manifest:file-entry manifest:full-path="$ENCRYPTED_CONTENT_ENTRY" manifest:media-type="text/xml">
-                    <manifest:encryption-data manifest:checksum-type="SHA-256">
-                      <manifest:algorithm manifest:algorithm-name="AES-256-GCM" manifest:initialisation-vector="$ivB64"/>
-                      <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="$PBKDF2_ITERATIONS" manifest:salt="$saltB64"/>
-                    </manifest:encryption-data>
-                  </manifest:file-entry>
-                </manifest:manifest>
-            """.trimIndent()
+            val encryptionEntry = buildString {
+                append(""" <manifest:file-entry manifest:full-path="$ENCRYPTED_CONTENT_ENTRY" manifest:media-type="text/xml">""").append('\n')
+                append("""  <manifest:encryption-data manifest:checksum-type="SHA-256">""").append('\n')
+                append("""   <manifest:algorithm manifest:algorithm-name="AES-256-GCM" manifest:initialisation-vector="$ivB64"/>""").append('\n')
+                append("""   <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="$PBKDF2_ITERATIONS" manifest:salt="$saltB64"/>""").append('\n')
+                append("""  </manifest:encryption-data>""").append('\n')
+                append(""" </manifest:file-entry>""").append('\n')
+            }
+            val mimeType = entries.firstOrNull { it.name == OdfPackage.MIMETYPE_ENTRY }
+                ?.bytes?.toString(Charsets.US_ASCII)?.trim().orEmpty()
+            val baseManifest = entries.firstOrNull { it.name == MANIFEST_ENTRY }?.bytes?.toString(Charsets.UTF_8)
+                ?.replace(ENCRYPTION_ENTRY_REGEX, "")
+                ?: OdfPackage.buildManifest(mimeType, entries.map { it.name })
+            val closing = baseManifest.lastIndexOf("</manifest:manifest>")
+            require(closing >= 0) { "META-INF/manifest.xml has no closing manifest element" }
+            val manifestXml = baseManifest.substring(0, closing) + encryptionEntry + baseManifest.substring(closing)
 
-            entries[ENCRYPTED_CONTENT_ENTRY] = ciphertext
-            entries[MANIFEST_ENTRY] = manifestXml.toByteArray(Charsets.UTF_8)
-            writeZipEntriesAtomically(targetFile, entries)
+            val sealed = entries.map { entry ->
+                when (entry.name) {
+                    CONTENT_ENTRY -> OdfPackage.Entry(ENCRYPTED_CONTENT_ENTRY, ciphertext, ZipEntry.STORED)
+                    MANIFEST_ENTRY -> OdfPackage.Entry(MANIFEST_ENTRY, manifestXml.toByteArray(Charsets.UTF_8), entry.method)
+                    else -> entry
+                }
+            }.let { list ->
+                if (list.any { it.name == MANIFEST_ENTRY }) {
+                    list
+                } else {
+                    list + OdfPackage.Entry(MANIFEST_ENTRY, manifestXml.toByteArray(Charsets.UTF_8))
+                }
+            }
+            writeEntriesAtomically(targetFile, sealed)
+        }
+    }
+
+    /** Whether [file] is a package sealed by [savePasswordProtectedArchive] (encrypted stream, no plain content). */
+    suspend fun isPasswordSealedArchive(file: File): Boolean = withContext(ioDispatcher) {
+        runCatching {
+            val names = OdfPackage.readEntries(file).map { it.name }.toSet()
+            ENCRYPTED_CONTENT_ENTRY in names && CONTENT_ENTRY !in names
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Decrypts a package sealed by [savePasswordProtectedArchive] in place, giving back the plain
+     * ODF package. Fails with [IncorrectArchivePasswordException] when [password] does not match;
+     * the file is left untouched on any failure.
+     */
+    suspend fun restorePasswordProtectedArchive(
+        file: File,
+        password: String,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val entries = OdfPackage.readEntries(file)
+            val plain = decryptContent(entries.associate { it.name to it.bytes }, password)
+            val restored = entries.map { entry ->
+                when (entry.name) {
+                    ENCRYPTED_CONTENT_ENTRY -> OdfPackage.Entry(CONTENT_ENTRY, plain, ZipEntry.DEFLATED)
+                    MANIFEST_ENTRY -> OdfPackage.Entry(
+                        MANIFEST_ENTRY,
+                        entry.bytes.toString(Charsets.UTF_8).replace(ENCRYPTION_ENTRY_REGEX, "").toByteArray(Charsets.UTF_8),
+                        entry.method,
+                    )
+                    else -> entry
+                }
+            }
+            writeEntriesAtomically(file, restored)
         }
     }
 
@@ -245,22 +320,28 @@ class DocumentSecurityInspector @Inject constructor(
         encryptedFile: File,
         password: String,
     ): Result<ByteArray> = withContext(ioDispatcher) {
-        runCatching {
-            val entries = readZipEntriesSafe(encryptedFile)
-            val manifestXml = entries[MANIFEST_ENTRY]?.toString(Charsets.UTF_8)
-                ?: error("Missing manifest encryption metadata")
-            val ciphertext = entries[ENCRYPTED_CONTENT_ENTRY]
-                ?: error("Missing encrypted content stream")
+        runCatching { decryptContent(readZipEntriesSafe(encryptedFile), password) }
+    }
 
-            val ivB64 = Regex("""initialisation-vector="([^"]+)"""").find(manifestXml)?.groupValues?.get(1)
-                ?: error("Missing AES IV")
-            val saltB64 = Regex("""salt="([^"]+)"""").find(manifestXml)?.groupValues?.get(1)
-                ?: error("Missing PBKDF2 salt")
+    private fun decryptContent(entries: Map<String, ByteArray>, password: String): ByteArray {
+        val manifestXml = entries[MANIFEST_ENTRY]?.toString(Charsets.UTF_8)
+            ?: error("Missing manifest encryption metadata")
+        val ciphertext = entries[ENCRYPTED_CONTENT_ENTRY]
+            ?: error("Missing encrypted content stream")
+        val encryptionXml = ENCRYPTION_ENTRY_REGEX.find(manifestXml)?.value ?: manifestXml
 
-            val key = deriveAes256Key(password, Base64.getDecoder().decode(saltB64))
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.getDecoder().decode(ivB64)))
+        val ivB64 = Regex("""initialisation-vector="([^"]+)"""").find(encryptionXml)?.groupValues?.get(1)
+            ?: error("Missing AES IV")
+        val saltB64 = Regex("""salt="([^"]+)"""").find(encryptionXml)?.groupValues?.get(1)
+            ?: error("Missing PBKDF2 salt")
+
+        val key = deriveAes256Key(password, Base64.getDecoder().decode(saltB64))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.getDecoder().decode(ivB64)))
+        return try {
             cipher.doFinal(ciphertext)
+        } catch (wrong: AEADBadTagException) {
+            throw IncorrectArchivePasswordException(wrong)
         }
     }
 
@@ -331,18 +412,17 @@ class DocumentSecurityInspector @Inject constructor(
         return result
     }
 
-    private fun writeZipEntriesAtomically(targetFile: File, entries: Map<String, ByteArray>) {
-        val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp_${System.nanoTime()}")
-        ZipOutputStream(tmp.outputStream().buffered()).use { zip ->
-            for ((name, data) in entries) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(data)
-                zip.closeEntry()
+    /** Writes [entries] to a sibling temp file and moves it over [targetFile], so a failure never leaves half a package. */
+    private fun writeEntriesAtomically(targetFile: File, entries: List<OdfPackage.Entry>) {
+        val tmp = File(targetFile.absoluteFile.parentFile, "${targetFile.name}.tmp_${System.nanoTime()}")
+        try {
+            OdfPackage.writeEntries(tmp, entries)
+            try {
+                Files.move(tmp.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
-        }
-        if (targetFile.exists()) targetFile.delete()
-        if (!tmp.renameTo(targetFile)) {
-            tmp.copyTo(targetFile, overwrite = true)
+        } finally {
             tmp.delete()
         }
     }
@@ -353,7 +433,13 @@ class DocumentSecurityInspector @Inject constructor(
     companion object {
         const val MANIFEST_ENTRY = "META-INF/manifest.xml"
         const val SIGNATURES_ENTRY = "META-INF/documentsignatures.xml"
+        const val CONTENT_ENTRY = "content.xml"
         const val ENCRYPTED_CONTENT_ENTRY = "content.xml.enc"
+        private val ENCRYPTION_ENTRY_REGEX =
+            Regex("""[ \t]*<manifest:file-entry manifest:full-path="content\.xml\.enc"[\s\S]*?</manifest:file-entry>\s*""")
         private const val PBKDF2_ITERATIONS = 10_000
     }
 }
+
+/** The password given for a sealed document does not decrypt it. */
+class IncorrectArchivePasswordException(cause: Throwable? = null) : Exception("Incorrect document password", cause)

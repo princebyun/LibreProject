@@ -188,6 +188,10 @@
     <string name="suite_impress_show_slide">슬라이드 표시</string>
     <string name="suite_impress_move_up">위로 이동</string>
     <string name="suite_impress_move_down">아래로 이동</string>
+    <string name="suite_impress_slide_actions">슬라이드 작업</string>
+    <string name="suite_fmt_custom_fonts">내 글꼴</string>
+    <string name="suite_draw_toggle_layer_visibility">레이어 표시/숨기기</string>
+    <string name="suite_impress_reorder_hint">길게 눌러 끌면 순서를 바꿀 수 있습니다</string>
     <string name="suite_impress_hidden_badge">숨김</string>
     <string name="suite_impress_master_mode">마스터 슬라이드</string>
     <string name="suite_impress_master_active">마스터 편집 중</string>

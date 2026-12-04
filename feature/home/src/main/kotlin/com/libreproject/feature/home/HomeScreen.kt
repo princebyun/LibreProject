@@ -58,7 +58,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.libreproject.core.data.WebDavSyncEngine
 import com.libreproject.core.data.WebDavSyncWorker
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
@@ -121,27 +120,20 @@ fun HomeRoute(
                 }
                 is HomeSideEffect.ScheduleWebDavWork -> {
                     val account = effect.account
-                    val firstDoc = uiState.recentDocuments.firstOrNull()
-                    val remoteUrl = WebDavSyncEngine.buildRemoteUrl(
-                        baseUrl = account.serverBaseUrl,
-                        rootPath = account.remoteRootPath,
-                        relativePath = firstDoc?.displayName ?: "sync_probe.odt",
+                    WebDavSyncWorker.enqueueExpeditedSync(
+                        context = context,
+                        uniqueWorkName = "webdav_${account.id}",
+                        remoteUrl = effect.remoteUrl,
+                        localFilePath = effect.localFilePath,
+                        username = account.username,
+                        accountId = account.id,
                     )
-                    if (firstDoc != null && firstDoc.uri.raw.startsWith("file://")) {
-                        val localPath = runCatching { java.io.File(java.net.URI(firstDoc.uri.raw)).absolutePath }.getOrNull()
-                        if (localPath != null) {
-                            WebDavSyncWorker.enqueueExpeditedSync(
-                                context = context,
-                                uniqueWorkName = "webdav_${account.id}",
-                                remoteUrl = remoteUrl,
-                                localFilePath = localPath,
-                                username = account.username,
-                            )
-                        }
-                    }
                     snackbarHostState.showSnackbar(
                         context.getString(R.string.home_cloud_sync_scheduled, account.displayName),
                     )
+                }
+                is HomeSideEffect.WebDavNothingToSync -> {
+                    snackbarHostState.showSnackbar(context.getString(R.string.home_cloud_sync_nothing))
                 }
                 is HomeSideEffect.ShowInfoMessage -> {
                     snackbarHostState.showSnackbar(
@@ -325,9 +317,11 @@ fun HomeScreen(
         )
         HomeVaultSheet.CLOUD_ACCOUNTS -> WebDavAccountsSheet(
             accounts = uiState.webDavAccounts,
-            onAddAccount = { name, url, user, root ->
-                onIntent(HomeIntent.AddWebDavAccount(name, url, user, root))
+            accountsWithSecret = uiState.webDavAccountsWithSecret,
+            onAddAccount = { name, url, user, root, secret ->
+                onIntent(HomeIntent.AddWebDavAccount(name, url, user, root, secret))
             },
+            onSetSecret = { id, secret -> onIntent(HomeIntent.SetWebDavSecret(id, secret)) },
             onRemoveAccount = { onIntent(HomeIntent.RemoveWebDavAccount(it)) },
             onScheduleSync = { onIntent(HomeIntent.TriggerWebDavSync(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },

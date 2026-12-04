@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -67,6 +68,8 @@ fun WriterFormattingBar(
     isReadOnly: Boolean,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     modifier: Modifier = Modifier,
+    /** The user's imported fonts (Font vault), listed under the standard families. */
+    customFontFamilies: List<String> = emptyList(),
 ) {
     val editable = !isReadOnly
     var showFontMenu by remember { mutableStateOf(false) }
@@ -133,17 +136,28 @@ fun WriterFormattingBar(
                     expanded = showFontMenu,
                     onDismissRequest = { showFontMenu = false },
                 ) {
-                    STANDARD_FONT_FAMILIES.forEach { font ->
-                        DropdownMenuItem(
-                            text = { Text(text = font) },
-                            onClick = {
-                                showFontMenu = false
-                                onExecuteUno(
-                                    UnoCommand.CHAR_FONT_NAME,
-                                    mapOf("CharFontName.FamilyName" to UnoArgValue.Str(font)),
-                                )
-                            },
+                    val selectFont: (String) -> Unit = { font ->
+                        showFontMenu = false
+                        onExecuteUno(
+                            UnoCommand.CHAR_FONT_NAME,
+                            mapOf("CharFontName.FamilyName" to UnoArgValue.Str(font)),
                         )
+                    }
+                    STANDARD_FONT_FAMILIES.forEach { font ->
+                        DropdownMenuItem(text = { Text(text = font) }, onClick = { selectFont(font) })
+                    }
+                    val customOnly = customFontFamilies.filterNot { it in STANDARD_FONT_FAMILIES }
+                    if (customOnly.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = stringResource(R.string.suite_fmt_custom_fonts),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xxs),
+                        )
+                        customOnly.forEach { font ->
+                            DropdownMenuItem(text = { Text(text = font) }, onClick = { selectFont(font) })
+                        }
                     }
                 }
             }

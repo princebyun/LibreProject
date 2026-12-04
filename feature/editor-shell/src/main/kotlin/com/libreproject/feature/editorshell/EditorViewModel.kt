@@ -4,11 +4,14 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.canvas.LokVclKeyCodes
+import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.common.JsDialogTreeMerger
+import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.SaveOriginOutcome
 import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CalcFreezeMode
@@ -69,6 +72,8 @@ data class EditorUiState(
     val activeContext: EditingContext = EditingContext.DEFAULT,
     val selectionOverlay: SelectionOverlayState = SelectionOverlayState(),
     val formattingState: FormattingToolbarState = FormattingToolbarState(),
+    /** Family names of the fonts the user imported (Font vault), offered next to the standard ones. */
+    val customFontFamilies: List<String> = emptyList(),
     val comments: List<DocumentComment> = emptyList(),
     val selectedCommentId: String? = null,
     val trackChangesState: TrackChangesState = TrackChangesState(),
@@ -92,7 +97,12 @@ data class EditorUiState(
 ) {
     sealed interface LoadingPhase {
         data object Initializing : LoadingPhase
-        data class PasswordPrompt(val isToModify: Boolean, val errorMessage: String? = null) : LoadingPhase
+        data class PasswordPrompt(
+            val isToModify: Boolean,
+            val errorMessage: String? = null,
+            /** The password just submitted was rejected. */
+            val wrongPassword: Boolean = false,
+        ) : LoadingPhase
         data object Ready : LoadingPhase
         data class FatalError(val reason: String) : LoadingPhase
     }
@@ -107,6 +117,9 @@ sealed interface EditorIntent {
     data class SendDocumentTap(val xTwip: Twip, val yTwip: Twip) : EditorIntent
     data class SendDocumentDoubleTap(val xTwip: Twip, val yTwip: Twip) : EditorIntent
     data class SendDocumentLongPress(val xTwip: Twip, val yTwip: Twip) : EditorIntent
+
+    /** A long press that may keep moving to extend the selection; see [LongPressDragPhase]. */
+    data class SendDocumentLongPressDrag(val phase: LongPressDragPhase, val xTwip: Twip, val yTwip: Twip) : EditorIntent
     data class DragSelectionHandle(
         val handle: SelectionHandleKind,
         val action: LokEngineGateway.TouchAction,
@@ -191,7 +204,16 @@ sealed interface EditorIntent {
     data object DismissConflictDialog : EditorIntent
     // Milestone 7: Cross-Window Drag & Drop & Desktop Shortcut Routing
     data class HandleDroppedText(val text: String, val xTwip: Twip, val yTwip: Twip) : EditorIntent
-    data class HandleDroppedImage(val imageUri: DocumentUri, val xTwip: Twip, val yTwip: Twip) : EditorIntent
+    /**
+     * [onSourceReleased] is called once the image was copied out of [imageUri] (or was not going to
+     * be): the drop's temporary read grant must last until then.
+     */
+    data class HandleDroppedImage(
+        val imageUri: DocumentUri,
+        val xTwip: Twip,
+        val yTwip: Twip,
+        val onSourceReleased: () -> Unit = {},
+    ) : EditorIntent
     data class HandleDesktopShortcut(val command: UnoCommand) : EditorIntent
     data class DispatchJsDialogEvent(
         val dialogId: String,
@@ -224,6 +246,7 @@ class EditorViewModel @Inject constructor(
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     val lokEngineGateway: LokEngineGateway,
     private val securityInspector: DocumentSecurityInspector,
+    private val customFontCatalog: CustomFontCatalog = CustomFontCatalog.NONE,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -245,6 +268,54 @@ class EditorViewModel @Inject constructor(
 
     /** Edit snapshot at which a Back-flush failed; a second Back without newer edits leaves, keeping recovery data. */
     private var failedExitFlushSequence: Long? = null
+
+    /**
+     * Canvas pointer work runs strictly in arrival order: each gesture step may post several native
+     * calls (a DOWN/UP pair), and the next drag point must never overtake them.
+     */
+    private val pointerQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    /** Last point of the long-press selection drag in progress, `null` when none is. */
+    private var longPressDragPoint: Pair<Twip, Twip>? = null
+
+    init {
+        viewModelScope.launch {
+            for (step in pointerQueue) step()
+        }
+        viewModelScope.launch {
+            val families = runCatching { customFontCatalog.familyNames() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(customFontFamilies = families) }
+        }
+    }
+
+    private fun enqueuePointer(step: suspend () -> Unit) {
+        pointerQueue.trySend(step)
+    }
+
+    private suspend fun postClick(session: DocumentSession, xTwip: Twip, yTwip: Twip, clickCount: Int) {
+        for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
+            lokEngineGateway.postTouchEvent(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                action = action,
+                xTwip = xTwip,
+                yTwip = yTwip,
+                clickCount = clickCount,
+            )
+        }
+    }
+
+    /** The whole slide/page [partIndex] as an image about [widthPx] wide (slideshow); null if unavailable. */
+    suspend fun renderPartImage(partIndex: Int, widthPx: Int): androidx.compose.ui.graphics.ImageBitmap? {
+        val session = _uiState.value.session ?: return null
+        return try {
+            PartImageRenderer.render(lokEngineGateway, session, partIndex, widthPx)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun onIntent(intent: EditorIntent) {
         when (intent) {
@@ -288,89 +359,21 @@ class EditorViewModel @Inject constructor(
             }
             is EditorIntent.SendDocumentTap -> {
                 val session = _uiState.value.session ?: return
-                viewModelScope.launch {
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = LokEngineGateway.TouchAction.DOWN,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                    )
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = LokEngineGateway.TouchAction.UP,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                    )
-                }
+                enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 1) }
             }
             is EditorIntent.SendDocumentDoubleTap -> {
                 val session = _uiState.value.session ?: return
-                viewModelScope.launch {
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = LokEngineGateway.TouchAction.DOWN,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                        clickCount = 2,
-                    )
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = LokEngineGateway.TouchAction.UP,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                        clickCount = 2,
-                    )
-                }
+                enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
             }
             is EditorIntent.SendDocumentLongPress -> {
                 val session = _uiState.value.session ?: return
-                viewModelScope.launch {
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = LokEngineGateway.TouchAction.DOWN,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                        clickCount = 2,
-                    )
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = LokEngineGateway.TouchAction.UP,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                        clickCount = 2,
-                    )
-                }
+                enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
+            }
+            is EditorIntent.SendDocumentLongPressDrag -> {
+                handleLongPressDrag(intent)
             }
             is EditorIntent.DragSelectionHandle -> {
-                val session = _uiState.value.session ?: return
-                val isGraphicHandle = intent.handle.name.startsWith("GRAPHIC_")
-                val modifiers = when {
-                    intent.handle == SelectionHandleKind.CELL_AUTO_FILL || isGraphicHandle -> 0
-                    else -> LokVclKeyCodes.MOD_SHIFT
-                }
-                viewModelScope.launch {
-                    lokEngineGateway.postTouchEvent(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        action = intent.action,
-                        xTwip = intent.xTwip,
-                        yTwip = intent.yTwip,
-                        clickCount = 1,
-                        modifiers = modifiers,
-                    )
-                }
-                if ((intent.handle == SelectionHandleKind.CELL_AUTO_FILL || isGraphicHandle) &&
-                    intent.action == LokEngineGateway.TouchAction.UP &&
-                    !session.isReadOnly
-                ) {
-                    markModifiedAndScheduleCheckpoint()
-                }
+                dragSelectionHandle(intent)
             }
             EditorIntent.MarkDocumentModified -> {
                 markModifiedAndScheduleCheckpoint()
@@ -1352,7 +1355,7 @@ class EditorViewModel @Inject constructor(
                 insertDroppedTextAt(intent.text, intent.xTwip, intent.yTwip)
             }
             is EditorIntent.HandleDroppedImage -> {
-                insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip)
+                insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip, intent.onSourceReleased)
             }
             is EditorIntent.HandleDesktopShortcut -> {
                 handleDesktopShortcut(intent.command)
@@ -1547,79 +1550,87 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Protects the document with [password]. The coordinator seals the working copy after every
+     * engine save from now on, so this save, later checkpoints and the origin all stay encrypted
+     * (encrypting first and saving afterwards let the engine overwrite the encrypted copy in plain).
+     */
     private fun encryptAndSaveCurrentSession(password: String) {
         val session = _uiState.value.session ?: return
         if (session.isReadOnly || password.isBlank()) return
+        idleCheckpointJob?.cancel()
         viewModelScope.launch {
             persistenceMutex.withLock {
                 val active = _uiState.value.session ?: return@withLock
                 if (sessionReleased) return@withLock
                 _uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                workingCopyCoordinator.checkpointWorkingCopy(active)
-                val workingFile = java.io.File(active.workingFilePath)
-                securityInspector.savePasswordProtectedArchive(
-                    sourceFile = workingFile,
-                    targetFile = workingFile,
-                    password = password,
-                ).onSuccess {
-                    lokEngineGateway.postUnoCommand(
-                        sessionId = active.sessionId,
-                        viewId = active.primaryViewId,
-                        command = UnoCommand.SAVE_AS,
-                        args = mapOf("Password" to UnoArgValue.Str(password)),
-                    )
-                    // Encrypting rewrote the working copy: it is now ahead of the origin until saved.
-                    val snapshot = editTracker.recordEdit()
-                    editTracker.markCheckpointed(snapshot)
-                    val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
-                    _uiState.update { current ->
-                        current.copy(securityState = refreshedSecurity.copy(isPasswordEncrypted = true))
+                workingCopyCoordinator.enablePasswordSealing(active.sessionId, password)
+                // Turning protection on changes the file even without an edit: the origin is behind.
+                val snapshot = editTracker.recordEdit()
+                workingCopyCoordinator.saveToOrigin(active)
+                    .onSuccess { savedModifiedMillis ->
+                        originBaselineModifiedMillis = savedModifiedMillis
+                        editTracker.markOriginSaved(snapshot)
+                        val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
+                        _uiState.update { current -> current.copy(securityState = refreshedSecurity) }
+                        publishPersistenceState()
+                        _sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
                     }
-                    workingCopyCoordinator.saveToOrigin(active)
-                        .onSuccess { savedModifiedMillis ->
-                            originBaselineModifiedMillis = savedModifiedMillis
-                            editTracker.markOriginSaved(snapshot)
-                            publishPersistenceState()
-                            _sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
-                        }
-                        .onFailure { err ->
-                            publishPersistenceState()
-                            _sideEffects.trySend(
-                                EditorSideEffect.ShowError(err.message ?: "Failed to save the encrypted document"),
-                            )
-                        }
-                }.onFailure { err ->
-                    _uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
-                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Encryption failed"))
-                }
+                    .onFailure { err ->
+                        publishPersistenceState()
+                        _sideEffects.trySend(
+                            EditorSideEffect.ShowError(err.message ?: "Failed to save the encrypted document"),
+                        )
+                    }
             }
         }
     }
 
+    /**
+     * Signs the saved document. The signature is added to the package after the engine's save and
+     * written to the origin as is: another engine save would drop it again (as any later edit,
+     * which invalidates the signature, does).
+     */
     private fun signCurrentSessionWithX509(signerCommonName: String) {
         val session = _uiState.value.session ?: return
         if (session.isReadOnly) return
+        idleCheckpointJob?.cancel()
         viewModelScope.launch {
             persistenceMutex.withLock {
                 val active = _uiState.value.session ?: return@withLock
-                workingCopyCoordinator.checkpointWorkingCopy(active)
+                if (sessionReleased) return@withLock
+                val snapshot = editTracker.snapshot()
+                workingCopyCoordinator.checkpointWorkingCopy(active).onFailure { err ->
+                    _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Signing failed"))
+                    return@withLock
+                }
+                editTracker.markCheckpointed(snapshot)
                 securityInspector.signDocumentArchive(
                     workingFilePath = active.workingFilePath,
                     signerCommonName = signerCommonName,
                 ).onSuccess { updatedSecurity ->
-                    lokEngineGateway.postUnoCommand(
-                        sessionId = active.sessionId,
-                        viewId = active.primaryViewId,
-                        command = UnoCommand.SIGNATURE_DIALOG,
-                    )
                     _uiState.update { current ->
                         current.copy(
                             session = current.session?.copy(signatureState = updatedSecurity.signatureState),
                             securityState = updatedSecurity,
                         )
                     }
-                    markModifiedAndScheduleCheckpoint()
-                    _sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                    // The package changed after the checkpoint: the origin is behind until written.
+                    val signedSnapshot = editTracker.recordEdit()
+                    editTracker.markCheckpointed(signedSnapshot)
+                    _uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+                    workingCopyCoordinator.writeWorkingCopyToOrigin(active)
+                        .onSuccess { savedModifiedMillis ->
+                            originBaselineModifiedMillis = savedModifiedMillis
+                            editTracker.markOriginSaved(signedSnapshot)
+                            _sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                        }
+                        .onFailure { err ->
+                            _sideEffects.trySend(
+                                EditorSideEffect.ShowError(err.message ?: "Failed to save the signed document"),
+                            )
+                        }
+                    publishPersistenceState()
                 }.onFailure { err ->
                     _sideEffects.trySend(EditorSideEffect.ShowError(err.message ?: "Signing failed"))
                 }
@@ -1803,9 +1814,18 @@ class EditorViewModel @Inject constructor(
                 .onFailure { error ->
                     _uiState.update {
                         it.copy(
-                            loadingPhase = EditorUiState.LoadingPhase.FatalError(
-                                reason = error.message ?: "Unknown document error",
-                            ),
+                            loadingPhase = if (error is DocumentPasswordRequiredException) {
+                                // The engine asks while loading, before any session exists to carry
+                                // a callback; the prompt re-opens with the password (SubmitPassword).
+                                EditorUiState.LoadingPhase.PasswordPrompt(
+                                    isToModify = error.isToModify,
+                                    wrongPassword = error.wrongPassword,
+                                )
+                            } else {
+                                EditorUiState.LoadingPhase.FatalError(
+                                    reason = error.message ?: "Unknown document error",
+                                )
+                            },
                         )
                     }
                 }
@@ -2184,11 +2204,136 @@ class EditorViewModel @Inject constructor(
         markModifiedAndScheduleCheckpoint()
     }
 
-    private fun insertDroppedImageAt(imageUri: DocumentUri, xTwip: Twip, yTwip: Twip) {
+    /**
+     * Calc: the long press puts the cell cursor down and the drag extends a cell range, exactly like a
+     * mouse drag. Text documents: the long press selects the word under the finger and the drag moves
+     * the selection's end while its start stays anchored.
+     */
+    private fun handleLongPressDrag(intent: EditorIntent.SendDocumentLongPressDrag) {
         val session = _uiState.value.session ?: return
-        if (session.isReadOnly) return
+        val isCalc = session.family == DocumentFamily.CALC
+        val x = intent.xTwip
+        val y = intent.yTwip
+        when (intent.phase) {
+            LongPressDragPhase.START -> {
+                longPressDragPoint = x to y
+                if (isCalc) {
+                    enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.DOWN, x, y) }
+                } else {
+                    enqueuePointer { postClick(session, x, y, clickCount = 2) }
+                }
+            }
+            LongPressDragPhase.MOVE -> {
+                if (longPressDragPoint == null) return
+                longPressDragPoint = x to y
+                if (isCalc) {
+                    enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.MOVE, x, y) }
+                } else {
+                    enqueuePointer {
+                        lokEngineGateway.setTextSelection(
+                            session.sessionId,
+                            session.primaryViewId,
+                            LokEngineGateway.TextSelectionType.END,
+                            x,
+                            y,
+                        )
+                    }
+                }
+            }
+            LongPressDragPhase.END, LongPressDragPhase.CANCEL -> {
+                val last = longPressDragPoint ?: return
+                longPressDragPoint = null
+                // A cancelled gesture still releases the native mouse button, at the last point it reached.
+                val (upX, upY) = if (intent.phase == LongPressDragPhase.END) x to y else last
+                if (isCalc) {
+                    enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.UP, upX, upY) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Text and cell-range handles move one end of the selection through LOK `setTextSelection`, so the
+     * other end stays anchored even when the dragged end crosses it. Shape handles use LOK
+     * `setGraphicSelection` (grab on DOWN, drop on UP). The Calc autofill handle is a plain mouse drag.
+     */
+    private fun dragSelectionHandle(intent: EditorIntent.DragSelectionHandle) {
+        val session = _uiState.value.session ?: return
+        val handle = intent.handle
+        val action = intent.action
+        val x = intent.xTwip
+        val y = intent.yTwip
+        val isGraphicHandle = handle.name.startsWith("GRAPHIC_")
+        when {
+            handle == SelectionHandleKind.CELL_AUTO_FILL -> {
+                enqueuePointer { postPointer(session, action, x, y) }
+            }
+            isGraphicHandle -> {
+                val type = when (action) {
+                    LokEngineGateway.TouchAction.DOWN -> LokEngineGateway.GraphicSelectionType.START
+                    LokEngineGateway.TouchAction.UP -> LokEngineGateway.GraphicSelectionType.END
+                    LokEngineGateway.TouchAction.MOVE -> null
+                }
+                if (type != null) {
+                    enqueuePointer {
+                        lokEngineGateway.setGraphicSelection(session.sessionId, session.primaryViewId, type, x, y)
+                    }
+                }
+            }
+            action != LokEngineGateway.TouchAction.DOWN -> {
+                val type = when (handle) {
+                    SelectionHandleKind.START, SelectionHandleKind.CELL_RANGE_TOP_LEFT ->
+                        LokEngineGateway.TextSelectionType.START
+                    else -> LokEngineGateway.TextSelectionType.END
+                }
+                enqueuePointer {
+                    lokEngineGateway.setTextSelection(session.sessionId, session.primaryViewId, type, x, y)
+                }
+            }
+        }
+        if ((handle == SelectionHandleKind.CELL_AUTO_FILL || isGraphicHandle) &&
+            action == LokEngineGateway.TouchAction.UP &&
+            !session.isReadOnly
+        ) {
+            markModifiedAndScheduleCheckpoint()
+        }
+    }
+
+    private suspend fun postPointer(
+        session: DocumentSession,
+        action: LokEngineGateway.TouchAction,
+        xTwip: Twip,
+        yTwip: Twip,
+    ) {
+        lokEngineGateway.postTouchEvent(
+            sessionId = session.sessionId,
+            viewId = session.primaryViewId,
+            action = action,
+            xTwip = xTwip,
+            yTwip = yTwip,
+        )
+    }
+
+    private fun insertDroppedImageAt(
+        imageUri: DocumentUri,
+        xTwip: Twip,
+        yTwip: Twip,
+        onSourceReleased: () -> Unit,
+    ) {
+        val releaseSource = onceOnly(onSourceReleased)
+        val session = _uiState.value.session
+        if (session == null || session.isReadOnly) {
+            releaseSource()
+            return
+        }
         viewModelScope.launch {
-            workingCopyCoordinator.stageComparisonFile(imageUri)
+            val stagedResult = try {
+                workingCopyCoordinator.stageComparisonFile(imageUri)
+            } finally {
+                // The copy is done (or failed): the source grant is no longer needed.
+                releaseSource()
+            }
+            stagedResult
                 .onSuccess { staged ->
                     lokEngineGateway.postTouchEvent(
                         sessionId = session.sessionId,
@@ -2218,7 +2363,12 @@ class EditorViewModel @Inject constructor(
                         EditorSideEffect.ShowError(err.message ?: "Failed to insert dropped image"),
                     )
                 }
-        }
+        }.invokeOnCompletion { releaseSource() }
+    }
+
+    private fun onceOnly(action: () -> Unit): () -> Unit {
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        return { if (done.compareAndSet(false, true)) action() }
     }
 
     private fun exitActiveOleObject() {

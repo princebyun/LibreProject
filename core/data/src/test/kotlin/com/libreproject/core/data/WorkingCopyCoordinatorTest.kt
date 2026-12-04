@@ -5,6 +5,7 @@ import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
@@ -454,6 +455,117 @@ class WorkingCopyCoordinatorTest {
         }
     }
 
+    private fun writePlainOdt(target: File, body: String) {
+        OdfPackage.write(
+            target,
+            "application/vnd.oasis.opendocument.text",
+            listOf(
+                OdfPackage.Entry("content.xml", "<office:document-content>$body</office:document-content>".toByteArray()),
+                OdfPackage.Entry(
+                    OdfPackage.MANIFEST_ENTRY,
+                    OdfPackage.buildManifest("application/vnd.oasis.opendocument.text", listOf("content.xml")).toByteArray(),
+                ),
+            ),
+        )
+    }
+
+    private fun entryNames(file: File): List<String> =
+        java.util.zip.ZipFile(file).use { zip -> zip.entries().asSequence().map { it.name }.toList() }
+
+    private fun assertSealedOdf(file: File) {
+        val names = entryNames(file)
+        assertEquals("mimetype", names.first())
+        java.util.zip.ZipFile(file).use { zip ->
+            assertEquals(java.util.zip.ZipEntry.STORED, zip.getEntry("mimetype").method)
+        }
+        assertTrue(DocumentSecurityInspector.ENCRYPTED_CONTENT_ENTRY in names)
+        assertFalse("content.xml" in names)
+    }
+
+    @Test
+    fun passwordSealing_reEncryptsEveryEngineSaveBeforeItReachesTheOrigin() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sourceFile = tempFolder.newFile("secret.odt").also { writePlainOdt(it, "v1") }
+        val connector = FakeOriginConnector(tempFolder.newFolder("sessions_seal"), sourceFile)
+        val lok = FakeLokGateway()
+        // The engine always writes the document in plain ODF.
+        lok.onSaveWorkingCopy = { file -> writePlainOdt(file, "v2 edited") }
+        val inspector = DocumentSecurityInspector(dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
+        val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
+
+        coordinator.enablePasswordSealing(session.sessionId, "Pass#2026")
+        coordinator.saveToOrigin(session).getOrThrow()
+
+        assertSealedOdf(sourceFile)
+        assertSealedOdf(File(session.workingFilePath))
+        val plain = inspector.decryptPasswordProtectedArchive(sourceFile, "Pass#2026").getOrThrow()
+        assertTrue(plain.decodeToString().contains("v2 edited"))
+
+        // Checkpoints stay sealed too.
+        coordinator.checkpointWorkingCopy(session).getOrThrow()
+        assertSealedOdf(File(session.workingFilePath))
+    }
+
+    @Test
+    fun acquireAndOpenSession_sealedDocument_asksForPasswordAndHandsTheEngineThePlainPackage() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val inspector = DocumentSecurityInspector(dispatcher)
+        val sourceFile = tempFolder.newFile("locked.odt")
+        val plainSource = tempFolder.newFile("locked_plain.odt").also { writePlainOdt(it, "classified") }
+        inspector.savePasswordProtectedArchive(plainSource, sourceFile, "open-sesame").getOrThrow()
+        val sessionsDir = tempFolder.newFolder("sessions_locked")
+        val connector = FakeOriginConnector(sessionsDir, sourceFile)
+        val lok = FakeLokGateway()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
+        val uri = DocumentUri(sourceFile.toURI().toString())
+
+        val missing = coordinator.acquireAndOpenSession(uri).exceptionOrNull()
+        assertTrue(missing is DocumentPasswordRequiredException && !missing.wrongPassword)
+        val wrong = coordinator.acquireAndOpenSession(uri, password = "guess").exceptionOrNull()
+        assertTrue(wrong is DocumentPasswordRequiredException && wrong.wrongPassword)
+        assertEquals(null, lok.bytesAtOpen)
+        // Failed attempts leave no copies of the document behind.
+        assertTrue(sessionsDir.listFiles().orEmpty().isEmpty())
+
+        val session = coordinator.acquireAndOpenSession(uri, password = "open-sesame").getOrThrow().session
+        val opened = File(tempFolder.root, "seen_by_engine.odt").apply { writeBytes(lok.bytesAtOpen!!) }
+        assertTrue("content.xml" in entryNames(opened))
+        // Sealed again as soon as the engine has loaded it, and future saves stay sealed.
+        assertSealedOdf(File(session.workingFilePath))
+        assertTrue(coordinator.isPasswordSealed(session.sessionId))
+    }
+
+    @Test
+    fun securityInspector_restoreGivesBackTheOriginalPackageAndKeepsOdfOrdering() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val inspector = DocumentSecurityInspector(dispatcher)
+        val file = tempFolder.newFile("roundtrip.odt").also { writePlainOdt(it, "round trip") }
+        val originalManifest = java.util.zip.ZipFile(file).use { zip ->
+            zip.getInputStream(zip.getEntry(OdfPackage.MANIFEST_ENTRY)).readBytes().decodeToString()
+        }
+
+        inspector.savePasswordProtectedArchive(file, file, "pw").getOrThrow()
+        assertSealedOdf(file)
+        // Sealing an already sealed package changes nothing.
+        val sealedBytes = file.readBytes()
+        inspector.savePasswordProtectedArchive(file, file, "pw").getOrThrow()
+        assertTrue(sealedBytes.contentEquals(file.readBytes()))
+        assertTrue(inspector.restorePasswordProtectedArchive(file, "nope").exceptionOrNull() is IncorrectArchivePasswordException)
+
+        inspector.restorePasswordProtectedArchive(file, "pw").getOrThrow()
+        assertEquals(listOf("mimetype", "content.xml", OdfPackage.MANIFEST_ENTRY), entryNames(file))
+        java.util.zip.ZipFile(file).use { zip ->
+            assertEquals(originalManifest, zip.getInputStream(zip.getEntry(OdfPackage.MANIFEST_ENTRY)).readBytes().decodeToString())
+            assertTrue(zip.getInputStream(zip.getEntry("content.xml")).readBytes().decodeToString().contains("round trip"))
+        }
+        // A package without content.xml is not an OpenDocument file and is refused.
+        val docx = tempFolder.newFile("other.docx").also {
+            OdfPackage.writeEntries(it, listOf(OdfPackage.Entry("word/document.xml", "<w/>".toByteArray())))
+        }
+        assertTrue(inspector.savePasswordProtectedArchive(docx, docx, "pw").isFailure)
+    }
+
     private class InMemoryRecentDao : RecentDocumentDao {
         private val flow = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
         override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
@@ -506,6 +618,13 @@ class WorkingCopyCoordinatorTest {
     ) : LokEngineGateway {
         var lastExportFilter: String? = null
         var lastTargetPath: String? = null
+
+        /** Runs on every working-copy save (no target path), like the engine rewriting the file. */
+        var onSaveWorkingCopy: ((File) -> Unit)? = null
+        val workingPaths = mutableMapOf<SessionId, String>()
+
+        /** The working copy's bytes as the engine found them when loading it. */
+        var bytesAtOpen: ByteArray? = null
         override val events: Flow<LokCallbackEvent> = emptyFlow()
 
         override suspend fun openSession(
@@ -516,7 +635,10 @@ class WorkingCopyCoordinatorTest {
             originUriRaw: String,
             password: String?,
             readOnly: Boolean,
-        ): Result<DocumentSession> = Result.success(
+        ): Result<DocumentSession> = Result.success(Unit).map {
+            workingPaths[sessionId] = workingFilePath
+            bytesAtOpen = File(workingFilePath).readBytes()
+        }.map {
             DocumentSession(
                 sessionId = sessionId,
                 primaryViewId = ViewId(0),
@@ -532,8 +654,8 @@ class WorkingCopyCoordinatorTest {
                 isReadOnly = readOnly,
                 isModified = false,
                 signatureState = SignatureState.NONE,
-            ),
-        )
+            )
+        }
 
         override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = Result.success(ViewId(1))
         override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
@@ -557,6 +679,7 @@ class WorkingCopyCoordinatorTest {
             if (writeExportBytes != null && targetPath != null) {
                 File(targetPath).writeText(writeExportBytes)
             }
+            if (targetPath == null) workingPaths[sessionId]?.let { onSaveWorkingCopy?.invoke(File(it)) }
             return Result.success(Unit)
         }
         override suspend fun trimNativeMemory(level: Int) = Unit

@@ -8,10 +8,12 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Upstream LibreOffice VCL key codes (`include/vcl/keycodes.hxx`) used when translating
@@ -122,31 +124,47 @@ class LokInputController(
             val viewId: ViewId,
             val command: UnoCommand,
         ) : InputOperation
+
+        /** Completes once every operation queued before it has reached the gateway. */
+        class Barrier(val reached: CompletableDeferred<Unit>) : InputOperation
     }
 
     private val queue = Channel<InputOperation>(Channel.UNLIMITED)
+
+    /** Operations queued but not yet handed to the gateway. */
+    private val pendingOperations = AtomicInteger(0)
+
     private val consumerJob: Job = scope.launch {
         for (op in queue) {
-            when (op) {
-                is InputOperation.ExtText -> lokEngineGateway.postImeExtTextInput(
-                    sessionId = op.sessionId,
-                    viewId = op.viewId,
-                    phase = op.phase,
-                    text = op.text,
-                )
-                is InputOperation.Key -> lokEngineGateway.postKeyEvent(
-                    sessionId = op.sessionId,
-                    viewId = op.viewId,
-                    type = op.action,
-                    charCode = op.charCode,
-                    keyCode = op.keyCode,
-                )
-                is InputOperation.Uno -> lokEngineGateway.postUnoCommand(
-                    sessionId = op.sessionId,
-                    viewId = op.viewId,
-                    command = op.command,
-                )
+            try {
+                dispatch(op)
+            } finally {
+                pendingOperations.decrementAndGet()
             }
+        }
+    }
+
+    private suspend fun dispatch(op: InputOperation) {
+        when (op) {
+            is InputOperation.ExtText -> lokEngineGateway.postImeExtTextInput(
+                sessionId = op.sessionId,
+                viewId = op.viewId,
+                phase = op.phase,
+                text = op.text,
+            )
+            is InputOperation.Key -> lokEngineGateway.postKeyEvent(
+                sessionId = op.sessionId,
+                viewId = op.viewId,
+                type = op.action,
+                charCode = op.charCode,
+                keyCode = op.keyCode,
+            )
+            is InputOperation.Uno -> lokEngineGateway.postUnoCommand(
+                sessionId = op.sessionId,
+                viewId = op.viewId,
+                command = op.command,
+            )
+            is InputOperation.Barrier -> op.reached.complete(Unit)
         }
     }
 
@@ -155,6 +173,25 @@ class LokInputController(
 
     val activeComposingText: String
         get() = if (isComposing) composingText else ""
+
+    /** `true` when no composition is open and every queued input already reached the gateway. */
+    val isIdle: Boolean
+        get() = !isComposing && pendingOperations.get() == 0
+
+    /** `true` while the IME holds an uncommitted (preedit) composition. */
+    val isComposingNow: Boolean
+        get() = isComposing
+
+    /**
+     * Suspends until every input queued so far has been posted to the gateway, so an event sent
+     * afterwards (a canvas tap, a toolbar command) is ordered after the typed text. Returns at once
+     * when the controller is already closed.
+     */
+    suspend fun awaitDrained() {
+        val reached = CompletableDeferred<Unit>()
+        if (!send(InputOperation.Barrier(reached))) return
+        reached.await()
+    }
 
     fun onSetComposingText(text: CharSequence): Boolean {
         if (isReadOnlyProvider()) return false
@@ -445,8 +482,15 @@ class LokInputController(
         queue.close()
     }
 
+    private fun send(op: InputOperation): Boolean {
+        pendingOperations.incrementAndGet()
+        val sent = queue.trySend(op).isSuccess
+        if (!sent) pendingOperations.decrementAndGet()
+        return sent
+    }
+
     private fun enqueueExtText(phase: LokEngineGateway.ImeCompositionPhase, text: String) {
-        queue.trySend(
+        send(
             InputOperation.ExtText(
                 sessionId = sessionIdProvider(),
                 viewId = viewIdProvider(),
@@ -459,12 +503,12 @@ class LokInputController(
     private fun enqueueKeyPressAndRelease(charCode: Int, keyCode: Int) {
         val sid = sessionIdProvider()
         val vid = viewIdProvider()
-        queue.trySend(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.PRESS, charCode, keyCode))
-        queue.trySend(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.RELEASE, charCode, keyCode))
+        send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.PRESS, charCode, keyCode))
+        send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.RELEASE, charCode, keyCode))
     }
 
     private fun enqueueUno(command: UnoCommand) {
-        queue.trySend(
+        send(
             InputOperation.Uno(
                 sessionId = sessionIdProvider(),
                 viewId = viewIdProvider(),

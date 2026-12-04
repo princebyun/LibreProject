@@ -1,0 +1,48 @@
+package com.libreproject.core.lok
+
+import com.libreproject.core.model.UnoArgValue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LokJsonTest {
+
+    @Test
+    fun regexBackslashesNewlinesAndQuotesSurviveAsValidJson() {
+        val search = "\\d+\n\"quoted\"\t탭"
+        val json = LokJson.unoArgs(mapOf("SearchItem.SearchString" to UnoArgValue.Str(search)))
+
+        val parsed = Json.parseToJsonElement(json).jsonObject
+        val value = parsed["SearchItem.SearchString"]!!.jsonObject
+        assertEquals("string", value["type"]!!.jsonPrimitive.content)
+        assertEquals(search, value["value"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun numericAndBooleanArgsKeepTheirLokTypes() {
+        val json = LokJson.unoArgs(
+            mapOf(
+                "Count" to UnoArgValue.Int32(3),
+                "Ratio" to UnoArgValue.Float64(Double.NaN),
+                "On" to UnoArgValue.Bool(true),
+                "Color" to UnoArgValue.UnsignedInt32(4_294_967_295L),
+            ),
+        )
+        val parsed = Json.parseToJsonElement(json).jsonObject
+        assertEquals("long", parsed["Count"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("0.0", parsed["Ratio"]!!.jsonObject["value"]!!.jsonPrimitive.content)
+        assertEquals("true", parsed["On"]!!.jsonObject["value"]!!.jsonPrimitive.content)
+        assertEquals("4294967295", parsed["Color"]!!.jsonObject["value"]!!.jsonPrimitive.content)
+        assertEquals("", LokJson.unoArgs(emptyMap()))
+    }
+
+    @Test
+    fun dialogEventEscapesUserTextAndOmitsMissingData() {
+        val parsed = Json.parseToJsonElement(LokJson.dialogEvent("edit\"1", "change", "a\\b\nc")).jsonObject
+        assertEquals("edit\"1", parsed["id"]!!.jsonPrimitive.content)
+        assertEquals("a\\b\nc", parsed["data"]!!.jsonPrimitive.content)
+        assertEquals(null, Json.parseToJsonElement(LokJson.dialogEvent("ok", "click", null)).jsonObject["data"])
+    }
+}

@@ -13,6 +13,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -25,6 +28,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.DocumentFamilyBadge
@@ -193,7 +199,9 @@ fun CustomFontVaultSheet(
 @Composable
 fun WebDavAccountsSheet(
     accounts: List<WebDavAccount>,
-    onAddAccount: (displayName: String, serverUrl: String, username: String, remoteRoot: String) -> Unit,
+    accountsWithSecret: Set<String>,
+    onAddAccount: (displayName: String, serverUrl: String, username: String, remoteRoot: String, secret: String) -> Unit,
+    onSetSecret: (accountId: String, secret: String) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onScheduleSync: (WebDavAccount) -> Unit,
     onDismiss: () -> Unit,
@@ -202,6 +210,8 @@ fun WebDavAccountsSheet(
     var serverUrl by remember { mutableStateOf("https://") }
     var username by remember { mutableStateOf("") }
     var remoteRoot by remember { mutableStateOf("/Documents") }
+    var secret by remember { mutableStateOf("") }
+    var secretTarget by remember { mutableStateOf<WebDavAccount?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -256,12 +266,14 @@ fun WebDavAccountsSheet(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    SecretField(value = secret, onValueChange = { secret = it })
                     Button(
                         onClick = {
-                            onAddAccount(displayName.trim(), serverUrl.trim(), username.trim(), remoteRoot.trim())
+                            onAddAccount(displayName.trim(), serverUrl.trim(), username.trim(), remoteRoot.trim(), secret)
                             displayName = ""
                             serverUrl = "https://"
                             username = ""
+                            secret = ""
                         },
                         enabled = displayName.isNotBlank() && serverUrl.startsWith("http"),
                         modifier = Modifier.fillMaxWidth(),
@@ -288,9 +300,34 @@ fun WebDavAccountsSheet(
                         OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                             ListItem(
                                 headlineContent = { Text(account.displayName) },
-                                supportingContent = { Text("${account.serverBaseUrl}${account.remoteRootPath}") },
+                                supportingContent = {
+                                    Column {
+                                        Text("${account.serverBaseUrl}${account.remoteRootPath}")
+                                        Text(
+                                            text = stringResource(
+                                                if (account.id in accountsWithSecret) {
+                                                    R.string.home_cloud_secret_saved
+                                                } else {
+                                                    R.string.home_cloud_secret_missing
+                                                },
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (account.id in accountsWithSecret) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                        )
+                                    }
+                                },
                                 trailingContent = {
                                     Row {
+                                        IconButton(onClick = { secretTarget = account }) {
+                                            Icon(
+                                                Icons.Outlined.Key,
+                                                contentDescription = stringResource(R.string.home_cloud_set_secret),
+                                            )
+                                        }
                                         IconButton(onClick = { onScheduleSync(account) }) {
                                             Icon(
                                                 Icons.Outlined.CloudSync,
@@ -298,7 +335,10 @@ fun WebDavAccountsSheet(
                                             )
                                         }
                                         IconButton(onClick = { onRemoveAccount(account.id) }) {
-                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = stringResource(R.string.home_cloud_remove_account),
+                                            )
                                         }
                                     }
                                 },
@@ -309,6 +349,40 @@ fun WebDavAccountsSheet(
             }
         }
     }
+
+    secretTarget?.let { target ->
+        var newSecret by remember(target.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { secretTarget = null },
+            title = { Text(stringResource(R.string.home_cloud_secret_dialog_title, target.displayName)) },
+            text = { SecretField(value = newSecret, onValueChange = { newSecret = it }) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSetSecret(target.id, newSecret)
+                        secretTarget = null
+                    },
+                ) { Text(stringResource(R.string.home_cloud_secret_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { secretTarget = null }) { Text(stringResource(R.string.home_cloud_secret_cancel)) }
+            },
+        )
+    }
+}
+
+/** Password / app-token input: masked, password keyboard, never suggested or autocorrected. */
+@Composable
+private fun SecretField(value: String, onValueChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(stringResource(R.string.home_cloud_secret_hint)) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Preview(showBackground = true)

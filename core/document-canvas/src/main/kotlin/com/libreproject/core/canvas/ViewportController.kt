@@ -151,6 +151,28 @@ class ViewportController(
         return zoomAt(factor, centerX, centerY)
     }
 
+    /**
+     * Scrolls as little as possible so [rect] (plus [marginPx] around it) is inside the viewport;
+     * a rect taller/wider than the viewport is aligned to its top/left. Used to keep the caret or
+     * the active cell visible when the keyboard shrinks the canvas.
+     */
+    fun ensureVisible(rect: TwipRect, marginPx: Float = 0f): ViewportSnapshot {
+        val s = snapshot
+        if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return s
+        val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli)
+        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli)
+        val right = left + TwipConverter.twipToPx(Twip(rect.width.value.coerceAtLeast(0L)), s.dpi, s.zoomMilli)
+        val bottom = top + TwipConverter.twipToPx(Twip(rect.height.value.coerceAtLeast(0L)), s.dpi, s.zoomMilli)
+        var scrollX = s.scrollXPx
+        var scrollY = s.scrollYPx
+        if (bottom + marginPx > scrollY + s.viewportHeightPx) scrollY = bottom + marginPx - s.viewportHeightPx
+        if (top - marginPx < scrollY) scrollY = top - marginPx
+        if (right + marginPx > scrollX + s.viewportWidthPx) scrollX = right + marginPx - s.viewportWidthPx
+        if (left - marginPx < scrollX) scrollX = left - marginPx
+        if (scrollX == s.scrollXPx && scrollY == s.scrollYPx) return s
+        return updateSnapshot(s.copy(scrollXPx = scrollX, scrollYPx = scrollY).clamped())
+    }
+
     fun screenPointToDocumentTwips(screenXPx: Float, screenYPx: Float): Pair<Twip, Twip> {
         val s = snapshot
         val docPxX = s.scrollXPx + screenXPx

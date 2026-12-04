@@ -6,6 +6,7 @@ import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentFamily
@@ -59,6 +60,7 @@ class WorkingCopyCoordinator @Inject constructor(
     private val sessionJournalDao: SessionJournalDao,
     private val lokEngineGateway: LokEngineGateway,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val securityInspector: DocumentSecurityInspector = DocumentSecurityInspector(ioDispatcher),
 ) {
     /**
      * Process-lifetime scope (this class is a @Singleton) for teardown work that must outlive a
@@ -68,6 +70,30 @@ class WorkingCopyCoordinator @Inject constructor(
 
     /** Background releases per origin URI; reopening the same document waits for them to finish. */
     private val pendingReleases = ConcurrentHashMap<String, Job>()
+
+    /**
+     * Passwords of password-protected sessions, by session id. The engine always saves plain ODF,
+     * so every engine save of such a session is sealed again right away ([saveEngineCopyAndSeal]):
+     * neither the working copy nor the origin ever keeps the plain document.
+     */
+    private val sealingPasswords = ConcurrentHashMap<String, String>()
+
+    /** From now on, every save of [sessionId] is encrypted with [password] (AES-256-GCM package). */
+    fun enablePasswordSealing(sessionId: SessionId, password: String) {
+        require(password.isNotEmpty()) { "Encryption password must not be empty" }
+        sealingPasswords[sessionId.value] = password
+    }
+
+    fun isPasswordSealed(sessionId: SessionId): Boolean = sealingPasswords.containsKey(sessionId.value)
+
+    /** Lets the engine write the working copy, then re-encrypts it if the session is password-protected. */
+    private suspend fun saveEngineCopyAndSeal(session: DocumentSession): Result<Unit> = runCatching {
+        lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+        sealingPasswords[session.sessionId.value]?.let { password ->
+            val workingFile = File(session.workingFilePath)
+            securityInspector.savePasswordProtectedArchive(workingFile, workingFile, password).getOrThrow()
+        }
+    }
 
     fun observeRecentDocuments(): Flow<List<RecentDocument>> {
         return combine(
@@ -128,6 +154,15 @@ class WorkingCopyCoordinator @Inject constructor(
                 recovered = false
             }
 
+            // A package this app sealed with a password: the engine cannot read it, so it is
+            // decrypted for the engine to load and sealed again as soon as it has been loaded.
+            val sealingPassword = if (securityInspector.isPasswordSealedArchive(workingFile)) {
+                unsealForOpening(workingFile, password, discardOnFailure = !recovered)
+                password
+            } else {
+                null
+            }
+
             val now = System.currentTimeMillis()
             // Write OPENING_IN_PROGRESS before entering native C++ parser to isolate SIGSEGV crashes.
             sessionJournalDao.upsert(
@@ -144,17 +179,26 @@ class WorkingCopyCoordinator @Inject constructor(
                 ),
             )
 
-            val session = lokEngineGateway.openSession(
+            val opened = lokEngineGateway.openSession(
                 sessionId = sessionId,
                 workingFilePath = workingFile.absolutePath,
                 displayName = metadata.displayName,
                 mimeType = metadata.mimeType,
                 originUriRaw = originUri.raw,
-                password = password,
+                password = password.takeIf { sealingPassword == null },
                 // An origin that rejects writes (SAF doc without FLAG_SUPPORTS_WRITE) opens read-only
                 // instead of letting the user edit and only fail at save time.
                 readOnly = readOnly || !metadata.isWritable,
-            ).getOrThrow()
+            )
+            if (sealingPassword != null) {
+                val resealed = securityInspector.savePasswordProtectedArchive(workingFile, workingFile, sealingPassword)
+                if (resealed.isFailure) {
+                    if (opened.isSuccess) lokEngineGateway.closeSession(sessionId)
+                    resealed.getOrThrow()
+                }
+            }
+            val session = opened.getOrThrow()
+            sealingPassword?.let { sealingPasswords[sessionId.value] = it }
 
             sessionJournalDao.updateState(
                 sessionId = sessionId.value,
@@ -182,9 +226,29 @@ class WorkingCopyCoordinator @Inject constructor(
         }
     }
 
+    /**
+     * Decrypts a sealed working copy in place for the engine to load. A missing or wrong password is
+     * reported as [DocumentPasswordRequiredException], like the engine's own password prompts.
+     */
+    private suspend fun unsealForOpening(workingFile: File, password: String?, discardOnFailure: Boolean) {
+        val result = if (password.isNullOrEmpty()) {
+            Result.failure(DocumentPasswordRequiredException(isToModify = false, wrongPassword = false))
+        } else {
+            securityInspector.restorePasswordProtectedArchive(workingFile, password)
+        }
+        val error = result.exceptionOrNull() ?: return
+        // A fresh copy of the origin is useless without its password; a recovered one is kept.
+        if (discardOnFailure) workingFile.parentFile?.deleteRecursively()
+        throw if (error is IncorrectArchivePasswordException) {
+            DocumentPasswordRequiredException(isToModify = false, wrongPassword = true)
+        } else {
+            error
+        }
+    }
+
     suspend fun checkpointWorkingCopy(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
         if (session.isReadOnly) return@withContext Result.success(Unit)
-        lokEngineGateway.saveWorkingCopy(session.sessionId).onSuccess {
+        saveEngineCopyAndSeal(session).onSuccess {
             sessionJournalDao.updateState(
                 sessionId = session.sessionId.value,
                 state = STATE_ACTIVE,
@@ -203,7 +267,26 @@ class WorkingCopyCoordinator @Inject constructor(
     suspend fun saveToOrigin(session: DocumentSession): Result<Long> = withContext(ioDispatcher) {
         runCatching {
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
-            lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+            saveEngineCopyAndSeal(session).getOrThrow()
+            originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+            sessionJournalDao.updateState(
+                sessionId = session.sessionId.value,
+                state = STATE_ACTIVE,
+                timestamp = System.currentTimeMillis(),
+                unflushed = false,
+            )
+            currentOriginModifiedMillis(session.originUri)
+        }
+    }
+
+    /**
+     * Writes the working copy, exactly as it is on disk, to the origin without letting the engine
+     * save first. For package-level changes made after the engine's last save (a digital signature),
+     * which an engine save would drop again.
+     */
+    suspend fun writeWorkingCopyToOrigin(session: DocumentSession): Result<Long> = withContext(ioDispatcher) {
+        runCatching {
+            check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
             sessionJournalDao.updateState(
                 sessionId = session.sessionId.value,
@@ -226,7 +309,7 @@ class WorkingCopyCoordinator @Inject constructor(
     ): Result<SaveOriginOutcome> = withContext(ioDispatcher) {
         runCatching {
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
-            lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+            saveEngineCopyAndSeal(session).getOrThrow()
 
             val currentMeta = originConnector.resolveMetadata(session.originUri).getOrNull()
             // Providers without COLUMN_LAST_MODIFIED report 0L, which keeps the baseline at 0L and skips this check.
@@ -341,10 +424,11 @@ class WorkingCopyCoordinator @Inject constructor(
             runCatching {
                 val flushed = flushToOrigin && !session.isReadOnly
                 if (flushed) {
-                    lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+                    saveEngineCopyAndSeal(session).getOrThrow()
                     originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
                 }
                 lokEngineGateway.closeSession(session.sessionId)
+                sealingPasswords.remove(session.sessionId.value)
                 // Also for read-only sessions: a crash-recovered copy of a now read-only origin must survive.
                 val keepRecoverable = !flushed && hasUnsavedChanges
                 sessionJournalDao.updateState(
@@ -402,6 +486,11 @@ class WorkingCopyCoordinator @Inject constructor(
                     exportFormatFilter = formatFilter,
                     targetPath = exportTemp.absolutePath,
                 ).getOrThrow()
+                // An OpenDocument copy of a password-protected document stays protected.
+                val password = sealingPasswords[session.sessionId.value]
+                if (password != null && exportTemp.exists() && safeExt in OPEN_DOCUMENT_EXTENSIONS) {
+                    securityInspector.savePasswordProtectedArchive(exportTemp, exportTemp, password).getOrThrow()
+                }
                 val source = if (exportTemp.exists()) exportTemp else File(session.workingFilePath)
                 originConnector.writeFromWorkingFile(source, targetUri).getOrThrow()
             } finally {
@@ -437,5 +526,7 @@ class WorkingCopyCoordinator @Inject constructor(
 
         /** Closed while the working copy still had edits missing from the origin: recoverable. */
         const val STATE_CLOSED_UNFLUSHED = "CLOSED_UNFLUSHED"
+
+        private val OPEN_DOCUMENT_EXTENSIONS = setOf("odt", "ods", "odp", "odg", "odf", "odm", "ott", "ots", "otp", "otg")
     }
 }

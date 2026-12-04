@@ -117,6 +117,18 @@ fun computeVisibleCalcHeaders(
     return result
 }
 
+/** Largest share of the narrower header beside a divider that the divider's grab zone may cover. */
+const val CALC_DIVIDER_SLOP_FRACTION = 0.25f
+
+/**
+ * Grab distance for the divider between two headers [leadingSizePx] and [trailingSizePx] wide: the
+ * full [hitSlopPx] for normal headers, but never more than [CALC_DIVIDER_SLOP_FRACTION] of the
+ * narrower one, so a header that is thin on screen (zoomed out, or narrow) still has a middle that
+ * selects it instead of starting a resize.
+ */
+fun effectiveCalcDividerSlopPx(hitSlopPx: Float, leadingSizePx: Float, trailingSizePx: Float): Float =
+    minOf(hitSlopPx, minOf(leadingSizePx, trailingSizePx).coerceAtLeast(0f) * CALC_DIVIDER_SLOP_FRACTION)
+
 /**
  * Hit-tests whether a touch at [pointerPx] (X for COLUMN, Y for ROW) landed near the
  * trailing resize divider of a visible header entry.
@@ -130,10 +142,18 @@ fun hitTestCalcHeaderDivider(
 ): CalcHeaderEntry? {
     var bestEntry: CalcHeaderEntry? = null
     var bestDistance = Float.MAX_VALUE
-    for (entry in visibleHeaders) {
+    for ((position, entry) in visibleHeaders.withIndex()) {
         val edgePx = headerEndScreenPx(axis, entry, viewportController)
+        val leadingSizePx = edgePx - headerStartScreenPx(axis, entry, viewportController)
+        val next = visibleHeaders.getOrNull(position + 1)
+        val trailingSizePx = if (next != null) {
+            headerEndScreenPx(axis, next, viewportController) - headerStartScreenPx(axis, next, viewportController)
+        } else {
+            leadingSizePx
+        }
+        val slopPx = effectiveCalcDividerSlopPx(hitSlopPx, leadingSizePx, trailingSizePx)
         val dist = kotlin.math.abs(pointerPx - edgePx)
-        if (dist <= hitSlopPx && dist < bestDistance) {
+        if (dist <= slopPx && dist < bestDistance) {
             bestDistance = dist
             bestEntry = entry
         }
@@ -297,26 +317,7 @@ fun CalcHeadersOverlay(
                         null
                     }
 
-                    if (dividerTarget != null) {
-                        var lastCoord = pointerCoord
-                        activeResizeGuideState.value = ActiveHeaderResizeGuide(axis, dividerTarget, lastCoord)
-                        drag(down.id) { change ->
-                            change.consume()
-                            lastCoord = if (axis == CalcHeaderAxis.COLUMN) change.position.x else change.position.y
-                            activeResizeGuideState.value = ActiveHeaderResizeGuide(axis, dividerTarget, lastCoord)
-                        }
-                        val (tx, ty) = viewportController.screenPointToDocumentTwips(
-                            if (axis == CalcHeaderAxis.COLUMN) lastCoord else 0f,
-                            if (axis == CalcHeaderAxis.ROW) lastCoord else 0f,
-                        )
-                        val resizedTwips = computeResizedHeaderTwips(
-                            axis = axis,
-                            entry = dividerTarget,
-                            draggedEndTwip = if (axis == CalcHeaderAxis.COLUMN) tx else ty,
-                        )
-                        activeResizeGuideState.value = null
-                        latestOnResize(axis, dividerTarget.index, resizedTwips)
-                    } else {
+                    fun selectHeaderUnderPointer() {
                         val cellTarget = hitTestCalcHeaderCell(
                             pointerPx = pointerCoord,
                             axis = axis,
@@ -326,6 +327,46 @@ fun CalcHeadersOverlay(
                         if (cellTarget != null) {
                             latestOnHeaderTap(axis, cellTarget.index)
                         }
+                    }
+
+                    if (dividerTarget != null) {
+                        // A divider only resizes once the finger really moved; a tap on it selects the
+                        // header underneath, and a cancelled gesture changes nothing.
+                        var lastCoord = pointerCoord
+                        var resizing = false
+                        val completed = try {
+                            drag(down.id) { change ->
+                                change.consume()
+                                val coord = if (axis == CalcHeaderAxis.COLUMN) change.position.x else change.position.y
+                                if (!resizing && kotlin.math.abs(coord - pointerCoord) > viewConfiguration.touchSlop) {
+                                    resizing = true
+                                }
+                                if (resizing) {
+                                    lastCoord = coord
+                                    activeResizeGuideState.value = ActiveHeaderResizeGuide(axis, dividerTarget, lastCoord)
+                                }
+                            }
+                        } finally {
+                            activeResizeGuideState.value = null
+                        }
+                        when {
+                            !completed -> Unit
+                            resizing -> {
+                                val (tx, ty) = viewportController.screenPointToDocumentTwips(
+                                    if (axis == CalcHeaderAxis.COLUMN) lastCoord else 0f,
+                                    if (axis == CalcHeaderAxis.ROW) lastCoord else 0f,
+                                )
+                                val resizedTwips = computeResizedHeaderTwips(
+                                    axis = axis,
+                                    entry = dividerTarget,
+                                    draggedEndTwip = if (axis == CalcHeaderAxis.COLUMN) tx else ty,
+                                )
+                                latestOnResize(axis, dividerTarget.index, resizedTwips)
+                            }
+                            else -> selectHeaderUnderPointer()
+                        }
+                    } else {
+                        selectHeaderUnderPointer()
                     }
                 }
             },

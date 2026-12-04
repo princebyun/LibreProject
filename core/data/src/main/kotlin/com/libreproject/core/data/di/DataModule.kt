@@ -6,8 +6,12 @@ import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.dataStoreFile
 import androidx.room.Room
 import com.libreproject.core.data.AndroidDocumentOriginConnector
+import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.HttpUrlConnectionWebDavClient
+import com.libreproject.core.data.KeystoreWebDavCredentialStore
+import com.libreproject.core.data.TemplateAndFontVault
+import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavHttpClient
 import com.libreproject.core.data.db.LibreDatabase
 import com.libreproject.core.data.db.RecentDocumentDao
@@ -33,6 +37,13 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindWebDavHttpClient(impl: HttpUrlConnectionWebDavClient): WebDavHttpClient
+
+    @Binds
+    @Singleton
+    abstract fun bindWebDavCredentialStore(impl: KeystoreWebDavCredentialStore): WebDavCredentialStore
+
+    @Binds
+    abstract fun bindCustomFontCatalog(impl: TemplateAndFontVault): CustomFontCatalog
 }
 
 @Module

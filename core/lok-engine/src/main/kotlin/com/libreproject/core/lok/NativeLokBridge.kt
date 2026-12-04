@@ -2,11 +2,21 @@ package com.libreproject.core.lok
 
 import android.content.Context
 import android.hardware.HardwareBuffer
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EngineRuntimeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** [LokNativeBackend.openDocument] results other than a document handle (> 0). */
+internal object LokOpenResult {
+    const val FAILED = -1L
+    const val PASSWORD_REQUIRED = -2L
+    const val PASSWORD_TO_MODIFY_REQUIRED = -3L
+    const val WRONG_PASSWORD = -4L
+    const val WRONG_PASSWORD_TO_MODIFY = -5L
+}
 
 internal interface LokNativeBackend {
     fun setCallbackListener(listener: (sessionId: String, viewId: Int, callbackType: Int, payload: String) -> Unit)
@@ -20,7 +30,11 @@ internal interface LokNativeBackend {
         heightTwips: Long,
         partNames: Array<String>,
         partLineBlocks: Array<String>,
+        password: String? = null,
     ): Long
+
+    /** `[widthTwips, heightTwips]` as the engine reports it, or null when it cannot (embedded preview). */
+    fun getDocumentSizeTwips(docHandle: Long): LongArray? = null
 
     fun paintTileToHardwareBuffer(
         docHandle: Long,
@@ -35,6 +49,8 @@ internal interface LokNativeBackend {
     fun setPart(docHandle: Long, partIndex: Int)
     fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean)
     fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int)
+    fun setTextSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {}
+    fun setGraphicSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {}
     fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int)
     fun postExtTextInput(docHandle: Long, phase: Int, text: String)
     fun sendDialogEvent(windowId: Long, argsJson: String)
@@ -54,6 +70,13 @@ internal class NativeLokBridge @Inject constructor(
     @Volatile
     private var isLibraryLoaded: Boolean = false
 
+    /** Documents of the embedded preview runtime, rendered here instead of in native code. */
+    private val embeddedModels = java.util.concurrent.ConcurrentHashMap<Long, EmbeddedPreviewModel>()
+    private val embeddedRenderer = EmbeddedPreviewRenderer()
+
+    @Volatile
+    private var runtimeMode: EngineRuntimeMode? = null
+
     private fun ensureLibraryLoaded() {
         if (!isLibraryLoaded) {
             synchronized(this) {
@@ -72,15 +95,19 @@ internal class NativeLokBridge @Inject constructor(
     override fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode {
         ensureLibraryLoaded()
         val resolvedLibDir = nativeLibDir.ifBlank { context.applicationInfo.nativeLibraryDir.orEmpty() }
-        val resolvedProfile = userProfileDir.ifBlank {
-            File(context.filesDir, "lo_user_profile").apply { mkdirs() }.absolutePath
-        }
-        val modeCode = nativeInitialize(resolvedLibDir, resolvedProfile)
-        return if (modeCode == 0) {
+        val profileDir = userProfileDir.takeIf { it.isNotBlank() }?.let(::File)
+            ?: LokUserProfile.profileDir(context.filesDir)
+        profileDir.mkdirs()
+        // Fonts imported into the vault are mirrored here; LibreOffice reads them at start-up.
+        LokUserProfile.fontsDir(context.filesDir).mkdirs()
+        val modeCode = nativeInitialize(resolvedLibDir, LokUserProfile.profileUrl(profileDir))
+        val mode = if (modeCode == 0) {
             EngineRuntimeMode.FULL_LIBREOFFICE_KIT
         } else {
             EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
         }
+        runtimeMode = mode
+        return mode
     }
 
     override fun openDocument(
@@ -92,18 +119,30 @@ internal class NativeLokBridge @Inject constructor(
         heightTwips: Long,
         partNames: Array<String>,
         partLineBlocks: Array<String>,
+        password: String?,
     ): Long {
         ensureLibraryLoaded()
-        return nativeOpenDocument(
-            sessionId,
-            filePath,
-            title,
-            familyOrdinal,
-            widthTwips,
-            heightTwips,
-            partNames,
-            partLineBlocks,
-        )
+        val handle = nativeOpenDocument(sessionId, filePath, password)
+        if (handle > 0L && runtimeMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            embeddedModels[handle] = EmbeddedPreviewModel(
+                family = DocumentFamily.entries.getOrElse(familyOrdinal) { DocumentFamily.WRITER },
+                title = title,
+                widthTwips = widthTwips,
+                heightTwips = heightTwips,
+                parts = partNames.mapIndexed { index, name ->
+                    EmbeddedPreviewModel.Part(
+                        name = name,
+                        lines = partLineBlocks.getOrNull(index)?.split('\n').orEmpty(),
+                    )
+                },
+            )
+        }
+        return handle
+    }
+
+    override fun getDocumentSizeTwips(docHandle: Long): LongArray? {
+        ensureLibraryLoaded()
+        return nativeGetDocumentSize(docHandle)
     }
 
     override fun paintTileToHardwareBuffer(
@@ -116,6 +155,21 @@ internal class NativeLokBridge @Inject constructor(
         buffer: HardwareBuffer,
     ): Boolean {
         ensureLibraryLoaded()
+        val embedded = embeddedModels[docHandle]
+        if (embedded != null) {
+            val bitmap = embeddedRenderer.renderTile(
+                docHandle = docHandle,
+                model = embedded,
+                partIndex = partIndex,
+                tileXTwips = tilePosXTwips,
+                tileYTwips = tilePosYTwips,
+                tileWidthTwips = tileWidthTwips,
+                tileHeightTwips = tileHeightTwips,
+                widthPx = buffer.width,
+                heightPx = buffer.height,
+            )
+            return nativeBlitBitmapToHardwareBuffer(bitmap, buffer)
+        }
         return nativePaintTileToHardwareBuffer(
             docHandle,
             partIndex,
@@ -150,6 +204,16 @@ internal class NativeLokBridge @Inject constructor(
         nativePostMouseEvent(docHandle, type, xTwip, yTwip, count, buttons, modifier)
     }
 
+    override fun setTextSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {
+        ensureLibraryLoaded()
+        nativeSetTextSelection(docHandle, type, xTwip, yTwip)
+    }
+
+    override fun setGraphicSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {
+        ensureLibraryLoaded()
+        nativeSetGraphicSelection(docHandle, type, xTwip, yTwip)
+    }
+
     override fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int) {
         ensureLibraryLoaded()
         nativePostKeyEvent(docHandle, type, charCode, keyCode)
@@ -172,11 +236,14 @@ internal class NativeLokBridge @Inject constructor(
 
     override fun trimMemory(level: Int) {
         ensureLibraryLoaded()
+        embeddedRenderer.trimMemory()
         nativeTrimMemory(level)
     }
 
     override fun closeDocument(docHandle: Long) {
         ensureLibraryLoaded()
+        embeddedModels.remove(docHandle)
+        embeddedRenderer.forget(docHandle)
         nativeCloseDocument(docHandle)
     }
 
@@ -187,16 +254,9 @@ internal class NativeLokBridge @Inject constructor(
     }
 
     private external fun nativeInitialize(nativeLibDir: String, userProfileDir: String): Int
-    private external fun nativeOpenDocument(
-        sessionId: String,
-        filePath: String,
-        title: String,
-        familyOrdinal: Int,
-        widthTwips: Long,
-        heightTwips: Long,
-        partNames: Array<String>,
-        partLineBlocks: Array<String>,
-    ): Long
+    private external fun nativeOpenDocument(sessionId: String, filePath: String, password: String?): Long
+    private external fun nativeGetDocumentSize(docHandle: Long): LongArray?
+    private external fun nativeBlitBitmapToHardwareBuffer(bitmap: android.graphics.Bitmap, buffer: HardwareBuffer): Boolean
 
     private external fun nativePaintTileToHardwareBuffer(
         docHandle: Long,
@@ -226,6 +286,8 @@ internal class NativeLokBridge @Inject constructor(
         modifier: Int,
     )
 
+    private external fun nativeSetTextSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int)
+    private external fun nativeSetGraphicSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int)
     private external fun nativePostKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int)
     private external fun nativePostExtTextInput(docHandle: Long, phase: Int, text: String)
     private external fun nativeSendDialogEvent(windowId: Long, argsJson: String)

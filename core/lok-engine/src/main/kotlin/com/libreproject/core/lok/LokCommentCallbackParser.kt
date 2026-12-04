@@ -107,7 +107,7 @@ internal class SessionCommentStore {
     }
 
     companion object {
-        const val CALLBACK_COMMENT = 30
+        const val CALLBACK_COMMENT = 32
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     }
 }

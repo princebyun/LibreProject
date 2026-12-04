@@ -139,6 +139,89 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(vault.importFont(DocumentUri(invalidFont.toURI().toString())).isFailure)
     }
 
+    /** A minimal sfnt with only a `name` table holding the given (nameId, platform, language, text) records. */
+    private fun syntheticFont(vararg names: List<Any>): ByteArray {
+        val strings = names.map { (it[3] as String).toByteArray(if (it[1] == 1) Charsets.ISO_8859_1 else Charsets.UTF_16BE) }
+        val nameTableHeader = 6 + 12 * names.size
+        val nameTable = java.io.ByteArrayOutputStream()
+        val nt = java.io.DataOutputStream(nameTable)
+        nt.writeShort(0)
+        nt.writeShort(names.size)
+        nt.writeShort(nameTableHeader)
+        var offset = 0
+        names.forEachIndexed { i, rec ->
+            nt.writeShort(rec[1] as Int) // platform
+            nt.writeShort(if (rec[1] == 3) 1 else 0) // encoding
+            nt.writeShort(rec[2] as Int) // language
+            nt.writeShort(rec[0] as Int) // nameId
+            nt.writeShort(strings[i].size)
+            nt.writeShort(offset)
+            offset += strings[i].size
+        }
+        strings.forEach { nt.write(it) }
+        val out = java.io.ByteArrayOutputStream()
+        val o = java.io.DataOutputStream(out)
+        o.writeInt(0x00010000)
+        o.writeShort(1)
+        o.writeShort(16)
+        o.writeShort(0)
+        o.writeShort(0)
+        o.writeBytes("name")
+        o.writeInt(0)
+        o.writeInt(12 + 16)
+        o.writeInt(nameTable.size())
+        o.write(nameTable.toByteArray())
+        return out.toByteArray()
+    }
+
+    @Test
+    fun fontFamilyNameReader_prefersTypographicEnglishFamilyAndHandlesCollections() {
+        val font = syntheticFont(
+            listOf(1, 3, 0x0412, "나눔고딕 Bold"),
+            listOf(1, 3, 0x0409, "NanumGothic Bold"),
+            listOf(16, 3, 0x0412, "나눔고딕"),
+            listOf(16, 3, 0x0409, "NanumGothic"),
+        )
+        assertEquals("NanumGothic", FontFamilyNameReader.readFamilyName(font))
+        assertEquals("Pretendard", FontFamilyNameReader.readFamilyName(syntheticFont(listOf(1, 1, 0, "Pretendard"))))
+
+        // A collection: header, one offset pointing at the font placed right after it.
+        val collection = java.io.ByteArrayOutputStream().apply {
+            val d = java.io.DataOutputStream(this)
+            d.writeBytes("ttcf")
+            d.writeInt(0x00010000)
+            d.writeInt(1)
+            d.writeInt(16)
+        }.toByteArray()
+        val inner = syntheticFont(listOf(1, 3, 0x0409, "Collected Sans"))
+        // Table offsets inside the inner font are absolute in a collection: shift them by 16.
+        val shifted = inner.copyOf().also { bytes ->
+            java.nio.ByteBuffer.wrap(bytes).putInt(12 + 8, 12 + 16 + 16)
+        }
+        assertEquals("Collected Sans", FontFamilyNameReader.readFamilyName(collection + shifted))
+        assertEquals(null, FontFamilyNameReader.readFamilyName("NOT_A_FONT".toByteArray()))
+    }
+
+    @Test
+    fun templateAndFontVault_mirrorsFontsIntoTheEngineProfileUnderTheirRealFamilyName() = runTest(testDispatcher) {
+        val workDir = tempFolder.newFolder("font_root", "working_sessions")
+        val vault = TemplateAndFontVault(createFileConnector(workDir), UserPreferencesStore(InMemoryDataStore(UserPreferences())), testDispatcher)
+        val fontFile = tempFolder.newFile("NanumGothicBold.ttf").apply {
+            writeBytes(syntheticFont(listOf(1, 3, 0x0409, "NanumGothic")))
+        }
+
+        val imported = vault.importFont(DocumentUri(fontFile.toURI().toString())).getOrThrow()
+        assertEquals("NanumGothic", imported.familyName)
+        val mirrored = File(vault.engineFontsDirectory(), "NanumGothicBold.ttf")
+        assertTrue(mirrored.exists())
+        assertEquals(File(workDir.parentFile, "lo_user_profile/user/fonts").canonicalPath, mirrored.parentFile.canonicalPath)
+        assertEquals(listOf("NanumGothic"), vault.familyNames())
+
+        vault.removeFont(imported.id)
+        assertFalse(mirrored.exists())
+        assertTrue(vault.familyNames().isEmpty())
+    }
+
     @Test
     fun webDavSyncEngine_uploadsWhenUnchangedAndPreservesConflictCopyWhenRemoteEtagDiverges() = runTest(testDispatcher) {
         val workDir = tempFolder.newFolder("webdav_root", "working_sessions")

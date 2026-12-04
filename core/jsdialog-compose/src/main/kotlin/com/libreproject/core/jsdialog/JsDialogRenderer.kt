@@ -51,6 +51,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,10 +60,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -421,20 +425,43 @@ private fun RenderEditInput(
     onWidgetAction: (String, String, String, String?) -> Unit,
     modifier: Modifier,
 ) {
-    var localText by remember(node.id, node.text) { mutableStateOf(node.text) }
+    // Keyed by the widget only: the engine echoes every "change" back as a new node.text, often one
+    // keystroke late, and re-creating the field from it would drop newer typing, break an open IME
+    // composition and move the cursor to the start.
+    var fieldValue by remember(node.id) {
+        mutableStateOf(TextFieldValue(node.text, selection = TextRange(node.text.length)))
+    }
+    var isFocused by remember(node.id) { mutableStateOf(false) }
+    LaunchedEffect(node.text, isFocused) {
+        if (shouldAdoptRemoteEditText(fieldValue.text, node.text, isFocused)) {
+            fieldValue = TextFieldValue(node.text, selection = TextRange(node.text.length))
+        }
+    }
     OutlinedTextField(
-        value = localText,
+        value = fieldValue,
         onValueChange = { next ->
-            localText = next
-            onWidgetAction(dialogId, node.id, "change", next)
+            val textChanged = next.text != fieldValue.text
+            fieldValue = next
+            // Cursor moves and composition updates without a text change are not edits.
+            if (textChanged) onWidgetAction(dialogId, node.id, "change", next.text)
         },
         enabled = node.enabled,
         placeholder = node.placeholder?.let { { Text(text = it) } },
         singleLine = !node.multiline,
         minLines = if (node.multiline) 3 else 1,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused },
     )
 }
+
+/**
+ * Whether an edit field should take over the engine's [remoteText]. While the user is in the field
+ * their own text wins (the engine already receives every change); once they leave it, the engine's
+ * value — possibly normalised or changed by the dialog's own logic — is shown.
+ */
+internal fun shouldAdoptRemoteEditText(localText: String, remoteText: String, isFocused: Boolean): Boolean =
+    !isFocused && remoteText != localText
 
 @Composable
 private fun RenderCheckOrSwitch(
@@ -751,7 +778,7 @@ private fun RenderTreeList(
                     IconButton(
                         onClick = { onWidgetAction(dialogId, node.id, "activate", row.rowId) },
                         enabled = node.enabled,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,

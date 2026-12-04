@@ -32,5 +32,14 @@
     <string name="home_cloud_sync_now">WorkManager 동기화</string>
     <string name="home_cloud_empty">연결된 WebDAV/Nextcloud 계정이 없습니다.</string>
     <string name="home_cloud_sync_scheduled">백그라운드 WebDAV 동기화가 예약되었습니다 (%1$s).</string>
+    <string name="home_cloud_sync_nothing">동기화할 수 있는 기기 내 문서가 없습니다. 시스템 파일 선택기로 연 문서는 아직 WebDAV로 올릴 수 없습니다.</string>
+    <string name="home_cloud_secret_hint">비밀번호 또는 앱 토큰</string>
+    <string name="home_cloud_secret_saved">암호 저장됨 (기기 키 저장소로 암호화)</string>
+    <string name="home_cloud_secret_missing">저장된 암호 없음</string>
+    <string name="home_cloud_set_secret">암호 설정</string>
+    <string name="home_cloud_remove_account">계정 삭제</string>
+    <string name="home_cloud_secret_dialog_title">%1$s 암호 설정</string>
+    <string name="home_cloud_secret_save">저장</string>
+    <string name="home_cloud_secret_cancel">취소</string>
     <string name="home_vault_notice_imported">항목을 성공적으로 등록했습니다: %1$s</string>
 </resources>

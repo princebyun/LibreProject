@@ -355,6 +355,74 @@ class LokInputControllerTest {
         assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_F5, KeyEvent.ACTION_DOWN, 0, false, false, false))
     }
 
+    private fun newController(fakeLok: RecordingLokGateway, scope: kotlinx.coroutines.CoroutineScope) =
+        LokInputController(
+            sessionIdProvider = { SessionId("doc-1") },
+            viewIdProvider = { ViewId(0) },
+            isReadOnlyProvider = { false },
+            lokEngineGateway = fakeLok,
+            scope = scope,
+        )
+
+    @Test
+    fun canvasActionWhileComposing_commitsTheSyllableBeforeTheActionRuns() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newController(fakeLok, backgroundScope)
+        val sequencer = CanvasInputSequencer(backgroundScope, controller)
+        var imeRestarts = 0
+        sequencer.onCompositionCommitted = { imeRestarts++ }
+
+        controller.onSetComposingText("한")
+        sequencer.submit { fakeLok.recordedEvents += "TAP" }
+        sequencer.submit { fakeLok.recordedEvents += "DRAG" }
+
+        // The composition is committed at once, but the tap waits until that commit reached the engine.
+        assertEquals("", controller.activeComposingText)
+        assertFalse("TAP" in fakeLok.recordedEvents)
+        runCurrent()
+
+        assertEquals(listOf("EXT:COMPOSING:한", "EXT:COMMITTED:한", "TAP", "DRAG"), fakeLok.recordedEvents)
+        assertEquals(1, imeRestarts)
+        assertTrue(controller.isIdle)
+    }
+
+    @Test
+    fun canvasActionWaitsForCommittedTextStillQueued() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newController(fakeLok, backgroundScope)
+        val sequencer = CanvasInputSequencer(backgroundScope, controller)
+        var imeRestarts = 0
+        sequencer.onCompositionCommitted = { imeRestarts++ }
+
+        controller.onCommitText("가")
+        sequencer.submit { fakeLok.recordedEvents += "TAP" }
+        runCurrent()
+
+        assertEquals(listOf("EXT:COMPOSING:가", "EXT:COMMITTED:가", "TAP"), fakeLok.recordedEvents)
+        assertEquals(0, imeRestarts)
+    }
+
+    @Test
+    fun canvasActionWithNothingPending_runsImmediately() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newController(fakeLok, backgroundScope)
+        val sequencer = CanvasInputSequencer(backgroundScope, controller)
+        var ran = false
+
+        sequencer.submit { ran = true }
+
+        assertTrue(ran)
+        assertTrue(fakeLok.recordedEvents.isEmpty())
+    }
+
+    @Test
+    fun awaitDrained_returnsAtOnceAfterClose() = runTest {
+        val controller = newController(RecordingLokGateway(), backgroundScope)
+        controller.close()
+        controller.awaitDrained()
+        assertTrue(controller.isIdle)
+    }
+
     private class RecordingLokGateway : LokEngineGateway {
         val recordedEvents = mutableListOf<String>()
         override val events: Flow<LokCallbackEvent> = emptyFlow()

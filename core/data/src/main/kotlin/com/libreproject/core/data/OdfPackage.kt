@@ -46,6 +46,26 @@ internal object OdfPackage {
         }
     }
 
+    /**
+     * Writes [entries] keeping their order and compression, except that a `mimetype` entry (if any)
+     * always goes first and STORED, as ODF requires for type detection.
+     */
+    fun writeEntries(target: File, entries: List<Entry>) {
+        val mimetype = entries.firstOrNull { it.name == MIMETYPE_ENTRY }
+        val names = HashSet<String>()
+        ZipOutputStream(target.outputStream().buffered()).use { zip ->
+            if (mimetype != null) {
+                putEntry(zip, Entry(MIMETYPE_ENTRY, mimetype.bytes, ZipEntry.STORED))
+                names += MIMETYPE_ENTRY
+            }
+            for (entry in entries) {
+                if (entry.name == MIMETYPE_ENTRY) continue
+                if (!names.add(entry.name)) throw IOException("Duplicate package entry: ${entry.name}")
+                putEntry(zip, entry)
+            }
+        }
+    }
+
     /** A complete manifest for a package whose files are [paths] (`mimetype` and the manifest itself excluded). */
     fun buildManifest(mimeType: String, paths: List<String>): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')

@@ -1,6 +1,17 @@
 package com.libreproject.feature.suite.impress
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -135,20 +146,18 @@ fun ImpressSlideSorterPanel(
                     modifier = Modifier.weight(1f),
                 )
                 if (!isReadOnly) {
-                    IconButton(onClick = onAddSlide, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onAddSlide) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = stringResource(R.string.suite_impress_add_slide),
-                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
                 if (!isExpanded) {
-                    IconButton(onClick = { railCollapsed = true }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { railCollapsed = true }) {
                         Icon(
                             imageVector = Icons.Outlined.ChevronLeft,
                             contentDescription = stringResource(R.string.suite_impress_rail_toggle),
-                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -176,14 +185,75 @@ fun ImpressSlideSorterPanel(
 
             HorizontalDivider(modifier = Modifier.padding(top = LibreSpacing.xxs))
 
+            val listState = rememberLazyListState()
+            // Long-press a thumbnail and drag it to reorder; the move is sent once, on release.
+            var draggingPosition by remember { mutableStateOf<Int?>(null) }
+            var dragOffsetY by remember { mutableFloatStateOf(0f) }
+            val latestParts by rememberUpdatedState(parts)
+            val latestOnMoveSlide by rememberUpdatedState(onMoveSlide)
+            val canReorder = !isReadOnly && parts.size > 1
+            fun finishDrag() {
+                val from = draggingPosition
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val dragged = visible.firstOrNull { it.index == from }
+                if (from != null && dragged != null) {
+                    val target = SlideGestureMath.reorderTarget(
+                        fromIndex = from,
+                        draggedCenterY = dragged.offset + dragged.size / 2f + dragOffsetY,
+                        itemSpans = visible.map { Triple(it.index, it.offset.toFloat(), (it.offset + it.size).toFloat()) },
+                    )
+                    val fromPart = latestParts.getOrNull(from)
+                    val toPart = latestParts.getOrNull(target)
+                    if (fromPart != null && toPart != null && target != from) {
+                        latestOnMoveSlide(fromPart.index, toPart.index)
+                    }
+                }
+                draggingPosition = null
+                dragOffsetY = 0f
+            }
+
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(LibreSpacing.xs),
                 verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
             ) {
-                items(parts, key = { "${it.index}_${it.hash}" }) { part ->
+                itemsIndexed(parts, key = { _, it -> "${it.index}_${it.hash}" }) { position, part ->
+                    val isDragging = draggingPosition == position
+                    Box(
+                        modifier = Modifier
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                shadowElevation = if (isDragging) 8.dp.toPx() else 0f
+                                alpha = if (isDragging) 0.92f else 1f
+                            }
+                            .then(
+                                if (canReorder) {
+                                    Modifier.pointerInput(position, part.hash) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                draggingPosition = position
+                                                dragOffsetY = 0f
+                                            },
+                                            onDrag = { change, amount ->
+                                                change.consume()
+                                                dragOffsetY += amount.y
+                                            },
+                                            onDragEnd = { finishDrag() },
+                                            onDragCancel = {
+                                                draggingPosition = null
+                                                dragOffsetY = 0f
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
                     SlideThumbnailCard(
                         part = part,
                         isCurrent = part.index == currentPartIndex,
@@ -201,6 +271,7 @@ fun ImpressSlideSorterPanel(
                         onToggleHide = { onToggleHideSlide(part.index) },
                         onDelete = { onDeleteSlide(part.index) },
                     )
+                    }
                 }
             }
         }
@@ -403,11 +474,24 @@ private fun SlideThumbnailCard(
                     )
                 }
                 if (showMultiSelectAndActions) {
-                    Checkbox(
-                        checked = isSelected,
-                        onCheckedChange = { onToggleSelect() },
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onToggleSelect() },
+                        )
+                        SlideActionsMenu(
+                            part = part,
+                            canMoveUp = canMoveUp,
+                            canMoveDown = canMoveDown,
+                            canDelete = canDelete,
+                            isImpress = isImpress,
+                            onMoveUp = onMoveUp,
+                            onMoveDown = onMoveDown,
+                            onDuplicate = onDuplicate,
+                            onToggleHide = onToggleHide,
+                            onDelete = onDelete,
+                        )
+                    }
                 }
             }
 
@@ -435,56 +519,75 @@ private fun SlideThumbnailCard(
                     modifier = Modifier.padding(LibreSpacing.xs),
                 )
             }
+        }
+    }
+}
 
-            if (showMultiSelectAndActions && isCurrent) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = LibreSpacing.xxs),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(24.dp)) {
-                        Icon(
-                            Icons.Outlined.KeyboardArrowUp,
-                            contentDescription = stringResource(R.string.suite_impress_move_up),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(24.dp)) {
-                        Icon(
-                            Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.suite_impress_move_down),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    IconButton(onClick = onDuplicate, modifier = Modifier.size(24.dp)) {
-                        Icon(
-                            Icons.Outlined.ContentCopy,
-                            contentDescription = stringResource(R.string.suite_impress_duplicate_slide),
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    if (isImpress) {
-                        IconButton(onClick = onToggleHide, modifier = Modifier.size(24.dp)) {
-                            Icon(
-                                imageVector = if (part.isVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = stringResource(
-                                    if (part.isVisible) R.string.suite_impress_hide_slide else R.string.suite_impress_show_slide,
-                                ),
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDelete, enabled = canDelete, modifier = Modifier.size(24.dp)) {
-                        Icon(
-                            Icons.Outlined.Delete,
-                            contentDescription = stringResource(R.string.suite_impress_delete_slide),
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
+/** Per-slide actions behind one full-size (48dp) button instead of a row of tiny icons. */
+@Composable
+private fun SlideActionsMenu(
+    part: DocumentPart,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    canDelete: Boolean,
+    isImpress: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onDuplicate: () -> Unit,
+    onToggleHide: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.suite_impress_slide_actions))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            fun pick(action: () -> Unit): () -> Unit = {
+                open = false
+                action()
             }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.suite_impress_move_up)) },
+                leadingIcon = { Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = null) },
+                enabled = canMoveUp,
+                onClick = pick(onMoveUp),
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.suite_impress_move_down)) },
+                leadingIcon = { Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null) },
+                enabled = canMoveDown,
+                onClick = pick(onMoveDown),
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.suite_impress_duplicate_slide)) },
+                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                onClick = pick(onDuplicate),
+            )
+            if (isImpress) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(
+                                if (part.isVisible) R.string.suite_impress_hide_slide else R.string.suite_impress_show_slide,
+                            ),
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (part.isVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = pick(onToggleHide),
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.suite_impress_delete_slide)) },
+                leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
+                enabled = canDelete,
+                onClick = pick(onDelete),
+            )
         }
     }
 }

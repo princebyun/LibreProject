@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
 import android.text.InputType
+import android.view.Choreographer
 import android.view.DragEvent
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -21,6 +22,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Magnifier
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -36,6 +38,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -43,6 +47,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -57,6 +62,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.filter
@@ -85,15 +91,22 @@ fun DocumentTiledSurface(
     onCalcHeaderTap: (CalcHeaderAxis, Int) -> Unit = { _, _ -> },
     onCalcSelectAll: () -> Unit = {},
     onDocumentDoubleTap: (Twip, Twip) -> Unit = { _, _ -> },
-    onDocumentLongPress: (Twip, Twip) -> Unit = { _, _ -> },
+    onDocumentLongPressDrag: (LongPressDragPhase, Twip, Twip) -> Unit = { _, _, _ -> },
     onSelectionHandleDrag: (SelectionHandleKind, LokEngineGateway.TouchAction, Twip, Twip) -> Unit = { _, _, _, _ -> },
     onHardwareShortcut: (UnoCommand) -> Unit = {},
     onDocumentEdited: () -> Unit = {},
     onSecondaryContextClick: (screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _, _ -> },
     onDroppedText: (text: String, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _ -> },
-    onDroppedImageUri: (uriRaw: String, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _ -> },
+    /**
+     * An image was dropped. The drop's URI read grant stays valid until [onSourceReleased] is called,
+     * which the receiver must do once it finished reading the image (or decided not to).
+     */
+    onDroppedImageUri: (uriRaw: String, xTwip: Twip, yTwip: Twip, onSourceReleased: () -> Unit) -> Unit =
+        { _, _, _, onSourceReleased -> onSourceReleased() },
     canvasAccessibilityDescription: String = "",
     canvasAccessibilityStateDescription: String = "",
+    /** Lets the surrounding screen order its commands after typed input and refocus the canvas. */
+    canvasInputBridge: CanvasInputBridge? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -107,7 +120,12 @@ fun DocumentTiledSurface(
     val latestOnDocumentEdited by rememberUpdatedState(onDocumentEdited)
     val latestOnDocumentTap by rememberUpdatedState(onDocumentTap)
     val latestOnDocumentDoubleTap by rememberUpdatedState(onDocumentDoubleTap)
-    val latestOnDocumentLongPress by rememberUpdatedState(onDocumentLongPress)
+    val latestOnDocumentLongPressDrag by rememberUpdatedState(onDocumentLongPressDrag)
+    val latestOnSelectionHandleDrag by rememberUpdatedState(onSelectionHandleDrag)
+    val latestOnCalcHeaderResize by rememberUpdatedState(onCalcHeaderResize)
+    val latestOnCalcHeaderTap by rememberUpdatedState(onCalcHeaderTap)
+    val latestOnCalcSelectAll by rememberUpdatedState(onCalcSelectAll)
+    val hapticFeedback = LocalHapticFeedback.current
     val latestOnSecondaryContextClick by rememberUpdatedState(onSecondaryContextClick)
     val latestOnDroppedText by rememberUpdatedState(onDroppedText)
     val latestOnDroppedImageUri by rememberUpdatedState(onDroppedImageUri)
@@ -124,6 +142,8 @@ fun DocumentTiledSurface(
         )
     }
 
+    val inputSequencer = remember(session.sessionId) { CanvasInputSequencer(scope, inputController) }
+
     val surfaceView = remember(session.sessionId) {
         LibreTiledSurfaceView(
             context = context,
@@ -133,9 +153,22 @@ fun DocumentTiledSurface(
             tileCache = tileCache,
             inputController = inputController,
             scope = scope,
-            onDroppedText = { text, tx, ty -> latestOnDroppedText(text, tx, ty) },
-            onDroppedImageUri = { uriRaw, tx, ty -> latestOnDroppedImageUri(uriRaw, tx, ty) },
-        )
+            onDroppedText = { text, tx, ty -> inputSequencer.submit { latestOnDroppedText(text, tx, ty) } },
+            onDroppedImageUri = { uriRaw, tx, ty, onSourceReleased ->
+                inputSequencer.submit { latestOnDroppedImageUri(uriRaw, tx, ty, onSourceReleased) }
+            },
+        ).also { view ->
+            inputSequencer.onCompositionCommitted = view::restartImeInput
+            view.focusRectProvider = {
+                val overlay = latestSelectionOverlay
+                overlay.caretRect?.takeIf { overlay.isCaretVisible } ?: overlay.cellCursor?.bounds
+            }
+        }
+    }
+
+    DisposableEffect(canvasInputBridge, inputSequencer) {
+        canvasInputBridge?.attach(inputSequencer, focusCanvas = surfaceView::restoreFocusWithoutIme)
+        onDispose { canvasInputBridge?.detach(inputSequencer) }
     }
 
     LaunchedEffect(session.currentPartIndex, session.documentSizeTwips, session.isReadOnly) {
@@ -158,8 +191,7 @@ fun DocumentTiledSurface(
             .collect { event ->
                 when (event) {
                     is LokCallbackEvent.InvalidateTiles -> {
-                        tileCache.invalidate(event.partIndex, event.dirtyRect)
-                        surfaceView.requestRedrawAndTiles()
+                        surfaceView.invalidateTiles(event.partIndex, event.dirtyRect)
                     }
                     is LokCallbackEvent.DocumentSizeOrPartsChanged -> {
                         viewportController.configureDocument(
@@ -202,6 +234,7 @@ fun DocumentTiledSurface(
             viewportController.setRevisionListener(null)
             surfaceView.dismissMagnifier()
             surfaceView.hideSoftKeyboard()
+            inputSequencer.close()
             inputController.close()
             tileCache.clearAll()
         }
@@ -231,7 +264,7 @@ fun DocumentTiledSurface(
                                         val pos = change.position
                                         val (tx, ty) = viewportController.screenPointToDocumentTwips(pos.x, pos.y)
                                         change.consume()
-                                        latestOnSecondaryContextClick(pos.x, pos.y, tx, ty)
+                                        inputSequencer.submit { latestOnSecondaryContextClick(pos.x, pos.y, tx, ty) }
                                     }
                                 }
                             }
@@ -283,7 +316,7 @@ fun DocumentTiledSurface(
                             tx.value in graphicBounds.x.value..graphicBounds.right.value &&
                             ty.value in graphicBounds.y.value..graphicBounds.bottom.value
                         if (hitGraphicOrOle && !latestSession.isReadOnly) {
-                            latestOnDocumentDoubleTap(tx, ty)
+                            inputSequencer.submit { latestOnDocumentDoubleTap(tx, ty) }
                             surfaceView.requestFocusAndShowIme()
                         } else {
                             val currentZoom = viewportController.currentSnapshot().zoomMilli
@@ -293,16 +326,42 @@ fun DocumentTiledSurface(
                             surfaceView.onViewportTransformed()
                         }
                     },
-                    onLongPress = { offset ->
-                        val (tx, ty) = viewportController.screenPointToDocumentTwips(offset.x, offset.y)
-                        latestOnDocumentLongPress(tx, ty)
-                    },
                     onTap = { offset ->
                         val (tx, ty) = viewportController.screenPointToDocumentTwips(offset.x, offset.y)
-                        latestOnDocumentTap(tx, ty)
+                        inputSequencer.submit { latestOnDocumentTap(tx, ty) }
                         if (!latestSession.isReadOnly) {
                             surfaceView.requestFocusAndShowIme()
                         }
+                    },
+                )
+            }
+            // Innermost, so it sees moves before pan/zoom and the tap detector: once the long press
+            // fired, it consumes the drag and both of those give the gesture up.
+            .pointerInput(session.sessionId) {
+                var lastPoint = Offset.Zero
+                fun sendLongPress(phase: LongPressDragPhase, point: Offset) {
+                    val (tx, ty) = viewportController.screenPointToDocumentTwips(point.x, point.y)
+                    inputSequencer.submit { latestOnDocumentLongPressDrag(phase, tx, ty) }
+                }
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        lastPoint = offset
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        sendLongPress(LongPressDragPhase.START, offset)
+                        surfaceView.showMagnifier(offset.x, offset.y)
+                    },
+                    onDrag = { change, _ ->
+                        lastPoint = change.position
+                        sendLongPress(LongPressDragPhase.MOVE, change.position)
+                        surfaceView.showMagnifier(change.position.x, change.position.y)
+                    },
+                    onDragEnd = {
+                        surfaceView.dismissMagnifier()
+                        sendLongPress(LongPressDragPhase.END, lastPoint)
+                    },
+                    onDragCancel = {
+                        surfaceView.dismissMagnifier()
+                        sendLongPress(LongPressDragPhase.CANCEL, lastPoint)
                     },
                 )
             },
@@ -315,7 +374,9 @@ fun DocumentTiledSurface(
             overlay = selectionOverlay,
             viewportController = viewportController,
             viewportRevisionProvider = { viewportRevision.longValue },
-            onHandleDrag = onSelectionHandleDrag,
+            onHandleDrag = { handle, action, tx, ty ->
+                inputSequencer.submit { latestOnSelectionHandleDrag(handle, action, tx, ty) }
+            },
             onMagnifierUpdate = { xPx, yPx -> surfaceView.showMagnifier(xPx, yPx) },
             onMagnifierDismiss = { surfaceView.dismissMagnifier() },
             modifier = Modifier.fillMaxSize(),
@@ -327,9 +388,11 @@ fun DocumentTiledSurface(
                 viewportController = viewportController,
                 viewportRevisionProvider = { viewportRevision.longValue },
                 isReadOnly = session.isReadOnly,
-                onHeaderResize = onCalcHeaderResize,
-                onHeaderTap = onCalcHeaderTap,
-                onSelectAll = onCalcSelectAll,
+                onHeaderResize = { axis, index, size ->
+                    inputSequencer.submit { latestOnCalcHeaderResize(axis, index, size) }
+                },
+                onHeaderTap = { axis, index -> inputSequencer.submit { latestOnCalcHeaderTap(axis, index) } },
+                onSelectAll = { inputSequencer.submit { latestOnCalcSelectAll() } },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -346,6 +409,10 @@ fun DocumentTiledSurface(
     }
 }
 
+private class TileInvalidation(val sequence: Long, val partIndex: Int, val dirtyRect: TwipRect?)
+
+private const val MAX_TRACKED_INVALIDATIONS = 64
+
 private class LibreTiledSurfaceView(
     context: Context,
     @Volatile private var session: DocumentSession,
@@ -355,7 +422,7 @@ private class LibreTiledSurfaceView(
     private val inputController: LokInputController,
     private val scope: CoroutineScope,
     private val onDroppedText: (String, Twip, Twip) -> Unit,
-    private val onDroppedImageUri: (String, Twip, Twip) -> Unit,
+    private val onDroppedImageUri: (String, Twip, Twip, () -> Unit) -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback, View.OnDragListener {
 
     private val inFlightKeys = Collections.synchronizedSet(mutableSetOf<TileKey>())
@@ -373,6 +440,20 @@ private class LibreTiledSurfaceView(
     @Volatile
     private var surfaceReady = false
     private var magnifier: Magnifier? = null
+
+    /** Where the user is working (caret or active cell), kept in view when the canvas shrinks. */
+    var focusRectProvider: (() -> TwipRect?)? = null
+    private var lastSurfaceHeight = 0
+
+    // Frame coalescing and tile staleness; touched on the main thread only.
+    private val choreographer = Choreographer.getInstance()
+    private var frameScheduled = false
+    private val frameCallback = Choreographer.FrameCallback {
+        frameScheduled = false
+        renderFrame()
+    }
+    private var invalidationSequence = 0L
+    private val recentInvalidations = ArrayDeque<TileInvalidation>()
 
     init {
         holder.addCallback(this)
@@ -403,13 +484,17 @@ private class LibreTiledSurfaceView(
                     (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
                 val (tx, ty) = viewportController.screenPointToDocumentTwips(event.x, event.y)
                 val dragPermissions = findHostActivity(context)?.requestDragAndDropPermissions(event)
+                // Image copies run after this callback returns, so the grant is released only when the
+                // handler and every image copy let go of it (it would otherwise expire mid-copy).
+                val grant = SharedReleaseLatch { dragPermissions?.release() }
+                val handlerHold = grant.acquire()
                 var handled = false
                 try {
                     for (i in 0 until clipData.itemCount) {
                         val item = clipData.getItemAt(i)
                         val itemUri = item.uri
                         if (itemUri != null && (hasImageMime || isLikelyImageUri(itemUri.toString()))) {
-                            onDroppedImageUri(itemUri.toString(), tx, ty)
+                            onDroppedImageUri(itemUri.toString(), tx, ty, grant.acquire())
                             handled = true
                         } else {
                             val text = item.coerceToText(context)?.toString().orEmpty()
@@ -420,7 +505,7 @@ private class LibreTiledSurfaceView(
                         }
                     }
                 } finally {
-                    dragPermissions?.release()
+                    handlerHold()
                 }
                 handled
             }
@@ -495,6 +580,20 @@ private class LibreTiledSurfaceView(
         imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
     }
 
+    /** Drops the IME's own composing state after the canvas committed the composition itself. */
+    fun restartImeInput() {
+        if (session.isReadOnly) return
+        val imm = context.getSystemService(InputMethodManager::class.java)
+        imm?.restartInput(this)
+    }
+
+    /** Gives keyboard focus back to the document (hardware keyboard input) without opening the soft keyboard. */
+    fun restoreFocusWithoutIme() {
+        if (!hasFocus()) {
+            requestFocus()
+        }
+    }
+
     fun hideSoftKeyboard() {
         inputController.onFinishComposingText()
         val token = windowToken ?: return
@@ -536,13 +635,26 @@ private class LibreTiledSurfaceView(
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        val shrank = lastSurfaceHeight in (height + 1)..Int.MAX_VALUE
+        lastSurfaceHeight = height
         viewportController.updateViewportSize(width, height, fitWidthIfUnset = true)
         surfaceReady = true
-        requestRedrawAndTiles()
+        // The keyboard (or a bar above it) took space: bring the caret / active cell back into view.
+        val focus = if (shrank) focusRectProvider?.invoke() else null
+        if (focus != null) {
+            viewportController.ensureVisible(focus, marginPx = FOCUS_MARGIN_DP * resources.displayMetrics.density)
+            onViewportTransformed()
+        } else {
+            requestRedrawAndTiles()
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
+        if (frameScheduled) {
+            choreographer.removeFrameCallback(frameCallback)
+            frameScheduled = false
+        }
         dismissMagnifier()
     }
 
@@ -556,7 +668,27 @@ private class LibreTiledSurfaceView(
         requestRedrawAndTiles()
     }
 
+    /**
+     * Asks for one redraw on the next vsync. Pan/zoom gestures and tile completions arrive many
+     * times per frame (120 Hz input, a burst of finished tiles); coalescing them keeps it to a single
+     * draw and a single tile-request pass per frame instead of one per event.
+     */
     fun requestRedrawAndTiles() {
+        if (!surfaceReady || frameScheduled) return
+        frameScheduled = true
+        choreographer.postFrameCallback(frameCallback)
+    }
+
+    /** Drops cached tiles in [dirtyRect] and marks tiles still rendering there as stale. */
+    fun invalidateTiles(partIndex: Int, dirtyRect: TwipRect?) {
+        tileCache.invalidate(partIndex, dirtyRect)
+        invalidationSequence++
+        recentInvalidations.addLast(TileInvalidation(invalidationSequence, partIndex, dirtyRect))
+        while (recentInvalidations.size > MAX_TRACKED_INVALIDATIONS) recentInvalidations.removeFirst()
+        requestRedrawAndTiles()
+    }
+
+    private fun renderFrame() {
         if (!surfaceReady) return
         val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = true)
         drawFrame(placements)
@@ -565,6 +697,7 @@ private class LibreTiledSurfaceView(
             if (tileCache.get(placement.key) != null) continue
             if (!inFlightKeys.add(placement.key)) continue
 
+            val requestedAt = invalidationSequence
             scope.launch {
                 try {
                     val buffer = tileCache.allocateBuffer(placement.key.pixelSize)
@@ -574,18 +707,29 @@ private class LibreTiledSurfaceView(
                         buffer = buffer,
                         isSpeculativePrefetch = placement.isPrefetch,
                     )
-                    if (renderRes.isSuccess) {
+                    if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
                         tileCache.put(placement.key, buffer)
-                        if (surfaceReady && !placement.isPrefetch) {
-                            drawFrame(viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = false))
-                        }
+                        if (!placement.isPrefetch) requestRedrawAndTiles()
                     } else {
                         if (!buffer.isClosed) buffer.close()
+                        // Painted before the area changed: request it again with the new content.
+                        if (renderRes.isSuccess) requestRedrawAndTiles()
                     }
                 } finally {
                     inFlightKeys.remove(placement.key)
                 }
             }
+        }
+    }
+
+    private fun invalidatedSince(sequence: Long, key: TileKey): Boolean {
+        if (invalidationSequence == sequence) return false
+        val oldestTracked = recentInvalidations.firstOrNull()?.sequence ?: return true
+        if (oldestTracked > sequence + 1) return true // older entries were dropped: assume stale
+        return recentInvalidations.any { inv ->
+            inv.sequence > sequence &&
+                inv.partIndex == key.partIndex &&
+                (inv.dirtyRect == null || inv.dirtyRect.intersects(key.tileTwipRect))
         }
     }
 
@@ -638,3 +782,6 @@ fun rememberViewportController(): ViewportController {
     val baseDpi = remember(density) { (density.density * 96f).coerceAtLeast(96f) }
     return remember(baseDpi) { ViewportController(dpi = baseDpi) }
 }
+
+/** Space kept between the kept-in-view caret/cell and the canvas edge. */
+private const val FOCUS_MARGIN_DP = 24f

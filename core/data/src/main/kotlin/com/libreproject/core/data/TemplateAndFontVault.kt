@@ -2,6 +2,7 @@ package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.data.prefs.UserPreferencesStore
+import com.libreproject.core.lok.LokUserProfile
 import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentTemplateItem
@@ -20,12 +21,23 @@ import javax.inject.Singleton
  * Manages user & built-in ODF Templates (`.ott`/`.ots`/`.otp`) and the Custom Font Vault
  * (`.ttf`/`.otf`/`.ttc`) mounted into the native LibreOffice fontconfig search directory.
  */
+/** Family names of the user's imported fonts, for font pickers. */
+interface CustomFontCatalog {
+    suspend fun familyNames(): List<String>
+
+    companion object {
+        val NONE: CustomFontCatalog = object : CustomFontCatalog {
+            override suspend fun familyNames(): List<String> = emptyList()
+        }
+    }
+}
+
 @Singleton
 class TemplateAndFontVault @Inject constructor(
     private val originConnector: DocumentOriginConnector,
     private val preferencesStore: UserPreferencesStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
+) : CustomFontCatalog {
 
     fun templatesDirectory(): File =
         File(originConnector.workingSessionsRootDir().parentFile, "templates_vault").apply { mkdirs() }
@@ -126,13 +138,39 @@ class TemplateAndFontVault @Inject constructor(
             .map { file ->
                 CustomFontEntry(
                     id = file.name,
-                    familyName = file.nameWithoutExtension.replace('_', ' '),
+                    familyName = familyNameOf(file),
                     fileName = file.name,
                     localFilePath = file.absolutePath,
                     sizeBytes = file.length(),
                 )
             }
     }
+
+    /** Also re-mirrors the vault into the engine's font directory, so it never drifts. */
+    override suspend fun familyNames(): List<String> = withContext(ioDispatcher) {
+        runCatching { syncEngineFonts() }
+        listCustomFonts().map { it.familyName }.distinct().sortedBy { it.lowercase() }
+    }
+
+    /** The engine's user font directory (LibreOffice loads it when it starts). */
+    fun engineFontsDirectory(): File = LokUserProfile.fontsDir(originConnector.workingSessionsRootDir().parentFile)
+
+    /** Makes the engine font directory hold exactly the vault's fonts. */
+    private fun syncEngineFonts() {
+        val engineDir = engineFontsDirectory().apply { mkdirs() }
+        val vaultFonts = customFontsDirectory().listFiles().orEmpty()
+            .filter { it.isFile && it.extension.lowercase() in SUPPORTED_FONT_EXTENSIONS }
+        val names = vaultFonts.map { it.name }.toSet()
+        engineDir.listFiles().orEmpty().filter { it.isFile && it.name !in names }.forEach { it.delete() }
+        for (font in vaultFonts) {
+            val mirrored = File(engineDir, font.name)
+            if (!mirrored.exists() || mirrored.length() != font.length()) font.copyTo(mirrored, overwrite = true)
+        }
+    }
+
+    private fun familyNameOf(file: File): String =
+        runCatching { FontFamilyNameReader.readFamilyName(file.readBytes()) }.getOrNull()
+            ?: file.nameWithoutExtension.replace('_', ' ')
 
     suspend fun importFont(originUri: DocumentUri): Result<CustomFontEntry> = withContext(ioDispatcher) {
         runCatching {
@@ -157,9 +195,10 @@ class TemplateAndFontVault @Inject constructor(
             }
 
             preferencesStore.addCustomFontPath(dest.absolutePath)
+            syncEngineFonts()
             CustomFontEntry(
                 id = dest.name,
-                familyName = dest.nameWithoutExtension.replace('_', ' '),
+                familyName = familyNameOf(dest),
                 fileName = dest.name,
                 localFilePath = dest.absolutePath,
                 sizeBytes = dest.length(),
@@ -171,6 +210,7 @@ class TemplateAndFontVault @Inject constructor(
         val target = File(customFontsDirectory(), fontId)
         val deleted = target.exists() && target.delete()
         preferencesStore.removeCustomFontPath(target.absolutePath)
+        runCatching { syncEngineFonts() }
         deleted
     }
 

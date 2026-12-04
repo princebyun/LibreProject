@@ -372,12 +372,16 @@ fun SelectionOverlayCanvas(
 
                     var lastPos = down.position
                     dispatchDragPoint(LokEngineGateway.TouchAction.DOWN, lastPos)
-                    val completed = drag(down.id) { change ->
-                        change.consume()
-                        lastPos = change.position
-                        dispatchDragPoint(LokEngineGateway.TouchAction.MOVE, lastPos)
-                    }
-                    if (completed || activeDragAnchorState.value != null) {
+                    try {
+                        drag(down.id) { change ->
+                            change.consume()
+                            lastPos = change.position
+                            dispatchDragPoint(LokEngineGateway.TouchAction.MOVE, lastPos)
+                        }
+                    } finally {
+                        // Lifted, cancelled by the system, or the gesture scope itself was cancelled
+                        // (recomposition with new keys, canvas leaving): the engine must always see the
+                        // UP, or it keeps the handle grabbed, and the magnifier must not stay on screen.
                         dispatchDragPoint(LokEngineGateway.TouchAction.UP, lastPos)
                     }
                 }

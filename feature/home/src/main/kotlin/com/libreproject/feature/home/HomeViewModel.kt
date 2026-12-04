@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
+import com.libreproject.core.data.WebDavCredentialStore
+import com.libreproject.core.data.WebDavSyncEngine
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
@@ -20,9 +22,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
+import java.net.URI
 import java.util.UUID
 import javax.inject.Inject
 
@@ -41,6 +46,8 @@ data class HomeUiState(
     val templates: List<DocumentTemplateItem> = emptyList(),
     val customFonts: List<CustomFontEntry> = emptyList(),
     val webDavAccounts: List<WebDavAccount> = emptyList(),
+    /** Ids of the accounts with a stored password / app token. */
+    val webDavAccountsWithSecret: Set<String> = emptySet(),
     val activeVaultSheet: HomeVaultSheet? = null,
 )
 
@@ -63,7 +70,10 @@ sealed interface HomeIntent {
         val serverBaseUrl: String,
         val username: String,
         val remoteRootPath: String,
+        /** Password or app token; stored encrypted, never in preferences. Blank = none. */
+        val secret: String = "",
     ) : HomeIntent
+    data class SetWebDavSecret(val accountId: String, val secret: String) : HomeIntent
     data class RemoveWebDavAccount(val accountId: String) : HomeIntent
     data class TriggerWebDavSync(val account: WebDavAccount) : HomeIntent
 }
@@ -71,7 +81,15 @@ sealed interface HomeIntent {
 sealed interface HomeSideEffect {
     data object LaunchSystemFilePicker : HomeSideEffect
     data class NavigateToDocument(val uri: DocumentUri, val family: DocumentFamily?) : HomeSideEffect
-    data class ScheduleWebDavWork(val account: WebDavAccount) : HomeSideEffect
+    /** Upload [localFilePath] to [remoteUrl] in the background; the worker reads the secret itself. */
+    data class ScheduleWebDavWork(
+        val account: WebDavAccount,
+        val localFilePath: String,
+        val remoteUrl: String,
+    ) : HomeSideEffect
+
+    /** Nothing can be synced to [account]: no recent document is a local file the worker can read. */
+    data class WebDavNothingToSync(val account: WebDavAccount) : HomeSideEffect
     data class ShowInfoMessage(val label: String) : HomeSideEffect
     data class ShowErrorMessage(val detail: String) : HomeSideEffect
 }
@@ -82,6 +100,7 @@ class HomeViewModel @Inject constructor(
     private val sampleDocumentCreator: SampleDocumentCreator,
     private val templateAndFontVault: TemplateAndFontVault,
     private val preferencesStore: UserPreferencesStore,
+    private val credentialStore: WebDavCredentialStore,
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -90,6 +109,7 @@ class HomeViewModel @Inject constructor(
     private val templatesFlow = MutableStateFlow<List<DocumentTemplateItem>>(emptyList())
     private val customFontsFlow = MutableStateFlow<List<CustomFontEntry>>(emptyList())
     private val activeVaultSheetFlow = MutableStateFlow<HomeVaultSheet?>(null)
+    private val accountsWithSecretFlow = MutableStateFlow<Set<String>>(emptySet())
 
     private val _sideEffects = Channel<HomeSideEffect>(Channel.BUFFERED)
     val sideEffects: Flow<HomeSideEffect> = _sideEffects.receiveAsFlow()
@@ -102,6 +122,7 @@ class HomeViewModel @Inject constructor(
         val templates: List<DocumentTemplateItem>,
         val customFonts: List<CustomFontEntry>,
         val webDavAccounts: List<WebDavAccount>,
+        val accountsWithSecret: Set<String>,
         val activeSheet: HomeVaultSheet?,
     )
 
@@ -109,12 +130,14 @@ class HomeViewModel @Inject constructor(
         templatesFlow,
         customFontsFlow,
         preferencesStore.preferences,
+        accountsWithSecretFlow,
         activeVaultSheetFlow,
-    ) { templates, fonts, prefs, sheet ->
+    ) { templates, fonts, prefs, withSecret, sheet ->
         VaultSnapshot(
             templates = templates,
             customFonts = fonts,
             webDavAccounts = prefs.webDavAccounts.map { it.toModel() },
+            accountsWithSecret = withSecret,
             activeSheet = sheet,
         )
     }
@@ -139,6 +162,7 @@ class HomeViewModel @Inject constructor(
             templates = vault.templates,
             customFonts = vault.customFonts,
             webDavAccounts = vault.webDavAccounts,
+            webDavAccountsWithSecret = vault.accountsWithSecret,
             activeVaultSheet = vault.activeSheet,
         )
     }.stateIn(
@@ -217,18 +241,53 @@ class HomeViewModel @Inject constructor(
                     username = intent.username,
                     remoteRootPath = intent.remoteRootPath.ifBlank { "/Documents" },
                 )
+                if (intent.secret.isNotEmpty()) credentialStore.save(account.id, intent.secret)
                 preferencesStore.upsertWebDavAccount(account)
+                refreshCredentials()
+            }
+            is HomeIntent.SetWebDavSecret -> viewModelScope.launch {
+                if (intent.secret.isEmpty()) {
+                    credentialStore.remove(intent.accountId)
+                } else {
+                    credentialStore.save(intent.accountId, intent.secret)
+                }
+                refreshCredentials()
             }
             is HomeIntent.RemoveWebDavAccount -> viewModelScope.launch {
                 preferencesStore.removeWebDavAccount(intent.accountId)
+                credentialStore.remove(intent.accountId)
+                refreshCredentials()
             }
-            is HomeIntent.TriggerWebDavSync -> {
-                _sideEffects.trySend(HomeSideEffect.ScheduleWebDavWork(intent.account))
-            }
+            is HomeIntent.TriggerWebDavSync -> viewModelScope.launch { scheduleWebDavSync(intent.account) }
         }
     }
 
+    /**
+     * Picks the most recent document the background worker can read by path (a local file) and
+     * schedules its upload; documents opened through the system picker (content://) are not
+     * readable there, so nothing is promised when no local file is available.
+     */
+    private suspend fun scheduleWebDavSync(account: WebDavAccount) {
+        val local = recentDocumentsStore.observeRecentDocuments().first()
+            .asSequence()
+            .filter { it.uri.raw.startsWith("file:") }
+            .mapNotNull { doc -> runCatching { File(URI(doc.uri.raw)) }.getOrNull()?.takeIf { it.isFile }?.let { doc to it } }
+            .firstOrNull()
+        if (local == null) {
+            _sideEffects.trySend(HomeSideEffect.WebDavNothingToSync(account))
+            return
+        }
+        val (doc, file) = local
+        val remoteUrl = WebDavSyncEngine.buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, doc.displayName)
+        _sideEffects.trySend(HomeSideEffect.ScheduleWebDavWork(account, file.absolutePath, remoteUrl))
+    }
+
+    private fun refreshCredentials() {
+        viewModelScope.launch { accountsWithSecretFlow.value = credentialStore.accountsWithSecret() }
+    }
+
     private fun refreshVaults() {
+        refreshCredentials()
         viewModelScope.launch {
             templatesFlow.value = templateAndFontVault.listTemplates()
             customFontsFlow.value = templateAndFontVault.listCustomFonts()

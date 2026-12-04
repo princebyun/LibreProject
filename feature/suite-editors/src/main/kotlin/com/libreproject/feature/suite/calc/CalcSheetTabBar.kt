@@ -176,15 +176,17 @@ fun CalcSheetTabBar(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (!isReadOnly && isSelected) {
+                                        // 32dp inside the tab (whose long press opens the same menu); was 22dp,
+                                        // too small to hit next to the tab's own click area.
                                         IconButton(
                                             onClick = { menuSheetIndex = part.index },
-                                            modifier = Modifier.size(22.dp),
+                                            modifier = Modifier.size(32.dp),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.MoreVert,
                                                 contentDescription = stringResource(R.string.suite_calc_sheet_menu_desc),
                                                 tint = contentColor,
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }

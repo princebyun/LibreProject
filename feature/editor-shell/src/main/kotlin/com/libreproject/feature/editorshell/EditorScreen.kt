@@ -15,7 +15,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.windowsizeclass.WindowHeightSizeClass
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -77,6 +87,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.libreproject.core.canvas.DocumentTiledSurface
+import com.libreproject.core.canvas.LongPressDragPhase
+import com.libreproject.core.canvas.rememberCanvasInputBridge
 import com.libreproject.core.canvas.rememberViewportController
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreErrorState
@@ -141,6 +153,7 @@ fun EditorRoute(
     documentUri: DocumentUri,
     widthSizeClass: WindowWidthSizeClass,
     onCloseDocument: () -> Unit,
+    heightSizeClass: WindowHeightSizeClass = WindowHeightSizeClass.Medium,
     viewModel: EditorViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -148,6 +161,23 @@ fun EditorRoute(
     val viewportController = rememberViewportController()
     val context = LocalContext.current
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    val canvasInput = rememberCanvasInputBridge()
+
+    // Screen commands (toolbars, sheets, menus, Back) run after any text still composing in the canvas
+    // was committed, so e.g. Bold or Save never overtakes the Hangul syllable being typed.
+    val sendChromeIntent: (EditorIntent) -> Unit = remember(viewModel, canvasInput) {
+        { intent -> canvasInput.runAfterComposition { viewModel.onIntent(intent) } }
+    }
+
+    // Keyboard focus goes back to the document whenever a sheet, dialog, search bar or formula edit
+    // that had taken it closes, so a hardware keyboard keeps typing into the document.
+    val chromeOverlayOpen = uiState.activeInspectorSheet != null ||
+        uiState.activeModalJsDialog != null ||
+        uiState.searchBarState != null ||
+        uiState.calcState.isFormulaEditing
+    LaunchedEffect(chromeOverlayOpen) {
+        if (!chromeOverlayOpen) canvasInput.restoreCanvasFocus()
+    }
 
     val exportDocumentLauncher = rememberLauncherForActivityResult(
         contract = CreateTypedDocumentContract(),
@@ -231,14 +261,15 @@ fun EditorRoute(
     }
 
     BackHandler {
-        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        sendChromeIntent(EditorIntent.RequestNavigateBack)
     }
 
     EditorScreen(
         uiState = uiState,
-        widthSizeClass = widthSizeClass,
+        widthSizeClass = EditorLayout.effectiveWidthClass(widthSizeClass, heightSizeClass),
+        presenterSideBySide = EditorLayout.presenterSideBySide(widthSizeClass, heightSizeClass),
         snackbarHostState = snackbarHostState,
-        onIntent = viewModel::onIntent,
+        onIntent = sendChromeIntent,
         onRequestExport = { format ->
             val session = uiState.session ?: return@EditorScreen
             pendingExportFormat = format
@@ -271,9 +302,14 @@ fun EditorRoute(
             val updated = viewportController.setZoomMilli(current + deltaMilli)
             viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
         },
+        renderPartImage = { partIndex, widthPx -> viewModel.renderPartImage(partIndex, widthPx) },
         canvasSlot = { session ->
             val density = LocalDensity.current
             var contextMenuAnchor by remember(session.sessionId) { mutableStateOf<DpOffset?>(null) }
+            val contextMenuOpen = contextMenuAnchor != null
+            LaunchedEffect(contextMenuOpen) {
+                if (!contextMenuOpen) canvasInput.restoreCanvasFocus()
+            }
             val currentPartName = session.parts.getOrNull(session.currentPartIndex)?.name
                 ?: (session.currentPartIndex + 1).toString()
             val canvasA11yDesc = stringResource(
@@ -327,8 +363,9 @@ fun EditorRoute(
                     onDocumentDoubleTap = { tx, ty ->
                         viewModel.onIntent(EditorIntent.SendDocumentDoubleTap(tx, ty))
                     },
-                    onDocumentLongPress = { tx, ty ->
-                        viewModel.onIntent(EditorIntent.SendDocumentLongPress(tx, ty))
+                    onDocumentLongPressDrag = { phase, tx, ty ->
+                        if (phase == LongPressDragPhase.START) contextMenuAnchor = null
+                        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(phase, tx, ty))
                     },
                     onSelectionHandleDrag = { handle, action, tx, ty ->
                         viewModel.onIntent(EditorIntent.DragSelectionHandle(handle, action, tx, ty))
@@ -374,25 +411,35 @@ fun EditorRoute(
                     onDroppedText = { text, tx, ty ->
                         viewModel.onIntent(EditorIntent.HandleDroppedText(text, tx, ty))
                     },
-                    onDroppedImageUri = { uriRaw, tx, ty ->
-                        viewModel.onIntent(EditorIntent.HandleDroppedImage(DocumentUri(uriRaw), tx, ty))
+                    onDroppedImageUri = { uriRaw, tx, ty, onSourceReleased ->
+                        viewModel.onIntent(
+                            EditorIntent.HandleDroppedImage(DocumentUri(uriRaw), tx, ty, onSourceReleased),
+                        )
                     },
                     canvasAccessibilityDescription = canvasA11yDesc,
                     canvasAccessibilityStateDescription = canvasA11yState,
+                    canvasInputBridge = canvasInput,
                     modifier = Modifier.fillMaxSize(),
                 )
 
+                // Anchored to a 1px box at the click point, so the menu opens there and Material's
+                // positioner flips/clamps it to stay on screen (anchored to the whole canvas, the
+                // offset counted from the canvas bottom and the menu could open off-screen).
                 val menuAnchor = contextMenuAnchor
+                Box(
+                    modifier = Modifier
+                        .offset(x = menuAnchor?.x ?: 0.dp, y = menuAnchor?.y ?: 0.dp)
+                        .size(1.dp),
+                ) {
                 DropdownMenu(
                     expanded = menuAnchor != null,
                     onDismissRequest = { contextMenuAnchor = null },
-                    offset = menuAnchor ?: DpOffset.Zero,
                 ) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_context_copy)) },
                         onClick = {
                             contextMenuAnchor = null
-                            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.COPY))
+                            sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.COPY))
                         },
                     )
                     if (!session.isReadOnly) {
@@ -400,21 +447,21 @@ fun EditorRoute(
                             text = { Text(stringResource(R.string.editor_context_cut)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.CUT))
+                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.CUT))
                             },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.editor_context_paste)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE))
+                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE))
                             },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.editor_context_paste_unformatted)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE_UNFORMATTED))
+                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE_UNFORMATTED))
                             },
                         )
                     }
@@ -423,7 +470,7 @@ fun EditorRoute(
                         text = { Text(stringResource(R.string.editor_context_select_all)) },
                         onClick = {
                             contextMenuAnchor = null
-                            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.SELECT_ALL))
+                            sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.SELECT_ALL))
                         },
                     )
                     if (!session.isReadOnly) {
@@ -431,14 +478,14 @@ fun EditorRoute(
                             text = { Text(stringResource(R.string.editor_context_insert_comment)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                viewModel.onIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.COMMENTS))
+                                sendChromeIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.COMMENTS))
                             },
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.editor_context_hyperlink)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.HYPERLINK_DIALOG))
+                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.HYPERLINK_DIALOG))
                             },
                         )
                     }
@@ -447,16 +494,17 @@ fun EditorRoute(
                         text = { Text(stringResource(R.string.editor_context_find)) },
                         onClick = {
                             contextMenuAnchor = null
-                            viewModel.onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
+                            sendChromeIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
                         },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_context_print)) },
                         onClick = {
                             contextMenuAnchor = null
-                            viewModel.onIntent(EditorIntent.PrintDocument)
+                            sendChromeIntent(EditorIntent.PrintDocument)
                         },
                     )
+                }
                 }
             }
         },
@@ -475,6 +523,9 @@ fun EditorScreen(
     onZoomStep: (Int) -> Unit,
     canvasSlot: @Composable (DocumentSession) -> Unit,
     modifier: Modifier = Modifier,
+    renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
+    /** Lay the slideshow presenter console beside the slide (wide or short windows). */
+    presenterSideBySide: Boolean = widthSizeClass == WindowWidthSizeClass.Expanded,
 ) {
     val isCompact = widthSizeClass == WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
@@ -496,7 +547,7 @@ fun EditorScreen(
             documentTitle = activeSession.displayName,
             parts = activeSession.parts,
             state = uiState.impressDrawState.slideshow,
-            isExpanded = isExpanded,
+            isExpanded = presenterSideBySide,
             onGoToSlide = { onIntent(EditorIntent.SlideshowGoToSlide(it)) },
             onToggleTimer = { onIntent(EditorIntent.ToggleSlideshowTimer) },
             onResetTimer = { onIntent(EditorIntent.ResetSlideshowTimer) },
@@ -515,6 +566,10 @@ fun EditorScreen(
             onExternalDisplayChanged = { onIntent(EditorIntent.UpdateExternalDisplayName(it)) },
             onExitSlideshow = { onIntent(EditorIntent.StopSlideshow) },
             modifier = modifier,
+            slideAspectRatio = activeSession.documentSizeTwips.let { size ->
+                if (size.isEmpty) 16f / 9f else size.width.value.toFloat() / size.height.value.toFloat()
+            },
+            loadSlideImage = renderPartImage,
         )
         return
     }
@@ -754,7 +809,12 @@ fun EditorScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .imePadding(),
+                        // Above the keyboard when it is open, above the navigation bar otherwise;
+                        // sideways clear of a landscape navigation bar / cutout.
+                        .windowInsetsPadding(
+                            WindowInsets.ime.union(WindowInsets.navigationBars).union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+                        ),
                 ) {
                     if (isCompact && readySession != null) {
                         if (isCalc) {
@@ -800,6 +860,7 @@ fun EditorScreen(
                                 formattingState = uiState.formattingState,
                                 isReadOnly = readySession.isReadOnly,
                                 onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                customFontFamilies = uiState.customFontFamilies,
                             )
                         }
                     }
@@ -880,6 +941,8 @@ fun EditorScreen(
                 }
                 is EditorUiState.LoadingPhase.PasswordPrompt -> {
                     PasswordPromptDialog(
+                        isToModify = phase.isToModify,
+                        wrongPassword = phase.wrongPassword,
                         onSubmit = { pw -> onIntent(EditorIntent.SubmitPassword(pw)) },
                         onCancel = { onIntent(EditorIntent.RequestNavigateBack) },
                     )
@@ -888,6 +951,7 @@ fun EditorScreen(
                     val session = uiState.session
                     if (session != null) {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            EditorLayout.readOnlyReason(session)?.let { reason -> ReadOnlyNotice(reason) }
                             if (!isCompact) {
                                 if (isCalc) {
                                     if (!session.isReadOnly || uiState.calcState.activeChartEditing) {
@@ -931,6 +995,7 @@ fun EditorScreen(
                                         formattingState = uiState.formattingState,
                                         isReadOnly = session.isReadOnly,
                                         onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                                        customFontFamilies = uiState.customFontFamilies,
                                     )
                                     HorizontalDivider()
                                 }
@@ -1331,13 +1396,21 @@ private fun SyncStatusPill(
 
 @Composable
 private fun PasswordPromptDialog(
+    isToModify: Boolean,
+    wrongPassword: Boolean,
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
     var password by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text(text = stringResource(R.string.editor_password_title)) },
+        title = {
+            Text(
+                text = stringResource(
+                    if (isToModify) R.string.editor_password_to_modify_title else R.string.editor_password_title,
+                ),
+            )
+        },
         text = {
             OutlinedTextField(
                 value = password,
@@ -1345,6 +1418,12 @@ private fun PasswordPromptDialog(
                 placeholder = { Text(text = stringResource(R.string.editor_password_hint)) },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
+                isError = wrongPassword,
+                supportingText = if (wrongPassword) {
+                    { Text(text = stringResource(R.string.editor_password_wrong)) }
+                } else {
+                    null
+                },
             )
         },
         confirmButton = {
@@ -1429,6 +1508,24 @@ private fun EditorScreenExpandedPreview() {
                     Text(text = "Tablet Adaptive Ribbon + Multi-Deck Inspector Preview")
                 }
             },
+        )
+    }
+}
+
+/** Why the document cannot be edited, so a read-only session never looks like a broken editor. */
+@Composable
+private fun ReadOnlyNotice(reason: EditorLayout.ReadOnlyReason) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(
+                when (reason) {
+                    EditorLayout.ReadOnlyReason.PREVIEW_ENGINE -> R.string.editor_read_only_preview_engine
+                    EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE -> R.string.editor_read_only_origin
+                },
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
         )
     }
 }

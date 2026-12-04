@@ -282,7 +282,10 @@ class WebDavSyncWorker(
         val remoteUrl = inputData.getString(KEY_REMOTE_URL).orEmpty()
         val localPath = inputData.getString(KEY_LOCAL_FILE_PATH).orEmpty()
         val username = inputData.getString(KEY_USERNAME).orEmpty()
-        val password = inputData.getString(KEY_PASSWORD).orEmpty()
+        // Read from the Keystore-backed store: WorkManager keeps input data in plain text on disk.
+        val password = inputData.getString(KEY_ACCOUNT_ID)
+            ?.let { KeystoreWebDavCredentialStore(applicationContext, kotlinx.coroutines.Dispatchers.IO).load(it) }
+            .orEmpty()
         val expectedEtag = inputData.getString(KEY_EXPECTED_ETAG)
 
         val localFile = File(localPath)
@@ -320,7 +323,7 @@ class WebDavSyncWorker(
         const val KEY_REMOTE_URL = "remote_url"
         const val KEY_LOCAL_FILE_PATH = "local_file_path"
         const val KEY_USERNAME = "username"
-        const val KEY_PASSWORD = "password"
+        const val KEY_ACCOUNT_ID = "account_id"
         const val KEY_EXPECTED_ETAG = "expected_etag"
 
         fun enqueueExpeditedSync(
@@ -329,14 +332,14 @@ class WebDavSyncWorker(
             remoteUrl: String,
             localFilePath: String,
             username: String,
-            password: String = "",
+            accountId: String,
             expectedEtag: String? = null,
         ) {
             val input = Data.Builder()
                 .putString(KEY_REMOTE_URL, remoteUrl)
                 .putString(KEY_LOCAL_FILE_PATH, localFilePath)
                 .putString(KEY_USERNAME, username)
-                .putString(KEY_PASSWORD, password)
+                .putString(KEY_ACCOUNT_ID, accountId)
                 .putString(KEY_EXPECTED_ETAG, expectedEtag)
                 .build()
             val constraints = Constraints.Builder()

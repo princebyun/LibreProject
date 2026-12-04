@@ -24,12 +24,12 @@ internal object LokSelectionCallbackParser {
     const val CALLBACK_TEXT_SELECTION_END = 4
     const val CALLBACK_CURSOR_VISIBLE = 5
     const val CALLBACK_GRAPHIC_SELECTION = 6
-    const val CALLBACK_SEARCH_RESULT_SELECTION = 16
-    const val CALLBACK_CELL_CURSOR = 21
-    const val CALLBACK_CELL_FORMULA = 22
-    const val CALLBACK_CELL_ADDRESS = 32
-    const val CALLBACK_CELL_SELECTION_AREA = 39
-    const val CALLBACK_CELL_AUTO_FILL_AREA = 40
+    const val CALLBACK_SEARCH_RESULT_SELECTION = 15
+    const val CALLBACK_CELL_CURSOR = 17
+    const val CALLBACK_CELL_FORMULA = 19
+    const val CALLBACK_CELL_ADDRESS = 34
+    const val CALLBACK_CELL_SELECTION_AREA = 42
+    const val CALLBACK_CELL_AUTO_FILL_AREA = 43
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 

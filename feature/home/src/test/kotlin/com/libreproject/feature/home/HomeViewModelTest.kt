@@ -7,6 +7,7 @@ import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
+import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
@@ -120,7 +121,85 @@ class HomeViewModelTest {
         }
     }
 
-    private fun buildViewModel(recentDao: RecentDocumentDao): HomeViewModel {
+    @Test
+    fun webDavSecrets_areKeptInTheCredentialStoreAndSyncOnlyPromisesWhatItCanDo() = runTest(testDispatcher) {
+        val localDoc = tempFolder.newFile("budget.ods").apply { writeText("cells") }
+        val recents = FakeRecentDao(
+            listOf(
+                RecentDocumentEntity(
+                    uriRaw = "content://com.android.providers/document/42",
+                    displayName = "picked.odt",
+                    mimeType = "application/vnd.oasis.opendocument.text",
+                    familyName = DocumentFamily.WRITER.name,
+                    lastOpenedEpochMillis = 2_000L,
+                    fileSizeBytes = 10L,
+                ),
+            ),
+        )
+        val credentials = InMemoryCredentialStore()
+        val viewModel = buildViewModel(recents, credentials)
+        advanceUntilIdle()
+
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.AddWebDavAccount("Team", "https://dav.example.com", "kim", "/Docs", secret = "app-token-1"))
+            advanceUntilIdle()
+            val added = expectMostRecentItem()
+            val account = added.webDavAccounts.single()
+            assertEquals("app-token-1", credentials.secrets[account.id])
+            assertEquals(setOf(account.id), added.webDavAccountsWithSecret)
+
+            viewModel.sideEffects.test {
+                // Only a SAF (content://) document: nothing the worker can read, so no "scheduled".
+                viewModel.onIntent(HomeIntent.TriggerWebDavSync(account))
+                advanceUntilIdle()
+                assertEquals(HomeSideEffect.WebDavNothingToSync(account), awaitItem())
+
+                recents.upsert(
+                    RecentDocumentEntity(
+                        uriRaw = localDoc.toURI().toString(),
+                        displayName = "budget.ods",
+                        mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+                        familyName = DocumentFamily.CALC.name,
+                        lastOpenedEpochMillis = 1_000L,
+                        fileSizeBytes = localDoc.length(),
+                    ),
+                )
+                viewModel.onIntent(HomeIntent.TriggerWebDavSync(account))
+                advanceUntilIdle()
+                val scheduled = awaitItem() as HomeSideEffect.ScheduleWebDavWork
+                assertEquals(localDoc.absolutePath, scheduled.localFilePath)
+                assertEquals("https://dav.example.com/Docs/budget.ods", scheduled.remoteUrl)
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            viewModel.onIntent(HomeIntent.SetWebDavSecret(account.id, "rotated"))
+            advanceUntilIdle()
+            assertEquals("rotated", credentials.secrets[account.id])
+
+            viewModel.onIntent(HomeIntent.RemoveWebDavAccount(account.id))
+            advanceUntilIdle()
+            assertTrue(credentials.secrets.isEmpty())
+            assertTrue(expectMostRecentItem().webDavAccountsWithSecret.isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    private class InMemoryCredentialStore : WebDavCredentialStore {
+        val secrets = linkedMapOf<String, String>()
+        override suspend fun save(accountId: String, secret: String) {
+            secrets[accountId] = secret
+        }
+        override suspend fun load(accountId: String): String? = secrets[accountId]
+        override suspend fun remove(accountId: String) {
+            secrets.remove(accountId)
+        }
+        override suspend fun accountsWithSecret(): Set<String> = secrets.keys.toSet()
+    }
+
+    private fun buildViewModel(
+        recentDao: RecentDocumentDao,
+        credentials: WebDavCredentialStore = InMemoryCredentialStore(),
+    ): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
         val connector = object : DocumentOriginConnector {
             override fun workingSessionsRootDir(): File = root
@@ -139,7 +218,7 @@ class HomeViewModelTest {
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val prefsStore = UserPreferencesStore(InMemoryPrefsDataStore())
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
-        return HomeViewModel(recentStore, creator, vault, prefsStore)
+        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials)
     }
 
     private class InMemoryPrefsDataStore : DataStore<UserPreferences> {

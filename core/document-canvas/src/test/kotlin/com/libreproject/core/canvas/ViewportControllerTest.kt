@@ -42,6 +42,29 @@ class ViewportControllerTest {
     }
 
     @Test
+    fun ensureVisible_scrollsTheCaretAboveTheShrunkViewportAndLeavesVisibleOnesAlone() {
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)), partIndex = 0)
+        controller.updateViewportSize(widthPx = 800, heightPx = 1200, fitWidthIfUnset = false)
+        // At 96 dpi and 100 %, 15 twips = 1 px. A caret 900-920 px down is visible...
+        val caret = TwipRect(Twip(1_500), Twip(13_500), Twip(15), Twip(300))
+        val before = controller.currentSnapshot()
+        assertEquals(before, controller.ensureVisible(caret, marginPx = 24f))
+
+        // ...until the keyboard leaves only 600 px: scrolled just enough, margin included.
+        controller.updateViewportSize(widthPx = 800, heightPx = 600, fitWidthIfUnset = false)
+        val after = controller.ensureVisible(caret, marginPx = 24f)
+        assertEquals(920f + 24f - 600f, after.scrollYPx, 0.5f)
+        assertEquals(0f, after.scrollXPx, 0.01f)
+        val onScreen = controller.documentTwipRectToScreenRect(caret)
+        assertTrue(onScreen.top >= 0f && onScreen.bottom <= 600f)
+
+        // A caret above the viewport scrolls up to it.
+        val upper = TwipRect(Twip(1_500), Twip(1_500), Twip(15), Twip(300))
+        assertEquals(100f - 24f, controller.ensureVisible(upper, marginPx = 24f).scrollYPx, 0.5f)
+    }
+
+    @Test
     fun zoomClampsWithinMinAndMaxBounds() {
         val controller = ViewportController(dpi = 96f)
         controller.updateViewportSize(1000, 1000, fitWidthIfUnset = false)

@@ -354,7 +354,7 @@ private fun BaseTablesTab(
                                 }
                                 IconButton(
                                     onClick = { onIntent(BaseStudioIntent.DeleteTableRow(activeTable.name, rowIdx)) },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(40.dp),
                                 ) {
                                     Icon(
                                         Icons.Outlined.Delete,

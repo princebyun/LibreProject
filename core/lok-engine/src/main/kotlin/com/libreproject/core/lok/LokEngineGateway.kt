@@ -100,6 +100,15 @@ sealed interface LokCallbackEvent {
 }
 
 /**
+ * The engine needs a password to open the document. [wrongPassword] is true when one was given
+ * but rejected; [isToModify] when it only guards editing (the "password to modify").
+ */
+class DocumentPasswordRequiredException(
+    val isToModify: Boolean,
+    val wrongPassword: Boolean,
+) : Exception(if (wrongPassword) "Wrong document password" else "Document password required")
+
+/**
  * Single authoritative boundary to the C++ LibreOfficeKit engine.
  * All operations execute serially on a single native worker thread backed by a 3-tier priority queue.
  */
@@ -149,6 +158,28 @@ interface LokEngineGateway {
         modifiers: Int = 0,
     )
 
+    /**
+     * Moves one end of the current text (or Calc cell-range) selection to the given document point,
+     * keeping the other end anchored (LOK `setTextSelection`). Unlike a shift+drag mouse sequence this
+     * never collapses the selection when the dragged end crosses the anchor.
+     */
+    suspend fun setTextSelection(
+        sessionId: SessionId,
+        viewId: ViewId,
+        type: TextSelectionType,
+        xTwip: Twip,
+        yTwip: Twip,
+    ) {}
+
+    /** Starts ([GraphicSelectionType.START]) or ends a drag of the selected shape's handle (LOK `setGraphicSelection`). */
+    suspend fun setGraphicSelection(
+        sessionId: SessionId,
+        viewId: ViewId,
+        type: GraphicSelectionType,
+        xTwip: Twip,
+        yTwip: Twip,
+    ) {}
+
     suspend fun postImeExtTextInput(
         sessionId: SessionId,
         viewId: ViewId,
@@ -182,6 +213,13 @@ interface LokEngineGateway {
     suspend fun trimNativeMemory(level: Int)
 
     enum class TouchAction { DOWN, MOVE, UP }
+
+    /** LOK `LOK_SETTEXTSELECTION_*` values, in native order. */
+    enum class TextSelectionType(val lokValue: Int) { START(0), END(1), RESET(2) }
+
+    /** LOK `LOK_SETGRAPHICSELECTION_*` values, in native order. */
+    enum class GraphicSelectionType(val lokValue: Int) { START(0), END(1) }
+
     enum class ImeCompositionPhase { COMPOSING, COMMITTED }
     enum class KeyAction { PRESS, RELEASE }
 }

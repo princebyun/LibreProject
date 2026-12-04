@@ -64,6 +64,7 @@ class DocumentActivity : ComponentActivity() {
                         documentUri = documentUri,
                         widthSizeClass = windowSizeClass.widthSizeClass,
                         onCloseDocument = { finish() },
+                        heightSizeClass = windowSizeClass.heightSizeClass,
                     )
                 }
             }

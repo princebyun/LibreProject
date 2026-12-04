@@ -11,6 +11,17 @@ import android.os.Bundle
 import android.view.Display
 import android.view.View
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -125,6 +136,10 @@ fun ImpressSlideshowOverlay(
     onExternalDisplayChanged: (String?) -> Unit,
     onExitSlideshow: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Width / height of a slide. */
+    slideAspectRatio: Float = 16f / 9f,
+    /** Renders a slide (by part index) about `widthPx` wide; null shows the text placeholder. */
+    loadSlideImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
 ) {
     val context = LocalContext.current
     val visibleSlides = remember(parts) { parts.filter { it.isVisible }.ifEmpty { parts } }
@@ -142,6 +157,32 @@ fun ImpressSlideshowOverlay(
     val latestOnExternalDisplayChanged by rememberUpdatedState(onExternalDisplayChanged)
 
     val liveDraftPoints = remember { mutableStateListOf<PresentationStrokePoint>() }
+
+    // Rendered slides, by part and size; the next slide is rendered ahead so stepping is instant.
+    var stageWidthPx by remember { mutableIntStateOf(0) }
+    val slideImages = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val latestLoadSlideImage by rememberUpdatedState(loadSlideImage)
+    fun imageKey(part: DocumentPart, widthPx: Int) = "${part.index}_${part.hash}_$widthPx"
+    LaunchedEffect(currentSlide, nextSlide, stageWidthPx) {
+        if (stageWidthPx <= 0) return@LaunchedEffect
+        val wanted = listOfNotNull(currentSlide, nextSlide)
+        val wantedKeys = wanted.map { imageKey(it, stageWidthPx) }.toSet()
+        slideImages.keys.retainAll(wantedKeys)
+        for (part in wanted) {
+            val key = imageKey(part, stageWidthPx)
+            if (key in slideImages) continue
+            latestLoadSlideImage(part.index, stageWidthPx)?.let { slideImages[key] = it }
+        }
+    }
+    val currentImage = currentSlide?.let { slideImages[imageKey(it, stageWidthPx)] }
+    val nextImage = nextSlide?.let { slideImages[imageKey(it, stageWidthPx)] }
+    val lastSlideIndex = visibleSlides.lastIndex.coerceAtLeast(0)
+    val latestSlideIdx by rememberUpdatedState(slideIdx)
+    val latestOnGoToSlide by rememberUpdatedState(onGoToSlide)
+    val onStageStep: (Int) -> Unit = { step ->
+        val target = SlideGestureMath.steppedIndex(latestSlideIdx, step, lastSlideIndex)
+        if (target != latestSlideIdx) latestOnGoToSlide(target)
+    }
 
     // 1-second presentation timer loop
     LaunchedEffect(state.isActive, state.isTimerRunning) {
@@ -202,6 +243,7 @@ fun ImpressSlideshowOverlay(
         state.laserPoint,
         currentStrokes,
         liveDraftPoints.size,
+        currentImage,
     ) {
         val draftStroke = if (liveDraftPoints.size >= 2) {
             PresentationInkStroke(
@@ -219,6 +261,7 @@ fun ImpressSlideshowOverlay(
                 slideName = currentSlide?.name.orEmpty(),
                 laserPoint = if (state.isLaserActive) state.laserPoint else null,
                 strokes = if (draftStroke != null) currentStrokes + draftStroke else currentStrokes,
+                slideBitmap = currentImage?.asAndroidBitmap(),
             ),
         )
     }
@@ -227,7 +270,8 @@ fun ImpressSlideshowOverlay(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // Fullscreen over the status/navigation bars and any cutout: controls stay reachable.
+        Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             // Presenter Console Top Control Bar
             Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -302,6 +346,10 @@ fun ImpressSlideshowOverlay(
                             activeInkColorHex = state.activeInkColorHex,
                             strokes = currentStrokes,
                             liveDraftPoints = liveDraftPoints,
+                            slideImage = currentImage,
+                            aspectRatio = slideAspectRatio,
+                            onStageWidthChanged = { stageWidthPx = it },
+                            onStep = onStageStep,
                             onLaserMove = { pt -> latestOnUpdateLaser(pt) },
                             onFinishStroke = { pts ->
                                 if (pts.size >= 2) {
@@ -315,6 +363,8 @@ fun ImpressSlideshowOverlay(
                     }
                     PresenterConsoleSideColumn(
                         nextSlide = nextSlide,
+                        nextImage = nextImage,
+                        aspectRatio = slideAspectRatio,
                         speakerNotes = currentNotes,
                         onUpdateSpeakerNotes = { onUpdateSpeakerNotes(currentSlideKey, it) },
                         modifier = Modifier
@@ -347,6 +397,10 @@ fun ImpressSlideshowOverlay(
                             activeInkColorHex = state.activeInkColorHex,
                             strokes = currentStrokes,
                             liveDraftPoints = liveDraftPoints,
+                            slideImage = currentImage,
+                            aspectRatio = slideAspectRatio,
+                            onStageWidthChanged = { stageWidthPx = it },
+                            onStep = onStageStep,
                             onLaserMove = { pt -> latestOnUpdateLaser(pt) },
                             onFinishStroke = { pts ->
                                 if (pts.size >= 2) {
@@ -360,6 +414,8 @@ fun ImpressSlideshowOverlay(
                     }
                     PresenterConsoleSideColumn(
                         nextSlide = nextSlide,
+                        nextImage = nextImage,
+                        aspectRatio = slideAspectRatio,
                         speakerNotes = currentNotes,
                         onUpdateSpeakerNotes = { onUpdateSpeakerNotes(currentSlideKey, it) },
                         modifier = Modifier.fillMaxWidth(),
@@ -456,23 +512,35 @@ private fun InteractiveSlideStage(
     activeInkColorHex: String,
     strokes: List<PresentationInkStroke>,
     liveDraftPoints: MutableList<PresentationStrokePoint>,
+    slideImage: ImageBitmap?,
+    aspectRatio: Float,
+    onStageWidthChanged: (Int) -> Unit,
+    onStep: (Int) -> Unit,
     onLaserMove: (PresentationLaserPoint?) -> Unit,
     onFinishStroke: (List<PresentationStrokePoint>) -> Unit,
 ) {
     val latestIsLaser by rememberUpdatedState(isLaserActive)
     val latestIsInk by rememberUpdatedState(isInkActive)
+    val latestOnStep by rememberUpdatedState(onStep)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Color(0xFF101418),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        // Largest slide-shaped box that fits: letterboxed rather than cropped or overflowing.
         modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f),
+            .aspectRatio(aspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f))
+            .onSizeChanged { onStageWidthChanged(it.width) },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Slide body representation
-            Column(
+            if (slideImage != null) {
+                Image(
+                    bitmap = slideImage,
+                    contentDescription = slideName.ifBlank { "Slide $slideNumber" },
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(LibreSpacing.lg),
@@ -500,7 +568,31 @@ private fun InteractiveSlideStage(
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            if (!latestIsLaser && !latestIsInk) return@awaitEachGesture
+                            if (!latestIsLaser && !latestIsInk) {
+                                // Plain presenting: swipe or tap to change slides.
+                                var moved = false
+                                var last = down.position
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                    last = change.position
+                                    if (!moved && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                        moved = true
+                                    }
+                                    if (!change.pressed) {
+                                        val step = SlideGestureMath.stageGestureStep(
+                                            moved = moved,
+                                            totalDx = last.x - down.position.x,
+                                            totalDy = last.y - down.position.y,
+                                            upX = last.x,
+                                            stageWidthPx = size.width,
+                                            swipeThresholdPx = 48.dp.toPx(),
+                                        )
+                                        if (step != 0) latestOnStep(step)
+                                        break
+                                    }
+                                }
+                                return@awaitEachGesture
+                            }
                             down.consume()
 
                             fun toNormalized(pos: Offset): PresentationStrokePoint {
@@ -512,22 +604,31 @@ private fun InteractiveSlideStage(
                             if (latestIsLaser) {
                                 val startPt = toNormalized(down.position)
                                 onLaserMove(PresentationLaserPoint(startPt.normX, startPt.normY))
-                                drag(down.id) { change ->
-                                    change.consume()
-                                    val pt = toNormalized(change.position)
-                                    onLaserMove(PresentationLaserPoint(pt.normX, pt.normY))
+                                try {
+                                    drag(down.id) { change ->
+                                        change.consume()
+                                        val pt = toNormalized(change.position)
+                                        onLaserMove(PresentationLaserPoint(pt.normX, pt.normY))
+                                    }
+                                } finally {
+                                    // Also when the gesture is cancelled, or the dot would stay on the slide.
+                                    onLaserMove(null)
                                 }
-                                onLaserMove(null)
                             } else if (latestIsInk) {
                                 liveDraftPoints.clear()
                                 liveDraftPoints.add(toNormalized(down.position))
-                                drag(down.id) { change ->
-                                    change.consume()
-                                    liveDraftPoints.add(toNormalized(change.position))
+                                try {
+                                    drag(down.id) { change ->
+                                        change.consume()
+                                        liveDraftPoints.add(toNormalized(change.position))
+                                    }
+                                } finally {
+                                    // A cancelled gesture keeps what was drawn so far instead of leaving a
+                                    // half stroke stuck in the live draft layer.
+                                    val finished = liveDraftPoints.toList()
+                                    liveDraftPoints.clear()
+                                    onFinishStroke(finished)
                                 }
-                                val finished = liveDraftPoints.toList()
-                                liveDraftPoints.clear()
-                                onFinishStroke(finished)
                             }
                         }
                     },
@@ -573,6 +674,8 @@ private fun InteractiveSlideStage(
 @Composable
 private fun PresenterConsoleSideColumn(
     nextSlide: DocumentPart?,
+    nextImage: ImageBitmap?,
+    aspectRatio: Float,
     speakerNotes: String,
     onUpdateSpeakerNotes: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -599,11 +702,23 @@ private fun PresenterConsoleSideColumn(
                         .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(6.dp))
                         .padding(LibreSpacing.sm),
                 ) {
-                    Text(
-                        text = nextSlide?.let { "#${it.index + 1} · ${it.name}" }
-                            ?: stringResource(R.string.suite_slideshow_last_slide),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs)) {
+                        if (nextImage != null) {
+                            Image(
+                                bitmap = nextImage,
+                                contentDescription = null,
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(aspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)),
+                            )
+                        }
+                        Text(
+                            text = nextSlide?.let { "#${it.index + 1} · ${it.name}" }
+                                ?: stringResource(R.string.suite_slideshow_last_slide),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                 }
             }
         }
@@ -640,6 +755,7 @@ private data class ExternalSlideFrame(
     val slideName: String,
     val laserPoint: PresentationLaserPoint?,
     val strokes: List<PresentationInkStroke>,
+    val slideBitmap: android.graphics.Bitmap? = null,
 )
 
 /**
@@ -689,6 +805,8 @@ private class ExternalSlideStageView(context: Context) : View(context) {
         color = AndroidColor.argb(96, 255, 23, 68)
         style = AndroidPaint.Style.FILL
     }
+    private val bitmapPaint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
+    private val slideRect = android.graphics.RectF()
     private val laserCorePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.rgb(255, 23, 68)
         style = AndroidPaint.Style.FILL
@@ -706,8 +824,18 @@ private class ExternalSlideStageView(context: Context) : View(context) {
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
 
-        canvas.drawText(f.slideName.ifBlank { "Slide ${f.slideNumber}" }, w * 0.5f, h * 0.48f, titlePaint)
-        canvas.drawText("${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}", w * 0.5f, h * 0.58f, subtitlePaint)
+        val bitmap = f.slideBitmap?.takeUnless { it.isRecycled }
+        if (bitmap != null) {
+            // Letterboxed to the display, like a projector.
+            val scale = minOf(w / bitmap.width, h / bitmap.height)
+            val dw = bitmap.width * scale
+            val dh = bitmap.height * scale
+            slideRect.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
+            canvas.drawBitmap(bitmap, null, slideRect, bitmapPaint)
+        } else {
+            canvas.drawText(f.slideName.ifBlank { "Slide ${f.slideNumber}" }, w * 0.5f, h * 0.48f, titlePaint)
+            canvas.drawText("${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}", w * 0.5f, h * 0.58f, subtitlePaint)
+        }
 
         for (stroke in f.strokes) {
             if (stroke.points.size < 2) continue

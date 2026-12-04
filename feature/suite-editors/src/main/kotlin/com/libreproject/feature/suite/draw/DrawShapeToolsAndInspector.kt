@@ -480,15 +480,16 @@ private fun ImpressDrawNavigatorDeck(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(text = layer.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { onToggleDrawLayerVisibility(layer.index) }, modifier = Modifier.size(28.dp)) {
+                        // Full-size (48dp) targets: two 28dp buttons side by side were easy to mis-tap.
+                        IconButton(onClick = { onToggleDrawLayerVisibility(layer.index) }) {
                             Icon(
                                 imageVector = if (layer.isVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.suite_draw_toggle_layer_visibility),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                         if (!session.isReadOnly && state.layers.size > 1) {
-                            IconButton(onClick = { onDeleteDrawLayer(layer.index) }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { onDeleteDrawLayer(layer.index) }) {
                                 Icon(
                                     imageVector = Icons.Outlined.Delete,
                                     contentDescription = stringResource(R.string.suite_draw_delete_layer),
