@@ -1,0 +1,161 @@
+package com.libreproject.feature.editorshell
+
+import com.libreproject.core.common.JsDialogTreeMerger
+import com.libreproject.core.lok.LokCallbackEvent
+import com.libreproject.core.model.EditingContext
+import com.libreproject.core.model.JsDialogActionType
+import com.libreproject.core.model.JsDialogKind
+import com.libreproject.core.model.TextAlignment
+import com.libreproject.core.model.UnoCommand
+
+/**
+ * Pure reduction of engine callbacks into [EditorUiState]. Callbacks that need more than a state
+ * change (`.uno:ModifiedStatus`, engine errors) are handled by [EditorSessionController] instead;
+ * events this reducer does not know leave the state as it is.
+ */
+internal object EditorLokEventReducer {
+
+    fun reduce(current: EditorUiState, event: LokCallbackEvent): EditorUiState = when (event) {
+        is LokCallbackEvent.ContextChanged -> {
+            val isChart = event.context == EditingContext.EMBEDDED_CHART
+            val oleActive = isChart || event.context == EditingContext.EMBEDDED_MATH
+            current.copy(
+                activeContext = event.context,
+                isInPlaceOleActive = oleActive,
+                calcState = current.calcState.copy(activeChartEditing = isChart),
+            )
+        }
+        is LokCallbackEvent.SelectionChanged -> {
+            val highlights = event.overlay.searchHighlightRects
+            val nextSearch = current.searchBarState?.let { sb ->
+                if (highlights.isNotEmpty()) sb.copy(matchCount = highlights.size, notFound = false) else sb
+            }
+            val cell = event.overlay.cellCursor
+            val nextCalc = if (cell != null) {
+                current.calcState.copy(
+                    activeAddressLabel = cell.addressLabel.ifBlank { current.calcState.activeAddressLabel },
+                    engineFormulaText = cell.formulaText,
+                    formulaInputText = if (current.calcState.isFormulaEditing) {
+                        current.calcState.formulaInputText
+                    } else {
+                        cell.formulaText
+                    },
+                )
+            } else {
+                current.calcState
+            }
+            current.copy(
+                selectionOverlay = event.overlay,
+                searchBarState = nextSearch,
+                calcState = nextCalc,
+            )
+        }
+        is LokCallbackEvent.CalcFormulaOrAddressChanged -> {
+            val curCalc = current.calcState
+            val nextEngineFormula = event.formulaText ?: curCalc.engineFormulaText
+            current.copy(
+                calcState = curCalc.copy(
+                    activeAddressLabel = event.addressLabel ?: curCalc.activeAddressLabel,
+                    engineFormulaText = nextEngineFormula,
+                    formulaInputText = if (curCalc.isFormulaEditing) curCalc.formulaInputText else nextEngineFormula,
+                ),
+            )
+        }
+        is LokCallbackEvent.DocumentSizeOrPartsChanged -> current.copy(
+            session = current.session?.copy(
+                documentSizeTwips = event.sizeTwips,
+                currentPartIndex = event.currentPart,
+                parts = event.parts,
+                pageOrPartCount = event.parts.size,
+            ),
+        )
+        is LokCallbackEvent.UnoStateChanged -> applyUnoState(current, event.command, event.rawStateValue)
+        is LokCallbackEvent.JsDialogUpdated -> {
+            val payload = event.payload
+            when {
+                payload.actionType == JsDialogActionType.CLOSE -> current.copy(
+                    activeModalJsDialog = JsDialogTreeMerger.applyUpdate(current.activeModalJsDialog, payload),
+                    activeSidebarJsDialog = JsDialogTreeMerger.applyUpdate(current.activeSidebarJsDialog, payload),
+                )
+                payload.kind == JsDialogKind.SIDEBAR_DECK ||
+                    current.activeSidebarJsDialog?.dialogId == payload.dialogId -> current.copy(
+                    activeSidebarJsDialog = JsDialogTreeMerger.applyUpdate(current.activeSidebarJsDialog, payload),
+                )
+                else -> current.copy(
+                    activeModalJsDialog = JsDialogTreeMerger.applyUpdate(current.activeModalJsDialog, payload),
+                )
+            }
+        }
+        is LokCallbackEvent.CommentsUpdated -> {
+            val validSelection = current.selectedCommentId?.takeIf { id -> event.comments.any { it.id == id } }
+            current.copy(comments = event.comments, selectedCommentId = validSelection)
+        }
+        is LokCallbackEvent.SearchNotFound -> current.copy(
+            searchBarState = current.searchBarState?.copy(matchCount = 0, notFound = true),
+        )
+        is LokCallbackEvent.PasswordRequired -> current.copy(
+            loadingPhase = EditorUiState.LoadingPhase.PasswordPrompt(event.isToModify),
+        )
+        else -> current
+    }
+
+    /** A `.uno:` state broadcast: toggles, undo/redo availability, font and paragraph state. */
+    fun applyUnoState(current: EditorUiState, command: UnoCommand, rawState: String): EditorUiState {
+        val trimmed = rawState.trim()
+        val boolVal = trimmed.equals("true", ignoreCase = true)
+        return when (command) {
+            UnoCommand.TRACK_CHANGES -> current.copy(
+                trackChangesState = current.trackChangesState.copy(isRecording = boolVal),
+            )
+            UnoCommand.SHOW_TRACKED_CHANGES -> current.copy(
+                trackChangesState = current.trackChangesState.copy(isShowingChanges = boolVal),
+            )
+            UnoCommand.CALC_AUTO_FILTER -> current.copy(
+                calcState = current.calcState.copy(isAutoFilterActive = boolVal),
+            )
+            UnoCommand.CALC_FREEZE_PANES -> current.copy(
+                calcState = current.calcState.copy(
+                    isFrozenPanes = boolVal,
+                    frozenColumnCount = if (boolVal) current.calcState.frozenColumnCount else 0,
+                    frozenRowCount = if (boolVal) current.calcState.frozenRowCount else 0,
+                ),
+            )
+            else -> current.copy(formattingState = applyFormattingState(current, command, trimmed, boolVal))
+        }
+    }
+
+    private fun applyFormattingState(
+        current: EditorUiState,
+        command: UnoCommand,
+        trimmed: String,
+        boolVal: Boolean,
+    ) = current.formattingState.let { fmt ->
+        when (command) {
+            UnoCommand.BOLD -> fmt.copy(isBold = boolVal)
+            UnoCommand.ITALIC -> fmt.copy(isItalic = boolVal)
+            UnoCommand.UNDERLINE -> fmt.copy(isUnderline = boolVal)
+            UnoCommand.STRIKEOUT -> fmt.copy(isStrikeout = boolVal)
+            UnoCommand.UNDO -> fmt.copy(canUndo = trimmed.isNotEmpty() && !trimmed.equals("disabled", ignoreCase = true))
+            UnoCommand.REDO -> fmt.copy(canRedo = trimmed.isNotEmpty() && !trimmed.equals("disabled", ignoreCase = true))
+            UnoCommand.CHAR_FONT_NAME -> {
+                val parsedFont = trimmed.substringBefore(';').trim()
+                if (parsedFont.isNotEmpty() && !parsedFont.equals("disabled", ignoreCase = true)) {
+                    fmt.copy(fontName = parsedFont)
+                } else {
+                    fmt
+                }
+            }
+            UnoCommand.FONT_HEIGHT -> {
+                val parsedSize = trimmed.substringBefore(' ').toFloatOrNull()
+                if (parsedSize != null && parsedSize > 0f) fmt.copy(fontSizePt = parsedSize) else fmt
+            }
+            UnoCommand.LEFT_PARA -> if (boolVal) fmt.copy(alignment = TextAlignment.LEFT) else fmt
+            UnoCommand.CENTER_PARA -> if (boolVal) fmt.copy(alignment = TextAlignment.CENTER) else fmt
+            UnoCommand.RIGHT_PARA -> if (boolVal) fmt.copy(alignment = TextAlignment.RIGHT) else fmt
+            UnoCommand.JUSTIFY_PARA -> if (boolVal) fmt.copy(alignment = TextAlignment.JUSTIFY) else fmt
+            UnoCommand.DEFAULT_BULLET -> fmt.copy(isBulletedList = boolVal)
+            UnoCommand.DEFAULT_NUMBERING -> fmt.copy(isNumberedList = boolVal)
+            else -> fmt
+        }
+    }
+}

@@ -1,0 +1,225 @@
+package com.libreproject.feature.editorshell
+
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
+import com.libreproject.core.canvas.LongPressDragPhase
+import com.libreproject.core.canvas.SelectionHandleKind
+import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CalcFreezeMode
+import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.CloudSyncConflict
+import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.DocumentSecurityState
+import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EditingContext
+import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.FormattingToolbarState
+import com.libreproject.core.model.ImpressDrawState
+import com.libreproject.core.model.InspectorDeckType
+import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.MacroExecutionPolicy
+import com.libreproject.core.model.PresentationInkStroke
+import com.libreproject.core.model.PresentationLaserPoint
+import com.libreproject.core.model.SearchBarState
+import com.libreproject.core.model.SelectionOverlayState
+import com.libreproject.core.model.StarBasicMacroEntry
+import com.libreproject.core.model.StarMathState
+import com.libreproject.core.model.SyncBadgeState
+import com.libreproject.core.model.TrackChangesState
+import com.libreproject.core.model.Twip
+import com.libreproject.core.model.UnoArgValue
+import com.libreproject.core.model.UnoCommand
+
+@Immutable
+data class EditorUiState(
+    val loadingPhase: LoadingPhase = LoadingPhase.Initializing,
+    val session: DocumentSession? = null,
+    val activeContext: EditingContext = EditingContext.DEFAULT,
+    val selectionOverlay: SelectionOverlayState = SelectionOverlayState(),
+    val formattingState: FormattingToolbarState = FormattingToolbarState(),
+    /** Family names of the fonts the user imported (Font vault), offered next to the standard ones. */
+    val customFontFamilies: List<String> = emptyList(),
+    val comments: List<DocumentComment> = emptyList(),
+    val selectedCommentId: String? = null,
+    val trackChangesState: TrackChangesState = TrackChangesState(),
+    val calcState: CalcSpreadsheetState = CalcSpreadsheetState(),
+    val impressDrawState: ImpressDrawState = ImpressDrawState(),
+    val starMathState: StarMathState = StarMathState(),
+    val zoomPercent: Int = 100,
+    val activeInspectorSheet: InspectorDeckType? = null,
+    val activeModalJsDialog: JsDialogPayload? = null,
+    val activeSidebarJsDialog: JsDialogPayload? = null,
+    val isInPlaceOleActive: Boolean = false,
+    val syncStatus: SyncBadgeState = SyncBadgeState.SAVED,
+    val isExporting: Boolean = false,
+    val isPrinting: Boolean = false,
+    val searchBarState: SearchBarState? = null,
+    val recoveredFromCrash: Boolean = false,
+    val securityState: DocumentSecurityState = DocumentSecurityState(),
+    val detectedMacros: List<StarBasicMacroEntry> = emptyList(),
+    val macroPolicy: MacroExecutionPolicy = MacroExecutionPolicy.PROMPT_ALWAYS,
+    val activeConflict: CloudSyncConflict? = null,
+) {
+    sealed interface LoadingPhase {
+        data object Initializing : LoadingPhase
+        data class PasswordPrompt(
+            val isToModify: Boolean,
+            val errorMessage: String? = null,
+            /** The password just submitted was rejected. */
+            val wrongPassword: Boolean = false,
+        ) : LoadingPhase
+        data object Ready : LoadingPhase
+        data class FatalError(val reason: String?) : LoadingPhase
+    }
+}
+
+sealed interface EditorIntent {
+    /** Writer search & replace, comments and document comparison ([EditorWriterHandler]). */
+    sealed interface Writer : EditorIntent
+
+    /** Calc formula bar, headers, freeze panes and sheet tabs ([EditorCalcHandler]). */
+    sealed interface Calc : EditorIntent
+
+    /** Impress/Draw slides and layers, the slideshow and StarMath ([EditorPresentationHandler]). */
+    sealed interface Presentation : EditorIntent
+
+    /** Taps, long-press drags and selection handles on the canvas ([EditorCanvasInputHandler]). */
+    sealed interface Canvas : EditorIntent
+
+    /** Print, encryption/signing, macros, save conflicts and drops ([EditorDocumentServicesHandler]). */
+    sealed interface DocumentServices : EditorIntent
+
+    data class OpenDocument(val uri: DocumentUri) : EditorIntent
+    data class SubmitPassword(val password: String) : EditorIntent
+    data class ExecuteUno(val command: UnoCommand, val args: Map<String, UnoArgValue> = emptyMap()) : EditorIntent
+    data class SelectPart(val partIndex: Int) : EditorIntent
+    data class UpdateZoomMilli(val zoomMilli: Int) : EditorIntent
+    data class SendDocumentTap(val xTwip: Twip, val yTwip: Twip) : Canvas
+    data class SendDocumentDoubleTap(val xTwip: Twip, val yTwip: Twip) : Canvas
+    data class SendDocumentLongPress(val xTwip: Twip, val yTwip: Twip) : Canvas
+
+    /** A long press that may keep moving to extend the selection; see [LongPressDragPhase]. */
+    data class SendDocumentLongPressDrag(val phase: LongPressDragPhase, val xTwip: Twip, val yTwip: Twip) : Canvas
+    data class DragSelectionHandle(
+        val handle: SelectionHandleKind,
+        val action: LokEngineGateway.TouchAction,
+        val xTwip: Twip,
+        val yTwip: Twip,
+    ) : Canvas
+    data object MarkDocumentModified : EditorIntent
+    data object SaveToOrigin : EditorIntent
+    data class ExportDocument(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
+    data object OnAppBackgrounded : EditorIntent
+    data class ToggleInspectorDeck(val deck: InspectorDeckType?) : EditorIntent
+    data class SelectInspectorDeck(val deck: InspectorDeckType) : EditorIntent
+    data object ToggleSearchBar : Writer
+    data class UpdateSearchQuery(val query: String) : Writer
+    data class UpdateReplaceQuery(val replaceQuery: String) : Writer
+    data object ToggleReplaceExpanded : Writer
+    data object ToggleSearchMatchCase : Writer
+    data object ToggleSearchRegex : Writer
+    data class ExecuteSearch(val backward: Boolean = false) : Writer
+    data class ExecuteReplace(val replaceAll: Boolean = false) : Writer
+    data class SelectComment(val commentId: String) : Writer
+    data class AddComment(val text: String) : Writer
+    data class ReplyToComment(val parentId: String, val text: String) : Writer
+    data class ResolveComment(val commentId: String) : Writer
+    data class DeleteComment(val commentId: String) : Writer
+    data class CompareWithDocument(val compareUri: DocumentUri) : Writer
+    data class UpdateFormulaInput(val text: String) : Calc
+    data class CommitFormulaBarText(val formula: String) : Calc
+    data object CancelFormulaEdit : Calc
+    data class NavigateToCellAddress(val address: String) : Calc
+    data class InsertCalcFunctionTemplate(val functionName: String) : Calc
+    data class ResizeCalcHeader(val axis: CalcHeaderAxis, val index: Int, val newSizeTwips: Twip) : Calc
+    data class SelectCalcHeader(val axis: CalcHeaderAxis, val index: Int) : Calc
+    data object SelectAllCalcCells : Calc
+    data class ToggleCalcFreezePanes(val mode: CalcFreezeMode) : Calc
+    data class AddCalcSheet(val name: String) : Calc
+    data class RenameCalcSheet(val partIndex: Int, val newName: String) : Calc
+    data class DuplicateCalcSheet(val partIndex: Int) : Calc
+    data class MoveCalcSheet(val fromIndex: Int, val toIndex: Int) : Calc
+    data class SetCalcSheetTabColor(val partIndex: Int, val colorHex: String?) : Calc
+    data class ToggleCalcSheetProtection(val partIndex: Int) : Calc
+    data class DeleteCalcSheet(val partIndex: Int) : Calc
+    data object ExitInPlaceOle : EditorIntent
+    // Impress, Draw, Slideshow & StarMath intents
+    data object AddSlide : Presentation
+    data class DuplicateSlide(val partIndex: Int) : Presentation
+    data class DeleteSlide(val partIndex: Int) : Presentation
+    data class MoveSlide(val fromIndex: Int, val toIndex: Int) : Presentation
+    data class ToggleHideSlide(val partIndex: Int) : Presentation
+    data class ToggleSlideSelection(val partIndex: Int) : Presentation
+    data object ToggleMasterView : Presentation
+    data object ToggleBezierMode : Presentation
+    data class ApplySlideTransition(val transitionId: String, val durationSec: Float) : Presentation
+    data class AddDrawLayer(val name: String) : Presentation
+    data class SelectDrawLayer(val index: Int) : Presentation
+    data class ToggleDrawLayerVisibility(val index: Int) : Presentation
+    data class DeleteDrawLayer(val index: Int) : Presentation
+    data object StartSlideshow : Presentation
+    data object StopSlideshow : Presentation
+    data class SlideshowGoToSlide(val slideIndex: Int) : Presentation
+    data object ToggleSlideshowTimer : Presentation
+    data object ResetSlideshowTimer : Presentation
+    data object TickSlideshowTimer : Presentation
+    data object ToggleSlideshowLaser : Presentation
+    data class UpdateSlideshowLaser(val point: PresentationLaserPoint?) : Presentation
+    data object ToggleSlideshowInk : Presentation
+    data class SelectSlideshowInkColor(val colorHex: String) : Presentation
+    data class AppendSlideshowInkStroke(val slideIndex: Int, val stroke: PresentationInkStroke) : Presentation
+    data class ClearSlideshowInk(val slideIndex: Int) : Presentation
+    data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : Presentation
+    data class UpdateExternalDisplayName(val displayName: String?) : Presentation
+    data class UpdateStarMathMarkup(val markup: String) : Presentation
+    data class InsertStarMathSymbol(val token: String) : Presentation
+    data class CommitStarMathMarkup(val markup: String) : Presentation
+    // Milestone 6: Security, X.509 Signatures, StarBasic Macros, Print & Conflict Compare
+    data object PrintDocument : DocumentServices
+    data class SaveEncryptedCopy(val password: String) : DocumentServices
+    data class SignDocumentWithX509(val signerCommonName: String) : DocumentServices
+    data class SetMacroPolicy(val policy: MacroExecutionPolicy) : DocumentServices
+    data class ApproveAndRunMacro(val macro: StarBasicMacroEntry) : DocumentServices
+    data object ResolveConflictByCompare : DocumentServices
+    data object DismissConflictDialog : DocumentServices
+    // Milestone 7: Cross-Window Drag & Drop & Desktop Shortcut Routing
+    data class HandleDroppedText(val text: String, val xTwip: Twip, val yTwip: Twip) : DocumentServices
+    /**
+     * [onSourceReleased] is called once the image was copied out of [imageUri] (or was not going to
+     * be): the drop's temporary read grant must last until then.
+     */
+    data class HandleDroppedImage(
+        val imageUri: DocumentUri,
+        val xTwip: Twip,
+        val yTwip: Twip,
+        val onSourceReleased: () -> Unit = {},
+    ) : DocumentServices
+    data class HandleDesktopShortcut(val command: UnoCommand) : EditorIntent
+    data class DispatchJsDialogEvent(
+        val dialogId: String,
+        val widgetId: String,
+        val action: String,
+        val data: String? = null,
+    ) : EditorIntent
+    data class DismissJsDialog(val dialogId: String) : EditorIntent
+    data object RequestNavigateBack : EditorIntent
+    data object RetryOpen : EditorIntent
+}
+
+sealed interface EditorSideEffect {
+    data class ShowRecoveryBanner(val message: String) : EditorSideEffect
+    data object ShowSavedToast : EditorSideEffect
+    data object ShowEncryptedToast : EditorSideEffect
+    data object ShowSignedToast : EditorSideEffect
+    data class ShowMacroExecutedToast(val macroName: String) : EditorSideEffect
+    data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
+    data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect
+    data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect
+    data object ShowDroppedTextToast : EditorSideEffect
+    data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
+    /** A localized error; [detail] is the technical cause (e.g. an exception message), if any. */
+    data class ShowError(@StringRes val messageRes: Int, val detail: String? = null) : EditorSideEffect
+    data object FinishDocumentActivity : EditorSideEffect
+}

@@ -1,16 +1,8 @@
 package com.libreproject.feature.suite.impress
 
-import android.app.Presentation
-import android.content.Context
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Paint as AndroidPaint
-import android.graphics.Path as AndroidPath
 import android.hardware.display.DisplayManager
-import android.os.Bundle
 import android.view.Display
-import android.view.View
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -19,15 +11,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -57,8 +40,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,23 +51,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
-import com.libreproject.core.designsystem.SlideshowColorTokens
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
@@ -501,368 +474,7 @@ fun ImpressSlideshowOverlay(
     }
 }
 
-@Composable
-private fun InteractiveSlideStage(
-    documentTitle: String,
-    slideNumber: Int,
-    totalSlides: Int,
-    slideName: String,
-    isLaserActive: Boolean,
-    laserPoint: PresentationLaserPoint?,
-    isInkActive: Boolean,
-    activeInkColorHex: String,
-    strokes: List<PresentationInkStroke>,
-    liveDraftPoints: MutableList<PresentationStrokePoint>,
-    slideImage: ImageBitmap?,
-    aspectRatio: Float,
-    onStageWidthChanged: (Int) -> Unit,
-    onStep: (Int) -> Unit,
-    onLaserMove: (PresentationLaserPoint?) -> Unit,
-    onFinishStroke: (List<PresentationStrokePoint>) -> Unit,
-) {
-    val latestIsLaser by rememberUpdatedState(isLaserActive)
-    val latestIsInk by rememberUpdatedState(isInkActive)
-    val latestOnStep by rememberUpdatedState(onStep)
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = SlideshowColorTokens.Stage,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        // Largest slide-shaped box that fits: letterboxed rather than cropped or overflowing.
-        modifier = Modifier
-            .aspectRatio(aspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f))
-            .onSizeChanged { onStageWidthChanged(it.width) },
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (slideImage != null) {
-                Image(
-                    bitmap = slideImage,
-                    contentDescription = slideName.ifBlank { stringResource(R.string.suite_impress_slide_fallback, slideNumber) },
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(LibreSpacing.lg),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = slideName.ifBlank { stringResource(R.string.suite_impress_slide_fallback, slideNumber) },
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = SlideshowColorTokens.OnStage,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "$documentTitle · $slideNumber / $totalSlides",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SlideshowColorTokens.OnStageMuted,
-                    modifier = Modifier.padding(top = LibreSpacing.sm),
-                )
-            }
-
-            // Laser pointer + real-time stylus/touch ink annotation canvas
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (!latestIsLaser && !latestIsInk) {
-                                // Plain presenting: swipe or tap to change slides.
-                                var moved = false
-                                var last = down.position
-                                while (true) {
-                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                    last = change.position
-                                    if (!moved && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                                        moved = true
-                                    }
-                                    if (!change.pressed) {
-                                        val step = SlideGestureMath.stageGestureStep(
-                                            moved = moved,
-                                            totalDx = last.x - down.position.x,
-                                            totalDy = last.y - down.position.y,
-                                            upX = last.x,
-                                            stageWidthPx = size.width,
-                                            swipeThresholdPx = 48.dp.toPx(),
-                                        )
-                                        if (step != 0) latestOnStep(step)
-                                        break
-                                    }
-                                }
-                                return@awaitEachGesture
-                            }
-                            down.consume()
-
-                            fun toNormalized(pos: Offset): PresentationStrokePoint {
-                                val nx = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                val ny = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                return PresentationStrokePoint(nx, ny)
-                            }
-
-                            if (latestIsLaser) {
-                                val startPt = toNormalized(down.position)
-                                onLaserMove(PresentationLaserPoint(startPt.normX, startPt.normY))
-                                try {
-                                    drag(down.id) { change ->
-                                        change.consume()
-                                        val pt = toNormalized(change.position)
-                                        onLaserMove(PresentationLaserPoint(pt.normX, pt.normY))
-                                    }
-                                } finally {
-                                    // Also when the gesture is cancelled, or the dot would stay on the slide.
-                                    onLaserMove(null)
-                                }
-                            } else if (latestIsInk) {
-                                liveDraftPoints.clear()
-                                liveDraftPoints.add(toNormalized(down.position))
-                                try {
-                                    drag(down.id) { change ->
-                                        change.consume()
-                                        liveDraftPoints.add(toNormalized(change.position))
-                                    }
-                                } finally {
-                                    // A cancelled gesture keeps what was drawn so far instead of leaving a
-                                    // half stroke stuck in the live draft layer.
-                                    val finished = liveDraftPoints.toList()
-                                    liveDraftPoints.clear()
-                                    onFinishStroke(finished)
-                                }
-                            }
-                        }
-                    },
-            ) {
-                fun drawInkList(points: List<PresentationStrokePoint>, colorHex: String, widthDp: Float) {
-                    if (points.size < 2) return
-                    val path = Path().apply {
-                        moveTo(points[0].normX * size.width, points[0].normY * size.height)
-                        for (i in 1 until points.size) {
-                            lineTo(points[i].normX * size.width, points[i].normY * size.height)
-                        }
-                    }
-                    drawPath(
-                        path = path,
-                        color = parseSlideshowColor(colorHex),
-                        style = Stroke(
-                            width = widthDp.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                    )
-                }
-
-                strokes.forEach { stroke ->
-                    drawInkList(stroke.points, stroke.colorHex, stroke.strokeWidthDp)
-                }
-                if (liveDraftPoints.size >= 2) {
-                    drawInkList(liveDraftPoints, activeInkColorHex, 3f)
-                }
-
-                if (isLaserActive && laserPoint != null) {
-                    val cx = laserPoint.normX * size.width
-                    val cy = laserPoint.normY * size.height
-                    drawCircle(color = SlideshowColorTokens.LaserHalo, radius = 16.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(color = SlideshowColorTokens.Laser, radius = 6.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(color = SlideshowColorTokens.OnStage, radius = 2.dp.toPx(), center = Offset(cx, cy))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PresenterConsoleSideColumn(
-    nextSlide: DocumentPart?,
-    nextImage: ImageBitmap?,
-    aspectRatio: Float,
-    speakerNotes: String,
-    onUpdateSpeakerNotes: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-    ) {
-        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(LibreSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-            ) {
-                Text(
-                    text = stringResource(R.string.suite_slideshow_next_preview),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(6.dp))
-                        .padding(LibreSpacing.sm),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs)) {
-                        if (nextImage != null) {
-                            Image(
-                                bitmap = nextImage,
-                                contentDescription = null,
-                                contentScale = ContentScale.FillBounds,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(aspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)),
-                            )
-                        }
-                        Text(
-                            text = nextSlide?.let { "#${it.index + 1} · ${it.name}" }
-                                ?: stringResource(R.string.suite_slideshow_last_slide),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-            }
-        }
-
-        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(LibreSpacing.sm),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-            ) {
-                Text(
-                    text = stringResource(R.string.suite_slideshow_speaker_notes),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                OutlinedTextField(
-                    value = speakerNotes,
-                    onValueChange = onUpdateSpeakerNotes,
-                    placeholder = { Text(stringResource(R.string.suite_slideshow_speaker_notes_hint)) },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-private data class ExternalSlideFrame(
-    val documentTitle: String,
-    val slideNumber: Int,
-    val totalSlides: Int,
-    val slideName: String,
-    val laserPoint: PresentationLaserPoint?,
-    val strokes: List<PresentationInkStroke>,
-    val slideBitmap: android.graphics.Bitmap? = null,
-)
-
-/**
- * Android [Presentation] window projected onto a secondary HDMI / Miracast / USB-C display,
- * mirroring the live slide, laser pointer dot, and stylus ink annotations in real time.
- */
-private class ExternalSlidePresentation(
-    outerContext: Context,
-    display: Display,
-) : Presentation(outerContext, display) {
-
-    private var stageView: ExternalSlideStageView? = null
-    private var pendingFrame: ExternalSlideFrame? = null
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val view = ExternalSlideStageView(context)
-        stageView = view
-        setContentView(view)
-        pendingFrame?.let { view.setFrame(it) }
-    }
-
-    fun updateFrame(frame: ExternalSlideFrame) {
-        pendingFrame = frame
-        stageView?.setFrame(frame)
-    }
-}
-
-private class ExternalSlideStageView(context: Context) : View(context) {
-    private var frame: ExternalSlideFrame? = null
-    private val titlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = SlideshowColorTokens.OnStage.toArgb()
-        textAlign = AndroidPaint.Align.CENTER
-        textSize = 72f
-    }
-    private val subtitlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = SlideshowColorTokens.SlideBorder.toArgb()
-        textAlign = AndroidPaint.Align.CENTER
-        textSize = 32f
-    }
-    private val inkPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        style = AndroidPaint.Style.STROKE
-        strokeCap = AndroidPaint.Cap.ROUND
-        strokeJoin = AndroidPaint.Join.ROUND
-    }
-    private val laserGlowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = SlideshowColorTokens.LaserHaloExternal.toArgb()
-        style = AndroidPaint.Style.FILL
-    }
-    private val bitmapPaint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
-    private val slideRect = android.graphics.RectF()
-    private val laserCorePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = SlideshowColorTokens.Laser.toArgb()
-        style = AndroidPaint.Style.FILL
-    }
-
-    fun setFrame(next: ExternalSlideFrame) {
-        frame = next
-        invalidate()
-    }
-
-    override fun onDraw(canvas: AndroidCanvas) {
-        super.onDraw(canvas)
-        canvas.drawColor(SlideshowColorTokens.Stage.toArgb())
-        val f = frame ?: return
-        val w = width.toFloat().coerceAtLeast(1f)
-        val h = height.toFloat().coerceAtLeast(1f)
-
-        val bitmap = f.slideBitmap?.takeUnless { it.isRecycled }
-        if (bitmap != null) {
-            // Letterboxed to the display, like a projector.
-            val scale = minOf(w / bitmap.width, h / bitmap.height)
-            val dw = bitmap.width * scale
-            val dh = bitmap.height * scale
-            slideRect.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
-            canvas.drawBitmap(bitmap, null, slideRect, bitmapPaint)
-        } else {
-            canvas.drawText(f.slideName.ifBlank { context.getString(R.string.suite_impress_slide_fallback, f.slideNumber) }, w * 0.5f, h * 0.48f, titlePaint)
-            canvas.drawText("${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}", w * 0.5f, h * 0.58f, subtitlePaint)
-        }
-
-        for (stroke in f.strokes) {
-            if (stroke.points.size < 2) continue
-            val cleanHex = stroke.colorHex.trim().removePrefix("#")
-            val rgb = cleanHex.toLongOrNull(16) ?: 0xD32F2FL
-            inkPaint.color = (0xFF000000L or (rgb and 0xFFFFFFL)).toInt()
-            inkPaint.strokeWidth = stroke.strokeWidthDp * 2.5f
-            val path = AndroidPath().apply {
-                moveTo(stroke.points[0].normX * w, stroke.points[0].normY * h)
-                for (i in 1 until stroke.points.size) {
-                    lineTo(stroke.points[i].normX * w, stroke.points[i].normY * h)
-                }
-            }
-            canvas.drawPath(path, inkPaint)
-        }
-
-        f.laserPoint?.let { lp ->
-            val lx = lp.normX * w
-            val ly = lp.normY * h
-            canvas.drawCircle(lx, ly, 26f, laserGlowPaint)
-            canvas.drawCircle(lx, ly, 10f, laserCorePaint)
-        }
-    }
-}
-
-private fun parseSlideshowColor(hex: String): Color {
+internal fun parseSlideshowColor(hex: String): Color {
     val clean = hex.trim().removePrefix("#")
     val rgb = clean.toLongOrNull(16) ?: 0xD32F2FL
     return Color((0xFF000000L or (rgb and 0xFFFFFFL)).toInt())

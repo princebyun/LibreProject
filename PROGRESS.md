@@ -8,31 +8,26 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main` (`origin/main` = `https://github.com/princebyun/LibreProject.git`). 묶음 1 = `a655f24`·`e6a4878`, 묶음 2·3 = `a9d39e2`, 묶음 4-⑭ = 이 메모와 같은 커밋. 모두 `origin/main`에 푸시됨. **WIP 브랜치 없음, 미완성 코드 없음.**
-  - **빌드/테스트 상태**: **정상 빌드 완료** — Windows `x86_64` (JDK `17.0.12` / NDK `27.3.13750724`)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :app:processDebugMainManifest` 통과(**exit 0, 단위 테스트 180건 / 실패 0건**). 병합 매니페스트에서 기본 `WorkManagerInitializer` 제거 확인. 빌드 중 Windows 파일 잠금(`classes.jar`)이 나면 `gradlew --stop` 후 재실행.
-  - Release APK는 재생성하지 않음(`dist-apk/` 산출물은 `d40cda3` 기준). 실기기 스모크 테스트 전 `scripts/build-android-apk.ps1 -Release`로 재생성 필요.
-- **이번 세션 완료 항목**
-  - **묶음 2·3 커밋** (`a9d39e2`): 이전 세션에서 완료·검증한 이슈 7~13 변경분(상세는 아래 "이전 세션 요약").
-  - **묶음 4-⑭ 코딩 표준·아키텍처 경계 정비 (이슈 14)**
-    - **WebDAV 워커 → `@HiltWorker`**: `WebDavSyncWorker`를 `WebDavSyncEngine.kt`에서 신규 `core/data/.../WebDavSyncWorker.kt`로 분리하고 `@AssistedInject`로 `WebDavHttpClient`·`WebDavCredentialStore`를 주입받음(워커 안의 `Dispatchers.IO` 직접 생성 제거). 같은 파일에 `WebDavUploadQueue`(인터페이스)·`WorkManagerWebDavUploadQueue`(WorkManager 등록)·`WebDavSyncScheduler`(최근 `file:` 문서 선택 → 업로드 큐 등록, `WebDavSyncRequest.Scheduled/NothingToSync` 반환). `DataModule`에 큐 바인딩, `core:data`에 `androidx.hilt:hilt-work` + `ksp(androidx.hilt:hilt-compiler)`.
-    - **모듈 경계**: `HomeScreen`의 `WebDavSyncWorker`·WorkManager 직접 호출 제거, `HomeViewModel`의 `File`/`URI` 접근 제거 → VM은 `WebDavSyncScheduler`만 호출하고 `HomeSideEffect.WebDavSyncScheduled`/`WebDavNothingToSync`로 스낵바만 요청.
-    - **Application**: `LibreApplication`이 `Configuration.Provider`(HiltWorkerFactory)를 구현하고, `@DefaultDispatcher`를 주입받아 앱 스코프를 만듦(하드코딩 `Dispatchers.Default` 제거). `AndroidManifest.xml`에서 `androidx.startup`의 `WorkManagerInitializer`를 `tools:node="remove"`. main 소스에 남은 `Dispatchers.*`는 `DispatchersModule`뿐.
-    - **문자열 리소스화**: `CalcFormulaBar` 함수 설명 26건 → `suite_calc_fx_desc_*`(`CalcFunctionSpec.descriptionRes`, 함수 검색도 리소스 문자열로 매칭). `EditorViewModel` 영문 오류 13곳 → `EditorSideEffect.ShowError(@StringRes messageRes, detail)` + `editor_error_*`(화면에서 "메시지 (원인)" 형식으로 합성), `FatalError.reason`은 nullable + `editor_error_unknown` 대체 문구. `BaseStudioScreen` 제목 대체값·표 칩·엔진/실행 결과/폼 바인딩/열 라벨을 포맷 문자열로, INSERT 템플릿의 영문 샘플 값('New Item' 등)을 활성 표 열 수만큼의 빈 리터럴로 교체. `BaseStudioViewModel`의 영문 메시지 4곳도 리소스화(`ShowMessage(@StringRes, arg)`, `Error(message: String?)`). 슬라이드 이름 대체값 `"Slide N"` → `suite_impress_slide_fallback`.
-    - **테마 토큰**: `core:designsystem`에 `DocumentCanvasColors`(Light/Dark, `current()`는 `MaterialTheme` surface 밝기로 선택)와 `SlideshowColorTokens`(발표 무대는 테마와 무관하게 항상 어두움) 추가. `DocumentTiledSurface`는 `AndroidView.update`에서 `setCanvasColors()`로 데스크·플레이스홀더·타일 테두리 색을 테마에 맞춤(바뀔 때만 다시 그림). `ImpressSlideshowOverlay`(Compose 무대·레이저, 외부 디스플레이 `View`)의 하드코딩 RGB/hex 전부 토큰으로 교체.
-    - **문서 정합성**: `README.md` Milestone 2~7 체크, 감사 후속 수정 진행 줄 추가, 삭제된 C++ 래스터라이저 설명을 현행 "내장 미리보기(읽기 전용, Android 텍스트 렌더링)"로 갱신, 로컬 절대경로(`file:///d:/...`) 링크를 상대경로로 교정.
-- **이전 세션 요약 (묶음 2·3, `a9d39e2`)**
-  - ⑦ 롱프레스 연속 선택(`setTextSelection`/`setGraphicSelection` JNI 경로, `LongPressDragPhase`), ⑧ Calc 헤더 경계 판정, ⑨ 한글 IME 조합 확정·포커스 복원(`CanvasInputSequencer`·`CanvasInputBridge`), ⑩ 교차 창 이미지 드롭 권한(`SharedReleaseLatch`).
-  - ⑪ 인셋·IME 캐럿 스크롤(`ViewportController.ensureVisible`)·가로 폰 레이아웃(`EditorLayout`)·우클릭 메뉴 클램핑·터치 타겟·읽기 전용 사유 배너, ⑫ LOK 콜백/ABI 슬롯 업스트림 정렬·암호 콜백·stride/BGRA 타일·Embedded 미리보기 읽기 전용(Kotlin 렌더러), ⑬ 저장 시마다 재봉인하는 암호화·ODF 규격 패키징, 슬라이드 드래그 재정렬·실제 슬라이드 이미지, Keystore WebDAV 자격 증명, 사용자 글꼴 엔진 연동.
+  - **브랜치**: `main`. 묶음 1~4-⑭는 `origin/main`에 푸시됨(`e29d47e`까지). 묶음 4-⑮(초대형 파일 분할) = 이 메모와 같은 커밋, `origin/main`에 푸시됨. **WIP 브랜치 없음, 미완성 코드 없음(정상 빌드 완료).**
+  - **빌드/테스트 상태**: aarch64 Linux(JDK `17.0.21` / Android SDK, `/home/droid/libre-build` ext4 스테이징)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :app:processDebugMainManifest` 통과(**exit 0, 단위 테스트 193건 / 실패 0건** — 기존 180 + 신규 13).
+  - Release APK는 재생성하지 않음. **주의: `scripts/build-android-apk.sh`·`.ps1`이 삭제된 `embedded_rasterizer.cpp`를 아직 컴파일 목록에 넣고 있어 Release 빌드 전에 수정 필요**(⑫에서 C++ 래스터라이저 삭제 시 누락).
+- **이번 세션 완료 항목 — 묶음 4-⑮ 초대형 파일 단일 책임 분리 (동작 변경 없음)**
+  - **`EditorViewModel` (2,431 → 355줄)**: 상태·인텐트·사이드이펙트는 `EditorContract.kt`, 인텐트는 도메인별 sealed 마커(`EditorIntent.Writer/Calc/Presentation/Canvas/DocumentServices`)로 묶어 VM의 `when`이 그룹 단위로 핸들러에 위임(양쪽 모두 exhaustive). 핸들러: `EditorWriterHandler`(검색·주석·비교), `EditorCalcHandler`, `EditorPresentationHandler`(Impress·Draw·슬라이드쇼·Math), `EditorCanvasInputHandler`(포인터 큐·롱프레스·핸들), `EditorDocumentServicesHandler`(인쇄·매크로·충돌·드롭). 저장 계열은 `EditorPersistence`(체크포인트·원본 저장·암호화·서명·내보내기·뒤로가기 저장·해제, `persistenceMutex`/`EditSequenceTracker` 소유), 열기·콜백 구독은 `EditorSessionController`, LOK 콜백→UiState는 순수 함수 `EditorLokEventReducer`. 공용 컨텍스트 `EditorHost`/`EditorDomainHandler`(`postUno`, `postUnoOnPart`, `pressEscape`).
+  - **`EditorScreen` (1,535 → 248줄)**: `EditorRoute.kt`, `EditorTopBar.kt`, `EditorBottomChrome.kt`, `EditorAdaptiveWorkspace.kt`, `EditorSheetsAndDialogs.kt`(+`EditorDialogState`). 고정 패널/모달 시트에 중복되던 인스펙터 덱 호출 3종을 `EditorInspectorDeckContent` 하나로 통합.
+  - **기타 11개**: `CalcToolsAndInspector` → `CalcToolbarStrip`/`CalcInspectorDecks`/`CalcDataAndStylesDecks`/`CalcReviewDecks`; `DrawShapeToolsAndInspector` → `DrawShapeToolbarStrip`/`ImpressDrawInspectorDecks`/`ImpressDrawDeckPanels`; `JsDialogRenderer` → +`JsDialogHosts`/`JsDialogCollectionWidgets`; `BaseStudioScreen` → +`BaseTablesTab`/`BaseSqlQueriesTab`/`BaseFormsAndReportsTabs`; `WriterInspectorDecks` → +`WriterReviewDecks`; `ImpressSlideshowOverlay` → +`SlideshowStage`/`ExternalSlideDisplay`; `OdbDatabaseRepository` → +`OdbSqlEngine`; `SelectionOverlayCanvas` → +`SelectionHandleGeometry`; `DocumentTiledSurface` → +`LibreTiledSurfaceView`; `DefaultLokEngineGateway`(768 → 433) → +`LokSessionRecord`/`LokNativeCallbackRouter`/`EmbeddedPartEditor`(Embedded 시트·슬라이드 목록 편집을 순수 함수로).
+  - 선언 이동은 무손실 검증(원본 대비 줄 단위 비교, `private`→`internal` 승격만 차이). 신규 테스트: `EditorLokEventReducerTest`(6), `EmbeddedPartEditorTest`(7).
 - **중단 지점 및 주의사항**
-  - **작업 중이던 파일 없음** — ⑭는 끝까지 완료. 다음 착수 대상 ⑮(대형 파일 분할)는 아직 손대지 않음.
+  - **작업 중이던 파일 없음** — ⑮ 대상은 모두 완료. `ImpressSlideshowOverlay.kt`만 518줄(본체 Composable 하나가 389줄)로 목표(≤500)를 약간 초과.
+  - ⑮ 범위 밖 500줄 초과 파일: `DocumentModels.kt`(714), `LokInputConnection.kt`(630), `ImpressSlideSorter.kt`(621), `CalcHeadersOverlay.kt`(610), `WorkingCopyCoordinator.kt`(532) — 필요 시 후속 분할.
+  - 메뉴 열림 상태(`showExportMenu`/`showMoreMenu`)는 `EditorTopBar` 내부로 옮겨져 슬라이드쇼 종료 후 닫힌 상태로 돌아옴(그 외 다이얼로그 상태는 기존처럼 유지).
+  - **⑭ 잔여 과제 유지**: WebDAV 백그라운드 업로드 ETag 미전달, `ShowError.detail` 영문 원문, 다크 모드 페이지 색, `values-en` 부재, 범위 밖 하드코딩 색·문자열.
   - **⑭ 관련 실기기 미검증**: `HiltWorkerFactory`로 `WebDavSyncWorker` 생성(on-demand WorkManager 초기화), 다크 모드에서 캔버스 데스크/플레이스홀더 색 전환.
-  - **⑭ 관련 고민/잔여**: (1) `WorkManagerWebDavUploadQueue`는 `KEY_EXPECTED_ETAG`를 넣지 않음(이전과 동일) → 백그라운드 업로드는 원격 변경을 감지하지 못하고 덮어씀; 최근 동기화 ETag를 저장해 넘기는 작업 필요. (2) `ShowError`의 `detail`은 예외 원문(영문일 수 있음)을 괄호로 덧붙임. (3) 다크 모드에서도 문서 페이지 자체는 엔진이 그린 밝은 색 그대로이며 타일 도착 전 플레이스홀더만 어두움. (4) 이번 범위 밖 파일에도 `Color(0x…)`·영문 문자열이 일부 남아 있음(⑮ 분할 시 같이 정리 권장). (5) `strings.xml`은 기본(한국어) 리소스만 있음 — 다국어 지원 시 `values-en` 추가 필요.
   - **실기기 미검증 (묶음 1~3)**: Full LOK 전 경로(교정된 함수 테이블, 암호 콜백, stride/BGRA, 슬라이드쇼 `paintPartTile` 이미지, `user/fonts` 적재), 키보드 표시 시 캐럿 스크롤, 가로 폰 레이아웃, 외부 디스플레이 출력, Keystore 키 생성, SAF `ContentResolverWriteTarget`·스와이프 복구·`configChanges`·`intoExisting`, `setTextSelection`/`setGraphicSelection`·`restartInput` 후 조합.
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, (d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, (g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지, (h) **JSDialog**: 업스트림에 `JSDIALOG` 콜백이 없고 프로젝트 상수 `50`은 업스트림 `INVALIDATE_SHEET_GEOMETRY`와 충돌, `sendDialogEvent`는 로그만 남기는 no-op, (i) 앱 자체 암호화 형식(AES-256-GCM, `content.xml.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
-  - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 별도 요청이 없는 한 디버그 APK(`:app:assembleDebug`)는 생성하지 않으며, 로컬 패키징 시 `scripts/build-android-apk.sh --release` 또는 `scripts/build-android-apk.ps1 -Release`로 Release APK만 생성 후 데몬·캐시를 즉시 정리합니다.
+  - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat testDebugUnitTest`로 180건 통과를 먼저 확인하세요.
-  - 이어서 **묶음 4-⑮(초대형 파일 분할)**: 가장 먼저 `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt`(약 2,430줄)를 동작 변경 없이 도메인별 핸들러(세션·저장 / Writer·주석·검색 / Calc / Impress·Draw·슬라이드쇼·Math / 보안·인쇄·드롭)로 분리하고, 한 파일씩 옮길 때마다 `:feature:editor-shell:testDebugUnitTest`를 돌리세요. 줄 번호는 인계서 작성 시점 기준이라 실제 위치를 다시 확인해야 합니다.
+  - `git pull --ff-only origin main` 후 `testDebugUnitTest`로 193건 통과를 먼저 확인하세요.
+  - **가장 먼저 `scripts/build-android-apk.sh`(396행 부근)와 `scripts/build-android-apk.ps1`(222행 부근)에서 삭제된 `embedded_rasterizer.cpp` 컴파일 항목을 제거**(`lok_bridge_jni.cpp`만 남김) → `scripts/build-android-apk.sh --release`로 Release APK 재생성 → 실기기 스모크 테스트(편집기 전 화면, 인스펙터 고정/시트, 슬라이드쇼, 저장·암호화·서명·뒤로가기 저장).
 
 ---
 
@@ -111,14 +106,14 @@
     - **위치**: `feature/editor-shell/src/main/kotlin/com/libreproject/feature/editorshell/EditorViewModel.kt` (`L1529-L1543`), `core/data/src/main/kotlin/com/libreproject/core/data/DocumentSecurityInspector.kt` (`L225-L238`, `L336-L341`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/impress/ImpressSlideSorter.kt` (`L179-L205`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/impress/ImpressSlideshowOverlay.kt` (`L475-L494`), `feature/home/src/main/kotlin/com/libreproject/feature/home/HomeScreen.kt` (`L122-L145`), `feature/home/src/main/kotlin/com/libreproject/feature/home/HomeViewModel.kt` (`L61-L66`), `feature/suite-editors/src/main/kotlin/com/libreproject/feature/suite/WriterFormattingBar.kt` (`L316-L324`)
     - **원인**: (a) 암호화 저장 직후 `workingCopyCoordinator.saveToOrigin()`이 `saveWorkingCopy()`를 재호출해 평문으로 다시 덮어쓰는 순서 버그 및 `DocumentSecurityInspector`의 ODF `mimetype` 무압축 첫 엔트리 미준수. (b) `ImpressSlideSorter` 드래그 재정렬 미구현, `ImpressSlideshowOverlay` 실제 슬라이드 타일 미렌더링 및 일반 모드 좌우 스와이프/탭 전환 부재. (c) WebDAV 비밀번호/토큰(Keystore) 입력·보관 누락 및 SAF 문서 미동기화 시에도 예약 완료 스낵바 오표시. (d) `TemplateAndFontVault` 커스텀 폰트가 엔진 및 서식바 글꼴 드롭다운에 미연동.
 
-### D. 아키텍처(`GEMINI.md` / `ARCHITECTURE.md`) 준수 및 대형 파일 리팩토링 대상 (묶음 4 — ⑭ ✅ 2026-12-04 완료, ⑮ 미착수)
+### D. 아키텍처(`GEMINI.md` / `ARCHITECTURE.md`) 준수 및 대형 파일 리팩토링 대상 (묶음 4 — ⑭ ✅ 2026-12-04, ⑮ ✅ 2026-12-06 완료)
 
 14. ✅ **코딩 표준 및 아키텍처 경계 정비**
     - **모듈 경계·Dispatcher 주입**: `HomeScreen.kt`(`L61-L62`, `L131`)의 `WebDavSyncWorker`/`File` 직접 호출을 `HomeViewModel`/`core:data`로 이동; `LibreApplication.kt`(`L18`) 및 `WebDavSyncWorker.kt`(`L291` — `@HiltWorker` 전환)의 하드코딩 `Dispatchers` 제거.
     - **리소스·테마 토큰 분리**: `CalcFormulaBar.kt`(`L78-L104`, 함수 설명 26건), `EditorViewModel.kt`(하드코딩 영문 에러 문자열), `BaseStudioScreen.kt`(`L152`, `L386-L391`)를 `strings.xml`로 이전; `ImpressSlideshowOverlay.kt`·`DocumentTiledSurface.kt`의 하드코딩 RGB/hex 색상을 다크모드 대응 테마 토큰으로 교체.
     - **문서 정합성**: `README.md`(`L96-L101`)의 Milestone 2~7 체크박스 미체크 상태를 완료 현황과 동기화.
 
-15. **초대형 파일(God-File) 단일 책임 분리 리팩토링 대상**
+15. ✅ **초대형 파일(God-File) 단일 책임 분리 리팩토링 대상** (상세는 최근 인계 메모 참조)
     - `EditorViewModel.kt` (`2,207 LOC`) → 세션/영속성 코디네이터, Writer/주석/검색, Calc 상태/핸들러, Impress/Draw/슬라이드쇼/Math, 보안/인쇄/드롭 처리기로 분리.
     - `EditorScreen.kt` (`1,434 LOC`) → `EditorRoute`, `EditorTopBar`, `EditorBottomChrome`, `EditorAdaptiveWorkspace`, `EditorSheetsAndDialogs`로 분리.
     - `CalcToolsAndInspector.kt` (`1,037 LOC`), `JsDialogRenderer.kt` (`964 LOC`), `DrawShapeToolsAndInspector.kt` (`925 LOC`), `BaseStudioScreen.kt` (`888 LOC`), `ImpressSlideshowOverlay.kt` (`777 LOC`), `WriterInspectorDecks.kt` (`727 LOC`), `DefaultLokEngineGateway.kt` (`722 LOC`), `OdbDatabaseRepository.kt` (`666 LOC`), `SelectionOverlayCanvas.kt` (`653 LOC`), `DocumentTiledSurface.kt` (`640 LOC`) → 도메인/위젯/탭 단위 파일(`300~500 LOC` 이내)로 단계적 분할.

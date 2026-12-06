@@ -1,0 +1,165 @@
+package com.libreproject.feature.editorshell
+
+import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.MacroExecutionPolicy
+import com.libreproject.core.model.Twip
+import com.libreproject.core.model.UnoArgValue
+import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Printing, password protection and X.509 signing, StarBasic macros, the save-conflict dialog and
+ * text/image drops from other windows.
+ */
+internal class EditorDocumentServicesHandler(
+    host: EditorHost,
+    private val persistence: EditorPersistence,
+    private val workingCopyCoordinator: WorkingCopyCoordinator,
+    private val compareWithDocument: (DocumentUri) -> Unit,
+) : EditorDomainHandler(host, persistence::markModifiedAndScheduleCheckpoint) {
+
+    fun handle(intent: EditorIntent.DocumentServices) {
+        when (intent) {
+            EditorIntent.PrintDocument -> prepareAndLaunchPrintJob()
+            is EditorIntent.SaveEncryptedCopy -> persistence.encryptAndSave(intent.password)
+            is EditorIntent.SignDocumentWithX509 -> persistence.signWithX509(intent.signerCommonName)
+            is EditorIntent.SetMacroPolicy -> uiState.update { it.copy(macroPolicy = intent.policy) }
+            is EditorIntent.ApproveAndRunMacro -> {
+                val session = uiState.value.session ?: return
+                if (uiState.value.macroPolicy == MacroExecutionPolicy.BLOCK_ALL) {
+                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_macro_blocked))
+                    return
+                }
+                scope.launch {
+                    gateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.RUN_MACRO,
+                        args = mapOf("ScriptUri" to UnoArgValue.Str(intent.macro.scriptUri)),
+                    )
+                    sideEffects.trySend(EditorSideEffect.ShowMacroExecutedToast(intent.macro.macroName))
+                }
+            }
+            EditorIntent.ResolveConflictByCompare -> {
+                val conflict = uiState.value.activeConflict ?: return
+                uiState.update { it.copy(activeConflict = null) }
+                compareWithDocument(conflict.conflictCopyUri)
+            }
+            EditorIntent.DismissConflictDialog -> uiState.update { it.copy(activeConflict = null) }
+            is EditorIntent.HandleDroppedText -> insertDroppedTextAt(intent.text, intent.xTwip, intent.yTwip)
+            is EditorIntent.HandleDroppedImage -> {
+                insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip, intent.onSourceReleased)
+            }
+        }
+    }
+
+    /** Renders the working copy to a temporary PDF and hands it to the system print dialog. */
+    fun prepareAndLaunchPrintJob() {
+        val session = uiState.value.session ?: return
+        if (uiState.value.isPrinting) return
+        scope.launch {
+            uiState.update { it.copy(isPrinting = true) }
+            workingCopyCoordinator.preparePrintablePdf(session)
+                .onSuccess { pdfFile ->
+                    uiState.update { it.copy(isPrinting = false) }
+                    sideEffects.trySend(
+                        EditorSideEffect.LaunchSystemPrintJob(
+                            jobName = session.displayName,
+                            pdfTempPath = pdfFile.absolutePath,
+                        ),
+                    )
+                }
+                .onFailure { err ->
+                    uiState.update { it.copy(isPrinting = false) }
+                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_print, err.message))
+                }
+        }
+    }
+
+    private fun insertDroppedTextAt(text: String, xTwip: Twip, yTwip: Twip) {
+        val session = uiState.value.session ?: return
+        val normalized = text.trim()
+        if (session.isReadOnly || normalized.isEmpty()) return
+        scope.launch {
+            for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
+                gateway.postTouchEvent(
+                    sessionId = session.sessionId,
+                    viewId = session.primaryViewId,
+                    action = action,
+                    xTwip = xTwip,
+                    yTwip = yTwip,
+                )
+            }
+            for (phase in listOf(LokEngineGateway.ImeCompositionPhase.COMPOSING, LokEngineGateway.ImeCompositionPhase.COMMITTED)) {
+                gateway.postImeExtTextInput(
+                    sessionId = session.sessionId,
+                    viewId = session.primaryViewId,
+                    phase = phase,
+                    text = normalized,
+                )
+            }
+            sideEffects.trySend(EditorSideEffect.ShowDroppedTextToast)
+        }
+        markModified()
+    }
+
+    /**
+     * Copies the dropped image next to the working copy, then clicks at the drop point and inserts it
+     * there. [onSourceReleased] runs exactly once, as soon as the copy no longer needs the source.
+     */
+    private fun insertDroppedImageAt(
+        imageUri: DocumentUri,
+        xTwip: Twip,
+        yTwip: Twip,
+        onSourceReleased: () -> Unit,
+    ) {
+        val releaseSource = onceOnly(onSourceReleased)
+        val session = uiState.value.session
+        if (session == null || session.isReadOnly) {
+            releaseSource()
+            return
+        }
+        scope.launch {
+            val stagedResult = try {
+                workingCopyCoordinator.stageComparisonFile(imageUri)
+            } finally {
+                // The copy is done (or failed): the source grant is no longer needed.
+                releaseSource()
+            }
+            stagedResult
+                .onSuccess { staged ->
+                    for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
+                        gateway.postTouchEvent(
+                            sessionId = session.sessionId,
+                            viewId = session.primaryViewId,
+                            action = action,
+                            xTwip = xTwip,
+                            yTwip = yTwip,
+                        )
+                    }
+                    gateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.INSERT_GRAPHIC,
+                        args = mapOf("FileName" to UnoArgValue.Str("file://${staged.localFilePath}")),
+                    )
+                    markModified()
+                    sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
+                }
+                .onFailure { err ->
+                    sideEffects.trySend(
+                        EditorSideEffect.ShowError(R.string.editor_error_drop_image, err.message),
+                    )
+                }
+        }.invokeOnCompletion { releaseSource() }
+    }
+
+    private fun onceOnly(action: () -> Unit): () -> Unit {
+        val done = AtomicBoolean(false)
+        return { if (done.compareAndSet(false, true)) action() }
+    }
+}
