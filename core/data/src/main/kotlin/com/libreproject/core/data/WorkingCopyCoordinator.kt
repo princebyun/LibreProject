@@ -163,6 +163,10 @@ class WorkingCopyCoordinator @Inject constructor(
                 null
             }
 
+            // A recovered copy is based on the origin version it was last saved against, not on whatever
+            // the origin holds now: an origin edited since then must surface as a conflict on save.
+            val originBaseline = recoverable?.takeIf { recovered }?.originLastModifiedMillis ?: metadata.lastModifiedMillis
+
             val now = System.currentTimeMillis()
             // Write OPENING_IN_PROGRESS before entering native C++ parser to isolate SIGSEGV crashes.
             sessionJournalDao.upsert(
@@ -173,7 +177,7 @@ class WorkingCopyCoordinator @Inject constructor(
                     displayName = metadata.displayName,
                     mimeType = metadata.mimeType,
                     state = STATE_OPENING,
-                    originLastModifiedMillis = metadata.lastModifiedMillis,
+                    originLastModifiedMillis = originBaseline,
                     lastCheckpointMillis = now,
                     hasUnflushedChanges = recovered,
                 ),
@@ -221,7 +225,7 @@ class WorkingCopyCoordinator @Inject constructor(
             AcquiredDocumentSession(
                 session = session,
                 recoveredFromCrash = recovered,
-                originBaselineModifiedMillis = metadata.lastModifiedMillis,
+                originBaselineModifiedMillis = originBaseline,
             )
         }
     }
@@ -275,7 +279,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 unflushed = false,
             )
-            currentOriginModifiedMillis(session.originUri)
+            recordOriginBaseline(session)
         }
     }
 
@@ -294,7 +298,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 unflushed = false,
             )
-            currentOriginModifiedMillis(session.originUri)
+            recordOriginBaseline(session)
         }
     }
 
@@ -340,9 +344,33 @@ class WorkingCopyCoordinator @Inject constructor(
                 timestamp = System.currentTimeMillis(),
                 unflushed = false,
             )
-            SaveOriginOutcome.Saved(originModifiedMillis = currentOriginModifiedMillis(session.originUri))
+            SaveOriginOutcome.Saved(originModifiedMillis = recordOriginBaseline(session))
         }
     }
+
+    /**
+     * After a write to the origin: reads the origin's new modification time and stores it in the
+     * journal as the conflict baseline, so a crash-recovered copy keeps checking against it.
+     */
+    private suspend fun recordOriginBaseline(session: DocumentSession): Long {
+        val millis = currentOriginModifiedMillis(session.originUri)
+        sessionJournalDao.updateOriginBaseline(session.sessionId.value, millis)
+        return millis
+    }
+
+    /** The origin's current modification time; `0L` when the provider reports none. */
+    suspend fun originModifiedMillis(uri: DocumentUri): Long = withContext(ioDispatcher) {
+        currentOriginModifiedMillis(uri)
+    }
+
+    /**
+     * The user took the origin version of [originModifiedMillis] into the working copy (by comparing
+     * against it after a conflict): later saves check for external edits made after that version.
+     */
+    suspend fun acceptOriginBaseline(session: DocumentSession, originModifiedMillis: Long) =
+        withContext(ioDispatcher) {
+            sessionJournalDao.updateOriginBaseline(session.sessionId.value, originModifiedMillis)
+        }
 
     /** `0L` when unknown, which disables timestamp conflict detection rather than raising false conflicts. */
     private fun currentOriginModifiedMillis(uri: DocumentUri): Long =

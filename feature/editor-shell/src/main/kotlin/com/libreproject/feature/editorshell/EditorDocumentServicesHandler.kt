@@ -19,7 +19,8 @@ internal class EditorDocumentServicesHandler(
     host: EditorHost,
     private val persistence: EditorPersistence,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
-    private val compareWithDocument: (DocumentUri) -> Unit,
+    /** Compares the open document with another one; the callback runs once the comparison started. */
+    private val compareWithDocument: (DocumentUri, () -> Unit) -> Unit,
 ) : EditorDomainHandler(host, persistence::markModifiedAndScheduleCheckpoint) {
 
     fun handle(intent: EditorIntent.DocumentServices) {
@@ -44,15 +45,29 @@ internal class EditorDocumentServicesHandler(
                     sideEffects.trySend(EditorSideEffect.ShowMacroExecutedToast(intent.macro.macroName))
                 }
             }
-            EditorIntent.ResolveConflictByCompare -> {
-                val conflict = uiState.value.activeConflict ?: return
-                uiState.update { it.copy(activeConflict = null) }
-                compareWithDocument(conflict.conflictCopyUri)
-            }
+            EditorIntent.ResolveConflictByCompare -> resolveConflictByCompare()
             EditorIntent.DismissConflictDialog -> uiState.update { it.copy(activeConflict = null) }
             is EditorIntent.HandleDroppedText -> insertDroppedTextAt(intent.text, intent.xTwip, intent.yTwip)
             is EditorIntent.HandleDroppedImage -> {
                 insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip, intent.onSourceReleased)
+            }
+        }
+    }
+
+    /**
+     * Shows what changed in the origin behind this session's back: the open document (local edits)
+     * is compared with the origin's current version, whose differences appear as tracked changes.
+     * Once that version is in view it becomes the conflict baseline, so the merged result can be
+     * saved; the conflict copy of the local edits stays where the save put it.
+     */
+    private fun resolveConflictByCompare() {
+        val conflict = uiState.value.activeConflict ?: return
+        uiState.update { it.copy(activeConflict = null) }
+        scope.launch {
+            // Read before the origin is copied: an edit landing in between keeps conflicting on save.
+            val originModifiedMillis = workingCopyCoordinator.originModifiedMillis(conflict.originUri)
+            compareWithDocument(conflict.originUri) {
+                persistence.acceptOriginBaseline(originModifiedMillis)
             }
         }
     }

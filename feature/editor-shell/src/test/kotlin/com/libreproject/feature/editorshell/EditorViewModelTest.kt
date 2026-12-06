@@ -908,7 +908,18 @@ class EditorViewModelTest {
 
             viewModel.onIntent(EditorIntent.ResolveConflictByCompare)
             runCurrent()
-            assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:CompareDocuments:") })
+            // Compared with a fresh copy of the origin (the external version), never with the
+            // conflict copy, which is just this document again and would show no differences.
+            val compare = fakeLok.unoLog.single { it.startsWith(".uno:CompareDocuments:") }
+            assertTrue(compare, "compare_cache" in compare)
+            assertFalse(compare, "_conflict_" in compare)
+
+            // The compared origin version is the new baseline: the merged document can be saved.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -1052,6 +1063,7 @@ class EditorViewModelTest {
             override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
                 journalUpdates += state to unflushed
             }
+            override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) = Unit
             override suspend fun delete(sessionId: String) = Unit
         }
         return WorkingCopyCoordinator(connector, recentDao, journalDao, lok, testDispatcher)

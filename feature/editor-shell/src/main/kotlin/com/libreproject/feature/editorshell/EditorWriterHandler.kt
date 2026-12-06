@@ -119,8 +119,11 @@ internal class EditorWriterHandler(
         markModified()
     }
 
-    /** Stages [compareUri] next to the working copy and runs `.uno:CompareDocuments` against it. */
-    fun compareWithSecondaryDocument(compareUri: DocumentUri) {
+    /**
+     * Stages [compareUri] next to the working copy and runs `.uno:CompareDocuments` against it;
+     * [onCompared] runs once the comparison was started.
+     */
+    fun compareWithSecondaryDocument(compareUri: DocumentUri, onCompared: () -> Unit = {}) {
         val session = uiState.value.session ?: return
         if (session.isReadOnly) return
         scope.launch {
@@ -142,6 +145,7 @@ internal class EditorWriterHandler(
                         )
                     }
                     markModified()
+                    onCompared()
                 }
                 .onFailure { err ->
                     sideEffects.trySend(

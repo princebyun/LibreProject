@@ -199,6 +199,52 @@ class SafeOriginWriterTest {
 
     // endregion
 
+    @Test
+    fun write_keepsTheBackupWhenRestoringTheOriginFailsToo() {
+        val origin = tempFolder.newFile("fragile.odt").apply { writeText("PREVIOUS-ORIGIN-CONTENT") }
+        val source = tempFolder.newFile("working_fragile.odt").apply { writeText("new content that will not fit") }
+        val backupDir = tempFolder.newFolder("backups_fragile")
+        // Every write (the save and then the restore) dies after 4 bytes, leaving the origin damaged.
+        val target = AlwaysFailingTarget(origin, failAfterBytes = 4)
+
+        try {
+            SafeOriginWriter.write(source, target, backupDir)
+            fail("write must fail")
+        } catch (e: OriginRestoreFailedException) {
+            val backup = File(e.backupPath)
+            assertTrue("backup must survive a failed restore", backup.isFile)
+            assertEquals("PREVIOUS-ORIGIN-CONTENT", backup.readText())
+            assertEquals(listOf(backup.name), backupDir.list()!!.toList())
+            assertEquals("ENOSPC", e.cause?.message)
+            assertEquals(1, e.suppressed.size)
+        }
+        assertEquals(2, target.truncatingOpens)
+    }
+
+    /** A provider without `"rw"` whose truncating writes always fail after [failAfterBytes] bytes. */
+    private class AlwaysFailingTarget(private val file: File, private val failAfterBytes: Int) : OriginWriteTarget {
+        var truncatingOpens = 0
+
+        override fun openCurrentContent(): InputStream? = if (file.exists()) FileInputStream(file) else null
+
+        override fun openSeekableChannel(): FileChannel? = null
+
+        override fun openTruncatingStream(): OutputStream {
+            truncatingOpens++
+            val stream = FileOutputStream(file, false)
+            return object : OutputStream() {
+                private var written = 0
+                override fun write(b: Int) {
+                    if (written >= failAfterBytes) throw IOException("ENOSPC")
+                    stream.write(b)
+                    written++
+                }
+
+                override fun close() = stream.close()
+            }
+        }
+    }
+
     /**
      * Simulates a SAF document backed by [file]: `"rw"` maps to a [RandomAccessFile] channel and
      * `"wt"` to a truncating [FileOutputStream], with switches for unsupported modes and I/O faults.

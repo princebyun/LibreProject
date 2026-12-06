@@ -63,6 +63,10 @@ interface SessionJournalDao {
     @Query("UPDATE session_journals SET state = :state, lastCheckpointMillis = :timestamp, hasUnflushedChanges = :unflushed WHERE sessionId = :sessionId")
     suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean)
 
+    /** The origin modification time the working copy is known to be based on (conflict baseline). */
+    @Query("UPDATE session_journals SET originLastModifiedMillis = :originModifiedMillis WHERE sessionId = :sessionId")
+    suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long)
+
     @Query("DELETE FROM session_journals WHERE sessionId = :sessionId")
     suspend fun delete(sessionId: String)
 }

@@ -227,6 +227,7 @@ class HomeViewModelTest {
             override fun observePendingRecoveryUris(): Flow<List<String>> = MutableStateFlow(emptyList())
             override suspend fun upsert(entity: SessionJournalEntity) = Unit
             override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) = Unit
+            override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) = Unit
             override suspend fun delete(sessionId: String) = Unit
         }
         val recentStore = RecentDocumentsStore(recentDao, journalDao, testDispatcher)

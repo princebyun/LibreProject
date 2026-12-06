@@ -301,45 +301,222 @@ object OdbSqlEngine {
         )
     }
 
+    /**
+     * Parses a WHERE clause into a row predicate, or returns `null` when the clause is not fully
+     * understood (the statement then fails without touching any row).
+     *
+     * Grammar: `expr := and (OR and)*`, `and := unary (AND unary)*`,
+     * `unary := NOT unary | '(' expr ')' | column op literal | column [NOT] LIKE literal`, where `op` is one
+     * of `= != <> > >= < <=` and a literal is a quoted string (`''` escapes a quote), a number or a bare word.
+     * Comparisons are numeric when both sides are numbers, case-insensitive text otherwise.
+     */
     private fun parseWherePredicate(table: OdbTableData, clause: String): ((List<String>) -> Boolean)? {
-        val condRegex = Regex(
-            """^([A-Za-z_][A-Za-z0-9_]*)\s*(=|!=|<>|>=|<=|>|<|LIKE)\s*(.+)$""",
-            RegexOption.IGNORE_CASE,
-        )
-        val match = condRegex.matchEntire(clause.trim()) ?: return null
-        val colName = match.groupValues[1].trim()
-        val op = match.groupValues[2].trim().uppercase()
-        val literal = unquoteSqlLiteral(match.groupValues[3].trim())
-        val colIdx = table.columns.indexOfFirst { it.name.equals(colName, ignoreCase = true) }
-        if (colIdx < 0) return null
+        val tokens = tokenizeWhere(clause) ?: return null
+        if (tokens.isEmpty()) return null
+        return WhereParser(table, tokens).parseAll()
+    }
 
-        return { row ->
-            val cell = row.getOrElse(colIdx) { "" }
-            val cellNum = cell.toDoubleOrNull()
-            val litNum = literal.toDoubleOrNull()
-            when (op) {
-                "=" -> if (cellNum != null && litNum != null) cellNum == litNum else cell.equals(literal, ignoreCase = true)
-                "!=", "<>" -> if (cellNum != null && litNum != null) cellNum != litNum else !cell.equals(literal, ignoreCase = true)
-                ">" -> if (cellNum != null && litNum != null) cellNum > litNum else cell.compareTo(literal, ignoreCase = true) > 0
-                ">=" -> if (cellNum != null && litNum != null) cellNum >= litNum else cell.compareTo(literal, ignoreCase = true) >= 0
-                "<" -> if (cellNum != null && litNum != null) cellNum < litNum else cell.compareTo(literal, ignoreCase = true) < 0
-                "<=" -> if (cellNum != null && litNum != null) cellNum <= litNum else cell.compareTo(literal, ignoreCase = true) <= 0
-                "LIKE" -> {
-                    val regexPattern = buildString {
-                        append('^')
-                        for (ch in literal) {
-                            when (ch) {
-                                '%' -> append(".*")
-                                '_' -> append('.')
-                                else -> append(Regex.escape(ch.toString()))
+    private sealed interface WhereToken {
+        data class Word(val text: String) : WhereToken
+        data class Quoted(val text: String, val quote: Char) : WhereToken
+        data class Number(val text: String) : WhereToken
+        data class Operator(val symbol: String) : WhereToken
+        data object OpenParen : WhereToken
+        data object CloseParen : WhereToken
+    }
+
+    private fun tokenizeWhere(clause: String): List<WhereToken>? {
+        val tokens = mutableListOf<WhereToken>()
+        var i = 0
+        while (i < clause.length) {
+            val ch = clause[i]
+            when {
+                ch.isWhitespace() -> i++
+                ch == '(' -> { tokens += WhereToken.OpenParen; i++ }
+                ch == ')' -> { tokens += WhereToken.CloseParen; i++ }
+                ch == '\'' || ch == '"' -> {
+                    val text = StringBuilder()
+                    var j = i + 1
+                    var closed = false
+                    while (j < clause.length) {
+                        if (clause[j] == ch) {
+                            if (j + 1 < clause.length && clause[j + 1] == ch) {
+                                text.append(ch)
+                                j += 2
+                                continue
                             }
+                            closed = true
+                            break
                         }
-                        append('$')
+                        text.append(clause[j])
+                        j++
                     }
-                    Regex(regexPattern, RegexOption.IGNORE_CASE).matches(cell)
+                    if (!closed) return null
+                    tokens += WhereToken.Quoted(text.toString(), ch)
+                    i = j + 1
                 }
-                else -> false
+                ch == '<' || ch == '>' || ch == '=' || ch == '!' -> {
+                    val two = clause.substring(i, minOf(i + 2, clause.length))
+                    val symbol = when {
+                        two == "<=" || two == ">=" || two == "<>" || two == "!=" -> two
+                        ch == '!' -> return null
+                        else -> ch.toString()
+                    }
+                    tokens += WhereToken.Operator(symbol)
+                    i += symbol.length
+                }
+                ch.isDigit() || (ch == '-' && i + 1 < clause.length && clause[i + 1].isDigit()) -> {
+                    var j = i + 1
+                    while (j < clause.length && (clause[j].isDigit() || clause[j] == '.')) j++
+                    tokens += WhereToken.Number(clause.substring(i, j))
+                    i = j
+                }
+                ch.isLetter() || ch == '_' -> {
+                    var j = i + 1
+                    while (j < clause.length && (clause[j].isLetterOrDigit() || clause[j] == '_')) j++
+                    tokens += WhereToken.Word(clause.substring(i, j))
+                    i = j
+                }
+                else -> return null
             }
+        }
+        return tokens
+    }
+
+    private class WhereParser(private val table: OdbTableData, private val tokens: List<WhereToken>) {
+        private var pos = 0
+
+        fun parseAll(): ((List<String>) -> Boolean)? {
+            val predicate = parseOr() ?: return null
+            return if (pos == tokens.size) predicate else null
+        }
+
+        private fun peekKeyword(keyword: String): Boolean =
+            (tokens.getOrNull(pos) as? WhereToken.Word)?.text?.equals(keyword, ignoreCase = true) == true
+
+        private fun parseOr(): ((List<String>) -> Boolean)? {
+            var left = parseAnd() ?: return null
+            while (peekKeyword("OR")) {
+                pos++
+                val right = parseAnd() ?: return null
+                val l = left
+                left = { row -> l(row) || right(row) }
+            }
+            return left
+        }
+
+        private fun parseAnd(): ((List<String>) -> Boolean)? {
+            var left = parseUnary() ?: return null
+            while (peekKeyword("AND")) {
+                pos++
+                val right = parseUnary() ?: return null
+                val l = left
+                left = { row -> l(row) && right(row) }
+            }
+            return left
+        }
+
+        private fun parseUnary(): ((List<String>) -> Boolean)? {
+            if (peekKeyword("NOT")) {
+                pos++
+                val inner = parseUnary() ?: return null
+                return { row -> !inner(row) }
+            }
+            if (tokens.getOrNull(pos) == WhereToken.OpenParen) {
+                pos++
+                val inner = parseOr() ?: return null
+                if (tokens.getOrNull(pos) != WhereToken.CloseParen) return null
+                pos++
+                return inner
+            }
+            return parseComparison()
+        }
+
+        private fun parseComparison(): ((List<String>) -> Boolean)? {
+            val colName = when (val token = tokens.getOrNull(pos)) {
+                is WhereToken.Word -> token.text.takeUnless { it.uppercase() in KEYWORDS }
+                // "Column" — a double-quoted name, as LibreOffice Base writes identifiers.
+                is WhereToken.Quoted -> token.text.takeIf { token.quote == '"' }
+                else -> null
+            } ?: return null
+            val colIdx = table.columns.indexOfFirst { it.name.equals(colName, ignoreCase = true) }
+            if (colIdx < 0) return null
+            pos++
+
+            var negateLike = false
+            val op = when (val token = tokens.getOrNull(pos)) {
+                is WhereToken.Operator -> token.symbol
+                is WhereToken.Word -> when {
+                    token.text.equals("LIKE", ignoreCase = true) -> "LIKE"
+                    token.text.equals("NOT", ignoreCase = true) &&
+                        (tokens.getOrNull(pos + 1) as? WhereToken.Word)?.text?.equals("LIKE", ignoreCase = true) == true -> {
+                        negateLike = true
+                        pos++
+                        "LIKE"
+                    }
+                    else -> null
+                }
+                else -> null
+            } ?: return null
+            pos++
+
+            val literal = when (val token = tokens.getOrNull(pos)) {
+                is WhereToken.Quoted -> token.text
+                is WhereToken.Number -> token.text
+                is WhereToken.Word -> token.text.takeUnless { it.uppercase() in KEYWORDS }
+                else -> null
+            } ?: return null
+            pos++
+
+            if (op == "LIKE") {
+                val likeRegex = likePatternToRegex(literal)
+                return { row -> likeRegex.matches(row.getOrElse(colIdx) { "" }) != negateLike }
+            }
+            val litNum = literal.toDoubleOrNull()
+            return { row ->
+                val cell = row.getOrElse(colIdx) { "" }
+                val cellNum = cell.toDoubleOrNull()
+                if (cellNum != null && litNum != null) {
+                    // IEEE comparison, as before: -0 equals 0.
+                    when (op) {
+                        "=" -> cellNum == litNum
+                        "!=", "<>" -> cellNum != litNum
+                        ">" -> cellNum > litNum
+                        ">=" -> cellNum >= litNum
+                        "<" -> cellNum < litNum
+                        else -> cellNum <= litNum
+                    }
+                } else {
+                    val cmp = cell.compareTo(literal, ignoreCase = true)
+                    when (op) {
+                        "=" -> cmp == 0
+                        "!=", "<>" -> cmp != 0
+                        ">" -> cmp > 0
+                        ">=" -> cmp >= 0
+                        "<" -> cmp < 0
+                        else -> cmp <= 0
+                    }
+                }
+            }
+        }
+
+        private fun likePatternToRegex(pattern: String): Regex {
+            val regexPattern = buildString {
+                append('^')
+                for (ch in pattern) {
+                    when (ch) {
+                        '%' -> append(".*")
+                        '_' -> append('.')
+                        else -> append(Regex.escape(ch.toString()))
+                    }
+                }
+                append('$')
+            }
+            return Regex(regexPattern, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        }
+
+        private companion object {
+            val KEYWORDS = setOf("AND", "OR", "NOT", "LIKE")
         }
     }
 
@@ -368,13 +545,13 @@ object OdbSqlEngine {
         return result
     }
 
+    /** Strips the quotes of a quoted literal and collapses its doubled quotes (`'O''Brien'` → `O'Brien`). */
     private fun unquoteSqlLiteral(raw: String): String {
         val trimmed = raw.trim()
-        return if (trimmed.length >= 2 &&
-            ((trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-                (trimmed.startsWith("\"") && trimmed.endsWith("\"")))
-        ) {
-            trimmed.substring(1, trimmed.length - 1)
+        if (trimmed.length < 2) return trimmed
+        val quote = trimmed.first()
+        return if ((quote == '\'' || quote == '"') && trimmed.last() == quote) {
+            trimmed.substring(1, trimmed.length - 1).replace("$quote$quote", quote.toString())
         } else {
             trimmed
         }

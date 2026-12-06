@@ -218,9 +218,10 @@ try {
             "-Wall", "-Wextra", "-Wno-unused-parameter",
             "-Wl,-soname,liblok_bridge.so",
             "-Wl,-z,max-page-size=16384",
+            "-Wl,--no-undefined",
             "-I$cppDir",
             (Join-Path $cppDir "lok_bridge_jni.cpp"),
-            "-landroid", "-llog", "-ldl",
+            "-landroid", "-ljnigraphics", "-llog", "-ldl",
             "-o", $outSo
         )
         & $clangCmd @clangArgs

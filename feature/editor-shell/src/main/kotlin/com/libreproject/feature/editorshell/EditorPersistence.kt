@@ -53,6 +53,21 @@ internal class EditorPersistence(
         editTracker.reset(workingCopyAheadOfOrigin = recoveredFromCrash)
     }
 
+    /**
+     * The user compared the document with the origin version of [originModifiedMillis] after a save
+     * conflict, so its external changes are now in view: later saves only conflict on newer edits.
+     */
+    fun acceptOriginBaseline(originModifiedMillis: Long) {
+        scope.launch {
+            persistenceMutex.withLock {
+                val session = uiState.value.session ?: return@withLock
+                if (sessionReleased) return@withLock
+                originBaselineModifiedMillis = originModifiedMillis
+                workingCopyCoordinator.acceptOriginBaseline(session, originModifiedMillis)
+            }
+        }
+    }
+
     fun cancelIdleCheckpoint() {
         idleCheckpointJob?.cancel()
     }

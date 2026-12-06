@@ -392,9 +392,10 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
         -Wall -Wextra -Wno-unused-parameter \
         -Wl,-soname,liblok_bridge.so \
         -Wl,-z,max-page-size=16384 \
+        -Wl,--no-undefined \
         -I"$CPP_DIR" \
         "$CPP_DIR/lok_bridge_jni.cpp" \
-        -landroid -llog -ldl \
+        -landroid -ljnigraphics -llog -ldl \
         -o "$abi_out/liblok_bridge.so"
     "$STRIP_BIN" --strip-unneeded "$abi_out/liblok_bridge.so"
     cp "$sysroot_cpp" "$abi_out/libc++_shared.so"

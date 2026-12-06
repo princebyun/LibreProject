@@ -225,6 +225,71 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
+    fun recoveredSession_keepsJournalBaselineSoAnOriginEditedSinceIsAConflict() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("shared.odt").apply { writeText("colleague edit") }
+        val sessionsDir = tempFolder.newFolder("sessions_recover_baseline")
+        val recoveredWorking = File(sessionsDir, "recovered.odt").apply { writeText("my unsaved edits") }
+        // The origin was last saved by this app at 1_000; a colleague changed it to 5_000 afterwards.
+        val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 5_000L)
+        val journalDao = InMemoryJournalDao()
+        val originUri = DocumentUri("content://provider/document/shared")
+        journalDao.upsert(
+            SessionJournalEntity(
+                sessionId = "crashed",
+                originUriRaw = originUri.raw,
+                workingFilePath = recoveredWorking.absolutePath,
+                displayName = "shared.odt",
+                mimeType = "application/vnd.oasis.opendocument.text",
+                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                originLastModifiedMillis = 1_000L,
+                lastCheckpointMillis = 2_000L,
+                hasUnflushedChanges = true,
+            ),
+        )
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+
+        val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
+
+        assertTrue(acquired.recoveredFromCrash)
+        assertEquals(1_000L, acquired.originBaselineModifiedMillis)
+        assertEquals(1_000L, journalDao.entries.getValue("crashed").originLastModifiedMillis)
+        val outcome = coordinator.saveToOriginWithConflictCheck(acquired.session, acquired.originBaselineModifiedMillis)
+            .getOrThrow()
+        assertTrue(outcome is SaveOriginOutcome.ConflictPreserved)
+        assertEquals("colleague edit", origin.readText())
+    }
+
+    @Test
+    fun originWrites_storeTheNewBaselineInTheJournal() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("baseline.odt").apply { writeText("v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_baseline"), origin, modifiedMillis = 1_000L)
+        val journalDao = InMemoryJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/baseline")).getOrThrow().session
+        fun journalBaseline() = journalDao.entries.getValue(session.sessionId.value).originLastModifiedMillis
+
+        connector.nextWriteStampMillis = 2_000L
+        coordinator.saveToOriginWithConflictCheck(session, 1_000L).getOrThrow()
+        assertEquals(2_000L, journalBaseline())
+
+        connector.nextWriteStampMillis = 3_000L
+        assertEquals(3_000L, coordinator.saveToOrigin(session).getOrThrow())
+        assertEquals(3_000L, journalBaseline())
+
+        connector.nextWriteStampMillis = 4_000L
+        coordinator.writeWorkingCopyToOrigin(session).getOrThrow()
+        assertEquals(4_000L, journalBaseline())
+
+        // A conflict was resolved by comparing with the origin version of 4_500.
+        connector.modifiedMillis = 4_500L
+        assertEquals(4_500L, coordinator.originModifiedMillis(session.originUri))
+        coordinator.acceptOriginBaseline(session, 4_500L)
+        assertEquals(4_500L, journalBaseline())
+    }
+
+    @Test
     fun saveToOriginWithConflictCheck_providerWithoutTimestampNeverRaisesFalseConflict() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("no_stamp.odt").apply { writeText("v1") }
@@ -599,6 +664,10 @@ class WorkingCopyCoordinatorTest {
                 entries[sessionId] = it.copy(state = state, lastCheckpointMillis = timestamp, hasUnflushedChanges = unflushed)
             }
             syncPending()
+        }
+
+        override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) {
+            entries[sessionId]?.let { entries[sessionId] = it.copy(originLastModifiedMillis = originModifiedMillis) }
         }
 
         override suspend fun delete(sessionId: String) {

@@ -12,6 +12,16 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.coroutines.cancellation.CancellationException
 
+/**
+ * The origin write failed and so did restoring its previous content. The origin may be partly
+ * written; [backupPath] keeps the only copy of what it held before, so it is never deleted.
+ */
+class OriginRestoreFailedException(writeError: Throwable, val backupPath: String) :
+    IOException(
+        "Saving to the original document failed and it could not be restored. Its previous content is kept at $backupPath",
+        writeError,
+    )
+
 /** Thrown before any byte is written when the origin reports that it cannot be written. */
 class OriginNotWritableException(uriRaw: String) :
     IOException("The original document is read-only and cannot be overwritten: $uriRaw")
@@ -72,7 +82,8 @@ internal interface OriginWriteTarget {
  * 1. validates the source working file,
  * 2. backs up the current origin content,
  * 3. rewrites in place through a `"rw"` channel (`truncate` + `force(true)`), falling back to `"wt"`,
- * 4. restores the backup if anything fails while writing.
+ * 4. restores the backup if anything fails while writing; if the restore fails too, the backup is kept
+ *    and [OriginRestoreFailedException] names it.
  */
 internal object SafeOriginWriter {
 
@@ -85,6 +96,7 @@ internal object SafeOriginWriter {
             backup.delete()
             throw IOException("Refusing to replace a non-empty document with an empty working copy")
         }
+        var keepBackup = false
         try {
             writeAll(source, target)
         } catch (writeError: Throwable) {
@@ -92,12 +104,20 @@ internal object SafeOriginWriter {
                 try {
                     writeAll(backup, target)
                 } catch (restoreError: Throwable) {
-                    writeError.addSuppressed(restoreError)
+                    // The backup is now the only intact copy of the previous origin content.
+                    keepBackup = true
+                    if (writeError is CancellationException) {
+                        writeError.addSuppressed(restoreError)
+                        throw writeError
+                    }
+                    throw OriginRestoreFailedException(writeError, backup.absolutePath).apply {
+                        addSuppressed(restoreError)
+                    }
                 }
             }
             throw writeError
         } finally {
-            backup?.delete()
+            if (!keepBackup) backup?.delete()
         }
     }
 
