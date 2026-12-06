@@ -393,7 +393,6 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
         -Wl,-soname,liblok_bridge.so \
         -Wl,-z,max-page-size=16384 \
         -I"$CPP_DIR" \
-        "$CPP_DIR/embedded_rasterizer.cpp" \
         "$CPP_DIR/lok_bridge_jni.cpp" \
         -landroid -llog -ldl \
         -o "$abi_out/liblok_bridge.so"

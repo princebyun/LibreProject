@@ -219,7 +219,6 @@ try {
             "-Wl,-soname,liblok_bridge.so",
             "-Wl,-z,max-page-size=16384",
             "-I$cppDir",
-            (Join-Path $cppDir "embedded_rasterizer.cpp"),
             (Join-Path $cppDir "lok_bridge_jni.cpp"),
             "-landroid", "-llog", "-ldl",
             "-o", $outSo

@@ -8,10 +8,14 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main`. 묶음 1~4-⑭는 `origin/main`에 푸시됨(`e29d47e`까지). 묶음 4-⑮(초대형 파일 분할) = 이 메모와 같은 커밋, `origin/main`에 푸시됨. **WIP 브랜치 없음, 미완성 코드 없음(정상 빌드 완료).**
+  - **브랜치**: `main`. 묶음 1~4-⑮는 `origin/main`에 푸시됨(⑮ = `df3ca05`). 빌드 스크립트 복구·테스트 서명 설정 = 이 메모와 같은 커밋, `origin/main`에 푸시됨. **WIP 브랜치 없음, 미완성 코드 없음(정상 빌드 완료).**
   - **빌드/테스트 상태**: aarch64 Linux(JDK `17.0.21` / Android SDK, `/home/droid/libre-build` ext4 스테이징)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :app:processDebugMainManifest` 통과(**exit 0, 단위 테스트 193건 / 실패 0건** — 기존 180 + 신규 13).
-  - Release APK는 재생성하지 않음. **주의: `scripts/build-android-apk.sh`·`.ps1`이 삭제된 `embedded_rasterizer.cpp`를 아직 컴파일 목록에 넣고 있어 Release 빌드 전에 수정 필요**(⑫에서 C++ 래스터라이저 삭제 시 누락).
-- **이번 세션 완료 항목 — 묶음 4-⑮ 초대형 파일 단일 책임 분리 (동작 변경 없음)**
+  - **Release APK 재생성·서명 완료 (2026-12-06)**: 빌드 스크립트 2종(`build-android-apk.sh`·`.ps1`)에서 삭제된 `embedded_rasterizer.cpp` 컴파일 항목 제거. 이 PC에 LibreProject 전용 **테스트 서명 키**를 새로 만들어 `/home/droid/.libre-signing/`(`libre-release.keystore` + `keystore.properties`, 저장소 밖·비추적, HopAppProject 키와 별개)에 두었고, `bash scripts/build-android-apk.sh --release`가 자동 v2 서명 → `dist-apk/LibreProject-1.0.0-android-release.apk`(5.60 MB, SHA-256 `be10d9df…168e41`, 인증서 `CN=LibreProject Local Test`, `.so` 8개 16KB 정렬 PASS). 다른 PC에는 이 키가 없으므로 그 PC에서 만든 APK는 미서명이거나 다른 키로 서명됨(설치 전 기존 앱 삭제 필요). 스토어 배포 시에는 별도 정식 키 사용.
+- **이번 세션 완료 항목 — 빌드 스크립트 복구·테스트 서명 (2026-12-06)**
+  - `scripts/build-android-apk.sh`·`scripts/build-android-apk.ps1`: ⑫에서 삭제된 `embedded_rasterizer.cpp`를 NDK `clang++` 입력에서 제거(`Android.mk`와 동일하게 `lok_bridge_jni.cpp`만). `.sh`는 실제 Release 빌드로 검증, `.ps1`은 같은 한 줄 수정(Windows 미실행).
+  - 이 PC 전용 테스트 서명 키 생성(`/home/droid/.libre-signing/`, 비추적) → 스크립트 자동 v2 서명 검증 완료.
+  - 이 PC의 Claude Code 전역 규칙 `~/.claude/CLAUDE.md`가 `~/.gemini/GEMINI.md`를 import하도록 설정(프로젝트 `GEMINI.md`도 따르도록 명시).
+- **직전 세션 완료 항목 — 묶음 4-⑮ 초대형 파일 단일 책임 분리 (동작 변경 없음, `df3ca05`)**
   - **`EditorViewModel` (2,431 → 355줄)**: 상태·인텐트·사이드이펙트는 `EditorContract.kt`, 인텐트는 도메인별 sealed 마커(`EditorIntent.Writer/Calc/Presentation/Canvas/DocumentServices`)로 묶어 VM의 `when`이 그룹 단위로 핸들러에 위임(양쪽 모두 exhaustive). 핸들러: `EditorWriterHandler`(검색·주석·비교), `EditorCalcHandler`, `EditorPresentationHandler`(Impress·Draw·슬라이드쇼·Math), `EditorCanvasInputHandler`(포인터 큐·롱프레스·핸들), `EditorDocumentServicesHandler`(인쇄·매크로·충돌·드롭). 저장 계열은 `EditorPersistence`(체크포인트·원본 저장·암호화·서명·내보내기·뒤로가기 저장·해제, `persistenceMutex`/`EditSequenceTracker` 소유), 열기·콜백 구독은 `EditorSessionController`, LOK 콜백→UiState는 순수 함수 `EditorLokEventReducer`. 공용 컨텍스트 `EditorHost`/`EditorDomainHandler`(`postUno`, `postUnoOnPart`, `pressEscape`).
   - **`EditorScreen` (1,535 → 248줄)**: `EditorRoute.kt`, `EditorTopBar.kt`, `EditorBottomChrome.kt`, `EditorAdaptiveWorkspace.kt`, `EditorSheetsAndDialogs.kt`(+`EditorDialogState`). 고정 패널/모달 시트에 중복되던 인스펙터 덱 호출 3종을 `EditorInspectorDeckContent` 하나로 통합.
   - **기타 11개**: `CalcToolsAndInspector` → `CalcToolbarStrip`/`CalcInspectorDecks`/`CalcDataAndStylesDecks`/`CalcReviewDecks`; `DrawShapeToolsAndInspector` → `DrawShapeToolbarStrip`/`ImpressDrawInspectorDecks`/`ImpressDrawDeckPanels`; `JsDialogRenderer` → +`JsDialogHosts`/`JsDialogCollectionWidgets`; `BaseStudioScreen` → +`BaseTablesTab`/`BaseSqlQueriesTab`/`BaseFormsAndReportsTabs`; `WriterInspectorDecks` → +`WriterReviewDecks`; `ImpressSlideshowOverlay` → +`SlideshowStage`/`ExternalSlideDisplay`; `OdbDatabaseRepository` → +`OdbSqlEngine`; `SelectionOverlayCanvas` → +`SelectionHandleGeometry`; `DocumentTiledSurface` → +`LibreTiledSurfaceView`; `DefaultLokEngineGateway`(768 → 433) → +`LokSessionRecord`/`LokNativeCallbackRouter`/`EmbeddedPartEditor`(Embedded 시트·슬라이드 목록 편집을 순수 함수로).
@@ -27,7 +31,8 @@
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
   - `git pull --ff-only origin main` 후 `testDebugUnitTest`로 193건 통과를 먼저 확인하세요.
-  - **가장 먼저 `scripts/build-android-apk.sh`(396행 부근)와 `scripts/build-android-apk.ps1`(222행 부근)에서 삭제된 `embedded_rasterizer.cpp` 컴파일 항목을 제거**(`lok_bridge_jni.cpp`만 남김) → `scripts/build-android-apk.sh --release`로 Release APK 재생성 → 실기기 스모크 테스트(편집기 전 화면, 인스펙터 고정/시트, 슬라이드쇼, 저장·암호화·서명·뒤로가기 저장).
+  - **실기기 스모크 테스트**: 서명된 `dist-apk/LibreProject-1.0.0-android-release.apk`와 서명 키는 **git에 올라가지 않으며 이 PC(Android Linux VM)에만 있음**. 다른 PC에서는 `scripts/build-android-apk.sh --release`(Windows는 `.ps1 -Release`)로 재빌드하되, 키가 없으면 미서명 APK가 나오므로 그 PC에 `keystore.properties`(+키스토어)를 먼저 준비하세요. 설치 후 편집기 전 화면, 인스펙터 고정/시트, 슬라이드쇼, 저장·암호화·서명·뒤로가기 저장 확인. 크래시 복구·재실행 후 글꼴 적용 등 앱 데이터가 필요한 항목은 삭제하지 말고 같은 키 서명본으로 덮어 설치(`adb install -r`)해서 테스트.
+  - 이어서 보완 우선순위 높음: WebDAV 백그라운드 업로드 ETag 전달(`WorkManagerWebDavUploadQueue`), 뒤로가기 저장 충돌 검사(`flushAndCloseSession`).
 
 ---
 
