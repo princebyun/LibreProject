@@ -6,6 +6,7 @@ import android.content.ClipDescription
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.text.InputType
@@ -196,6 +197,12 @@ internal class LibreTiledSurfaceView(
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN
         return LokInputConnection(targetView = this, controller = inputController)
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        // A dead key pressed here must not combine with a letter typed after focus comes back.
+        if (!gainFocus) inputController.dropPendingDeadKey()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

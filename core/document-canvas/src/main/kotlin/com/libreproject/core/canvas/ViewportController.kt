@@ -68,26 +68,46 @@ class ViewportController(
 
     fun currentSnapshot(): ViewportSnapshot = snapshot
 
+    /**
+     * Publishes [next] and tells the listener, which repaints and re-requests tiles; a step that
+     * changed nothing (a pan held at the edge, a zoom already at its limit) does not notify.
+     */
     private fun updateSnapshot(next: ViewportSnapshot): ViewportSnapshot {
+        if (next == snapshot) return next
         snapshot = next
         revisionListener?.invoke()
         return next
     }
 
-    fun configureDocument(documentSizeTwips: TwipRect, partIndex: Int, fitToWidth: Boolean = false) {
+    /**
+     * Sets the document size and the shown part. Only another part (or [resetScroll], for another
+     * document) starts again at the top-left: the engine reports a new size whenever the content
+     * grows or shrinks, e.g. on every line typed at the end of a page, and that must not throw the
+     * view back to the start. The kept position is clamped to the new bounds.
+     */
+    fun configureDocument(
+        documentSizeTwips: TwipRect,
+        partIndex: Int,
+        fitToWidth: Boolean = false,
+        resetScroll: Boolean = false,
+    ) {
         val current = snapshot
         val safeDoc = if (documentSizeTwips.isEmpty) TwipRect.A4_PAGE else documentSizeTwips
         var nextZoom = current.zoomMilli
         if (fitToWidth && current.viewportWidthPx > 0) {
             nextZoom = computeFitWidthZoomMilli(safeDoc, current.viewportWidthPx, current.dpi)
         }
+        val startOver = resetScroll || partIndex != current.partIndex
+        // Scroll is in pixels at the current zoom: rescale it so the same document point stays at
+        // the top-left when fitting to width changes the zoom.
+        val zoomRatio = nextZoom.toFloat() / current.zoomMilli.toFloat()
         updateSnapshot(
             current.copy(
                 documentSizeTwips = safeDoc,
                 partIndex = partIndex,
                 zoomMilli = nextZoom,
-                scrollXPx = 0f,
-                scrollYPx = 0f,
+                scrollXPx = if (startOver) 0f else current.scrollXPx * zoomRatio,
+                scrollYPx = if (startOver) 0f else current.scrollYPx * zoomRatio,
             ).clamped(),
         )
     }

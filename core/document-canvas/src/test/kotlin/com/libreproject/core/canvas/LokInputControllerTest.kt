@@ -1,6 +1,7 @@
 package com.libreproject.core.canvas
 
 import android.hardware.HardwareBuffer
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
@@ -415,12 +416,204 @@ class LokInputControllerTest {
         assertTrue(fakeLok.recordedEvents.isEmpty())
     }
 
+    /**
+     * `KeyCharacterMap.getDeadChar` for the circumflex as older Android has it: only real compositions
+     * (ˆe → ê, ˆE → Ê), 0 for everything else, space included.
+     */
+    private val circumflexCombiner: (Int, Int) -> Int = { accent, c ->
+        when {
+            accent == ANDROID_CIRCUMFLEX && c == 'e'.code -> 'ê'.code
+            accent == ANDROID_CIRCUMFLEX && c == 'E'.code -> 'Ê'.code
+            else -> 0
+        }
+    }
+
+    private fun newDeadKeyController(fakeLok: RecordingLokGateway, scope: kotlinx.coroutines.CoroutineScope) =
+        LokInputController(
+            sessionIdProvider = { SessionId("doc-1") },
+            viewIdProvider = { ViewId(0) },
+            isReadOnlyProvider = { false },
+            lokEngineGateway = fakeLok,
+            scope = scope,
+            deadCharCombiner = circumflexCombiner,
+        )
+
+    private fun LokInputController.down(
+        keyCode: Int,
+        unicodeChar: Int,
+        shift: Boolean = false,
+        alt: Boolean = false,
+        altSelectsCharacter: Boolean = false,
+    ): Boolean = onKeyEvent(keyCode, KeyEvent.ACTION_DOWN, unicodeChar, false, shift, alt, altSelectsCharacter)
+
+    /** What `KeyEvent.getUnicodeChar()` gives for these dead keys: the accent Android maps U+0302/U+0301 to. */
+    private val deadCircumflex = KeyCharacterMap.COMBINING_ACCENT or ANDROID_CIRCUMFLEX
+    private val deadAcute = KeyCharacterMap.COMBINING_ACCENT or '´'.code
+
+    @Test
+    fun deadKey_combinesWithTheNextLetterInsteadOfCrashing() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newDeadKeyController(fakeLok, backgroundScope)
+
+        // The dead key's unicodeChar is negative (COMBINING_ACCENT is the sign bit): it used to reach
+        // Character.toChars and throw.
+        assertTrue(deadCircumflex < 0)
+        assertTrue(controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex))
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_GRAVE, KeyEvent.ACTION_UP, deadCircumflex, false, false, false))
+        runCurrent()
+        assertTrue(fakeLok.recordedEvents.isEmpty())
+
+        // Shift is held for the capital: the modifier press leaves the accent waiting.
+        assertFalse(controller.down(KeyEvent.KEYCODE_SHIFT_LEFT, 0, shift = true))
+        assertTrue(controller.down(KeyEvent.KEYCODE_E, 'E'.code, shift = true))
+        assertTrue(controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex))
+        assertTrue(controller.down(KeyEvent.KEYCODE_E, 'e'.code))
+        runCurrent()
+
+        assertEquals(
+            listOf("EXT:COMPOSING:Ê", "EXT:COMMITTED:Ê", "EXT:COMPOSING:ê", "EXT:COMMITTED:ê"),
+            fakeLok.recordedEvents,
+        )
+    }
+
+    @Test
+    fun deadKey_onItsOwnTypesTheAsciiCaretNotAndroidsModifierLetter() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newDeadKeyController(fakeLok, backgroundScope)
+
+        // Space after it, twice in a row, and before a digit it does not combine with (=2^3 in Calc):
+        // each types ASCII ^ (U+005E), never ˆ (U+02C6), which a formula would not read as a power.
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.down(KeyEvent.KEYCODE_SPACE, ' '.code)
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.down(KeyEvent.KEYCODE_3, '3'.code)
+        runCurrent()
+
+        val caret = '^'.code
+        assertEquals(
+            listOf(
+                "KEY:PRESS:$caret:0", "KEY:RELEASE:$caret:0",
+                "KEY:PRESS:$caret:0", "KEY:RELEASE:$caret:0",
+                "KEY:PRESS:$caret:0", "KEY:RELEASE:$caret:0",
+                "KEY:PRESS:${'3'.code}:0", "KEY:RELEASE:${'3'.code}:0",
+            ),
+            fakeLok.recordedEvents,
+        )
+    }
+
+    @Test
+    fun deadKey_followedByAnotherDeadKeyTypesTheFirstAndWaitsWithTheSecond() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newDeadKeyController(fakeLok, backgroundScope)
+
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.down(KeyEvent.KEYCODE_EQUALS, deadAcute)
+        runCurrent()
+        assertEquals(listOf("KEY:PRESS:${'^'.code}:0", "KEY:RELEASE:${'^'.code}:0"), fakeLok.recordedEvents)
+
+        controller.down(KeyEvent.KEYCODE_SPACE, ' '.code)
+        runCurrent()
+        assertEquals(listOf("EXT:COMPOSING:´", "EXT:COMMITTED:´"), fakeLok.recordedEvents.drop(2))
+    }
+
+    @Test
+    fun deadKey_isDroppedByBackspaceAndByNonCharacterKeys() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newDeadKeyController(fakeLok, backgroundScope)
+
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        assertTrue(controller.down(KeyEvent.KEYCODE_DEL, 0))
+        controller.down(KeyEvent.KEYCODE_E, 'e'.code)
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.down(KeyEvent.KEYCODE_DPAD_LEFT, 0)
+        controller.down(KeyEvent.KEYCODE_E, 'e'.code)
+        runCurrent()
+
+        val e = 'e'.code
+        assertEquals(
+            listOf(
+                "KEY:PRESS:$e:0", "KEY:RELEASE:$e:0",
+                "KEY:PRESS:0:${LokVclKeyCodes.KEY_LEFT}", "KEY:RELEASE:0:${LokVclKeyCodes.KEY_LEFT}",
+                "KEY:PRESS:$e:0", "KEY:RELEASE:$e:0",
+            ),
+            fakeLok.recordedEvents,
+        )
+    }
+
+    @Test
+    fun deadKey_isForgottenWhenSoftKeyboardTextOrAFocusLossComesFirst() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newDeadKeyController(fakeLok, backgroundScope)
+
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.onCommitText("x") // the soft keyboard typed in between
+        controller.down(KeyEvent.KEYCODE_E, 'e'.code)
+        controller.down(KeyEvent.KEYCODE_GRAVE, deadCircumflex)
+        controller.dropPendingDeadKey() // the canvas lost focus (e.g. to the Find bar)
+        controller.down(KeyEvent.KEYCODE_E, 'e'.code)
+        runCurrent()
+
+        val e = 'e'.code
+        assertEquals(
+            listOf(
+                "EXT:COMPOSING:x", "EXT:COMMITTED:x",
+                "KEY:PRESS:$e:0", "KEY:RELEASE:$e:0",
+                "KEY:PRESS:$e:0", "KEY:RELEASE:$e:0",
+            ),
+            fakeLok.recordedEvents,
+        )
+    }
+
+    @Test
+    fun altSelectsCharacter_onlyWhenAltGivesTheKeyAnotherCharacter() {
+        // German AltGr+Q: @ with Alt, q without.
+        assertTrue(altSelectsCharacter(isAltPressed = true, isCtrlPressed = false, unicodeChar = '@'.code, unicodeCharWithoutAlt = 'q'.code))
+        // Alt plus a key the layout maps nothing to: Android reports 0, so Alt stays a modifier.
+        assertFalse(altSelectsCharacter(isAltPressed = true, isCtrlPressed = false, unicodeChar = 0, unicodeCharWithoutAlt = 'a'.code))
+        assertFalse(altSelectsCharacter(isAltPressed = true, isCtrlPressed = false, unicodeChar = 'a'.code, unicodeCharWithoutAlt = 'a'.code))
+        // Ctrl+Alt is a shortcut chord (Ctrl+Alt+M), and no Alt means nothing to decide.
+        assertFalse(altSelectsCharacter(isAltPressed = true, isCtrlPressed = true, unicodeChar = '@'.code, unicodeCharWithoutAlt = 'q'.code))
+        assertFalse(altSelectsCharacter(isAltPressed = false, isCtrlPressed = false, unicodeChar = 'q'.code, unicodeCharWithoutAlt = 'q'.code))
+    }
+
+    @Test
+    fun altGrCharacters_areTypedWhilePlainAltIsLeftAlone() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = newDeadKeyController(fakeLok, backgroundScope)
+
+        // German AltGr+Q = @, AltGr+E = €.
+        assertTrue(controller.down(KeyEvent.KEYCODE_Q, '@'.code, alt = true, altSelectsCharacter = true))
+        assertTrue(controller.down(KeyEvent.KEYCODE_E, '€'.code, alt = true, altSelectsCharacter = true))
+        assertTrue(
+            controller.onKeyEvent(KeyEvent.KEYCODE_E, KeyEvent.ACTION_UP, '€'.code, false, false, true, true),
+        )
+        // Alt that does not change the key's character stays a modifier for the system.
+        assertFalse(controller.down(KeyEvent.KEYCODE_A, 'a'.code, alt = true))
+        assertFalse(controller.onKeyEvent(KeyEvent.KEYCODE_A, KeyEvent.ACTION_UP, 'a'.code, false, false, true))
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                "KEY:PRESS:${'@'.code}:0", "KEY:RELEASE:${'@'.code}:0",
+                "EXT:COMPOSING:€", "EXT:COMMITTED:€",
+            ),
+            fakeLok.recordedEvents,
+        )
+    }
+
     @Test
     fun awaitDrained_returnsAtOnceAfterClose() = runTest {
         val controller = newController(RecordingLokGateway(), backgroundScope)
         controller.close()
         controller.awaitDrained()
         assertTrue(controller.isIdle)
+    }
+
+    private companion object {
+        /** `KeyCharacterMap`'s ACCENT_CIRCUMFLEX: ˆ MODIFIER LETTER CIRCUMFLEX ACCENT. */
+        const val ANDROID_CIRCUMFLEX = 0x02C6
     }
 
     private class RecordingLokGateway : LokEngineGateway {

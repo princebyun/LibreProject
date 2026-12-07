@@ -64,6 +64,110 @@ class ViewportControllerTest {
         assertEquals(100f - 24f, controller.ensureVisible(upper, marginPx = 24f).scrollYPx, 0.5f)
     }
 
+    /** 12,000 x 60,000 twips at 96 dpi and 100 % = 800 x 4,000 px in an 800 x 1,200 px viewport. */
+    private fun scrolledTallDocument(): ViewportController =
+        ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)), partIndex = 0)
+            updateViewportSize(widthPx = 800, heightPx = 1200, fitWidthIfUnset = false)
+            panBy(deltaXPx = 0f, deltaYPx = -1_500f)
+        }
+
+    @Test
+    fun configureDocument_keepsTheScrollPositionWhenOnlyTheSizeChanges() {
+        val controller = scrolledTallDocument()
+        assertEquals(1_500f, controller.currentSnapshot().scrollYPx, 0.01f)
+
+        // Typing at the end grows the document by a page: the view stays where it was.
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(75_000)), partIndex = 0)
+        assertEquals(1_500f, controller.currentSnapshot().scrollYPx, 0.01f)
+
+        // The same size reported again (e.g. read-only toggled) changes nothing either.
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(75_000)), partIndex = 0)
+        assertEquals(1_500f, controller.currentSnapshot().scrollYPx, 0.01f)
+    }
+
+    @Test
+    fun configureDocument_clampsAKeptScrollPositionIntoAShrunkDocument() {
+        val controller = scrolledTallDocument()
+
+        // 30,000 twips = 2,000 px tall: the furthest scroll is 2,000 - 1,200 = 800 px.
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(30_000)), partIndex = 0)
+        assertEquals(800f, controller.currentSnapshot().scrollYPx, 0.01f)
+    }
+
+    @Test
+    fun configureDocument_startsAtTheTopForAnotherPartOrWhenAsked() {
+        val controller = scrolledTallDocument()
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)), partIndex = 1)
+        assertEquals(0f, controller.currentSnapshot().scrollYPx, 0.01f)
+        assertEquals(1, controller.currentSnapshot().partIndex)
+
+        val other = scrolledTallDocument()
+        other.configureDocument(
+            TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)),
+            partIndex = 0,
+            resetScroll = true,
+        )
+        assertEquals(0f, other.currentSnapshot().scrollYPx, 0.01f)
+    }
+
+    @Test
+    fun configureDocument_keepsTheTopLeftDocumentPointWhenFittingToWidthChangesTheZoom() {
+        val controller = scrolledTallDocument()
+        val topBefore = controller.screenPointToDocumentTwips(0f, 0f).second
+
+        // Viewport 800 px, page 800 px at 100 %: fitting to width zooms out (24 px of side margin).
+        controller.configureDocument(
+            TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)),
+            partIndex = 0,
+            fitToWidth = true,
+        )
+        assertTrue(controller.currentSnapshot().zoomMilli < 1000)
+        val topAfter = controller.screenPointToDocumentTwips(0f, 0f).second
+        assertEquals(topBefore.value.toDouble(), topAfter.value.toDouble(), 20.0)
+    }
+
+    @Test
+    fun revisionListener_hearsZoomThatBypassesGesturesSuchAsToolbarAndShortcuts() {
+        val controller = scrolledTallDocument()
+        var revisions = 0
+        controller.setRevisionListener { revisions++ }
+
+        // EditorRoute's zoom buttons and Ctrl+/Ctrl-/Ctrl+0 call only setZoomMilli: the listener is
+        // what gets the surface to request tiles for the new zoom without waiting for a touch.
+        controller.setZoomMilli(1_200)
+        assertEquals(1, revisions)
+        controller.setZoomMilli(1_000)
+        assertEquals(2, revisions)
+
+        // Keeping the caret in view and a new document size are viewport changes too.
+        controller.ensureVisible(TwipRect(Twip(1_500), Twip(50_000), Twip(15), Twip(300)))
+        assertEquals(3, revisions)
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(75_000)), partIndex = 0)
+        assertEquals(4, revisions)
+    }
+
+    @Test
+    fun revisionListener_isNotToldAboutStepsThatChangeNothing() {
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)), partIndex = 0)
+            updateViewportSize(widthPx = 800, heightPx = 1200, fitWidthIfUnset = false)
+            setZoomMilli(ViewportController.MAX_ZOOM_MILLI)
+            panBy(deltaXPx = 1_000_000f, deltaYPx = 1_000_000f) // back to the top-left corner
+        }
+        var revisions = 0
+        controller.setRevisionListener { revisions++ }
+
+        controller.setZoomMilli(ViewportController.MAX_ZOOM_MILLI + 500) // already at the limit
+        controller.panBy(deltaXPx = 300f, deltaYPx = 300f) // already at the top-left edge
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)), partIndex = 0)
+        controller.updateViewportSize(widthPx = 800, heightPx = 1200)
+        assertEquals(0, revisions)
+
+        controller.panBy(deltaXPx = 0f, deltaYPx = -300f)
+        assertEquals(1, revisions)
+    }
+
     @Test
     fun zoomClampsWithinMinAndMaxBounds() {
         val controller = ViewportController(dpi = 96f)

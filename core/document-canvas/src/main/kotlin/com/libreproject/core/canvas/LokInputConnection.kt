@@ -1,5 +1,6 @@
 package com.libreproject.core.canvas
 
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
@@ -43,6 +44,19 @@ object LokVclKeyCodes {
     const val MOD_CTRL = 0x2000
     const val MOD_ALT = 0x4000
 }
+
+/**
+ * Whether Alt is AltGr for this key (right Alt on European layouts): the layout gives the key a
+ * character with Alt ([unicodeChar], e.g. @ or €) other than the one it has without
+ * ([unicodeCharWithoutAlt]), so Alt picks a character instead of acting as a shortcut modifier.
+ * Android gives 0 for Alt plus a key the layout maps nothing to.
+ */
+internal fun altSelectsCharacter(
+    isAltPressed: Boolean,
+    isCtrlPressed: Boolean,
+    unicodeChar: Int,
+    unicodeCharWithoutAlt: Int,
+): Boolean = isAltPressed && !isCtrlPressed && unicodeChar != 0 && unicodeChar != unicodeCharWithoutAlt
 
 /**
  * Custom [BaseInputConnection] bridging Android Hangul/CJK composing soft keyboards
@@ -102,6 +116,8 @@ class LokInputController(
     scope: CoroutineScope,
     private val onHardwareShortcut: (UnoCommand) -> Unit = {},
     private val onDocumentEdited: () -> Unit = {},
+    /** Combines a dead key's spacing accent with the next character; 0 when they do not combine. */
+    private val deadCharCombiner: (accent: Int, c: Int) -> Int = KeyCharacterMap::getDeadChar,
 ) {
     private sealed interface InputOperation {
         data class ExtText(
@@ -171,6 +187,9 @@ class LokInputController(
     private var composingText: String = ""
     private var isComposing: Boolean = false
 
+    /** Spacing accent of a hardware dead key (^ ´ ` ¨ ~) waiting for the character it modifies; 0 if none. */
+    private var pendingDeadAccent: Int = 0
+
     val activeComposingText: String
         get() = if (isComposing) composingText else ""
 
@@ -193,7 +212,14 @@ class LokInputController(
         reached.await()
     }
 
+    /** Forgets a hardware dead key waiting for its letter, e.g. when the canvas loses keyboard focus. */
+    fun dropPendingDeadKey() {
+        pendingDeadAccent = 0
+    }
+
     fun onSetComposingText(text: CharSequence): Boolean {
+        // Soft-keyboard input ends a hardware dead key that was waiting for its letter.
+        pendingDeadAccent = 0
         if (isReadOnlyProvider()) return false
         val next = text.toString()
         if (next.isEmpty()) {
@@ -212,6 +238,13 @@ class LokInputController(
     }
 
     fun onCommitText(text: CharSequence): Boolean {
+        // Soft-keyboard input ends a hardware dead key that was waiting for its letter.
+        pendingDeadAccent = 0
+        return commitText(text)
+    }
+
+    /** Commits [text] into the document; also how typed non-ASCII characters reach it. */
+    private fun commitText(text: CharSequence): Boolean {
         if (isReadOnlyProvider()) return false
         val committed = text.toString()
         if (committed.isEmpty()) {
@@ -309,9 +342,19 @@ class LokInputController(
             isCtrlPressed = event.isCtrlPressed,
             isShiftPressed = event.isShiftPressed,
             isAltPressed = event.isAltPressed,
+            altSelectsCharacter = altSelectsCharacter(
+                isAltPressed = event.isAltPressed,
+                isCtrlPressed = event.isCtrlPressed,
+                unicodeChar = event.unicodeChar,
+                unicodeCharWithoutAlt = event.getUnicodeChar(event.metaState and KeyEvent.META_ALT_MASK.inv()),
+            ),
         )
     }
 
+    /**
+     * [unicodeChar] is `KeyEvent.getUnicodeChar()`: it carries [KeyCharacterMap.COMBINING_ACCENT] for a
+     * dead key. [altSelectsCharacter] means Alt is AltGr for this key and [unicodeChar] is its character.
+     */
     fun onKeyEvent(
         androidKeyCode: Int,
         action: Int,
@@ -319,12 +362,25 @@ class LokInputController(
         isCtrlPressed: Boolean,
         isShiftPressed: Boolean,
         isAltPressed: Boolean,
+        altSelectsCharacter: Boolean = false,
     ): Boolean {
         if (isSystemNavigationKey(androidKeyCode)) return false
+        val typesCharacter = unicodeChar != 0 &&
+            !isCtrlPressed &&
+            (!isAltPressed || altSelectsCharacter) &&
+            (isDeadKey(unicodeChar) || !Character.isISOControl(unicodeChar))
         if (action == KeyEvent.ACTION_UP) {
-            return isHandledKeyCode(androidKeyCode, unicodeChar, isCtrlPressed, isAltPressed)
+            return typesCharacter || isHandledKeyCode(androidKeyCode, isCtrlPressed, isAltPressed)
         }
         if (action != KeyEvent.ACTION_DOWN) return false
+
+        // A pending dead key only combines with the character typed next: any other key (Enter,
+        // arrows, a shortcut) drops it, Backspace doing nothing else. Modifiers leave it waiting, as
+        // Shift is held for the character that follows.
+        if (pendingDeadAccent != 0 && !typesCharacter && !isModifierKey(androidKeyCode)) {
+            pendingDeadAccent = 0
+            if (androidKeyCode == KeyEvent.KEYCODE_DEL) return true
+        }
 
         // 1. Hardware Ctrl+Alt shortcuts (e.g. Ctrl+Alt+M insert comment)
         if (isCtrlPressed && isAltPressed) {
@@ -460,21 +516,91 @@ class LokInputController(
             }
         }
 
-        // 3. Printable physical keyboard character
-        if (unicodeChar != 0 && !Character.isISOControl(unicodeChar) && !isCtrlPressed && !isAltPressed) {
-            if (isReadOnlyProvider()) return false
-            if (unicodeChar in 32..126) {
-                onFinishComposingText()
-                val vclKey = if (unicodeChar == 32) LokVclKeyCodes.KEY_SPACE else 0
-                enqueueKeyPressAndRelease(charCode = unicodeChar, keyCode = vclKey)
-                onDocumentEdited()
-            } else {
-                onCommitText(String(Character.toChars(unicodeChar)))
+        // 4. Printable physical keyboard character, AltGr characters and dead keys included
+        if (typesCharacter) {
+            if (isReadOnlyProvider()) {
+                pendingDeadAccent = 0
+                return false
             }
+            onFinishComposingText()
+            val pending = pendingDeadAccent
+            if (isDeadKey(unicodeChar)) {
+                val accent = unicodeChar and KeyCharacterMap.COMBINING_ACCENT_MASK
+                if (pending == 0) {
+                    pendingDeadAccent = accent
+                    return true
+                }
+                // Second dead key: the same one twice types its accent; another types the first
+                // accent and waits on its own.
+                pendingDeadAccent = 0
+                typeCodePoint(standaloneAccent(pending))
+                if (pending != accent) pendingDeadAccent = accent
+                return true
+            }
+            if (pending != 0) {
+                pendingDeadAccent = 0
+                // ^ then space types ^ (handled here: getDeadChar only does so on newer Android), ^ then
+                // e gives ê, and a pair that does not combine types both, so ^ then 3 gives ^3.
+                val combined = if (unicodeChar == ' '.code) 0 else deadCharCombiner(pending, unicodeChar)
+                when {
+                    unicodeChar == ' '.code -> typeCodePoint(standaloneAccent(pending))
+                    combined != 0 -> typeCodePoint(combined)
+                    else -> {
+                        typeCodePoint(standaloneAccent(pending))
+                        typeCodePoint(unicodeChar)
+                    }
+                }
+                return true
+            }
+            typeCodePoint(unicodeChar)
             return true
         }
 
         return false
+    }
+
+    /** Types one character: ASCII as a key press like the desktop, anything else as committed text. */
+    private fun typeCodePoint(codePoint: Int) {
+        when {
+            codePoint in 32..126 -> {
+                val vclKey = if (codePoint == 32) LokVclKeyCodes.KEY_SPACE else 0
+                enqueueKeyPressAndRelease(charCode = codePoint, keyCode = vclKey)
+                onDocumentEdited()
+            }
+            Character.isValidCodePoint(codePoint) -> commitText(String(Character.toChars(codePoint)))
+            else -> Unit
+        }
+    }
+
+    private fun isDeadKey(unicodeChar: Int): Boolean = unicodeChar and KeyCharacterMap.COMBINING_ACCENT != 0
+
+    /**
+     * What a dead key types on its own. Android reports the ^ ` ~ dead keys as the modifier letters
+     * ˆ ˋ ˜ (U+02C6, U+02CB, U+02DC); desktops type ASCII ^ ` ~ there, which formulas (=2^3), paths
+     * and markup rely on. The other accents (´ ¨ ˇ ...) are already the characters desktops type.
+     */
+    private fun standaloneAccent(accent: Int): Int = when (accent) {
+        MODIFIER_LETTER_CIRCUMFLEX -> '^'.code
+        MODIFIER_LETTER_GRAVE -> '`'.code
+        SMALL_TILDE -> '~'.code
+        else -> accent
+    }
+
+    private fun isModifierKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_SHIFT_LEFT,
+        KeyEvent.KEYCODE_SHIFT_RIGHT,
+        KeyEvent.KEYCODE_CTRL_LEFT,
+        KeyEvent.KEYCODE_CTRL_RIGHT,
+        KeyEvent.KEYCODE_ALT_LEFT,
+        KeyEvent.KEYCODE_ALT_RIGHT,
+        KeyEvent.KEYCODE_META_LEFT,
+        KeyEvent.KEYCODE_META_RIGHT,
+        KeyEvent.KEYCODE_SYM,
+        KeyEvent.KEYCODE_FUNCTION,
+        KeyEvent.KEYCODE_CAPS_LOCK,
+        KeyEvent.KEYCODE_NUM_LOCK,
+        KeyEvent.KEYCODE_SCROLL_LOCK -> true
+        else -> false
     }
 
     fun close() {
@@ -598,9 +724,9 @@ class LokInputController(
         else -> false
     }
 
+    /** Whether a non-character key's ACTION_DOWN is handled here, so its ACTION_UP is consumed too. */
     private fun isHandledKeyCode(
         keyCode: Int,
-        unicodeChar: Int,
         isCtrlPressed: Boolean,
         isAltPressed: Boolean,
     ): Boolean {
@@ -624,7 +750,14 @@ class LokInputController(
             KeyEvent.KEYCODE_MOVE_END,
             KeyEvent.KEYCODE_PAGE_UP,
             KeyEvent.KEYCODE_PAGE_DOWN -> true
-            else -> unicodeChar != 0 && !Character.isISOControl(unicodeChar) && !isCtrlPressed && !isAltPressed
+            else -> false
         }
+    }
+
+    private companion object {
+        /** Spacing accents Android reports for the ^ ` ~ dead keys (`KeyCharacterMap` ACCENT_*). */
+        const val MODIFIER_LETTER_CIRCUMFLEX = 0x02C6
+        const val MODIFIER_LETTER_GRAVE = 0x02CB
+        const val SMALL_TILDE = 0x02DC
     }
 }

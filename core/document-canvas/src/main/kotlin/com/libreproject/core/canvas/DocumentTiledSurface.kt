@@ -2,9 +2,12 @@ package com.libreproject.core.canvas
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -22,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +45,7 @@ import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SelectionOverlayState
+import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.filter
@@ -149,12 +154,17 @@ fun DocumentTiledSurface(
         onDispose { canvasInputBridge?.detach(inputSequencer) }
     }
 
-    LaunchedEffect(session.currentPartIndex, session.documentSizeTwips, session.isReadOnly) {
+    // The controller outlives sessions (it belongs to the editor route), so a session it has not shown
+    // yet starts at the top-left; later size reports and read-only changes keep the scroll position.
+    val configuredSessionId = remember { arrayOfNulls<SessionId>(1) }
+    LaunchedEffect(session.sessionId, session.currentPartIndex, session.documentSizeTwips, session.isReadOnly) {
         viewportController.configureDocument(
             documentSizeTwips = session.documentSizeTwips,
             partIndex = session.currentPartIndex,
             fitToWidth = false,
+            resetScroll = configuredSessionId[0] != session.sessionId,
         )
+        configuredSessionId[0] = session.sessionId
         surfaceView.updateSession(session)
         if (session.isReadOnly) {
             surfaceView.hideSoftKeyboard()
@@ -185,8 +195,12 @@ fun DocumentTiledSurface(
     }
 
     DisposableEffect(session.sessionId, viewportController, tileCache) {
+        // Every viewport change reaches the tiles here, whoever made it: gestures, toolbar and keyboard
+        // zoom (which only talk to the controller), keeping the caret in view, size reports. The
+        // surface drops tile requests for the old view and asks for the new ones on the next frame.
         viewportController.setRevisionListener {
             viewportRevision.longValue += 1L
+            surfaceView.onViewportTransformed()
         }
         val trimCallbacks = object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
@@ -281,7 +295,6 @@ fun DocumentTiledSurface(
                     if (pan.x != 0f || pan.y != 0f) {
                         viewportController.panBy(pan.x, pan.y)
                     }
-                    surfaceView.onViewportTransformed()
                 }
             }
             .pointerInput(session.sessionId) {
@@ -301,7 +314,6 @@ fun DocumentTiledSurface(
                             val targetFactor = if (currentZoom < 1500) 1.6f else 0.625f
                             val updated = viewportController.zoomAt(targetFactor, offset.x, offset.y)
                             onZoomChanged(updated.zoomMilli)
-                            surfaceView.onViewportTransformed()
                         }
                     },
                     onTap = { offset ->
@@ -315,33 +327,43 @@ fun DocumentTiledSurface(
             }
             // Innermost, so it sees moves before pan/zoom and the tap detector: once the long press
             // fired, it consumes the drag and both of those give the gesture up.
+            // This is detectDragGesturesAfterLongPress, except that it leaves alone a touch whose down
+            // a selection, cell or shape handle (or a Calc header) already consumed. Its timeout fires
+            // without any new event, so a handle held still would also long-press the document under
+            // it: a word selection in Writer, and in Calc a mouse press released on the first move,
+            // which cuts the AutoFill or range drag short.
             .pointerInput(session.sessionId) {
                 var lastPoint = Offset.Zero
                 fun sendLongPress(phase: LongPressDragPhase, point: Offset) {
                     val (tx, ty) = viewportController.screenPointToDocumentTwips(point.x, point.y)
                     inputSequencer.submit { latestOnDocumentLongPressDrag(phase, tx, ty) }
                 }
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { offset ->
-                        lastPoint = offset
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        sendLongPress(LongPressDragPhase.START, offset)
-                        surfaceView.showMagnifier(offset.x, offset.y)
-                    },
-                    onDrag = { change, _ ->
-                        lastPoint = change.position
-                        sendLongPress(LongPressDragPhase.MOVE, change.position)
-                        surfaceView.showMagnifier(change.position.x, change.position.y)
-                    },
-                    onDragEnd = {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed) return@awaitEachGesture
+                    val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    lastPoint = longPress.position
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    sendLongPress(LongPressDragPhase.START, lastPoint)
+                    surfaceView.showMagnifier(lastPoint.x, lastPoint.y)
+                    var lifted = false
+                    try {
+                        lifted = drag(longPress.id) { change ->
+                            lastPoint = change.position
+                            sendLongPress(LongPressDragPhase.MOVE, change.position)
+                            surfaceView.showMagnifier(change.position.x, change.position.y)
+                            change.consume()
+                        }
+                        if (lifted) {
+                            currentEvent.changes.forEach { if (it.changedToUp()) it.consume() }
+                        }
+                    } finally {
+                        // Lifted: END. Taken over by another detector, or the gesture scope cancelled
+                        // (new session, canvas leaving): CANCEL, so the engine still gets its release.
                         surfaceView.dismissMagnifier()
-                        sendLongPress(LongPressDragPhase.END, lastPoint)
-                    },
-                    onDragCancel = {
-                        surfaceView.dismissMagnifier()
-                        sendLongPress(LongPressDragPhase.CANCEL, lastPoint)
-                    },
-                )
+                        sendLongPress(if (lifted) LongPressDragPhase.END else LongPressDragPhase.CANCEL, lastPoint)
+                    }
+                }
             },
     ) {
         AndroidView(
