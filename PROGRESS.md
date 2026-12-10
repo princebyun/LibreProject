@@ -13,7 +13,31 @@
   - **보류 patch `patches/calc-header-touch.patch` (main 미적용)**: 캔버스 High ① Calc 헤더 터치 분리(`git format-patch` 형식, 커밋 메시지 포함). 적용하면 빌드·테스트는 통과하지만 Calc 핸들 터치 회귀(아래 "보류 항목")가 있어 main에 넣지 않음. 이어서 작업할 때 `git am patches/calc-header-touch.patch`로 적용한 뒤 Calc 핸들 터치 UX를 마저 구현하고, 같은 커밋에서 patch 파일을 삭제.
   - **Windows PC 검증 (2026-12-07)**: JDK `17.0.12` / Gradle 8.14.3에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug` 통과 — **main: 단위 테스트 215건 / 실패 0건**, patch 적용 시: 218건 / 실패 0건. 검증 후 Gradle 데몬 종료.
   - **이전 빌드/테스트 상태 (2026-12-06)**: aarch64 Linux(JDK `17.0.21` / Android SDK, `/home/droid/libre-build` ext4 스테이징)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug` 통과(**exit 0, 단위 테스트 202건 / 실패 0건**). 검증 후 Gradle 데몬 종료 확인.
-  - **Release APK 재생성·서명 완료 (2026-12-06)**: 빌드 스크립트 2종(`build-android-apk.sh`·`.ps1`)에서 삭제된 `embedded_rasterizer.cpp` 컴파일 항목 제거, **누락돼 있던 `-ljnigraphics` 추가(+`-Wl,--no-undefined`로 미해결 심볼을 링크 단계에서 차단)** — 이전 스크립트 빌드본(`ec06b22` 이전 산출물 포함)은 `AndroidBitmap_*`가 미해결이라 `liblok_bridge.so` 로드 실패 위험이 있었음. 이제 `Android.mk`와 컴파일·링크 옵션 일치. 이 PC에 LibreProject 전용 **테스트 서명 키**를 새로 만들어 `/home/droid/.libre-signing/`(`libre-release.keystore` + `keystore.properties`, 저장소 밖·비추적, HopAppProject 키와 별개)에 두었고, `bash scripts/build-android-apk.sh --release`가 자동 v2 서명 → `dist-apk/LibreProject-1.0.0-android-release.apk`(5.60 MB, SHA-256 `4a26fd71…2f5966`, 인증서 `CN=LibreProject Local Test`, `.so` 8개 16KB 정렬 PASS). 다른 PC에는 이 키가 없으므로 그 PC에서 만든 APK는 미서명이거나 다른 키로 서명됨(설치 전 기존 앱 삭제 필요). 스토어 배포 시에는 별도 정식 키 사용. **주의: 이 APK(`4a26fd71…`)는 데이터 손실 4건 수정 이전 코드로 빌드됨 → 실기기 테스트 전에 재빌드.**
+  - **Release APK 재빌드 확인 (2026-12-10, `cd4aa4e`)**: `bash scripts/build-android-apk.sh --release`로 `dist-apk/LibreProject-1.0.0-android-release.apk`(5.62 MB / 5,892,759 bytes, SHA-256 `679196fe94f4330029b02920869394416ad47c7c54eab495546e2b02d081cf54`, v2 서명 및 `.so` 8개 16KB 정렬 PASS) 생성 확인. **단, 저장소에 `liblo-native-code.so` 본체와 런타임 에셋이 없어 현재 APK(Release/Debug 공통)는 편집 엔진 없이 읽기 전용 Embedded Preview 모드로만 실행됨(아래 최우선 과제 참조).**
+  - **이전 Release APK·서명 키 기록 (2026-12-06)**: 빌드 스크립트 2종(`build-android-apk.sh`·`.ps1`)에서 삭제된 `embedded_rasterizer.cpp` 컴파일 항목 제거, **누락돼 있던 `-ljnigraphics` 추가(+`-Wl,--no-undefined`로 미해결 심볼을 링크 단계에서 차단)** — 이전 스크립트 빌드본(`ec06b22` 이전 산출물 포함)은 `AndroidBitmap_*`가 미해결이라 `liblok_bridge.so` 로드 실패 위험이 있었음. 이제 `Android.mk`와 컴파일·링크 옵션 일치. 이 PC에 LibreProject 전용 **테스트 서명 키**를 새로 만들어 `/home/droid/.libre-signing/`(`libre-release.keystore` + `keystore.properties`, 저장소 밖·비추적, HopAppProject 키와 별개)에 두었고, `bash scripts/build-android-apk.sh --release`가 자동 v2 서명. 다른 PC에는 이 키가 없으므로 그 PC에서 만든 APK는 미서명이거나 다른 키로 서명됨(설치 전 기존 앱 삭제 필요). 스토어 배포 시에는 별도 정식 키 사용.
+- **★ [최우선 신규 과제] Full LibreOfficeKit 편집 엔진 통합 및 번들링 (2026-12-10 인수인계 추가)**
+  - **현황 및 원인**: Release 빌드가 기능을 제거한 것이 아니라, Release/Debug 모두 앱 UI·로직·JNI 브리지(`liblok_bridge.so`)만 포함되고 **실제 문서 편집 엔진 본체(`liblo-native-code.so`) 및 LibreOffice 런타임 리소스(`assets/`)가 아직 번들링되지 않음**. 실행 시 `core/lok-engine/src/main/cpp/lok_bridge_jni.cpp`가 `dlopen("liblo-native-code.so")`에 실패하면 자동으로 읽기 전용 `EMBEDDED_PREVIEW_ENGINE`으로 폴백해 편집·저장이 불가능함(현재 APK 5.62 MB).
+  - **목표**: Release APK에 실제 LibreOfficeKit 편집 엔진을 포함해 실기기에서 Writer/Calc/Impress/Draw 문서의 편집·저장이 동작하도록 완성.
+  - **단계별 작업 항목**:
+    1. **LibreOffice/core Android 바이너리 확보 및 16KB ELF 정렬 검증**:
+       - 사용할 LibreOffice 버전을 고정하고 `arm64-v8a`(필수, 필요 시 `x86_64`)용 `liblo-native-code.so` 및 종속 `.so` 아티팩트 확보(자체 Android 크로스 컴파일 또는 버전 고정 프리빌트).
+       - Android 15+ 필수 요건 충족을 위해 `-Wl,-z,max-page-size=16384` 빌드 및 `scripts/verify_16kb_elf_alignment.sh`(`llvm-readelf -l`)로 `PT_LOAD >= 0x4000` 통과 확인.
+       - 배치 위치: `core/lok-engine/src/main/jniLibs/<abi>/liblo-native-code.so` (`.gitignore` 제외 유지, 대용량 바이너리는 Git 커밋 금지).
+    2. **LibreOffice 런타임 에셋 번들링 및 초기화 경로 연동**:
+       - 엔진 구동에 필요한 `program/`·`share/`·UNO 레지스트리(`.rdb`, `.xcd`, `.res`)·기본 호환 폰트를 `app` 또는 `core/lok-engine`의 `assets/`에 포함(`app/build.gradle.kts`에 `noCompress += listOf("rdb", "res", "xcd", "so")` 이미 설정됨)하고, 앱 최초 실행/버전 갱신 시 내부 저장소 전개 또는 Android `AssetManager`/`rc`(`bootstraprc`, `fundamentalrc`, `unorc`) 경로 연결 구현.
+       - 고정한 LibreOffice Android 빌드의 실제 부트스트랩 요구사항(예: `libreofficekit_hook_2(nativeLibDir, profileUrl)` vs Android JNI/AssetManager 초기화)을 `NativeLokBridge.initialize()`·`lok_bridge_jni.cpp`와 일치시킴.
+    3. **LOK C ABI 및 네이티브 브리지 정합성 수정 (`core/lok-engine`)**:
+       - 고정한 LibreOffice 버전의 공식 `LibreOfficeKit.h` / `LibreOfficeKitEnums.h`와 `core/lok-engine/src/main/cpp/lok_abi.h`의 vtable 슬롯·시그니처를 1:1 대조.
+       - **필수 수정(블로커)**: `lok_abi.h`·`lok_bridge_jni.cpp`의 `paintPartTile`에 업스트림 4번째 인자 `const int nMode` 누락 수정(미수정 시 인자 밀림·힙 오버플로). *(단, Office vtable의 `sendDialogEvent` 슬롯은 업스트림에도 없으므로 추가 금지.)*
+       - `lok_bridge_jni.cpp`의 `AHardwareBuffer` 사용 시 `AHardwareBuffer_acquire`/`release`로 참조 수명 보장.
+       - `DefaultLokEngineGateway.openSession`에서 `FULL_LIBREOFFICE_KIT` 모드일 때 파트 목록·문서 구조를 Embedded 파서 추정치 대신 실제 LOK API(`getParts`, `getPartName`, `getDocumentType` 등)로 조회하도록 보강.
+    4. **빌드 스크립트(`build-android-apk.sh`·`.ps1`) 프리빌트 주입 및 오빌드 방지**:
+       - 외부 아티팩트 캐시/경로(예: `LIBRE_LOK_PREBUILT_DIR` 환경변수 또는 로컬 캐시 디렉터리)에서 `liblo-native-code.so`와 런타임 에셋을 스테이징 시 자동 복사·패키징하도록 스크립트 확장(정리 단계에서도 사용자 프리빌트 원본이 지워지지 않게 보호).
+       - Release APK 빌드 시 `liblo-native-code.so` 누락으로 "미리보기 전용 APK"가 의도치 않게 생성되지 않도록, 엔진 번들 포함 여부를 빌드 요약에 명시하고 미포함 시 경고(또는 `--preview-only` 플래그 분리) 추가.
+       - 배포 전 MPL 2.0 소스 고지·서드파티 라이선스 고지 및 APK/AAB 용량(단일 `arm64-v8a` APK vs Play Store AAB ABI Split / Play Asset Delivery) 점검.
+    5. **Full LOK 실기기 스모크 테스트**:
+       - `adb logcat`에서 `LokBridgeJNI: Initialized full LibreOfficeKit runtime` 확인(`EngineRuntimeMode.FULL_LIBREOFFICE_KIT`).
+       - Writer/Calc/Impress/Draw 열기 → 타일 렌더링(BGRA/stride) → 한글 IME 입력·편집 → 원본 저장(SAF/로컬) → 암호 문서 열기 → 툴바 줌·선택/Calc 핸들·슬라이드쇼 `paintPartTile` 동작 일괄 검증.
 - **이번 세션 완료 항목 — 캔버스 High ④ 툴바·단축키 줌 시 타일 미갱신 (2026-12-07, Windows PC)**
   - **원인**: `EditorRoute`의 줌 버튼(`onZoomStep`)·`Ctrl +/-/0`은 `viewportController.setZoomMilli`만 호출. 리비전 리스너는 `viewportRevision`만 올려 오버레이는 다시 그려지지만, 타일 요청(`surfaceView.onViewportTransformed()`)은 제스처 핸들러에서만 불려 다음 터치 전까지 옛 배율 타일이 남음.
   - **수정**: `DocumentTiledSurface`의 리비전 리스너에서 `surfaceView.onViewportTransformed()` 호출 → 줌·`ensureVisible`·크기 보고 등 모든 뷰포트 변경이 경로와 무관하게 타일까지 반영. 제스처 핸들러의 중복 호출 2곳 제거. `ViewportController.updateSnapshot`은 값이 그대로면 리스너를 부르지 않음(가장자리 팬·한계 배율에서 불필요한 취소·재요청 방지). 모든 변경은 메인 스레드에서 일어남(제스처·Compose 효과·SurfaceHolder 콜백).
@@ -72,9 +96,10 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, (d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, (g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지, (h) **JSDialog**: 업스트림에 `JSDIALOG` 콜백이 없고 프로젝트 상수 `50`은 업스트림 `INVALIDATE_SHEET_GEOMETRY`와 충돌, `sendDialogEvent`는 로그만 남기는 no-op, (i) 앱 자체 암호화 형식(AES-256-GCM, `content.xml.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `testDebugUnitTest`로 **215건** 통과를 먼저 확인하세요. 이어서 `git am patches/calc-header-touch.patch`로 ①을 적용(218건 통과 상태).
-  - **가장 먼저 Calc 핸들 터치 UX (B안)**: patch 적용 후 `core/document-canvas/.../SelectionOverlayCanvas.kt`·`SelectionHandleGeometry.kt`와 `feature/editor-shell`의 `EditorCanvasInputHandler.dragSelectionHandle`을 고쳐, Calc 셀 핸들은 탭을 문서로 통과시키고 드래그만 손잡이 좌표 기준으로 받도록(히트 반경 축소) 구현 → 판정 순수 함수 테스트 추가 → patch 파일 삭제와 함께 커밋(위 "보류 항목"의 설계 메모·검증 한계 참고). 캔버스 High ② ✅ ③ ✅ ④ ✅는 main에 반영 완료. 남은 캔버스 항목: ✔ API 26~28 `wrapHardwareBuffer` 미지원(`HardwareBufferTileCache.kt:187`), ○ Calc 헤더가 1행·A열을 가림, ○ 타일 twip 폭 반올림 누적 오차, ○ 타일 캐시 96칸 < QHD 그리드.
-  - 이후 보안 High(백업 제외 규칙·`file://` 필터 제거·서명 상태 문구를 "검증 안 됨"으로·암호화 범위) → 실기기 스모크 테스트(재빌드한 서명 APK, 서명 키 준비는 아래 Release APK 항목 참고).
+  - `git pull --ff-only origin main` 후 `testDebugUnitTest`로 **215건** 통과를 먼저 확인하세요.
+  - **최우선(편집 가능 Release APK 확보)**: 위 **"★ [최우선 신규 과제] Full LibreOfficeKit 편집 엔진 통합 및 번들링"** 절차(① `liblo-native-code.so` 16KB 정렬 바이너리 확보 → ② 런타임 에셋·부트스트랩 연동 → ③ `paintPartTile` `nMode` 등 LOK C ABI 정합성 수정 → ④ 빌드 스크립트 자동 번들링/누락 방지 → ⑤ 실기기 Full LOK 편집·저장 검증)를 우선 추진하세요. 현재 APK(5.62 MB)는 편집 엔진이 없는 읽기 전용 미리보기 상태입니다.
+  - **병행/후속 UI 과제 — Calc 핸들 터치 UX (B안)**: `git am patches/calc-header-touch.patch`로 ①을 적용(218건 통과 상태)한 뒤 `core/document-canvas/.../SelectionOverlayCanvas.kt`·`SelectionHandleGeometry.kt`와 `feature/editor-shell`의 `EditorCanvasInputHandler.dragSelectionHandle`을 고쳐, Calc 셀 핸들은 탭을 문서로 통과시키고 드래그만 손잡이 좌표 기준으로 받도록(히트 반경 축소) 구현 → 판정 순수 함수 테스트 추가 → patch 파일 삭제와 함께 커밋(위 "보류 항목"의 설계 메모·검증 한계 참고; 실제 Calc 핸들 실기기 검증도 Full LOK 번들 후 가능). 캔버스 High ② ✅ ③ ✅ ④ ✅는 main에 반영 완료. 남은 캔버스 항목: ✔ API 26~28 `wrapHardwareBuffer` 미지원(`HardwareBufferTileCache.kt:187`), ○ Calc 헤더가 1행·A열을 가림, ○ 타일 twip 폭 반올림 누적 오차, ○ 타일 캐시 96칸 < QHD 그리드.
+  - 이후 보안 High(백업 제외 규칙·`file://` 필터 제거·서명 상태 문구를 "검증 안 됨"으로·암호화 범위) → Full LOK 포함 서명 Release APK 실기기 스모크 테스트.
 ---
 
 ## [전체 코드 정밀 점검 및 리팩토링 인계서 (2026-12-04)]
