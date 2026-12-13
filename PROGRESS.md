@@ -282,4 +282,4 @@
 - **검증 결과**:
   - `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:assembleDebug` 전체 통과 (단위 테스트 전 모듈 Green, `app-debug.apk` 생성 확인).
 - **프리빌트 코어 참고**:
-  - 추후 Linux 빌드 호스트에서 크로스 컴파일한 프리빌트 `liblo-native-code.so`를 `core/lok-engine/src/main/jniLibs/arm64-v8a/`에 배치하면 `NativeLokBridge`의 `dlopen`이 별도 코드 수정 없이 자동으로 Full LibreOfficeKit 모드로 전환됨.
+  - 추후 Linux 빌드 호스트에서 크로스 컴파일한 프리빌트 `liblo-native-code.so`를 `core/lok-engine/src/main/jniLibs/<abi>/`에 배치하면 `NativeLokBridge`의 `dlopen`이 이를 찾아 Full LibreOfficeKit 모드 진입을 시도함. *(2026-12-14 정정: `.so` 배치만으로는 동작하지 않음 — 런타임 에셋 번들링·초기화 경로 연동·`paintPartTile` `nMode` 수정 등이 함께 필요. 상단 "★ 최우선 신규 과제" 참조.)*

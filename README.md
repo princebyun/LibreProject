@@ -83,7 +83,7 @@ LibreProject/
 ```
 
 ### 네이티브 엔진 듀얼 런타임 동작 방식 (`:core:lok-engine`)
-- **Full LibreOfficeKit 모드**: `core/lok-engine/src/main/jniLibs/<abi>/liblo-native-code.so` 프리빌트 바이너리가 배치되면 `liblok_bridge.so`가 런타임 `dlopen`으로 공식 `LibreOfficeKit` C ABI를 자동 활성화합니다.
+- **Full LibreOfficeKit 모드**: `liblok_bridge.so`가 런타임 `dlopen("liblo-native-code.so")`에 성공하면 공식 `LibreOfficeKit` C ABI로 초기화합니다. **현재 저장소·APK에는 엔진 본체가 없어 이 모드는 아직 동작하지 않습니다.** `.so`만 배치해서는 부족하고, LibreOffice 런타임 에셋(`program/`·`share/`·`.rdb`·`.xcd` 등) 번들링과 초기화 경로 연동, `lok_abi.h`의 `paintPartTile` `nMode` 인자 수정 등이 먼저 필요합니다(`PROGRESS.md` "최우선 신규 과제" 참조).
 - **내장 미리보기(Embedded Preview) 모드**: `liblo-native-code.so`가 없는 개발·CI 환경에서도 앱을 실행·검증할 수 있도록, 문서에서 추출한 텍스트를 Android 텍스트 스택(`EmbeddedPreviewRenderer`)으로 그려 같은 `AHardwareBuffer` 타일 경로로 표시합니다. 한글·CJK 등 시스템 글꼴이 지원하는 모든 문자가 실제 글리프로 그려지며, 이 모드의 문서는 **읽기 전용**입니다(편집·저장은 Full LibreOfficeKit 모드에서만 가능).
 
 ---
