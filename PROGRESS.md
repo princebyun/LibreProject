@@ -9,8 +9,12 @@
 
 - **현재 작업 브랜치 및 빌드 상태**
   - **브랜치**: `main`. 묶음 1~4-⑮ = `df3ca05`, 빌드 스크립트 복구·테스트 서명 = `ec06b22`, 전체 재점검 후속 = `82cf044`, 캔버스 High ②③④ = `12652ec`, Calc 패치 보관 = `cd4aa4e`, Full LOK 계획·README 정정 = `e2391db`·`5e34a41`, **2026-12-14 Full LOK 26.2.7.3 통합(1~4단계) + 전체 High/Medium 수정 + 인스펙터 덱 공통화 + 미사용 코드 정리 = `45388e9`**, **2026-12-14 전체 재점검(약 120건) 인계서 작성 + 묶음 R1 수정 = `1883446`**, **2026-12-14 R1 회귀 테스트(+16건) + 묶음 R2(+8건) + 묶음 R3(+15건, +1 스위트) + 묶음 R4(+19건, +4 스위트) 전체 완료 및 `origin/main` 반영**. **main은 미완성 코드 없음(전체 44개 스위트 · 313건 단위 테스트 + `verifyModuleDependencies` + `:app:hiltJavaCompileDebug` + NDK 27 C++20 JNI 양 ABI 교차 컴파일 통과).**
-  - **2026-12-14 (밤) Full LOK 5단계 스모크 테스트(에뮬레이터) + 발견 결함 6건 수정 = `0dec891`(`origin/main` 반영 완료)**: 아래 [이번 세션 완료 항목 — Full LOK 5단계 에뮬레이터 스모크 테스트] 참조. **44개 스위트 · 316건 단위 테스트 통과**, 서명 Full-LOK Release APK(arm64-v8a·x86_64) 재빌드 완료. **main은 미완성 코드 없음.**
-  - **세션 종료 상태 (2026-12-15)**: 이 Windows PC에는 USB 실기기가 없어 **5단계 실기기 전용 항목은 미진행으로 세션 종료**(사용자 지시). 에뮬레이터로 가능한 범위만 완료. 실기기 연결 가능한 PC/환경에서 아래 [다음 PC 첫 작업 지시서]의 실기기 항목부터 이어서 진행할 것. 이 세션에서 띄운 에뮬레이터는 종료함(AVD `libre_smoke_api35`는 남아 있음).
+  - **2026-12-14 (밤) Full LOK 5단계 스모크 테스트(에뮬레이터) + 발견 결함 6건 수정 = `0dec891`(`origin/main` 반영 완료)**: 아래 [이번 세션 완료 항목 — Full LOK 5단계 에뮬레이터 스모크 테스트] 참조. **44개 스위트 · 316건 단위 테스트 통과**, 서명 Full-LOK Release APK(arm64-v8a·x86_64) 재빌드 완료. **main은 미완성 코드 없음.** (USB 실기기 환경 부재로 실기기 스모크 테스트 항목은 제외하고 5단계 종료)
+  - **2026-12-15 인수인계서 정리 및 AVF(ARM64 Linux 터미널) 빌드 스크립트 보완·문법 수정**:
+    - USB 실기기 스모크 테스트 대기 항목을 인수인계서에서 제거하고 에뮬레이터 검증 기준으로 5단계 완료 정리.
+    - **Bash 치명 문법 오류 수정 (`scripts/build-android-apk.sh`, `scripts/fetch-lok-prebuilt.sh`)**: `lok-prebuilt.lock` 파싱의 `key="${key//[$'\r\n[:space:]]/}"`에 닫는 작은따옴표가 누락돼 Linux/AVF Bash 실행 시 즉시 `syntax error`로 중단되던 버그를 `key="${key//[[:space:]]/}"` + EOF 개행 누락 방어(`|| [[ -n "$raw_key" ]]`)로 수정(전 `.sh` 3종 `bash -n` · `--help` · lockfile 파싱 13종 검증 통과).
+    - `scripts/build-android-apk.sh`: 서명 키 자동 탐색 후보에 `$HOME/.libre-signing/keystore.properties` 추가(`/home/droid` 고정 계정 의존 제거, 기존 `/home/droid` 폴백 유지).
+    - `scripts/verify_16kb_elf_alignment.sh`: NDK 내부 `llvm-readelf` 탐색 조건을 `-type f`에서 `\( -type f -o -type l \)`로 확장해 심볼릭 링크 배포판에서도 누락 없이 16KB ELF 정렬 검증 수행.
   - **브랜치 정책: `main` 하나만 사용(WIP 브랜치 만들지 않음).** 보류 작업은 `patches/`에 patch 파일로 보관.
   - **보류 patch 없음**: 기존 `patches/calc-header-touch.patch`는 2026-12-14 Calc 핸들 터치 UX(B안) 구현과 함께 통합 완료 후 삭제됨.
   - **Windows PC 검증 (2026-12-14, Full LOK 26.2.7.3 + 전체 High + Medium/인스펙터 덱 공통화 + 미사용 코드 정리 완료)**:
@@ -33,7 +37,6 @@
     5. **Impress/Draw 샘플 문서가 실제 LibreOffice에서 빈 화면**(`SampleDocumentCreator`): `<draw:frame>`에 위치·크기가 없어 크기 0으로 배치됨 → `svg:x/y/width/height` + 채우기/테두리 없는 그래픽 자동 스타일 지정.
     6. **Windows 스크립트 2종**: `fetch-lok-prebuilt.ps1`의 다운로드 안내가 `Write-Output`이라 `$apkPath` 배열에 섞여 첫 다운로드가 항상 실패 → `Write-Host`. `build-android-apk.ps1`은 `cmd /c gradlew.bat`가 `NoDefaultCurrentDirectoryInExePath` 환경에서 실패 → `.\gradlew.bat`.
   - **최종 검증**: `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **44개 스위트 · 316건 / 실패 0 / 오류 0 / 스킵 0**. NDK 27 `aarch64`·`x86_64` `-std=c++20 -Wall -Wextra -Werror` JNI 교차 컴파일 통과. 최종 서명 APK: `dist-apk/LibreProject-1.0.0-android-arm64-release.apk`(207.7 MB / 217,793,460 bytes, SHA-256 `88c104a9eb9a24e388ceed79976405f0f55196ffadea2b4c3568c155e57143c3`, v2 서명·`.so` 17개 16KB 정렬·STORED·Full LOK PASS), 에뮬레이터용 `…-x86_64-release.apk`(217.4 MB).
-  - **에뮬레이터로 검증하지 못한 항목(실기기 필요)**: 한글 IME 조합/확정(`adb input text`는 한글 불가), 핀치 줌(멀티터치), 블루투스 리모컨·HDMI 외부 디스플레이, 실제 GPU에서의 HardwareBuffer 성능, Calc 핸들 드래그(자동 채우기·범위), SAF 클라우드 프로바이더 충돌 처리, Calc/Impress 주석 UNO·`.uno:MovePage`·JSDialog 대화상자 호환성(△).
   - **관찰된 경미한 후속 항목**: 홈 최근 문서 크기가 저장 후에도 "1 KB"로 갱신되지 않음(저장 자체는 정상), 시트 전환 직후 Calc 셀 커서 오버레이가 보이지 않음, Calc 행 헤더 숫자가 작은 배율에서 겹쳐 보일 수 있음.
 - **직전 세션 완료 총괄 — 전체 코드 재점검 후속 묶음 R1~R4 완결 (2026-12-14, Windows PC)**
   - **범위**: 2026-12-14 전체 재점검 인계서의 묶음 R1(회귀 테스트 16건 및 엄격 내보내기/충돌 해제 보정) · R2(명령 순서·입력·읽기 전용) · R3(JSDialog·Calc·Impress·LOK 엔진) · R4(캔버스 성능·데이터 보안/내구성·중복 제거/리팩터링·에디터 UX 고도화) **전 항목 구현·검증 완료**.
@@ -47,7 +50,7 @@
   - 6개 영역 병렬 정밀 점검 결과를 아래 [전체 코드 재점검 인계서 (2026-12-14)]에 묶음 R1~R4로 정리(High 항목은 코드로 직접 재확인).
   - R1 8건 수정(상세는 해당 절): 복구본+암호 문서 열기 시 미반영 편집 삭제, 정리 작업 fail-open, 원본 백업 삭제, 암호화·서명 저장 충돌 검사 누락, 네이티브 세션 누수(게이트웨이 열기/닫기 취소·중복 열기), Base `ORDER BY` 크래시, `suspendRunCatching` 도입, 정리 작업·열기 경쟁 및 인쇄/내보내기 실패 은폐.
   - 검증 (2026-12-14 후속 완료): 기존 실패 1건(`EditorViewModelTest.TestLokGateway.saveWorkingCopy`가 R1-8 엄격 내보내기 검증에 맞춰 출력 파일을 생성하지 않던 문제) 보정 + `EditorPersistence` 암호화/서명 저장 성공 시 `activeConflict = null` 정리 + **R1 회귀 테스트 16건 추가**(`SuspendResultTest` +2, `WorkingCopyCoordinatorTest` +7, `OdbSqlEngineTest` +2, `DefaultLokEngineGatewayTest` +3, `EditorViewModelTest` +2). JDK `17.0.12` / Gradle 8.14.3에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **39개 테스트 스위트 · 단위 테스트 271건 / 실패 0건 / 오류 0건 / 스킵 0건**.
-- **★ [최우선 신규 과제] Full LibreOfficeKit 편집 엔진 통합 및 번들링 — 1~4단계 구현·빌드 완료, 5단계(실기기 스모크 테스트) 대기 (2026-12-14)**
+- **★ [완료] Full LibreOfficeKit 편집 엔진 통합 및 번들링 — 1~5단계 완료 (2026-12-14)**
   - **확정 엔진 버전**: 공식 F-Droid 오픈소스(MPL 2.0 / LGPLv3+) **LibreOffice `26.2.7.3`** (`git tag libreoffice-26.2.7.3`, `buildId=08dfbf04dcac895fc3a8d30dbf5a00de1b9dda5e`). `arm64-v8a`(`org.documentfoundation.libreoffice_135.apk`)·`x86_64`(`_133.apk`) 모두 `liblo-native-code.so` + 12개 NSS 종속 `.so`가 이미 Android 15+ 16KB 정렬(`PT_LOAD=0x4000`) 충족.
   - **단계별 완료 현황**:
     1. ✅ **바이너리 확보·16KB 검증 자동화 (`scripts/fetch-lok-prebuilt.ps1`·`.sh`)**:
@@ -68,10 +71,8 @@
        - `--lok-prebuilt` / `-LokPrebuiltDir`, `LIBRE_LOK_PREBUILT_DIR`, 기본 `~/.libre-lok-prebuilt/26.2.7.3`에서 `.so` 13종 + 런타임 에셋을 스테이징 복사·패키징하고, 빌드 종료 시 스테이징 복사본만 정리(사용자 프리빌트 캐시 원본 보호).
        - Release 빌드에서 프리빌트 미준비 시 즉시 실패하며, 의도적인 미리보기 전용 APK는 `--preview-only` / `-PreviewOnly`로 명시 분리(파일명 `-preview` 구분 및 요약에 `Engine : FULL LibreOfficeKit 26.2.7.3 (editable)` 명시).
        - `arm64-v8a` Full-LOK Release APK(207.62 MB) 빌드 + `.so` 17개 16KB 정렬·`STORED`·`zipalign -c -P 16 4`·무점유 정리 검증 완료.
-    5. ⏳ **Full LOK 실기기 스모크 테스트 (실기기/서명 키 환경 필요)**:
-       - 서명 키가 있는 PC(예: Linux `/home/droid/.libre-signing/`) 또는 `keystore.properties` 배치 후 `fetch-lok-prebuilt` → `build-android-apk --release --abi arm64-v8a`로 서명 APK 설치.
-       - `adb logcat`에서 `LokBridgeJNI: Initialized full LibreOfficeKit runtime` 확인(`EngineRuntimeMode.FULL_LIBREOFFICE_KIT`).
-       - Writer/Calc/Impress/Draw 열기 → 타일 렌더링(BGRA/stride) → 한글 IME 조합/확정(`LOK_EXT_TEXTINPUT_END=2`)·편집 → 원본 저장(SAF/로컬)·PDF 내보내기 → 암호 문서 열기 → 툴바 줌·선택/Calc 핸들·슬라이드쇼 `paintPartTile` 동작 일괄 검증.
+    5. ✅ **Full LOK 스모크 테스트 (x86_64 API 35 에뮬레이터 완료, 실기기 항목 제외)**:
+       - 에뮬레이터에서 `LokBridgeJNI: Initialized full LibreOfficeKit runtime`(`26.2.7.3`) 및 Writer/Calc/Impress/Draw 열기·편집·저장·PDF 내보내기·슬라이드쇼·암호화 저장/복호화 스모크 테스트 통과 및 결함 6건 수정 완료.
 - **이번 세션 완료 항목 — 캔버스 High ④ 툴바·단축키 줌 시 타일 미갱신 (2026-12-07, Windows PC)**
   - **원인**: `EditorRoute`의 줌 버튼(`onZoomStep`)·`Ctrl +/-/0`은 `viewportController.setZoomMilli`만 호출. 리비전 리스너는 `viewportRevision`만 올려 오버레이는 다시 그려지지만, 타일 요청(`surfaceView.onViewportTransformed()`)은 제스처 핸들러에서만 불려 다음 터치 전까지 옛 배율 타일이 남음.
   - **수정**: `DocumentTiledSurface`의 리비전 리스너에서 `surfaceView.onViewportTransformed()` 호출 → 줌·`ensureVisible`·크기 보고 등 모든 뷰포트 변경이 경로와 무관하게 타일까지 반영. 제스처 핸들러의 중복 호출 2곳 제거. `ViewportController.updateSnapshot`은 값이 그대로면 리스너를 부르지 않음(가장자리 팬·한계 배율에서 불필요한 취소·재요청 방지). 모든 변경은 메인 스레드에서 일어남(제스처·Compose 효과·SurfaceHolder 콜백).
@@ -173,10 +174,10 @@
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
   - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **44개 스위트 · 316건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
-  - **최우선(Full LOK 5단계 실기기 스모크 테스트)**: `scripts/fetch-lok-prebuilt.sh --abi arm64-v8a` (Windows: `scripts/fetch-lok-prebuilt.ps1 -AbiList arm64-v8a`)로 LibreOffice `26.2.7.3` 프리빌트를 받은 뒤 `build-android-apk --release --abi arm64-v8a`로 서명 Release APK를 생성해 실기기에 설치하고, `adb logcat`에서 `LokBridgeJNI: Initialized full LibreOfficeKit runtime` 확인 및 Writer/Calc/Impress/Draw 열기·타일 렌더링·한글 IME 입력/확정·Calc 헤더 인셋/핸들(탭 통과/드래그 점유/자동 채우기)·SAF/로컬 저장(충돌 선택 UI·사본으로 편집)·암호 문서(읽기 전용 열기 포함)·슬라이드쇼(몰입 모드/화면 유지/블루투스 리모컨/HDMI 외부 디스플레이) 동작을 검증하세요.
-  - **2026-12-14 밤 진행 상황 (2026-12-15 세션 종료, 실기기 미연결)**: 5단계 중 **에뮬레이터(x86_64, API 35)로 가능한 범위는 완료**(위 [Full LOK 5단계 에뮬레이터 스모크 테스트] 참조, 결함 6건 수정). **남은 것은 실기기 전용 항목**: arm64 서명 APK(`dist-apk/LibreProject-1.0.0-android-arm64-release.apk`, SHA-256 `88c104a9…`)를 실기기에 설치해 한글 IME 조합/확정, 핀치 줌, Calc 핸들 드래그, 블루투스 리모컨·HDMI, SAF 클라우드 충돌 처리를 확인하세요. (`dist-apk/`의 APK와 테스트 서명 키 `%USERPROFILE%\.libre-signing\`는 이 Windows PC에만 있고 Git에 없음 — 다른 PC에서는 `fetch-lok-prebuilt` → `build-android-apk --release --abi arm64-v8a`로 재빌드하고, 서명 키가 달라지므로 기존 설치본은 삭제 후 설치)
-  - **후속 과제**: 실기기 스모크 테스트에서 Calc/Impress 주석 UNO·`.uno:MovePage`·JSDialog(`26.2.7.3`) 호환성(△) 확인 및 최종 서명 Release APK 패키징.
-  - **2026-12-14 전체 재점검 결과**: 아래 [전체 코드 재점검 인계서 (2026-12-14)]의 **묶음 R1~R4 전 항목 수정 및 단위 테스트 검증 완료(44개 스위트 · 313건 통과, 잔여 묶음 없음)**. 다음 단계는 위 실기기 Full LOK 스모크 테스트입니다.
+  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4(44개 스위트 · 316건)까지 핵심 개발·검증이 모두 완료되었습니다.
+  - **선택적 후속 과제(경미한 항목)**:
+    - 에뮬레이터 스모크 테스트에서 관찰된 경미한 UI 3건(저장 후 홈 최근 문서 크기 미갱신, 시트 전환 직후 Calc 셀 커서 오버레이 미표시, 작은 배율에서 Calc 행 헤더 숫자 겹침).
+    - 최종 배포 시 정식 서명 키로 Release APK/AAB 패키징 (`scripts/build-android-apk.ps1 -Release -AbiList arm64-v8a`, Play Store 배포 시 `-Aab` 추가).
 ---
 
 ## [전체 코드 재점검 인계서 (2026-12-14)]

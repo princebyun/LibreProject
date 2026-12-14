@@ -47,7 +47,7 @@ find_readelf() {
     sdk_root="${sdk_root//\\//}"
     if [[ -n "$sdk_root" && -d "$sdk_root/ndk" ]]; then
         local llvm_readelf
-        llvm_readelf="$(find "$sdk_root/ndk" \( -name 'llvm-readelf' -o -name 'llvm-readelf.exe' \) -type f 2>/dev/null | head -n 1 || true)"
+        llvm_readelf="$(find "$sdk_root/ndk" \( -name 'llvm-readelf' -o -name 'llvm-readelf.exe' \) \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)"
         if [[ -n "$llvm_readelf" ]]; then
             echo "$llvm_readelf"
             return 0

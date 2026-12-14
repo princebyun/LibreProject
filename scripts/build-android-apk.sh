@@ -22,9 +22,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCK_FILE="$SCRIPT_DIR/lok-prebuilt.lock"
 [[ -f "$LOCK_FILE" ]] || { echo "ERROR: Missing lockfile: $LOCK_FILE" >&2; exit 1; }
-while IFS='=' read -r raw_key raw_val; do
+while IFS='=' read -r raw_key raw_val || [[ -n "$raw_key" ]]; do
     key="${raw_key%%#*}"
-    key="${key//[$'\r\n[:space:]]/}"
+    key="${key//[[:space:]]/}"
     [[ -n "$key" ]] || continue
     val="${raw_val%$'\r'}"
     printf -v "$key" '%s' "$val"
@@ -411,6 +411,7 @@ if [[ ! -f "$WORK_DIR/keystore.properties" ]]; then
     for cand in \
         "$REPO_ROOT/keystore.properties" \
         "${LIBRE_KEYSTORE_PROPERTIES:-}" \
+        "$HOME/.libre-signing/keystore.properties" \
         "/home/droid/.libre-signing/keystore.properties"; do
         if [[ -n "$cand" && -f "$cand" ]]; then
             SIGNING_CANDIDATE="$cand"
