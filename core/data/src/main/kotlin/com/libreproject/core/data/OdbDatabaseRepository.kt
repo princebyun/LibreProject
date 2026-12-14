@@ -1,6 +1,8 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.common.XmlText
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbArchiveSummary
 import com.libreproject.core.model.OdbColumnSpec
@@ -238,35 +240,98 @@ class OdbDatabaseRepository @Inject constructor(
         return MergedArchive(mimeType, out)
     }
 
-    /** Rewrites only the `<db:queries>` block, and only when the saved queries actually changed. */
+    /**
+     * Patches `<db:queries>` surgically in place only when saved queries actually changed,
+     * preserving `<db:queries>` attributes and nested desktop `<db:query-collection>` folders.
+     */
     private fun withSavedQueries(contentBytes: ByteArray, queries: List<OdbSavedQuery>): ByteArray {
         val xml = contentBytes.toString(Charsets.UTF_8)
         val existing = parseSavedQueries(xml)
         if (existing.map { it.query } == queries) return contentBytes
 
-        val elements = queries.joinToString(separator = "") { query ->
-            // Unchanged queries keep their original element (extra attributes, ordering, children).
-            existing.firstOrNull { it.query == query }?.elementXml
-                ?: """<db:query db:name="${escapeXmlAttr(query.name)}" db:command="${escapeXmlAttr(query.sql)}"/>"""
+        val blockMatch = QUERIES_BLOCK_REGEX.find(xml)
+        if (blockMatch == null) {
+            val elements = queries.joinToString(separator = "") { query ->
+                """<db:query db:name="${escapeXmlAttr(query.name)}" db:command="${escapeXmlAttr(query.sql)}"/>"""
+            }
+            val block = "<db:queries>$elements</db:queries>"
+            val patched = if (xml.contains("</office:database>")) {
+                xml.replaceFirst("</office:database>", "$block</office:database>")
+            } else {
+                throw IOException("content.xml has no <office:database> element; saved queries cannot be stored")
+            }
+            return patched.toByteArray(Charsets.UTF_8)
         }
-        val block = "<db:queries>$elements</db:queries>"
-        val patched = when {
-            QUERIES_BLOCK_REGEX.containsMatchIn(xml) -> QUERIES_BLOCK_REGEX.replaceFirst(xml, Regex.escapeReplacement(block))
-            xml.contains("</office:database>") -> xml.replaceFirst("</office:database>", "$block</office:database>")
-            else -> throw IOException("content.xml has no <office:database> element; saved queries cannot be stored")
+
+        val desiredByName = LinkedHashMap<String, OdbSavedQuery>(queries.size)
+        for (q in queries) desiredByName[q.name] = q
+        val matchedNames = HashSet<String>()
+
+        val originalBlock = blockMatch.value
+        val expandedBlock = if (originalBlock.trimEnd().endsWith("/>")) {
+            val openWithoutSlash = originalBlock.trimEnd().removeSuffix("/>")
+            "$openWithoutSlash></db:queries>"
+        } else {
+            originalBlock
         }
+
+        // Update or remove existing <db:query> elements in place without touching surrounding <db:query-collection> folders.
+        val patchedInner = QUERY_ELEMENT_REGEX.replace(expandedBlock) { match ->
+            val openTag = match.groupValues[1]
+            val rawName = Regex("""db:name="([^"]*)"""").find(openTag)?.groupValues?.get(1)
+                ?: return@replace match.value
+            val name = unescapeXmlAttr(rawName)
+            val desired = desiredByName[name]
+            if (desired == null) {
+                ""
+            } else {
+                matchedNames += name
+                val rawCmd = Regex("""db:command="([^"]*)"""").find(openTag)?.groupValues?.get(1)
+                val existingSql = rawCmd?.let(::unescapeXmlAttr)
+                if (existingSql == desired.sql) {
+                    match.value
+                } else {
+                    val escapedSql = escapeXmlAttr(desired.sql)
+                    val updatedOpenTag = if (rawCmd != null) {
+                        Regex("""db:command="[^"]*"""").replaceFirst(
+                            openTag,
+                            Regex.escapeReplacement("""db:command="$escapedSql""""),
+                        )
+                    } else {
+                        """$openTag db:command="$escapedSql""""
+                    }
+                    updatedOpenTag + match.value.substring(openTag.length)
+                }
+            }
+        }
+
+        val newQueriesXml = queries
+            .filter { it.name !in matchedNames }
+            .joinToString(separator = "") { query ->
+                """<db:query db:name="${escapeXmlAttr(query.name)}" db:command="${escapeXmlAttr(query.sql)}"/>"""
+            }
+        val closeIdx = patchedInner.lastIndexOf("</db:queries>")
+        val finalBlock = if (closeIdx >= 0 && newQueriesXml.isNotEmpty()) {
+            patchedInner.substring(0, closeIdx) + newQueriesXml + patchedInner.substring(closeIdx)
+        } else {
+            patchedInner
+        }
+
+        val patched = xml.substring(0, blockMatch.range.first) + finalBlock + xml.substring(blockMatch.range.last + 1)
         return patched.toByteArray(Charsets.UTF_8)
     }
 
     private class ParsedQuery(val query: OdbSavedQuery, val elementXml: String)
 
-    private fun parseSavedQueries(contentXml: String): List<ParsedQuery> =
-        QUERY_ELEMENT_REGEX.findAll(contentXml).mapNotNull { match ->
+    private fun parseSavedQueries(contentXml: String): List<ParsedQuery> {
+        val scopeXml = QUERIES_BLOCK_REGEX.find(contentXml)?.value ?: return emptyList()
+        return QUERY_ELEMENT_REGEX.findAll(scopeXml).mapNotNull { match ->
             val openTag = match.groupValues[1]
             val name = Regex("""db:name="([^"]*)"""").find(openTag)?.groupValues?.get(1) ?: return@mapNotNull null
             val command = Regex("""db:command="([^"]*)"""").find(openTag)?.groupValues?.get(1) ?: return@mapNotNull null
             ParsedQuery(OdbSavedQuery(unescapeXmlAttr(name), unescapeXmlAttr(command)), match.value)
         }.toList()
+    }
 
     /** `forms/Obj11` → `Customers` from `<db:component db:name="Customers" xlink:href="forms/Obj11"/>`. */
     private fun parseComponentNames(contentXml: String): Map<String, String> =
@@ -324,15 +389,13 @@ class OdbDatabaseRepository @Inject constructor(
         return updatedDoc to result
     }
 
-    private fun escapeXmlAttr(value: String): String =
-        value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    private fun escapeXmlAttr(value: String): String = XmlText.escapeAttr(value)
 
-    private fun unescapeXmlAttr(value: String): String =
-        value.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    private fun unescapeXmlAttr(value: String): String = XmlText.unescape(value)
 
     companion object {
         const val TABLES_JSON_ENTRY = "database/tables_data.json"
-        const val ODB_MIME_TYPE = "application/vnd.oasis.opendocument.database"
+        const val ODB_MIME_TYPE = OdfFormats.MIME_ODB
         private const val CONTENT_XML_ENTRY = "content.xml"
         private const val FIREBIRD_DB_ENTRY = "database/firebird.fdb"
         private val LEGACY_FIREBIRD_PLACEHOLDER = "FIREBIRD_EMBEDDED_STORE".toByteArray(Charsets.UTF_8)

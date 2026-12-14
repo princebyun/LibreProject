@@ -1,0 +1,85 @@
+package com.libreproject.core.common
+
+import com.libreproject.core.model.DocumentFamily
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+
+class CommonUtilitiesR4Test {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun xmlText_escapesUnescapesNamedAndNumericEntitiesAndBlocksXxe() {
+        val raw = """A & B < "C" > 'D'"""
+        val escapedAttr = XmlText.escapeAttr(raw)
+        assertEquals("A &amp; B &lt; &quot;C&quot; &gt; 'D'", escapedAttr)
+        assertEquals(raw, XmlText.unescape(escapedAttr))
+        // Numeric decimal/hex entities and double-escaped ampersand ordering
+        assertEquals("a < b &amp; c A B", XmlText.unescape("a &#60; b &amp;amp; c &#x41; &#66;"))
+
+        val xxeXml = """
+            <?xml version="1.0"?>
+            <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+            <root>&xxe;</root>
+        """.trimIndent()
+        val parsed = runCatching { XmlText.parseDocument(xxeXml.toByteArray(Charsets.UTF_8)) }
+        assertTrue("XXE DOCTYPE declaration must be rejected", parsed.isFailure)
+    }
+
+    @Test
+    fun atomicFiles_writeAtomicallyPreservesOriginalOnFailureAndCleansTemp() {
+        val target = File(tempFolder.root, "doc.txt").apply { writeText("original") }
+
+        val failed = runCatching {
+            AtomicFiles.writeAtomically(target) { fos ->
+                fos.write("partial".toByteArray())
+                throw IOException("Simulated disk write failure")
+            }
+        }
+        assertTrue(failed.isFailure)
+        assertEquals("original", target.readText())
+        assertEquals(
+            "No stray sibling temp files should remain after failed write",
+            listOf("doc.txt"),
+            tempFolder.root.list()?.toList(),
+        )
+
+        AtomicFiles.writeAtomically(target) { fos -> fos.write("updated".toByteArray()) }
+        assertEquals("updated", target.readText())
+
+        val copyDest = File(tempFolder.root, "copy.txt")
+        val copied = AtomicFiles.copyFileAtomically(target, copyDest)
+        assertEquals(7L, copied)
+        assertEquals("updated", copyDest.readText())
+
+        val streamDest = File(tempFolder.root, "stream.txt")
+        val streamed = AtomicFiles.copyStreamWithSync(ByteArrayInputStream("streamed".toByteArray()), streamDest)
+        assertEquals(8L, streamed)
+        assertEquals("streamed", streamDest.readText())
+    }
+
+    @Test
+    fun odfFormats_andHexColor_coverAllFamiliesAndEdgeInputs() {
+        assertEquals("odt" to OdfFormats.MIME_ODT, OdfFormats.extensionAndMimeFor(DocumentFamily.WRITER))
+        assertEquals("ods" to OdfFormats.MIME_ODS, OdfFormats.extensionAndMimeFor(DocumentFamily.CALC))
+        assertEquals("odp" to OdfFormats.MIME_ODP, OdfFormats.extensionAndMimeFor(DocumentFamily.IMPRESS))
+        assertEquals("odg" to OdfFormats.MIME_ODG, OdfFormats.extensionAndMimeFor(DocumentFamily.DRAW))
+        assertEquals("odf" to OdfFormats.MIME_ODF, OdfFormats.extensionAndMimeFor(DocumentFamily.MATH))
+        assertEquals("odb" to OdfFormats.MIME_ODB, OdfFormats.extensionAndMimeFor(DocumentFamily.BASE))
+        assertTrue("odt" in OdfFormats.OPEN_DOCUMENT_EXTENSIONS)
+        assertFalse("docx" in OdfFormats.OPEN_DOCUMENT_EXTENSIONS)
+
+        assertEquals(0x1976D2L, HexColor.parseRgbLong("  #1976d2 "))
+        assertEquals(0x112233L, HexColor.parseRgbLong("not-hex", defaultRgb = 0x112233L))
+        assertEquals(0xFF1976D2.toInt(), HexColor.toOpaqueArgbInt("#1976D2"))
+        assertEquals("#00AB12", HexColor.formatRgbHex(0x00AB12L))
+    }
+}

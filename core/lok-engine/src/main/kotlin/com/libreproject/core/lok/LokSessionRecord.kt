@@ -16,6 +16,7 @@ internal data class LokSessionRecord(
     @Volatile var sizeTwips: TwipRect,
     @Volatile var parts: List<DocumentPart>,
     @Volatile var currentPartIndex: Int = 0,
+    val isReadOnly: Boolean = false,
     val partsLock: Any = Any(),
     val nextViewId: AtomicInteger = AtomicInteger(1),
     val selectionReducers: ConcurrentHashMap<ViewId, ViewSelectionStateReducer> = ConcurrentHashMap(),

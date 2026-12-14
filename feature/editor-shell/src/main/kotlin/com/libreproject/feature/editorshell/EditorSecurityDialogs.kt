@@ -225,11 +225,12 @@ fun MacroSandboxSheet(
     macros: List<StarBasicMacroEntry>,
     policy: MacroExecutionPolicy,
     signatureState: SignatureState = SignatureState.NONE,
+    isReadOnly: Boolean = false,
     onChangePolicy: (MacroExecutionPolicy) -> Unit,
     onApproveAndRun: (StarBasicMacroEntry) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val macroRunAllowed = isMacroExecutionAllowed(policy, signatureState)
+    val macroRunAllowed = !isReadOnly && isMacroExecutionAllowed(policy, signatureState)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -269,7 +270,13 @@ fun MacroSandboxSheet(
                 }
             }
 
-            if (policy == MacroExecutionPolicy.TRUSTED_ONLY && !macroRunAllowed) {
+            if (isReadOnly) {
+                Text(
+                    text = stringResource(R.string.editor_error_macro_read_only),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (policy == MacroExecutionPolicy.TRUSTED_ONLY && !macroRunAllowed) {
                 Text(
                     text = stringResource(R.string.editor_error_macro_untrusted_signature),
                     style = MaterialTheme.typography.bodySmall,
@@ -345,6 +352,9 @@ fun MacroSandboxSheet(
 @Composable
 fun SyncConflictDialog(
     conflict: CloudSyncConflict,
+    canCompare: Boolean,
+    onKeepMine: () -> Unit,
+    onReloadOrigin: () -> Unit,
     onCompareNow: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -353,19 +363,37 @@ fun SyncConflictDialog(
         icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
         title = { Text(stringResource(R.string.editor_conflict_title)) },
         text = {
-            Text(
-                text = stringResource(
-                    R.string.editor_conflict_message,
-                    conflict.remoteDisplayName,
-                    conflict.conflictCopyUri.raw.substringAfterLast('/'),
-                ),
-            )
-        },
-        confirmButton = {
-            Button(onClick = onCompareNow) {
-                Text(stringResource(R.string.editor_conflict_compare_action))
+            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
+                Text(
+                    text = stringResource(
+                        R.string.editor_conflict_message,
+                        conflict.remoteDisplayName,
+                        conflict.conflictCopyUri.raw.substringAfterLast('/'),
+                    ),
+                )
+                Button(
+                    onClick = onKeepMine,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.editor_conflict_keep_mine_action))
+                }
+                FilledTonalButton(
+                    onClick = onReloadOrigin,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.editor_conflict_reload_origin_action))
+                }
+                if (canCompare) {
+                    OutlinedButton(
+                        onClick = onCompareNow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.editor_conflict_compare_action))
+                    }
+                }
             }
         },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.editor_dialog_cancel))
@@ -391,6 +419,9 @@ private fun ConflictDialogPreview() {
                 remoteDisplayName = "Spec.odt",
                 detectedAtEpochMillis = 0L,
             ),
+            canCompare = true,
+            onKeepMine = {},
+            onReloadOrigin = {},
             onCompareNow = {},
             onDismiss = {},
         )

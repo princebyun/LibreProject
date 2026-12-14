@@ -5,19 +5,24 @@ import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
-import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
  * Opens the document (password prompt and crash recovery included) and feeds the session's engine
  * callbacks into the UI state through [EditorLokEventReducer].
+ *
+ * Subscribes to [gateway.events] eagerly before [WorkingCopyCoordinator.acquireAndOpenSession]
+ * starts and buffers events until the session is published into [uiState], so early callbacks
+ * emitted during load or while the security scan runs (`ContextChanged`, initial formatting/cell
+ * state, comments) are never dropped.
  */
 internal class EditorSessionController(
     host: EditorHost,
@@ -34,22 +39,46 @@ internal class EditorSessionController(
     private var callbackCollectorJob: Job? = null
     private var openJob: Job? = null
 
+    private var boundSessionId: SessionId? = null
+    private val bufferedOpenEvents = ArrayDeque<LokCallbackEvent>()
+
     /** Opens [uri] unless it is the document already open. */
     fun openDocument(uri: DocumentUri) {
-        if (currentUri != uri || uiState.value.session == null) {
-            open(uri, password = null)
+        if (currentUri != uri ||
+            uiState.value.session == null ||
+            uiState.value.loadingPhase == EditorUiState.LoadingPhase.Closed
+        ) {
+            open(uri, password = null, readOnly = false)
         }
     }
 
+    /** Unconditionally reopens [uri] (e.g. after resolving a sync conflict or creating an editable copy). */
+    fun reloadDocument(uri: DocumentUri) {
+        open(uri, password = null, readOnly = false)
+    }
+
     fun retryOpen() {
-        currentUri?.let { open(it, password = null) }
+        currentUri?.let { open(it, password = null, readOnly = false) }
     }
 
     fun submitPassword(password: String) {
-        currentUri?.let { open(it, password = password) }
+        currentUri?.let { open(it, password = password, readOnly = false) }
     }
 
-    private fun open(uri: DocumentUri, password: String?) {
+    /** Opens a modify-password-protected document in read-only mode without requiring the edit password. */
+    fun openReadOnlyWithoutModifyPassword() {
+        currentUri?.let { open(it, password = null, readOnly = true) }
+    }
+
+    /** Stops any in-flight open and event collection when the user backs out before Ready. */
+    fun cancelPendingOpen() {
+        if (openJob?.isActive == true) {
+            openJob?.cancel()
+            stopCallbackCollection()
+        }
+    }
+
+    private fun open(uri: DocumentUri, password: String?, readOnly: Boolean) {
         if (openJob?.isActive == true) {
             // A second tap on retry/password, or a re-delivered open, must not load the document
             // twice: the first engine session would never be closed.
@@ -58,12 +87,22 @@ internal class EditorSessionController(
             openJob?.cancel()
         }
         currentUri = uri
-        callbackCollectorJob?.cancel()
+        stopCallbackCollection()
         persistence.resetForNewSession()
-        uiState.update { it.copy(loadingPhase = EditorUiState.LoadingPhase.Initializing) }
+        uiState.update {
+            it.copy(
+                loadingPhase = EditorUiState.LoadingPhase.Initializing,
+                activeConflict = null,
+                latestConflict = null,
+            )
+        }
+
+        // Subscribe before openSession starts so initial ContextChanged and LOK callbacks emitted
+        // during load or security inspection are buffered instead of lost on the replay=0 flow.
+        startCallbackCollection()
 
         openJob = scope.launch {
-            workingCopyCoordinator.acquireAndOpenSession(uri, password = password)
+            workingCopyCoordinator.acquireAndOpenSession(uri, password = password, readOnly = readOnly)
                 .onSuccess { acquired ->
                     try {
                         publishOpenedSession(acquired)
@@ -81,6 +120,7 @@ internal class EditorSessionController(
                     }
                 }
                 .onFailure { error ->
+                    stopCallbackCollection()
                     uiState.update {
                         it.copy(
                             loadingPhase = if (error is DocumentPasswordRequiredException) {
@@ -125,23 +165,56 @@ internal class EditorSessionController(
         if (acquired.recoveredFromCrash) {
             sideEffects.trySend(EditorSideEffect.ShowRecoveryBanner(enrichedSession.displayName))
         }
-        subscribeToLokCallbacks(enrichedSession)
+        bindCallbackCollection(enrichedSession.sessionId)
     }
 
-    private fun subscribeToLokCallbacks(session: DocumentSession) {
-        callbackCollectorJob?.cancel()
-        callbackCollectorJob = scope.launch {
-            gateway.events
-                .filter { it.sessionId == session.sessionId }
-                .collect { event ->
-                    when {
-                        event is LokCallbackEvent.UnoStateChanged && event.command == UnoCommand.MODIFIED_STATUS ->
-                            persistence.onEngineModifiedStatus(event.rawStateValue)
-                        event is LokCallbackEvent.ErrorOccurred ->
-                            sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_engine, event.message))
-                        else -> uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
+    private fun startCallbackCollection() {
+        stopCallbackCollection()
+        callbackCollectorJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            gateway.events.collect { event ->
+                val activeId = boundSessionId
+                if (activeId == null) {
+                    if (bufferedOpenEvents.size >= MAX_BUFFERED_OPEN_EVENTS) {
+                        bufferedOpenEvents.removeFirst()
                     }
+                    bufferedOpenEvents.addLast(event)
+                } else if (event.sessionId == activeId) {
+                    handleLokEvent(event)
                 }
+            }
         }
+    }
+
+    private fun bindCallbackCollection(sessionId: SessionId) {
+        boundSessionId = sessionId
+        if (bufferedOpenEvents.isEmpty()) return
+        val drained = bufferedOpenEvents.toList()
+        bufferedOpenEvents.clear()
+        for (event in drained) {
+            if (event.sessionId == sessionId) {
+                handleLokEvent(event)
+            }
+        }
+    }
+
+    private fun stopCallbackCollection() {
+        callbackCollectorJob?.cancel()
+        callbackCollectorJob = null
+        boundSessionId = null
+        bufferedOpenEvents.clear()
+    }
+
+    private fun handleLokEvent(event: LokCallbackEvent) {
+        when {
+            event is LokCallbackEvent.UnoStateChanged && event.command == UnoCommand.MODIFIED_STATUS ->
+                persistence.onEngineModifiedStatus(event.rawStateValue)
+            event is LokCallbackEvent.ErrorOccurred ->
+                sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_engine, event.message))
+            else -> uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
+        }
+    }
+
+    private companion object {
+        const val MAX_BUFFERED_OPEN_EVENTS = 512
     }
 }

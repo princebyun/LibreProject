@@ -27,26 +27,22 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$LOK_PINNED_VERSION = "26.2.7.3"
-$LOK_REQUIRED_SOS = @(
-    "liblo-native-code.so",
-    "libfreebl3.so",
-    "libnspr4.so",
-    "libnss3.so",
-    "libnssckbi.so",
-    "libnssdbm3.so",
-    "libnssutil3.so",
-    "libplc4.so",
-    "libplds4.so",
-    "libsmime3.so",
-    "libsoftokn3.so",
-    "libsqlite3.so",
-    "libssl3.so"
-)
-
 $mode = if ($DebugBuild) { "debug" } else { "release" }
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
+$lockPath = Join-Path $scriptDir "lok-prebuilt.lock"
+if (-not (Test-Path $lockPath)) { throw "Missing lockfile: $lockPath" }
+$lock = @{}
+foreach ($rawLine in (Get-Content -Path $lockPath)) {
+    $trimmed = $rawLine.Trim()
+    if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.StartsWith("#")) { continue }
+    $idx = $trimmed.IndexOf("=")
+    if ($idx -gt 0) {
+        $lock[$trimmed.Substring(0, $idx).Trim()] = $trimmed.Substring($idx + 1).Trim()
+    }
+}
+$LOK_PINNED_VERSION = $lock["LOK_VERSION"]
+$LOK_REQUIRED_SOS = @($lock["LOK_REQUIRED_SOS"] -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
 $buildLog = Join-Path $env:TEMP ("libre_gradle_" + [System.Guid]::NewGuid().ToString("N") + ".log")
 
 function Get-DirectorySizeBytes([string]$Path) {
@@ -365,8 +361,10 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
         Pop-Location
     }
     if ($gradleExit -ne 0) {
-        Write-Error "Gradle build failed ($taskArgStr, exit $gradleExit). Last 80 lines:"
-        if (Test-Path $buildLog) { Get-Content $buildLog -Tail 80 }
+        Write-Host "ERROR: Gradle build failed ($taskArgStr, exit $gradleExit). Last 80 lines:" -ForegroundColor Red
+        if (Test-Path $buildLog) {
+            Get-Content $buildLog -Tail 80 | ForEach-Object { Write-Host $_ }
+        }
         exit $gradleExit
     }
     Write-Output "    Gradle succeeded: $taskArgStr"

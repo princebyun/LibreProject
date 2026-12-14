@@ -5,14 +5,17 @@ import android.content.res.Configuration
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +32,8 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import kotlin.math.abs
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -98,7 +103,9 @@ fun DocumentTiledSurface(
     var activeHoverIcon by remember(session.sessionId) { mutableStateOf(PointerIcon.Default) }
 
     val latestSession by rememberUpdatedState(session)
+    val latestViewportController by rememberUpdatedState(viewportController)
     val latestSelectionOverlay by rememberUpdatedState(selectionOverlay)
+    val latestOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val latestOnHardwareShortcut by rememberUpdatedState(onHardwareShortcut)
     val latestOnDocumentEdited by rememberUpdatedState(onDocumentEdited)
     val latestOnDocumentTap by rememberUpdatedState(onDocumentTap)
@@ -113,6 +120,7 @@ fun DocumentTiledSurface(
     val latestOnDroppedText by rememberUpdatedState(onDroppedText)
     val latestOnDroppedImageUri by rememberUpdatedState(onDroppedImageUri)
 
+    val surfaceViewHolder = remember(session.sessionId) { arrayOfNulls<LibreTiledSurfaceView>(1) }
     val inputController = remember(session.sessionId) {
         LokInputController(
             sessionIdProvider = { latestSession.sessionId },
@@ -122,6 +130,7 @@ fun DocumentTiledSurface(
             scope = scope,
             onHardwareShortcut = { cmd -> latestOnHardwareShortcut(cmd) },
             onDocumentEdited = { latestOnDocumentEdited() },
+            onCompositionStateChanged = { _, _ -> surfaceViewHolder[0]?.onImeCompositionChanged() },
         )
     }
 
@@ -142,12 +151,17 @@ fun DocumentTiledSurface(
                 inputSequencer.submit { latestOnDroppedImageUri(uriRaw, tx, ty, onSourceReleased) }
             },
         ).also { view ->
+            surfaceViewHolder[0] = view
             inputSequencer.onCompositionCommitted = view::restartImeInput
             view.focusRectProvider = {
                 val overlay = latestSelectionOverlay
                 overlay.caretRect?.takeIf { overlay.isCaretVisible } ?: overlay.cellCursor?.bounds
             }
         }
+    }
+
+    LaunchedEffect(surfaceView, selectionOverlay) {
+        surfaceView.updateSelectionOverlay(selectionOverlay)
     }
 
     DisposableEffect(canvasInputBridge, inputSequencer) {
@@ -167,7 +181,14 @@ fun DocumentTiledSurface(
     // The controller outlives sessions (it belongs to the editor route), so a session it has not shown
     // yet starts at the top-left; later size reports and read-only changes keep the scroll position.
     val configuredSessionId = remember { arrayOfNulls<SessionId>(1) }
-    LaunchedEffect(session.sessionId, session.currentPartIndex, session.documentSizeTwips, session.isReadOnly) {
+    LaunchedEffect(
+        viewportController,
+        session.sessionId,
+        session.currentPartIndex,
+        session.documentSizeTwips,
+        session.isReadOnly,
+    ) {
+        surfaceView.updateViewportController(viewportController)
         viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
         viewportController.configureDocument(
             documentSizeTwips = session.documentSizeTwips,
@@ -193,7 +214,7 @@ fun DocumentTiledSurface(
                         surfaceView.invalidateTiles(event.partIndex, event.dirtyRect)
                     }
                     is LokCallbackEvent.DocumentSizeOrPartsChanged -> {
-                        viewportController.configureDocument(
+                        latestViewportController.configureDocument(
                             documentSizeTwips = event.sizeTwips,
                             partIndex = event.currentPart,
                             fitToWidth = false,
@@ -205,17 +226,26 @@ fun DocumentTiledSurface(
             }
     }
 
-    DisposableEffect(session.sessionId, viewportController, tileCache) {
+    // Bind the revision listener independently of the session/input lifecycle so even if a caller
+    // swaps ViewportController (or density updates), inputSequencer/inputController are never closed
+    // prematurely and the surface stays synced to the active controller.
+    DisposableEffect(viewportController, surfaceView) {
+        surfaceView.updateViewportController(viewportController)
         // Every viewport change reaches the tiles here, whoever made it: gestures, toolbar and keyboard
-        // zoom (which only talk to the controller), keeping the caret in view, size reports. The
-        // surface drops tile requests for the old view and asks for the new ones on the next frame.
+        // zoom (which only talk to the controller), keeping the caret in view, size reports, DPI shifts.
         viewportController.setRevisionListener {
             viewportRevision.longValue += 1L
             surfaceView.onViewportTransformed()
         }
+        onDispose {
+            viewportController.setRevisionListener(null)
+        }
+    }
+
+    DisposableEffect(session.sessionId, tileCache) {
         val trimCallbacks = object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
-                val visibleKeys = viewportController
+                val visibleKeys = latestViewportController
                     .computeTileGrid(latestSession.primaryViewId, includePrefetchRing = false)
                     .mapTo(HashSet()) { it.key }
                 tileCache.trimForMemoryLevel(level, visibleKeys)
@@ -234,7 +264,6 @@ fun DocumentTiledSurface(
         context.applicationContext.registerComponentCallbacks(trimCallbacks)
         onDispose {
             context.applicationContext.unregisterComponentCallbacks(trimCallbacks)
-            viewportController.setRevisionListener(null)
             surfaceView.dismissMagnifier()
             surfaceView.hideSoftKeyboard()
             inputSequencer.close()
@@ -242,6 +271,8 @@ fun DocumentTiledSurface(
             tileCache.clearAll()
         }
     }
+
+    val lastTapTracker = remember(session.sessionId) { TapHistoryTracker() }
 
     Box(
         modifier = modifier
@@ -265,7 +296,7 @@ fun DocumentTiledSurface(
                                     val change = event.changes.firstOrNull()
                                     if (change != null) {
                                         val pos = change.position
-                                        val (tx, ty) = viewportController.screenPointToDocumentTwips(pos.x, pos.y)
+                                        val (tx, ty) = latestViewportController.screenPointToDocumentTwips(pos.x, pos.y)
                                         change.consume()
                                         inputSequencer.submit { latestOnSecondaryContextClick(pos.x, pos.y, tx, ty) }
                                     }
@@ -275,7 +306,7 @@ fun DocumentTiledSurface(
                             PointerEventType.Move -> {
                                 val pos = event.changes.firstOrNull()?.position
                                 if (pos != null) {
-                                    val (tx, ty) = viewportController.screenPointToDocumentTwips(pos.x, pos.y)
+                                    val (tx, ty) = latestViewportController.screenPointToDocumentTwips(pos.x, pos.y)
                                     val graphicBounds = latestSelectionOverlay.graphicSelection?.bounds
                                     val overGraphic = graphicBounds != null &&
                                         !graphicBounds.isEmpty &&
@@ -298,20 +329,103 @@ fun DocumentTiledSurface(
                 }
             }
             .pointerInput(session.sessionId) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    if (zoom != 1f) {
-                        val updated = viewportController.zoomAt(zoom, centroid.x, centroid.y)
-                        onZoomChanged(updated.zoomMilli)
-                    }
-                    if (pan.x != 0f || pan.y != 0f) {
-                        viewportController.panBy(pan.x, pan.y)
+                // Pinch-zoom and pan run purely on ViewportController / SurfaceView without pushing
+                // per-frame zoomPercent updates into Compose UiState; notify onZoomChanged once settled.
+                awaitEachGesture {
+                    var zoomAccum = 1f
+                    var panAccum = Offset.Zero
+                    var pastTouchSlop = false
+                    var zoomChangedDuringGesture = false
+                    val touchSlop = viewConfiguration.touchSlop
+
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val canceled = event.changes.any { it.isConsumed }
+                        if (!canceled) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (!pastTouchSlop) {
+                                zoomAccum *= zoomChange
+                                panAccum += panChange
+                                val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                val panMotion = panAccum.getDistance()
+                                if (zoomMotion > touchSlop || panMotion > touchSlop) {
+                                    pastTouchSlop = true
+                                    lastTapTracker.reset()
+                                }
+                            }
+                            if (pastTouchSlop) {
+                                val centroid = event.calculateCentroid(useCurrent = false)
+                                if (zoomChange != 1f && centroid != Offset.Unspecified) {
+                                    latestViewportController.zoomAt(zoomChange, centroid.x, centroid.y)
+                                    zoomChangedDuringGesture = true
+                                }
+                                if (panChange != Offset.Zero) {
+                                    latestViewportController.panBy(panChange.x, panChange.y)
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (!canceled && event.changes.any { it.pressed })
+
+                    if (zoomChangedDuringGesture) {
+                        latestOnZoomChanged(latestViewportController.currentSnapshot().zoomMilli)
                     }
                 }
             }
             .pointerInput(session.sessionId) {
-                detectTapGestures(
-                    onDoubleTap = { offset ->
-                        val (tx, ty) = viewportController.screenPointToDocumentTwips(offset.x, offset.y)
+                // Fire single-tap immediately on finger-up (0ms delay instead of Compose's ~300ms
+                // doubleTapTimeout wait), while still recognizing rapid double-taps cleanly.
+                val doubleTapSlopPx = 48.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed) return@awaitEachGesture
+                    var exceededSlop = false
+                    var multiTouch = false
+                    var upEventPos = down.position
+                    var upTimeMs = down.uptimeMillis
+                    var liftedCleanly = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.size > 1) {
+                            multiTouch = true
+                            lastTapTracker.reset()
+                        }
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) {
+                            exceededSlop = true
+                            break
+                        }
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                            exceededSlop = true
+                        }
+                        if (change.changedToUp()) {
+                            upEventPos = change.position
+                            upTimeMs = change.uptimeMillis
+                            liftedCleanly = !exceededSlop && !multiTouch
+                            break
+                        }
+                    }
+                    if (!liftedCleanly) return@awaitEachGesture
+
+                    val isDoubleTap = isDoubleTapMatch(
+                        previousTimeMs = lastTapTracker.lastTapTimeMs,
+                        previousX = lastTapTracker.lastTapX,
+                        previousY = lastTapTracker.lastTapY,
+                        currentTimeMs = upTimeMs,
+                        currentX = upEventPos.x,
+                        currentY = upEventPos.y,
+                        minIntervalMs = viewConfiguration.doubleTapMinTimeMillis,
+                        maxIntervalMs = viewConfiguration.doubleTapTimeoutMillis,
+                        maxDistancePx = doubleTapSlopPx,
+                    )
+
+                    val (tx, ty) = latestViewportController.screenPointToDocumentTwips(upEventPos.x, upEventPos.y)
+                    if (isDoubleTap) {
+                        lastTapTracker.reset()
                         val graphicBounds = latestSelectionOverlay.graphicSelection?.bounds
                         val hitGraphicOrOle = graphicBounds != null &&
                             !graphicBounds.isEmpty &&
@@ -321,20 +435,19 @@ fun DocumentTiledSurface(
                             inputSequencer.submit { latestOnDocumentDoubleTap(tx, ty) }
                             surfaceView.requestFocusAndShowIme()
                         } else {
-                            val currentZoom = viewportController.currentSnapshot().zoomMilli
+                            val currentZoom = latestViewportController.currentSnapshot().zoomMilli
                             val targetFactor = if (currentZoom < 1500) 1.6f else 0.625f
-                            val updated = viewportController.zoomAt(targetFactor, offset.x, offset.y)
-                            onZoomChanged(updated.zoomMilli)
+                            val updated = latestViewportController.zoomAt(targetFactor, upEventPos.x, upEventPos.y)
+                            latestOnZoomChanged(updated.zoomMilli)
                         }
-                    },
-                    onTap = { offset ->
-                        val (tx, ty) = viewportController.screenPointToDocumentTwips(offset.x, offset.y)
+                    } else {
+                        lastTapTracker.record(upTimeMs, upEventPos.x, upEventPos.y)
                         inputSequencer.submit { latestOnDocumentTap(tx, ty) }
                         if (!latestSession.isReadOnly) {
                             surfaceView.requestFocusAndShowIme()
                         }
-                    },
-                )
+                    }
+                }
             }
             // Innermost, so it sees moves before pan/zoom and the tap detector: once the long press
             // fired, it consumes the drag and both of those give the gesture up.
@@ -346,13 +459,14 @@ fun DocumentTiledSurface(
             .pointerInput(session.sessionId) {
                 var lastPoint = Offset.Zero
                 fun sendLongPress(phase: LongPressDragPhase, point: Offset) {
-                    val (tx, ty) = viewportController.screenPointToDocumentTwips(point.x, point.y)
+                    val (tx, ty) = latestViewportController.screenPointToDocumentTwips(point.x, point.y)
                     inputSequencer.submit { latestOnDocumentLongPressDrag(phase, tx, ty) }
                 }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (down.isConsumed) return@awaitEachGesture
                     val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    lastTapTracker.reset()
                     lastPoint = longPress.position
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                     sendLongPress(LongPressDragPhase.START, lastPoint)
@@ -380,7 +494,10 @@ fun DocumentTiledSurface(
         AndroidView(
             factory = { surfaceView },
             modifier = Modifier.fillMaxSize(),
-            update = { view -> view.setCanvasColors(canvasColors) },
+            update = { view ->
+                view.updateViewportController(viewportController)
+                view.setCanvasColors(canvasColors)
+            },
         )
         SelectionOverlayCanvas(
             overlay = selectionOverlay,
@@ -425,9 +542,57 @@ fun DocumentTiledSurface(
 @Composable
 fun rememberViewportController(): ViewportController {
     val density = LocalDensity.current
-    val baseDpi = remember(density) { (density.density * 96f).coerceAtLeast(96f) }
-    return remember(baseDpi) { ViewportController(dpi = baseDpi) }
+    val baseDpi = (density.density * 96f).coerceAtLeast(96f)
+    // Keep a single controller instance across display density changes (DeX, external monitors)
+    // and update its DPI in place so surface, overlays and input controllers never split or close.
+    val controller = remember { ViewportController(dpi = baseDpi) }
+    SideEffect {
+        controller.updateDpi(baseDpi)
+    }
+    return controller
 }
 
 /** Space kept between the kept-in-view caret/cell and the canvas edge. */
 internal const val FOCUS_MARGIN_DP = 24f
+
+internal class TapHistoryTracker {
+    var lastTapTimeMs: Long = 0L
+        private set
+    var lastTapX: Float = 0f
+        private set
+    var lastTapY: Float = 0f
+        private set
+
+    fun record(timeMs: Long, x: Float, y: Float) {
+        lastTapTimeMs = timeMs
+        lastTapX = x
+        lastTapY = y
+    }
+
+    fun reset() {
+        lastTapTimeMs = 0L
+    }
+}
+
+/**
+ * Pure double-tap matcher used alongside zero-delay single-tap dispatch so quick consecutive taps
+ * within `[minIntervalMs, maxIntervalMs]` and [maxDistancePx] trigger double-tap cleanly.
+ */
+internal fun isDoubleTapMatch(
+    previousTimeMs: Long,
+    previousX: Float,
+    previousY: Float,
+    currentTimeMs: Long,
+    currentX: Float,
+    currentY: Float,
+    minIntervalMs: Long,
+    maxIntervalMs: Long,
+    maxDistancePx: Float,
+): Boolean {
+    if (previousTimeMs <= 0L) return false
+    val dt = currentTimeMs - previousTimeMs
+    if (dt < minIntervalMs || dt > maxIntervalMs) return false
+    val dx = currentX - previousX
+    val dy = currentY - previousY
+    return (dx * dx + dy * dy) <= (maxDistancePx * maxDistancePx)
+}

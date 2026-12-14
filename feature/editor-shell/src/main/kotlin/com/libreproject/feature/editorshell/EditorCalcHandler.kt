@@ -17,12 +17,14 @@ internal class EditorCalcHandler(
     fun handle(intent: EditorIntent.Calc) {
         when (intent) {
             is EditorIntent.UpdateFormulaInput -> {
+                if (editableSession() == null) return
                 updateCalc { it.copy(formulaInputText = intent.text, isFormulaEditing = true) }
             }
             is EditorIntent.CommitFormulaBarText -> commitFormula(intent.formula)
             EditorIntent.CancelFormulaEdit -> cancelFormulaEdit()
             is EditorIntent.NavigateToCellAddress -> navigateToCellAddress(intent.address)
             is EditorIntent.InsertCalcFunctionTemplate -> {
+                if (editableSession() == null) return
                 updateCalc { calc ->
                     calc.copy(
                         formulaInputText = insertFunctionIntoFormula(
@@ -53,36 +55,28 @@ internal class EditorCalcHandler(
             }
             is EditorIntent.ToggleCalcFreezePanes -> toggleFreezePanes(intent.mode)
             is EditorIntent.AddCalcSheet -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly || intent.name.isBlank()) return
-                postUno(
-                    session,
+                val session = editableSession() ?: return
+                if (intent.name.isBlank()) return
+                editUno(
                     UnoCommand.CALC_INSERT_SHEET,
                     mapOf(
                         "Name" to UnoArgValue.Str(intent.name.trim()),
                         "Index" to UnoArgValue.Int32(session.parts.size + 1),
                     ),
                 )
-                markModified()
             }
             is EditorIntent.RenameCalcSheet -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly || intent.newName.isBlank()) return
-                postUno(
-                    session,
+                if (intent.newName.isBlank()) return
+                editUno(
                     UnoCommand.CALC_RENAME_SHEET,
                     mapOf(
                         "Name" to UnoArgValue.Str(intent.newName.trim()),
                         "Index" to UnoArgValue.Int32(intent.partIndex + 1),
                     ),
                 )
-                markModified()
             }
             is EditorIntent.DuplicateCalcSheet -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly) return
-                postUnoOnPart(
-                    session,
+                editUnoOnPart(
                     intent.partIndex,
                     UnoCommand.CALC_MOVE_OR_COPY_SHEET,
                     mapOf(
@@ -91,13 +85,10 @@ internal class EditorCalcHandler(
                         "Copy" to UnoArgValue.Bool(true),
                     ),
                 )
-                markModified()
             }
             is EditorIntent.MoveCalcSheet -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly || intent.fromIndex == intent.toIndex) return
-                postUnoOnPart(
-                    session,
+                if (intent.fromIndex == intent.toIndex) return
+                editUnoOnPart(
                     intent.fromIndex,
                     UnoCommand.CALC_MOVE_OR_COPY_SHEET,
                     mapOf(
@@ -106,41 +97,31 @@ internal class EditorCalcHandler(
                         "Copy" to UnoArgValue.Bool(false),
                     ),
                 )
-                markModified()
             }
             is EditorIntent.SetCalcSheetTabColor -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly) return
                 val rgbInt = intent.colorHex?.trim()?.removePrefix("#")?.toIntOrNull(16) ?: -1
-                postUnoOnPart(
-                    session,
+                editUnoOnPart(
                     intent.partIndex,
                     UnoCommand.CALC_SET_TAB_BG_COLOR,
                     mapOf("TabBgColor" to UnoArgValue.Int32(rgbInt)),
                 )
-                markModified()
             }
             is EditorIntent.ToggleCalcSheetProtection -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly) return
+                val session = editableSession() ?: return
                 val targetPart = session.parts.getOrNull(intent.partIndex) ?: return
-                postUnoOnPart(
-                    session,
+                editUnoOnPart(
                     intent.partIndex,
                     UnoCommand.CALC_PROTECT_SHEET,
                     mapOf("Protect" to UnoArgValue.Bool(!targetPart.isProtected)),
                 )
-                markModified()
             }
             is EditorIntent.DeleteCalcSheet -> {
-                val session = uiState.value.session ?: return
-                if (session.isReadOnly || session.parts.size <= 1) return
-                postUno(
-                    session,
+                val session = editableSession() ?: return
+                if (session.parts.size <= 1) return
+                editUno(
                     UnoCommand.CALC_DELETE_SHEET,
                     mapOf("Index" to UnoArgValue.Int32(intent.partIndex + 1)),
                 )
-                markModified()
             }
         }
     }
@@ -150,9 +131,7 @@ internal class EditorCalcHandler(
     }
 
     private fun commitFormula(formula: String) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly) return
-        postUno(session, UnoCommand.CALC_ENTER_STRING, mapOf("StringName" to UnoArgValue.Str(formula)))
+        if (!editUno(UnoCommand.CALC_ENTER_STRING, mapOf("StringName" to UnoArgValue.Str(formula)))) return
         updateCalc {
             it.copy(
                 formulaInputText = formula,
@@ -160,7 +139,6 @@ internal class EditorCalcHandler(
                 isFormulaEditing = false,
             )
         }
-        markModified()
     }
 
     /** Called by Back too: drops the typed text and shows the engine's formula again. */
@@ -186,8 +164,7 @@ internal class EditorCalcHandler(
     }
 
     private fun resizeHeader(intent: EditorIntent.ResizeCalcHeader) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly) return
+        val session = editableSession() ?: return
         val sizeTwips = intent.newSizeTwips.value
         val hundredthsMm = CalcSpreadsheetState.twipsToHundredthsMm(sizeTwips)
         updateCalc { calc ->
@@ -212,47 +189,56 @@ internal class EditorCalcHandler(
 
     private fun toggleFreezePanes(mode: CalcFreezeMode) {
         val session = uiState.value.session ?: return
+        val wasFrozen = uiState.value.calcState.isFrozenPanes
         val cursor = uiState.value.selectionOverlay.cellCursor
-        val update = when (mode) {
-            CalcFreezeMode.AT_CURSOR -> FreezeUpdate(
-                command = UnoCommand.CALC_FREEZE_PANES,
-                frozen = true,
-                cols = (cursor?.column ?: 0).coerceAtLeast(0),
-                rows = (cursor?.row ?: 1).coerceAtLeast(1),
-            )
-            CalcFreezeMode.FIRST_ROW -> FreezeUpdate(
-                command = UnoCommand.CALC_FREEZE_PANES_FIRST_ROW,
-                frozen = true,
-                cols = 0,
-                rows = 1,
-            )
-            CalcFreezeMode.FIRST_COLUMN -> FreezeUpdate(
-                command = UnoCommand.CALC_FREEZE_PANES_FIRST_COLUMN,
-                frozen = true,
-                cols = 1,
-                rows = 0,
-            )
-            CalcFreezeMode.UNFREEZE -> FreezeUpdate(
-                command = UnoCommand.CALC_FREEZE_PANES,
-                frozen = false,
-                cols = 0,
-                rows = 0,
-            )
+
+        // `.uno:FreezePanes` is a toggle in LibreOffice Calc: sending it while unfrozen would
+        // turn freeze ON, and sending it once while already frozen would unfreeze instead of moving.
+        if (mode == CalcFreezeMode.UNFREEZE) {
+            if (!wasFrozen) return
+            postUno(session, UnoCommand.CALC_FREEZE_PANES)
+            updateCalc { it.copy(isFrozenPanes = false, frozenColumnCount = 0, frozenRowCount = 0) }
+            return
         }
-        postUno(session, update.command)
+
+        val (commands, cols, rows) = when (mode) {
+            CalcFreezeMode.AT_CURSOR -> Triple(
+                if (wasFrozen) {
+                    listOf(UnoCommand.CALC_FREEZE_PANES, UnoCommand.CALC_FREEZE_PANES)
+                } else {
+                    listOf(UnoCommand.CALC_FREEZE_PANES)
+                },
+                (cursor?.column ?: 0).coerceAtLeast(0),
+                (cursor?.row ?: 1).coerceAtLeast(1),
+            )
+            CalcFreezeMode.FIRST_ROW -> Triple(
+                listOf(UnoCommand.CALC_FREEZE_PANES_FIRST_ROW),
+                0,
+                1,
+            )
+            CalcFreezeMode.FIRST_COLUMN -> Triple(
+                listOf(UnoCommand.CALC_FREEZE_PANES_FIRST_COLUMN),
+                1,
+                0,
+            )
+            CalcFreezeMode.UNFREEZE -> return
+        }
+
+        launchEngine {
+            for (command in commands) {
+                gateway.postUnoCommand(
+                    sessionId = session.sessionId,
+                    viewId = session.primaryViewId,
+                    command = command,
+                )
+            }
+        }
         updateCalc {
             it.copy(
-                isFrozenPanes = update.frozen,
-                frozenColumnCount = update.cols,
-                frozenRowCount = update.rows,
+                isFrozenPanes = true,
+                frozenColumnCount = cols,
+                frozenRowCount = rows,
             )
         }
     }
-
-    private data class FreezeUpdate(
-        val command: UnoCommand,
-        val frozen: Boolean,
-        val cols: Int,
-        val rows: Int,
-    )
 }

@@ -2,16 +2,20 @@ package com.libreproject.core.data
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import com.libreproject.core.common.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import java.util.Base64
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -27,9 +31,33 @@ interface WebDavCredentialStore {
 }
 
 /**
+ * Pure classification policy separating permanent Keystore/ciphertext invalidations from transient
+ * Android Keystore/TEE/binder errors so a temporary hiccup NEVER regenerates the shared AES key
+ * or deletes stored WebDAV credentials.
+ */
+internal object KeystoreErrorPolicy {
+
+    /** Whether [error] means the Keystore key itself is permanently dead and must be recreated. */
+    fun isPermanentKeyInvalidation(error: Throwable): Boolean =
+        error is KeyPermanentlyInvalidatedException ||
+            error is UnrecoverableKeyException ||
+            error.cause?.let(::isPermanentKeyInvalidation) == true
+
+    /** Whether [error] means this specific ciphertext entry can never be decrypted and should be purged. */
+    fun isPermanentCiphertextFailure(error: Throwable): Boolean =
+        isPermanentKeyInvalidation(error) ||
+            error is AEADBadTagException ||
+            error is BadPaddingException ||
+            error is IllegalBlockSizeException ||
+            error is IllegalArgumentException ||
+            error is IndexOutOfBoundsException ||
+            error.cause?.let(::isPermanentCiphertextFailure) == true
+}
+
+/**
  * Keeps each secret AES-256-GCM encrypted under a non-exportable Android Keystore key; only the
- * ciphertext (bound to its account id) lands in app-private preferences. A secret that can no
- * longer be decrypted (key reset, restored backup) is dropped and reported as missing.
+ * ciphertext (bound to its account id) lands in app-private preferences.
+ * Transient Keystore failures preserve both the key and stored ciphertexts untouched.
  */
 @Singleton
 class KeystoreWebDavCredentialStore @Inject constructor(
@@ -38,15 +66,21 @@ class KeystoreWebDavCredentialStore @Inject constructor(
 ) : WebDavCredentialStore {
 
     private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    private val keyLock = Any()
 
     override suspend fun save(accountId: String, secret: String) = withContext(ioDispatcher) {
         val encoded = try {
-            encryptSecret(accountId, secret, secretKey())
+            encryptSecret(accountId, secret, getOrCreateSecretKey())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (err: Exception) {
-            if (err !is GeneralSecurityException && err !is ProviderException) throw err
-            // Keystore keys can be invalidated across OS/lock-screen changes; recreate once cleanly.
-            resetSecretKey()
-            encryptSecret(accountId, secret, generateSecretKey())
+            if (!KeystoreErrorPolicy.isPermanentKeyInvalidation(err)) throw err
+            // Recreate the alias ONLY when Android permanently invalidated the key (never on transient TEE errors).
+            val recreated = synchronized(keyLock) {
+                resetSecretKey()
+                generateSecretKey()
+            }
+            encryptSecret(accountId, secret, recreated)
         }
         prefs.edit().putString(accountId, encoded).commit()
         Unit
@@ -62,15 +96,27 @@ class KeystoreWebDavCredentialStore @Inject constructor(
 
     override suspend fun load(accountId: String): String? = withContext(ioDispatcher) {
         val stored = prefs.getString(accountId, null) ?: return@withContext null
-        runCatching {
-            val (ivB64, ctB64) = stored.split(':', limit = 2)
+        try {
+            val parts = stored.split(':', limit = 2)
+            if (parts.size != 2) {
+                prefs.edit().remove(accountId).commit()
+                return@withContext null
+            }
+            val key = existingSecretKey() ?: return@withContext null
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.getDecoder().decode(ivB64)))
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, Base64.getDecoder().decode(parts[0])))
             cipher.updateAAD(accountId.toByteArray(Charsets.UTF_8))
-            cipher.doFinal(Base64.getDecoder().decode(ctB64)).toString(Charsets.UTF_8)
-        }.getOrElse {
-            prefs.edit().remove(accountId).commit()
-            null
+            cipher.doFinal(Base64.getDecoder().decode(parts[1])).toString(Charsets.UTF_8)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Throwable) {
+            if (KeystoreErrorPolicy.isPermanentCiphertextFailure(err)) {
+                prefs.edit().remove(accountId).commit()
+                null
+            } else {
+                // Transient Keystore/TEE error: keep the stored ciphertext intact for retry.
+                throw err
+            }
         }
     }
 
@@ -83,10 +129,15 @@ class KeystoreWebDavCredentialStore @Inject constructor(
         prefs.all.keys.toSet()
     }
 
-    private fun secretKey(): SecretKey {
+    private fun existingSecretKey(): SecretKey? = synchronized(keyLock) {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey = synchronized(keyLock) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return generateSecretKey()
+        generateSecretKey()
     }
 
     private fun resetSecretKey() {

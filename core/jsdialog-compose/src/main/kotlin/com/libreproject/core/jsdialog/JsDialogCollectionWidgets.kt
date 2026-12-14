@@ -54,7 +54,7 @@ import com.libreproject.core.model.JsWidgetNode
 internal fun RenderComboOrList(
     dialogId: String,
     node: JsWidgetNode.ComboOrList,
-    onWidgetAction: (String, String, String, String?) -> Unit,
+    onWidgetAction: (String, String, String, String, String?) -> Unit,
     modifier: Modifier,
 ) {
     var expanded by remember(node.id) { mutableStateOf(false) }
@@ -87,7 +87,7 @@ internal fun RenderComboOrList(
                     text = { Text(text = entry) },
                     onClick = {
                         expanded = false
-                        onWidgetAction(dialogId, node.id, "selected", "$idx;$entry")
+                        onWidgetAction(dialogId, node.id, node.widgetType, "selected", "$idx;$entry")
                     },
                 )
             }
@@ -100,7 +100,7 @@ internal fun RenderComboOrList(
 internal fun RenderTabControl(
     dialogId: String,
     node: JsWidgetNode.TabControl,
-    onWidgetAction: (String, String, String, String?) -> Unit,
+    onWidgetAction: (String, String, String, String, String?) -> Unit,
     modifier: Modifier,
 ) {
     if (node.tabs.isEmpty()) return
@@ -120,7 +120,7 @@ internal fun RenderTabControl(
                 Tab(
                     selected = tab.id == activePage.id,
                     enabled = node.enabled,
-                    onClick = { onWidgetAction(dialogId, node.id, "selecttab", tab.id) },
+                    onClick = { onWidgetAction(dialogId, node.id, node.widgetType, "selecttab", tab.id) },
                     text = { Text(text = tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
@@ -133,7 +133,7 @@ internal fun RenderTabControl(
 internal fun RenderTreeList(
     dialogId: String,
     node: JsWidgetNode.TreeList,
-    onWidgetAction: (String, String, String, String?) -> Unit,
+    onWidgetAction: (String, String, String, String, String?) -> Unit,
     modifier: Modifier,
 ) {
     val expandedOverrides = remember(node.id) { mutableStateMapOf<String, Boolean>() }
@@ -196,7 +196,7 @@ internal fun RenderTreeList(
                         .clip(RoundedCornerShape(8.dp))
                         .background(bgColor)
                         .clickable(enabled = node.enabled) {
-                            onWidgetAction(dialogId, node.id, "select", row.rowId)
+                            onWidgetAction(dialogId, node.id, node.widgetType, "select", row.rowId)
                         }
                         .padding(
                             start = LibreSpacing.xs + (depth * 16).dp,
@@ -215,6 +215,7 @@ internal fun RenderTreeList(
                                 onWidgetAction(
                                     dialogId,
                                     node.id,
+                                    node.widgetType,
                                     if (next) "expand" else "collapse",
                                     row.rowId,
                                 )
@@ -241,7 +242,7 @@ internal fun RenderTreeList(
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
-                        onClick = { onWidgetAction(dialogId, node.id, "activate", row.rowId) },
+                        onClick = { onWidgetAction(dialogId, node.id, node.widgetType, "activate", row.rowId) },
                         enabled = node.enabled,
                         modifier = Modifier.size(40.dp),
                     ) {
@@ -262,7 +263,7 @@ internal fun RenderTreeList(
 internal fun RenderColorPicker(
     dialogId: String,
     node: JsWidgetNode.ColorPicker,
-    onWidgetAction: (String, String, String, String?) -> Unit,
+    onWidgetAction: (String, String, String, String, String?) -> Unit,
     modifier: Modifier,
 ) {
     val activeColor = parseHexToComposeColor(node.selectedColorHex)
@@ -329,7 +330,7 @@ internal fun RenderColorPicker(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clickable(enabled = node.enabled) {
-                                    onWidgetAction(dialogId, node.id, "selected", hex)
+                                    onWidgetAction(dialogId, node.id, node.widgetType, "selected", hex)
                                 },
                         ) {
                             if (isSelected) {

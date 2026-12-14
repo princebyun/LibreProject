@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.model.DocumentUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -129,18 +130,14 @@ class AndroidDocumentOriginConnector @Inject constructor(
             val source = File(parsed.path ?: uri.raw)
             if (!source.exists()) throw FileNotFoundException("Source file not found: ${source.absolutePath}")
             source.inputStream().buffered().use { input ->
-                destinationFile.outputStream().buffered().use { output ->
-                    return@runCatching input.copyTo(output)
-                }
+                return@runCatching AtomicFiles.copyStreamWithSync(input, destinationFile)
             }
         }
 
         val inputStream = context.contentResolver.openInputStream(parsed)
             ?: throw FileNotFoundException("Unable to open SAF input stream: ${uri.raw}")
         inputStream.buffered().use { input ->
-            destinationFile.outputStream().buffered().use { output ->
-                input.copyTo(output)
-            }
+            AtomicFiles.copyStreamWithSync(input, destinationFile)
         }
     }
 

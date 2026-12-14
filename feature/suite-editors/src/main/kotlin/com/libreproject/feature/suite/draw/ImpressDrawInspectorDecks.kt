@@ -44,7 +44,6 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -52,16 +51,22 @@ import com.libreproject.core.model.ViewId
 import com.libreproject.feature.suite.R
 import com.libreproject.feature.suite.SharedCommentsDeck
 import com.libreproject.feature.suite.SharedStylesDeck
-import com.libreproject.feature.suite.SharedTrackChangesDeck
 import com.libreproject.feature.suite.SuiteInspectorScaffold
-import com.libreproject.feature.suite.TrackChangesDeckMode
 import com.libreproject.feature.suite.inspectorEngineModeItem
 import com.libreproject.feature.suite.inspectorPartsSection
 import com.libreproject.feature.suite.inspectorZoomSection
 
+/** Inspector decks supported by Impress and Draw (LibreOffice Impress/Draw has no redline Track Changes). */
+val IMPRESS_DRAW_INSPECTOR_DECKS: List<InspectorDeckType> = listOf(
+    InspectorDeckType.PROPERTIES,
+    InspectorDeckType.STYLES,
+    InspectorDeckType.NAVIGATOR,
+    InspectorDeckType.COMMENTS,
+)
+
 /**
  * Multi-deck Inspector for Impress & Draw hosting Layers/Master view, Slide Transitions,
- * Custom Animations, Transform/Align/Group, OLE insertion, Styles, Comments, and Track Changes.
+ * Custom Animations, Transform/Align/Group, OLE insertion, Styles, and Comments.
  */
 @Composable
 fun ImpressDrawInspectorDecks(
@@ -73,28 +78,26 @@ fun ImpressDrawInspectorDecks(
     activeSidebarJsDialog: JsDialogPayload?,
     comments: List<DocumentComment>,
     selectedCommentId: String?,
-    trackChangesState: TrackChangesState,
     onSelectDeck: (InspectorDeckType) -> Unit,
     onZoomStep: (Int) -> Unit,
     onSelectPart: (Int) -> Unit,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onToggleMasterView: () -> Unit,
-    onApplyTransition: (transitionId: String, durationSec: Float) -> Unit,
     onAddDrawLayer: (String) -> Unit,
     onSelectDrawLayer: (Int) -> Unit,
     onToggleDrawLayerVisibility: (Int) -> Unit,
     onDeleteDrawLayer: (Int) -> Unit,
-    onJsDialogAction: (dialogId: String, widgetId: String, action: String, data: String?) -> Unit,
+    onJsDialogAction: (dialogId: String, widgetId: String, widgetType: String, action: String, data: String?) -> Unit,
     onAddComment: (String) -> Unit,
     onReplyComment: (parentId: String, text: String) -> Unit,
     onResolveComment: (String) -> Unit,
     onDeleteComment: (String) -> Unit,
-    onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SuiteInspectorScaffold(
         activeDeck = activeDeck,
         onSelectDeck = onSelectDeck,
+        availableDecks = IMPRESS_DRAW_INSPECTOR_DECKS,
         modifier = modifier,
     ) { deck ->
         when (deck) {
@@ -111,13 +114,11 @@ fun ImpressDrawInspectorDecks(
                 onToggleDrawLayerVisibility = onToggleDrawLayerVisibility,
                 onDeleteDrawLayer = onDeleteDrawLayer,
             )
-            InspectorDeckType.PROPERTIES -> ImpressDrawPropertiesDeck(
+            InspectorDeckType.PROPERTIES, InspectorDeckType.TRACK_CHANGES -> ImpressDrawPropertiesDeck(
                 family = session.family,
                 isReadOnly = session.isReadOnly,
-                state = impressDrawState,
                 activeSidebarJsDialog = activeSidebarJsDialog,
                 onExecuteUno = onExecuteUno,
-                onApplyTransition = onApplyTransition,
                 onJsDialogAction = onJsDialogAction,
             )
             InspectorDeckType.STYLES -> SharedStylesDeck(
@@ -134,13 +135,6 @@ fun ImpressDrawInspectorDecks(
                 onReplyComment = onReplyComment,
                 onResolveComment = onResolveComment,
                 onDeleteComment = onDeleteComment,
-            )
-            InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
-                mode = TrackChangesDeckMode.COMPARE_ONLY,
-                isReadOnly = session.isReadOnly,
-                state = trackChangesState,
-                onExecuteUno = onExecuteUno,
-                onRequestCompareDocument = onRequestCompareDocument,
             )
         }
     }
@@ -289,29 +283,26 @@ private fun ImpressDrawInspectorPreview() {
         ImpressDrawInspectorDecks(
             activeDeck = InspectorDeckType.PROPERTIES,
             session = sampleSession,
-            impressDrawState = ImpressDrawState(activeTransitionId = "fade", transitionDurationSec = 0.8f),
+            impressDrawState = ImpressDrawState(),
             zoomPercent = 100,
             showZoomControls = false,
             activeSidebarJsDialog = null,
             comments = emptyList(),
             selectedCommentId = null,
-            trackChangesState = TrackChangesState(),
             onSelectDeck = {},
             onZoomStep = {},
             onSelectPart = {},
             onExecuteUno = { _, _ -> },
             onToggleMasterView = {},
-            onApplyTransition = { _, _ -> },
             onAddDrawLayer = {},
             onSelectDrawLayer = {},
             onToggleDrawLayerVisibility = {},
             onDeleteDrawLayer = {},
-            onJsDialogAction = { _, _, _, _ -> },
+            onJsDialogAction = { _, _, _, _, _ -> },
             onAddComment = {},
             onReplyComment = { _, _ -> },
             onResolveComment = {},
             onDeleteComment = {},
-            onRequestCompareDocument = {},
         )
     }
 }

@@ -7,6 +7,11 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Turns raw native callbacks (type + string payload) into typed [LokCallbackEvent]s. Selection
@@ -30,17 +35,21 @@ internal class LokNativeCallbackRouter(
         }
 
         when (callbackType) {
-            CALLBACK_INVALIDATE_TILES -> {
+            LokCallbackType.INVALIDATE_TILES -> {
+                val (partIndex, dirtyRect) = parseInvalidateTilesPayload(
+                    payload = payload,
+                    fallbackPartIndex = record?.currentPartIndex ?: 0,
+                )
                 emit(
                     LokCallbackEvent.InvalidateTiles(
                         sessionId = sessionId,
                         viewId = viewId,
-                        partIndex = record?.currentPartIndex ?: 0,
-                        dirtyRect = parseTwipRectOrNull(payload),
+                        partIndex = partIndex,
+                        dirtyRect = dirtyRect,
                     ),
                 )
             }
-            CALLBACK_STATE_CHANGED -> {
+            LokCallbackType.STATE_CHANGED -> {
                 val splitIdx = payload.indexOf('=')
                 if (splitIdx > 0) {
                     val cmd = UnoCommand(payload.substring(0, splitIdx).trim())
@@ -48,7 +57,7 @@ internal class LokNativeCallbackRouter(
                     emit(LokCallbackEvent.UnoStateChanged(sessionId, viewId, cmd, stateVal))
                 }
             }
-            CALLBACK_DOCUMENT_SIZE_CHANGED -> {
+            LokCallbackType.DOCUMENT_SIZE_CHANGED -> {
                 val parts = payload.split(',').mapNotNull { it.trim().toLongOrNull() }
                 if (parts.size >= 2 && record != null) {
                     val newSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(parts[0]), Twip(parts[1]))
@@ -64,7 +73,7 @@ internal class LokNativeCallbackRouter(
                     )
                 }
             }
-            CALLBACK_SET_PART -> {
+            LokCallbackType.SET_PART -> {
                 val partIdx = payload.trim().toIntOrNull()
                 if (partIdx != null && record != null) {
                     val bounded = partIdx.coerceIn(0, (record.parts.size - 1).coerceAtLeast(0))
@@ -80,30 +89,33 @@ internal class LokNativeCallbackRouter(
                     )
                 }
             }
-            CALLBACK_DOCUMENT_PASSWORD, CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY -> {
+            LokCallbackType.UNO_COMMAND_RESULT -> {
+                parseUnoCommandResult(sessionId, viewId, payload)?.let(emit)
+            }
+            LokCallbackType.DOCUMENT_PASSWORD, LokCallbackType.DOCUMENT_PASSWORD_TO_MODIFY -> {
                 emit(
                     LokCallbackEvent.PasswordRequired(
                         sessionId = sessionId,
                         viewId = viewId,
-                        isToModify = callbackType == CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY,
+                        isToModify = callbackType == LokCallbackType.DOCUMENT_PASSWORD_TO_MODIFY,
                     ),
                 )
             }
-            CALLBACK_CONTEXT_CHANGED -> {
+            LokCallbackType.CONTEXT_CHANGED -> {
                 emit(LokCallbackEvent.ContextChanged(sessionId, viewId, mapContextName(payload)))
             }
-            CALLBACK_SEARCH_NOT_FOUND -> {
+            LokCallbackType.SEARCH_NOT_FOUND -> {
                 emit(LokCallbackEvent.SearchNotFound(sessionId, viewId, payload))
             }
-            SessionCommentStore.CALLBACK_COMMENT -> {
+            LokCallbackType.COMMENT -> {
                 val updated = record?.commentStore?.applyPayload(payload) ?: return
                 emit(LokCallbackEvent.CommentsUpdated(sessionId, viewId, updated))
             }
-            CALLBACK_INVALIDATE_HEADER -> {
+            LokCallbackType.INVALIDATE_HEADER -> {
                 val axis = payload.trim().ifEmpty { "all" }
                 emit(LokCallbackEvent.CalcHeadersInvalidated(sessionId, viewId, axis))
             }
-            CALLBACK_JSDIALOG -> {
+            LokCallbackType.JSDIALOG -> {
                 JsDialogJsonDecoder.parse(payload).onSuccess { dialogPayload ->
                     emit(LokCallbackEvent.JsDialogUpdated(sessionId, viewId, dialogPayload))
                 }
@@ -149,11 +161,27 @@ internal class LokNativeCallbackRouter(
         }
     }
 
-    private fun parseTwipRectOrNull(payload: String): TwipRect? {
-        if (payload.isBlank() || payload.equals("EMPTY", ignoreCase = true)) return null
-        val nums = payload.split(',').mapNotNull { it.trim().toLongOrNull() }
-        if (nums.size < 4) return null
-        return TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3]))
+    /**
+     * Parses `LOK_CALLBACK_INVALIDATE_TILES` with or without `LOK_FEATURE_PART_IN_INVALIDATION_CALLBACK`:
+     * - `"EMPTY"` / `"EMPTY, part"` / `"EMPTY, part, mode"`
+     * - `"x, y, w, h"` / `"x, y, w, h, part"` / `"x, y, w, h, part, mode"`
+     * A negative part index (e.g. Writer's `-1`) falls back to [fallbackPartIndex].
+     */
+    internal fun parseInvalidateTilesPayload(
+        payload: String,
+        fallbackPartIndex: Int,
+    ): Pair<Int, TwipRect?> {
+        val tokens = payload.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return fallbackPartIndex to null
+        if (tokens[0].equals("EMPTY", ignoreCase = true)) {
+            val part = tokens.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 } ?: fallbackPartIndex
+            return part to null
+        }
+        val nums = tokens.mapNotNull { it.toLongOrNull() }
+        if (nums.size < 4) return fallbackPartIndex to null
+        val rect = TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3]))
+        val part = nums.getOrNull(4)?.toInt()?.takeIf { it >= 0 } ?: fallbackPartIndex
+        return part to rect
     }
 
     private fun mapContextName(raw: String): EditingContext {
@@ -173,17 +201,29 @@ internal class LokNativeCallbackRouter(
         }
     }
 
+    private fun parseUnoCommandResult(
+        sessionId: SessionId,
+        viewId: ViewId,
+        payload: String,
+    ): LokCallbackEvent.UnoCommandResult? {
+        val obj = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return null
+        val commandName = obj["commandName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (commandName.isEmpty()) return null
+        val successPrim = obj["success"]?.jsonPrimitive
+        val success = successPrim?.booleanOrNull
+            ?: successPrim?.contentOrNull?.equals("true", ignoreCase = true)
+            ?: false
+        val resultJson = obj["result"]?.toString().orEmpty()
+        return LokCallbackEvent.UnoCommandResult(
+            sessionId = sessionId,
+            viewId = viewId,
+            commandName = commandName,
+            success = success,
+            resultJson = resultJson,
+        )
+    }
+
     private companion object {
-        const val CALLBACK_INVALIDATE_TILES = 0
-        const val CALLBACK_STATE_CHANGED = 8
-        const val CALLBACK_SEARCH_NOT_FOUND = 12
-        const val CALLBACK_DOCUMENT_SIZE_CHANGED = 13
-        const val CALLBACK_SET_PART = 14
-        const val CALLBACK_DOCUMENT_PASSWORD = 20
-        const val CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 21
-        const val CALLBACK_INVALIDATE_HEADER = 33
-        const val CALLBACK_CONTEXT_CHANGED = 39
-        // Upstream LibreOfficeKitEnums.h (libreoffice-26.2.7.3): LOK_CALLBACK_JSDIALOG = 46 (50 is INVALIDATE_SHEET_GEOMETRY).
-        const val CALLBACK_JSDIALOG = 46
+        val json = Json { ignoreUnknownKeys = true; isLenient = true }
     }
 }

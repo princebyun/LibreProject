@@ -50,6 +50,7 @@ data class EditorUiState(
     val zoomPercent: Int = 100,
     val activeInspectorSheet: InspectorDeckType? = null,
     val activeModalJsDialog: JsDialogPayload? = null,
+    val activePopupJsDialog: JsDialogPayload? = null,
     val activeSidebarJsDialog: JsDialogPayload? = null,
     val isInPlaceOleActive: Boolean = false,
     val syncStatus: SyncBadgeState = SyncBadgeState.SAVED,
@@ -63,16 +64,19 @@ data class EditorUiState(
     val detectedMacros: List<StarBasicMacroEntry> = emptyList(),
     val macroPolicy: MacroExecutionPolicy = MacroExecutionPolicy.PROMPT_ALWAYS,
     val activeConflict: CloudSyncConflict? = null,
+    /** Remembered after dismissing the conflict dialog so tapping the Conflict badge reopens it. */
+    val latestConflict: CloudSyncConflict? = null,
 ) {
     sealed interface LoadingPhase {
         data object Initializing : LoadingPhase
         data class PasswordPrompt(
             val isToModify: Boolean,
-            val errorMessage: String? = null,
             /** The password just submitted was rejected. */
             val wrongPassword: Boolean = false,
         ) : LoadingPhase
         data object Ready : LoadingPhase
+        /** Document session has been cleanly closed; the host Activity should finish. */
+        data object Closed : LoadingPhase
         data class FatalError(val reason: String?) : LoadingPhase
     }
 }
@@ -95,6 +99,8 @@ sealed interface EditorIntent {
 
     data class OpenDocument(val uri: DocumentUri) : EditorIntent
     data class SubmitPassword(val password: String) : EditorIntent
+    data object OpenReadOnlyWithoutModifyPassword : EditorIntent
+    data class SaveEditableCopyAndOpen(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
     data class ExecuteUno(val command: UnoCommand, val args: Map<String, UnoArgValue> = emptyMap()) : EditorIntent
     data class SelectPart(val partIndex: Int) : EditorIntent
     data class UpdateZoomMilli(val zoomMilli: Int) : EditorIntent
@@ -153,9 +159,12 @@ sealed interface EditorIntent {
     data class MoveSlide(val fromIndex: Int, val toIndex: Int) : Presentation
     data class ToggleHideSlide(val partIndex: Int) : Presentation
     data class ToggleSlideSelection(val partIndex: Int) : Presentation
+    data object DuplicateSelectedSlides : Presentation
+    data object ToggleHideSelectedSlides : Presentation
+    data object DeleteSelectedSlides : Presentation
+    data object ClearSlideSelection : Presentation
     data object ToggleMasterView : Presentation
     data object ToggleBezierMode : Presentation
-    data class ApplySlideTransition(val transitionId: String, val durationSec: Float) : Presentation
     data class AddDrawLayer(val name: String) : Presentation
     data class SelectDrawLayer(val index: Int) : Presentation
     data class ToggleDrawLayerVisibility(val index: Int) : Presentation
@@ -173,6 +182,7 @@ sealed interface EditorIntent {
     data class AppendSlideshowInkStroke(val slideIndex: Int, val stroke: PresentationInkStroke) : Presentation
     data class ClearSlideshowInk(val slideIndex: Int) : Presentation
     data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : Presentation
+    data class EditSlideNotesInDocument(val partIndex: Int) : Presentation
     data class UpdateExternalDisplayName(val displayName: String?) : Presentation
     data class UpdateStarMathMarkup(val markup: String) : Presentation
     data class UpdateStarMathCursor(val cursorPosition: Int) : Presentation
@@ -185,6 +195,9 @@ sealed interface EditorIntent {
     data class SetMacroPolicy(val policy: MacroExecutionPolicy) : DocumentServices
     data class ApproveAndRunMacro(val macro: StarBasicMacroEntry) : DocumentServices
     data object ResolveConflictByCompare : DocumentServices
+    data object ResolveConflictKeepMine : DocumentServices
+    data object ResolveConflictReloadOrigin : DocumentServices
+    data object ReopenConflictDialog : DocumentServices
     data object DismissConflictDialog : DocumentServices
     // Milestone 7: Cross-Window Drag & Drop & Desktop Shortcut Routing
     data class HandleDroppedText(val text: String, val xTwip: Twip, val yTwip: Twip) : DocumentServices
@@ -204,6 +217,7 @@ sealed interface EditorIntent {
         val widgetId: String,
         val action: String,
         val data: String? = null,
+        val widgetType: String = "",
     ) : EditorIntent
     data class DismissJsDialog(val dialogId: String) : EditorIntent
     data object RequestNavigateBack : EditorIntent
@@ -219,6 +233,8 @@ sealed interface EditorSideEffect {
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
     data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect
     data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect
+    data object ShowConflictReloadedToast : EditorSideEffect
+    data object ShowEditableCopyOpenedToast : EditorSideEffect
     data object ShowDroppedTextToast : EditorSideEffect
     data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
     /** A localized error; [detail] is the technical cause (e.g. an exception message), if any. */

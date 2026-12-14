@@ -3,9 +3,8 @@ package com.libreproject.core.lok
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.hardware.HardwareBuffer
-import com.libreproject.core.model.DocumentFamily
+import android.util.Log
 import com.libreproject.core.model.EngineRuntimeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -34,6 +33,9 @@ internal object LokDocumentType {
 internal interface LokNativeBackend {
     fun setCallbackListener(listener: (sessionId: String, viewId: Int, callbackType: Int, payload: String) -> Unit)
     fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode
+
+    /** Diagnostic reason why Full LibreOfficeKit fell back to embedded preview, or null if Full LOK is active. */
+    fun lastInitDiagnostic(): String? = null
     fun openDocument(
         sessionId: String,
         filePath: String,
@@ -44,7 +46,11 @@ internal interface LokNativeBackend {
         partNames: Array<String>,
         partLineBlocks: Array<String>,
         password: String? = null,
+        readOnly: Boolean = false,
     ): Long
+
+    /** `true` when LibreOffice opened the document read-only (requested or modify-password declined). */
+    fun isDocumentReadOnly(docHandle: Long): Boolean = false
 
     /** Upstream `LibreOfficeKitDocumentType` (0..4), or [LokDocumentType.UNKNOWN] in embedded preview. */
     fun getDocumentType(docHandle: Long): Int = LokDocumentType.UNKNOWN
@@ -63,6 +69,9 @@ internal interface LokNativeBackend {
 
     /** `[widthTwips, heightTwips]` as the engine reports it, or null when it cannot (embedded preview). */
     fun getDocumentSizeTwips(docHandle: Long): LongArray? = null
+
+    /** Queries LibreOfficeKit `getCommandValues(command)` JSON payload, or null in embedded preview. */
+    fun getCommandValues(docHandle: Long, command: String): String? = null
 
     fun paintTileToHardwareBuffer(
         docHandle: Long,
@@ -111,12 +120,21 @@ internal class NativeLokBridge @Inject constructor(
     @Volatile
     private var isFullLokPreloaded: Boolean = false
 
-    /** Documents of the embedded preview runtime, rendered here instead of in native code. */
-    private val embeddedModels = java.util.concurrent.ConcurrentHashMap<Long, EmbeddedPreviewModel>()
-    private val embeddedRenderer = EmbeddedPreviewRenderer()
+    @Volatile
+    private var preloadFailureDiagnostic: String? = null
 
     @Volatile
-    private var runtimeMode: EngineRuntimeMode? = null
+    private var lastInitDiagnosticMessage: String? = null
+
+    private val embeddedStrategy = EmbeddedPreviewRuntimeStrategy(::nativeBlitBitmapToHardwareBuffer)
+    private val fullStrategy = FullLokRuntimeStrategy(
+        paintHardwareBuffer = ::nativePaintTileToHardwareBuffer,
+        paintBitmap = ::nativePaintTileToBitmap,
+        queryCommandValues = ::nativeGetCommandValues,
+    )
+
+    @Volatile
+    private var activeStrategy: LokRuntimeStrategy = embeddedStrategy
 
     private fun ensureLibraryLoaded() {
         if (!isLibraryLoaded) {
@@ -139,17 +157,25 @@ internal class NativeLokBridge @Inject constructor(
         if (isFullLokPreloaded) return
         synchronized(this) {
             if (isFullLokPreloaded) return
+            var currentLib = ""
             try {
                 for (lib in LOK_NATIVE_DEPENDENCIES) {
+                    currentLib = lib
                     System.loadLibrary(lib)
                 }
+                currentLib = "lo-native-code"
                 System.loadLibrary("lo-native-code")
+                preloadFailureDiagnostic = null
                 isFullLokPreloaded = true
-            } catch (_: UnsatisfiedLinkError) {
-                // Full LibreOffice core is not bundled in this build; nativeInitialize falls back cleanly.
+            } catch (e: UnsatisfiedLinkError) {
+                val detail = "System.loadLibrary($currentLib) failed: ${e.message ?: "UnsatisfiedLinkError"}"
+                preloadFailureDiagnostic = detail
+                Log.i(TAG, "Full LibreOffice preload skipped ($detail)")
             }
         }
     }
+
+    override fun lastInitDiagnostic(): String? = lastInitDiagnosticMessage
 
     override fun setCallbackListener(listener: (String, Int, Int, String) -> Unit) {
         this.listener = listener
@@ -180,11 +206,22 @@ internal class NativeLokBridge @Inject constructor(
             LokUserProfile.profileUrl(profileDir),
         )
         val mode = if (modeCode == 0) {
+            lastInitDiagnosticMessage = null
+            activeStrategy = fullStrategy
             EngineRuntimeMode.FULL_LIBREOFFICE_KIT
         } else {
+            val nativeDiag = runCatching { nativeGetLastInitError() }.getOrNull()
+            val combined = listOfNotNull(preloadFailureDiagnostic, nativeDiag)
+                .distinct()
+                .joinToString(" | ")
+                .ifBlank { null }
+            lastInitDiagnosticMessage = combined
+            if (combined != null) {
+                Log.w(TAG, "Full LibreOfficeKit unavailable; using embedded preview: $combined")
+            }
+            activeStrategy = embeddedStrategy
             EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
         }
-        runtimeMode = mode
         return mode
     }
 
@@ -198,29 +235,29 @@ internal class NativeLokBridge @Inject constructor(
         partNames: Array<String>,
         partLineBlocks: Array<String>,
         password: String?,
+        readOnly: Boolean,
     ): Long {
         ensureLibraryLoaded()
-        val target = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            LokRuntimeAssetUnpacker.toLokFileUrl(filePath)
-        } else {
-            filePath
-        }
-        val handle = nativeOpenDocument(sessionId, target, password)
-        if (handle > 0L && runtimeMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            embeddedModels[handle] = EmbeddedPreviewModel(
-                family = DocumentFamily.entries.getOrElse(familyOrdinal) { DocumentFamily.WRITER },
+        val strategy = activeStrategy
+        val target = strategy.resolveDocumentTarget(filePath)
+        val handle = nativeOpenDocument(sessionId, target, password, readOnly)
+        if (handle > 0L) {
+            strategy.onDocumentOpened(
+                docHandle = handle,
                 title = title,
+                familyOrdinal = familyOrdinal,
                 widthTwips = widthTwips,
                 heightTwips = heightTwips,
-                parts = partNames.mapIndexed { index, name ->
-                    EmbeddedPreviewModel.Part(
-                        name = name,
-                        lines = partLineBlocks.getOrNull(index)?.split('\n').orEmpty(),
-                    )
-                },
+                partNames = partNames,
+                partLineBlocks = partLineBlocks,
             )
         }
         return handle
+    }
+
+    override fun isDocumentReadOnly(docHandle: Long): Boolean {
+        ensureLibraryLoaded()
+        return nativeIsDocumentReadOnly(docHandle)
     }
 
     override fun getDocumentType(docHandle: Long): Int {
@@ -253,6 +290,11 @@ internal class NativeLokBridge @Inject constructor(
         return nativeGetDocumentSize(docHandle)
     }
 
+    override fun getCommandValues(docHandle: Long, command: String): String? {
+        ensureLibraryLoaded()
+        return activeStrategy.getCommandValues(docHandle, command)
+    }
+
     override fun paintTileToHardwareBuffer(
         docHandle: Long,
         partIndex: Int,
@@ -263,22 +305,7 @@ internal class NativeLokBridge @Inject constructor(
         buffer: HardwareBuffer,
     ): Boolean {
         ensureLibraryLoaded()
-        val embedded = embeddedModels[docHandle]
-        if (embedded != null) {
-            val bitmap = embeddedRenderer.renderTile(
-                docHandle = docHandle,
-                model = embedded,
-                partIndex = partIndex,
-                tileXTwips = tilePosXTwips,
-                tileYTwips = tilePosYTwips,
-                tileWidthTwips = tileWidthTwips,
-                tileHeightTwips = tileHeightTwips,
-                widthPx = buffer.width,
-                heightPx = buffer.height,
-            )
-            return nativeBlitBitmapToHardwareBuffer(bitmap, buffer)
-        }
-        return nativePaintTileToHardwareBuffer(
+        return activeStrategy.paintTileToHardwareBuffer(
             docHandle,
             partIndex,
             tilePosXTwips,
@@ -299,23 +326,7 @@ internal class NativeLokBridge @Inject constructor(
         bitmap: Bitmap,
     ): Boolean {
         ensureLibraryLoaded()
-        val embedded = embeddedModels[docHandle]
-        if (embedded != null) {
-            val rendered = embeddedRenderer.renderTile(
-                docHandle = docHandle,
-                model = embedded,
-                partIndex = partIndex,
-                tileXTwips = tilePosXTwips,
-                tileYTwips = tilePosYTwips,
-                tileWidthTwips = tileWidthTwips,
-                tileHeightTwips = tileHeightTwips,
-                widthPx = bitmap.width,
-                heightPx = bitmap.height,
-            )
-            Canvas(bitmap).drawBitmap(rendered, 0f, 0f, null)
-            return true
-        }
-        return nativePaintTileToBitmap(
+        return activeStrategy.paintTileToBitmap(
             docHandle,
             partIndex,
             tilePosXTwips,
@@ -376,24 +387,19 @@ internal class NativeLokBridge @Inject constructor(
 
     override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean {
         ensureLibraryLoaded()
-        val target = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            LokRuntimeAssetUnpacker.toLokFileUrl(targetPath)
-        } else {
-            targetPath
-        }
+        val target = activeStrategy.resolveDocumentTarget(targetPath)
         return nativeSaveAs(docHandle, target, formatFilter)
     }
 
     override fun trimMemory(level: Int) {
         ensureLibraryLoaded()
-        embeddedRenderer.trimMemory()
+        activeStrategy.trimMemory()
         nativeTrimMemory(level)
     }
 
     override fun closeDocument(docHandle: Long) {
         ensureLibraryLoaded()
-        embeddedModels.remove(docHandle)
-        embeddedRenderer.forget(docHandle)
+        activeStrategy.onDocumentClosed(docHandle)
         nativeCloseDocument(docHandle)
     }
 
@@ -412,12 +418,21 @@ internal class NativeLokBridge @Inject constructor(
         userProfileDir: String,
     ): Int
 
-    private external fun nativeOpenDocument(sessionId: String, filePath: String, password: String?): Long
+    private external fun nativeGetLastInitError(): String?
+
+    private external fun nativeOpenDocument(
+        sessionId: String,
+        filePath: String,
+        password: String?,
+        readOnly: Boolean,
+    ): Long
+    private external fun nativeIsDocumentReadOnly(docHandle: Long): Boolean
     private external fun nativeGetDocumentType(docHandle: Long): Int
     private external fun nativeGetPartsCount(docHandle: Long): Int
     private external fun nativeGetCurrentPart(docHandle: Long): Int
     private external fun nativeGetPartName(docHandle: Long, partIndex: Int): String?
     private external fun nativeGetPartHash(docHandle: Long, partIndex: Int): String?
+    private external fun nativeGetCommandValues(docHandle: Long, command: String): String?
     private external fun nativeGetDocumentSize(docHandle: Long): LongArray?
     private external fun nativeBlitBitmapToHardwareBuffer(bitmap: android.graphics.Bitmap, buffer: HardwareBuffer): Boolean
 
@@ -469,6 +484,7 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativeCloseDocument(docHandle: Long)
 
     private companion object {
+        const val TAG = "NativeLokBridge"
         // Matches upstream android/Bootstrap/src/org/libreoffice/kit/LibreOfficeKit.java load order.
         val LOK_NATIVE_DEPENDENCIES = listOf(
             "nspr4",

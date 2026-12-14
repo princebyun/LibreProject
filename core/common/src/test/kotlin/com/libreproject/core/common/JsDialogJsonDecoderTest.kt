@@ -196,4 +196,95 @@ class JsDialogJsonDecoderTest {
         assertEquals("#1565C0", (container.children[0] as JsWidgetNode.ColorPicker).selectedColorHex)
         assertEquals(JsWidgetNode.CheckStyle.SWITCH, (container.children[1] as JsWidgetNode.CheckOrSwitch).style)
     }
+
+    @Test
+    fun parse_rejectsUnsupportedActionsInsteadOfOverwritingDialog() {
+        assertTrue(JsDialogJsonDecoder.parse("""{"id":"42","action":"action","data":{"action_type":"grab_focus"}}""").isFailure)
+        assertTrue(JsDialogJsonDecoder.parse("""{"id":"42","action":"invalidate"}""").isFailure)
+        assertTrue(JsDialogJsonDecoder.parse("""{"id":"42","action":"cursor"}""").isFailure)
+
+        val fullExplicit = JsDialogJsonDecoder.parse(
+            """{"id":"42","action":"full_update","type":"container","children":[]}""",
+        ).getOrThrow()
+        assertEquals(JsDialogActionType.FULL_UPDATE, fullExplicit.actionType)
+    }
+
+    @Test
+    fun treeMerger_ignoresOrphanOrUnmatchedPartialControlUpdates() {
+        val base = JsDialogJsonDecoder.parse(
+            """
+            {
+              "id": "99",
+              "title": "Font",
+              "type": "container",
+              "children": [
+                { "id": "spin_size", "type": "spinfield", "value": 12.0 }
+              ]
+            }
+            """.trimIndent(),
+        ).getOrThrow()
+        val orphanPartial = JsDialogJsonDecoder.parse(
+            """{"id":"99","action":"update","control":{"id":"spin_size","type":"spinfield","value":18.0}}""",
+        ).getOrThrow()
+        val foreignPartial = JsDialogJsonDecoder.parse(
+            """{"id":"777","action":"update","control":{"id":"spin_size","type":"spinfield","value":24.0}}""",
+        ).getOrThrow()
+        val unknownWidgetPartial = JsDialogJsonDecoder.parse(
+            """{"id":"99","action":"update","control":{"id":"nonexistent","type":"spinfield","value":30.0}}""",
+        ).getOrThrow()
+
+        // Without an existing dialog, a partial control update must NOT install a partial widget as root.
+        assertNull(JsDialogTreeMerger.applyUpdate(null, orphanPartial))
+        // Partial update for a different dialog ID must leave the existing dialog untouched.
+        assertEquals(base, JsDialogTreeMerger.applyUpdate(base, foreignPartial))
+        // Partial update targeting an unknown widget ID must leave the existing dialog untouched.
+        assertEquals(base, JsDialogTreeMerger.applyUpdate(base, unknownWidgetPartial))
+    }
+
+    @Test
+    fun parse_toleratesNonPrimitiveFieldsAndAssignsCanonicalWidgetTypes() {
+        val raw = """
+            {
+              "id": "301",
+              "title": {"unexpected": true},
+              "type": "container",
+              "children": [
+                { "id": "btn_ok", "type": "okbutton", "text": ["bad"], "enabled": "true" },
+                { "id": "num_gap", "type": "metricfield", "value": {"nested": 1}, "min": "6", "max": 72 },
+                { "id": "rad_a", "type": "radiobutton", "text": "Option A", "checked": "1" },
+                { "id": "cmb_font", "type": "listbox", "entries": ["Sans", "Serif"], "selected": 1 }
+              ]
+            }
+        """.trimIndent()
+
+        val payload = JsDialogJsonDecoder.parse(raw).getOrThrow()
+        assertNull(payload.title)
+        val children = (payload.rootWidget as JsWidgetNode.Container).children
+        assertEquals(4, children.size)
+        assertEquals("pushbutton", children[0].widgetType)
+        assertEquals("spinfield", children[1].widgetType)
+        assertEquals(6.0, (children[1] as JsWidgetNode.SpinField).min, 0.001)
+        assertEquals("radiobutton", children[2].widgetType)
+        assertTrue((children[2] as JsWidgetNode.CheckOrSwitch).checked)
+        assertEquals("listbox", children[3].widgetType)
+    }
+
+    @Test
+    fun normalizeColorHex_distinguishesDecimalColorIntsFromPrefixedHex() {
+        // 6-digit pure decimal integer (LibreOffice RGB int 123456 == 0x01E240) must NOT be read as hex #123456.
+        assertEquals("#01E240", JsDialogJsonDecoder.normalizeColorHex("123456"))
+        assertEquals("#0000FF", JsDialogJsonDecoder.normalizeColorHex("255"))
+        // Negative COL_AUTO (-1) falls back cleanly to black instead of failing.
+        assertEquals("#000000", JsDialogJsonDecoder.normalizeColorHex("-1"))
+        // Explicit prefixes and hex letters parse as hex.
+        assertEquals("#123456", JsDialogJsonDecoder.normalizeColorHex("#123456"))
+        assertEquals("#1565C0", JsDialogJsonDecoder.normalizeColorHex("0x1565c0"))
+        assertEquals("#FF00AA", JsDialogJsonDecoder.normalizeColorHex("ff00aa"))
+
+        // JSON numeric color field is always decimal even if 6 digits.
+        val parsed = JsDialogJsonDecoder.parse(
+            """{"id":"5","type":"colorlistbox","text":"Fill","color":123456}""",
+        ).getOrThrow()
+        assertEquals("#01E240", (parsed.rootWidget as JsWidgetNode.ColorPicker).selectedColorHex)
+    }
 }

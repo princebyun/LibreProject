@@ -11,7 +11,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
@@ -82,12 +81,13 @@ class DocumentActivity : ComponentActivity() {
         val incoming = intent.data ?: return
         if (!isAuthorizedDocumentIntent(intent)) return
         if (incoming.toString() == claimedUri) return
+        val isInternal = isInternalLaunch(intent)
         val forward = Intent(this, DocumentActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             setDataAndType(incoming, intent.type)
-            putExtra(EXTRA_DOCUMENT_FAMILY, inferFamily(intent).name)
-            intent.getStringExtra(EXTRA_INTERNAL_LAUNCH_TOKEN)?.let { token ->
-                putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, token)
+            if (isInternal) {
+                putExtra(EXTRA_DOCUMENT_FAMILY, inferFamily(intent).name)
+                putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, DocumentIntentValidator.internalLaunchToken(filesDir))
             }
             // Pass on only the URI grants we actually received.
             addFlags(
@@ -98,15 +98,19 @@ class DocumentActivity : ComponentActivity() {
         startActivity(forward)
     }
 
+    private fun isInternalLaunch(source: Intent): Boolean = DocumentIntentValidator.hasValidInternalToken(
+        providedToken = source.getStringExtra(EXTRA_INTERNAL_LAUNCH_TOKEN),
+        expectedToken = DocumentIntentValidator.internalLaunchToken(filesDir),
+    )
+
     private fun isAuthorizedDocumentIntent(source: Intent): Boolean {
         val uri = source.data ?: return false
-        val launchedFromHistory = (source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         return DocumentIntentValidator.isAllowedDocumentUri(
             scheme = uri.scheme,
             rawPath = uri.path,
             providedToken = source.getStringExtra(EXTRA_INTERNAL_LAUNCH_TOKEN),
-            isLaunchedFromHistory = launchedFromHistory,
             allowedLocalRoots = DocumentIntentValidator.allowedLocalDocumentRoots(filesDir),
+            expectedToken = DocumentIntentValidator.internalLaunchToken(filesDir),
         )
     }
 
@@ -132,11 +136,14 @@ class DocumentActivity : ComponentActivity() {
     }
 
     private fun inferFamily(source: Intent): DocumentFamily {
-        val explicit = source.getStringExtra(EXTRA_DOCUMENT_FAMILY)
-            ?.let { name -> runCatching { DocumentFamily.valueOf(name) }.getOrNull() }
-        return explicit ?: TwipConverter.inferDocumentFamily(
+        val resolvedMime = source.type ?: source.data?.let { uri ->
+            runCatching { contentResolver.getType(uri) }.getOrNull()
+        }
+        return DocumentIntentValidator.resolveDocumentFamily(
+            explicitFamilyExtra = source.getStringExtra(EXTRA_DOCUMENT_FAMILY),
+            hasValidInternalToken = isInternalLaunch(source),
             fileName = source.data?.lastPathSegment.orEmpty(),
-            mimeType = source.type,
+            mimeType = resolvedMime,
         )
     }
 
@@ -165,7 +172,7 @@ class DocumentActivity : ComponentActivity() {
             action = Intent.ACTION_VIEW
             data = Uri.parse(uri.raw)
             family?.let { putExtra(EXTRA_DOCUMENT_FAMILY, it.name) }
-            putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, DocumentIntentValidator.internalLaunchToken)
+            putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, DocumentIntentValidator.internalLaunchToken(context.filesDir))
             // NEW_DOCUMENT without MULTIPLE_TASK: a second launch of the same URI focuses its existing
             // window (documentLaunchMode="intoExisting") instead of opening a duplicate editing session.
             addFlags(

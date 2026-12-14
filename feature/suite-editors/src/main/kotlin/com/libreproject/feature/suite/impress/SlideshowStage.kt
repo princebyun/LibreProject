@@ -1,12 +1,8 @@
 package com.libreproject.feature.suite.impress
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -18,26 +14,32 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -49,6 +51,22 @@ import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.PresentationStrokePoint
 import com.libreproject.feature.suite.R
 
+/**
+ * Draw-phase state for transient slideshow laser and ink strokes.
+ * Reading these snapshot properties ONLY inside `Canvas { ... }` guarantees pointer drag frames
+ * redraw the annotation overlay without recomposing [ImpressSlideshowOverlay] or the ViewModel tree.
+ */
+@Stable
+internal class SlideshowLiveAnnotationState {
+    var laserPoint by mutableStateOf<PresentationLaserPoint?>(null)
+    val draftPoints = mutableStateListOf<PresentationStrokePoint>()
+
+    fun clear() {
+        laserPoint = null
+        draftPoints.clear()
+    }
+}
+
 @Composable
 internal fun InteractiveSlideStage(
     documentTitle: String,
@@ -56,21 +74,22 @@ internal fun InteractiveSlideStage(
     totalSlides: Int,
     slideName: String,
     isLaserActive: Boolean,
-    laserPoint: PresentationLaserPoint?,
+    fallbackLaserPoint: PresentationLaserPoint?,
     isInkActive: Boolean,
     activeInkColorHex: String,
     strokes: List<PresentationInkStroke>,
-    liveDraftPoints: MutableList<PresentationStrokePoint>,
+    liveAnnotations: SlideshowLiveAnnotationState,
     slideImage: ImageBitmap?,
     aspectRatio: Float,
     onStageWidthChanged: (Int) -> Unit,
     onStep: (Int) -> Unit,
-    onLaserMove: (PresentationLaserPoint?) -> Unit,
+    onLiveAnnotationChanged: () -> Unit,
     onFinishStroke: (List<PresentationStrokePoint>) -> Unit,
 ) {
     val latestIsLaser by rememberUpdatedState(isLaserActive)
     val latestIsInk by rememberUpdatedState(isInkActive)
     val latestOnStep by rememberUpdatedState(onStep)
+    val latestOnLiveChanged by rememberUpdatedState(onLiveAnnotationChanged)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -110,7 +129,7 @@ internal fun InteractiveSlideStage(
                 )
             }
 
-            // Laser pointer + real-time stylus/touch ink annotation canvas
+            // Laser pointer + real-time stylus/touch ink annotation canvas (draw-phase only)
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -152,30 +171,36 @@ internal fun InteractiveSlideStage(
 
                             if (latestIsLaser) {
                                 val startPt = toNormalized(down.position)
-                                onLaserMove(PresentationLaserPoint(startPt.normX, startPt.normY))
+                                liveAnnotations.laserPoint = PresentationLaserPoint(startPt.normX, startPt.normY)
+                                latestOnLiveChanged()
                                 try {
                                     drag(down.id) { change ->
                                         change.consume()
                                         val pt = toNormalized(change.position)
-                                        onLaserMove(PresentationLaserPoint(pt.normX, pt.normY))
+                                        liveAnnotations.laserPoint = PresentationLaserPoint(pt.normX, pt.normY)
+                                        latestOnLiveChanged()
                                     }
                                 } finally {
                                     // Also when the gesture is cancelled, or the dot would stay on the slide.
-                                    onLaserMove(null)
+                                    liveAnnotations.laserPoint = null
+                                    latestOnLiveChanged()
                                 }
                             } else if (latestIsInk) {
-                                liveDraftPoints.clear()
-                                liveDraftPoints.add(toNormalized(down.position))
+                                liveAnnotations.draftPoints.clear()
+                                liveAnnotations.draftPoints.add(toNormalized(down.position))
+                                latestOnLiveChanged()
                                 try {
                                     drag(down.id) { change ->
                                         change.consume()
-                                        liveDraftPoints.add(toNormalized(change.position))
+                                        liveAnnotations.draftPoints.add(toNormalized(change.position))
+                                        latestOnLiveChanged()
                                     }
                                 } finally {
                                     // A cancelled gesture keeps what was drawn so far instead of leaving a
                                     // half stroke stuck in the live draft layer.
-                                    val finished = liveDraftPoints.toList()
-                                    liveDraftPoints.clear()
+                                    val finished = liveAnnotations.draftPoints.toList()
+                                    liveAnnotations.draftPoints.clear()
+                                    latestOnLiveChanged()
                                     onFinishStroke(finished)
                                 }
                             }
@@ -204,13 +229,15 @@ internal fun InteractiveSlideStage(
                 strokes.forEach { stroke ->
                     drawInkList(stroke.points, stroke.colorHex, stroke.strokeWidthDp)
                 }
-                if (liveDraftPoints.size >= 2) {
-                    drawInkList(liveDraftPoints, activeInkColorHex, 3f)
+                val draftPoints = liveAnnotations.draftPoints
+                if (draftPoints.size >= 2) {
+                    drawInkList(draftPoints, activeInkColorHex, 3f)
                 }
 
-                if (isLaserActive && laserPoint != null) {
-                    val cx = laserPoint.normX * size.width
-                    val cy = laserPoint.normY * size.height
+                val activeLaser = if (isLaserActive) liveAnnotations.laserPoint ?: fallbackLaserPoint else null
+                if (activeLaser != null) {
+                    val cx = activeLaser.normX * size.width
+                    val cy = activeLaser.normY * size.height
                     drawCircle(color = SlideshowColorTokens.LaserHalo, radius = 16.dp.toPx(), center = Offset(cx, cy))
                     drawCircle(color = SlideshowColorTokens.Laser, radius = 6.dp.toPx(), center = Offset(cx, cy))
                     drawCircle(color = SlideshowColorTokens.OnStage, radius = 2.dp.toPx(), center = Offset(cx, cy))
@@ -226,7 +253,9 @@ internal fun PresenterConsoleSideColumn(
     nextImage: ImageBitmap?,
     aspectRatio: Float,
     speakerNotes: String,
+    isReadOnly: Boolean,
     onUpdateSpeakerNotes: (String) -> Unit,
+    onEditDocumentNotes: () -> Unit,
     onNotesFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -295,6 +324,19 @@ internal fun PresenterConsoleSideColumn(
                         .fillMaxWidth()
                         .onFocusChanged { onNotesFocusChanged(it.isFocused) },
                 )
+                Text(
+                    text = stringResource(R.string.suite_slideshow_notes_caption),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!isReadOnly) {
+                    OutlinedButton(
+                        onClick = onEditDocumentNotes,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = stringResource(R.string.suite_slideshow_edit_notes_in_doc))
+                    }
+                }
             }
         }
     }

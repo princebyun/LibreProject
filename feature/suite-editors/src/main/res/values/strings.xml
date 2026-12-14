@@ -117,6 +117,10 @@
     <string name="suite_calc_sheet_protect">시트 보호</string>
     <string name="suite_calc_sheet_unprotect">시트 보호 해제</string>
     <string name="suite_calc_sheet_delete">시트 삭제</string>
+    <string name="suite_calc_sheet_delete_confirm_title">시트 삭제</string>
+    <string name="suite_calc_sheet_delete_confirm_message">\'%1$s\' 시트를 삭제하시겠습니까? 시트 안의 데이터가 함께 삭제됩니다.</string>
+    <string name="suite_calc_rows_cols_btn">행·열</string>
+    <string name="suite_calc_num_date_short">날짜</string>
     <string name="suite_calc_sheet_name_dialog_title">시트 이름</string>
     <string name="suite_calc_sheet_name_hint">시트 이름 입력</string>
     <string name="suite_calc_sheet_color_dialog_title">시트 탭 색상 선택</string>
@@ -184,11 +188,20 @@
     <string name="suite_impress_add_slide">슬라이드 추가</string>
     <string name="suite_impress_duplicate_slide">슬라이드 복제</string>
     <string name="suite_impress_delete_slide">슬라이드 삭제</string>
+    <string name="suite_impress_delete_confirm_title">슬라이드 삭제</string>
+    <string name="suite_impress_delete_confirm_message">\'%1$s\' 항목을 삭제하시겠습니까?</string>
+    <string name="suite_impress_batch_delete_confirm_message">선택한 %1$d개 항목을 삭제하시겠습니까?</string>
+    <string name="suite_impress_delete_confirm_action">삭제</string>
     <string name="suite_impress_hide_slide">슬라이드 숨기기</string>
     <string name="suite_impress_show_slide">슬라이드 표시</string>
     <string name="suite_impress_move_up">위로 이동</string>
     <string name="suite_impress_move_down">아래로 이동</string>
     <string name="suite_impress_slide_actions">슬라이드 작업</string>
+    <string name="suite_impress_selected_count">%1$d개 선택</string>
+    <string name="suite_impress_batch_duplicate">선택 항목 복제</string>
+    <string name="suite_impress_batch_toggle_hide">선택 항목 숨기기/표시</string>
+    <string name="suite_impress_batch_delete">선택 항목 삭제</string>
+    <string name="suite_impress_clear_selection">선택 해제</string>
     <string name="suite_fmt_custom_fonts">내 글꼴</string>
     <string name="suite_draw_toggle_layer_visibility">레이어 표시/숨기기</string>
     <string name="suite_impress_reorder_hint">길게 눌러 끌면 순서를 바꿀 수 있습니다</string>
@@ -209,6 +222,8 @@
     <string name="suite_slideshow_last_slide">마지막 슬라이드입니다.</string>
     <string name="suite_slideshow_speaker_notes">발표자 노트</string>
     <string name="suite_slideshow_speaker_notes_hint">발표 시 참고할 메모를 입력하세요…</string>
+    <string name="suite_slideshow_edit_notes_in_doc">문서 노트 뷰로 편집</string>
+    <string name="suite_slideshow_notes_caption">문서의 발표자 노트를 불러옵니다. 문서에 저장하려면 노트 뷰에서 편집하세요.</string>
 
     <!-- Draw Shapes, Bezier, Connectors, Layers, Transitions & Animations -->
     <string name="suite_draw_shape_rect">사각형</string>
@@ -236,13 +251,8 @@
     <string name="suite_draw_delete_layer">레이어 삭제</string>
     <string name="suite_draw_layer_name_hint">새 레이어 이름</string>
     <string name="suite_impress_section_transition">슬라이드 전환 효과</string>
-    <string name="suite_impress_transition_none">없음</string>
-    <string name="suite_impress_transition_fade">페이드</string>
-    <string name="suite_impress_transition_wipe">닦아내기</string>
-    <string name="suite_impress_transition_push">밀어내기</string>
-    <string name="suite_impress_transition_cube">큐브</string>
-    <string name="suite_impress_transition_duration">전환 시간: %1$.1f초</string>
-    <string name="suite_impress_open_transition_panel">전환 상세 패널 (JSDialog)</string>
+    <string name="suite_impress_transition_panel_hint">전환 종류와 시간은 아래 LibreOffice 전환 패널에서 직접 설정합니다.</string>
+    <string name="suite_impress_open_transition_panel">전환 패널 열기 (JSDialog)</string>
     <string name="suite_impress_section_animation">커스텀 애니메이션</string>
     <string name="suite_impress_open_animation_panel">애니메이션 패널 열기 (JSDialog)</string>
     <string name="suite_ole_section_header">복합 객체 (OLE) 삽입</string>

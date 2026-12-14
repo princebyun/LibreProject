@@ -60,6 +60,7 @@ fun EditorScreen(
     onZoomStep: (Int) -> Unit,
     canvasSlot: @Composable (DocumentSession) -> Unit,
     modifier: Modifier = Modifier,
+    onRequestEditAsCopy: () -> Unit = {},
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
     /** Lay the slideshow presenter console beside the slide (wide or short windows). */
     presenterSideBySide: Boolean = widthSizeClass == WindowWidthSizeClass.Expanded,
@@ -93,6 +94,8 @@ fun EditorScreen(
             onExternalDisplayChanged = { onIntent(EditorIntent.UpdateExternalDisplayName(it)) },
             onExitSlideshow = { onIntent(EditorIntent.StopSlideshow) },
             modifier = modifier,
+            isReadOnly = activeSession.isReadOnly,
+            onEditDocumentNotes = { partIdx -> onIntent(EditorIntent.EditSlideNotesInDocument(partIdx)) },
             slideAspectRatio = activeSession.documentSizeTwips.let { size ->
                 if (size.isEmpty) 16f / 9f else size.width.value.toFloat() / size.height.value.toFloat()
             },
@@ -123,6 +126,7 @@ fun EditorScreen(
                     isCompact = isCompact,
                     onIntent = onIntent,
                     onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                    renderPartImage = renderPartImage,
                 )
             }
         },
@@ -149,7 +153,11 @@ fun EditorScreen(
                         wrongPassword = phase.wrongPassword,
                         onSubmit = { pw -> onIntent(EditorIntent.SubmitPassword(pw)) },
                         onCancel = { onIntent(EditorIntent.RequestNavigateBack) },
+                        onOpenReadOnly = { onIntent(EditorIntent.OpenReadOnlyWithoutModifyPassword) },
                     )
+                }
+                EditorUiState.LoadingPhase.Closed -> {
+                    // Host Activity is finishing; keep screen clear without a spinner lock.
                 }
                 EditorUiState.LoadingPhase.Ready -> {
                     val session = uiState.session
@@ -162,7 +170,9 @@ fun EditorScreen(
                             onIntent = onIntent,
                             onZoomStep = onZoomStep,
                             onRequestCompareDocument = onRequestCompareDocument,
+                            onRequestEditAsCopy = onRequestEditAsCopy,
                             onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                            renderPartImage = renderPartImage,
                             canvasSlot = canvasSlot,
                         )
                     }

@@ -1,9 +1,12 @@
 package com.libreproject.feature.editorshell
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -12,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogModalHost
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.UnoCommand
@@ -52,8 +56,19 @@ internal fun EditorSheetsAndDialogs(
         JsDialogModalHost(
             payload = payload,
             isCompact = isCompact,
-            onWidgetAction = { dialogId, widgetId, action, data ->
-                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+            onWidgetAction = { dialogId, widgetId, widgetType, action, data ->
+                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
+            },
+            onDismiss = { dialogId -> onIntent(EditorIntent.DismissJsDialog(dialogId)) },
+        )
+    }
+
+    uiState.activePopupJsDialog?.let { popupPayload ->
+        JsDialogModalHost(
+            payload = popupPayload,
+            isCompact = isCompact,
+            onWidgetAction = { dialogId, widgetId, widgetType, action, data ->
+                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
             },
             onDismiss = { dialogId -> onIntent(EditorIntent.DismissJsDialog(dialogId)) },
         )
@@ -89,6 +104,7 @@ internal fun EditorSheetsAndDialogs(
             macros = uiState.detectedMacros,
             policy = uiState.macroPolicy,
             signatureState = uiState.securityState.signatureState,
+            isReadOnly = uiState.session?.isReadOnly == true,
             onChangePolicy = { onIntent(EditorIntent.SetMacroPolicy(it)) },
             onApproveAndRun = { macro ->
                 dialogs.showMacroSandboxSheet = false
@@ -99,8 +115,13 @@ internal fun EditorSheetsAndDialogs(
     }
 
     uiState.activeConflict?.let { conflict ->
+        val family = uiState.session?.family
+        val canCompare = family == DocumentFamily.WRITER || family == DocumentFamily.CALC
         SyncConflictDialog(
             conflict = conflict,
+            canCompare = canCompare,
+            onKeepMine = { onIntent(EditorIntent.ResolveConflictKeepMine) },
+            onReloadOrigin = { onIntent(EditorIntent.ResolveConflictReloadOrigin) },
             onCompareNow = { onIntent(EditorIntent.ResolveConflictByCompare) },
             onDismiss = { onIntent(EditorIntent.DismissConflictDialog) },
         )
@@ -113,6 +134,7 @@ internal fun PasswordPromptDialog(
     wrongPassword: Boolean,
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
+    onOpenReadOnly: () -> Unit = {},
 ) {
     var password by remember { mutableStateOf("") }
     AlertDialog(
@@ -140,8 +162,23 @@ internal fun PasswordPromptDialog(
             )
         },
         confirmButton = {
-            Button(onClick = { onSubmit(password) }) {
+            Button(
+                onClick = { onSubmit(password) },
+                enabled = password.isNotEmpty(),
+            ) {
                 Text(text = stringResource(R.string.editor_password_confirm))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                if (isToModify) {
+                    TextButton(onClick = onOpenReadOnly) {
+                        Text(text = stringResource(R.string.editor_password_open_read_only))
+                    }
+                }
+                TextButton(onClick = onCancel) {
+                    Text(text = stringResource(R.string.editor_dialog_cancel))
+                }
             }
         },
     )

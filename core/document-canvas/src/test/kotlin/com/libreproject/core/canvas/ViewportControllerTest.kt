@@ -270,4 +270,26 @@ class ViewportControllerTest {
             assertEquals(expectedNextY.value, placement.key.tileTwipRect.bottom.value)
         }
     }
+
+    @Test
+    fun updateDpi_rescalesScrollToPreserveTopLeftDocumentPointAndNotifiesRevisionListener() {
+        val controller = scrolledTallDocument() // dpi=96, scrollY=1500 px (=22,500 twips)
+        val topLeftBefore = controller.screenPointToDocumentTwips(0f, 0f).second
+        var revisions = 0
+        controller.setRevisionListener { revisions++ }
+
+        // Moving to a 2x density display (DeX/external monitor) updates DPI in place on the same controller.
+        val updated = controller.updateDpi(192f)
+        assertEquals(192f, updated.dpi, 0.01f)
+        assertEquals(3_000f, updated.scrollYPx, 0.5f)
+        assertEquals(1, revisions)
+        val topLeftAfter = controller.screenPointToDocumentTwips(0f, 0f).second
+        assertEquals(topLeftBefore.value.toDouble(), topLeftAfter.value.toDouble(), 20.0)
+
+        // Repeating the same DPI or passing an invalid DPI does nothing and does not notify.
+        controller.updateDpi(192f)
+        controller.updateDpi(0f)
+        controller.updateDpi(Float.NaN)
+        assertEquals(1, revisions)
+    }
 }

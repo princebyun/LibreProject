@@ -77,6 +77,12 @@ tasks.register("verifyModuleDependencies") {
     }
 }
 
+subprojects {
+    tasks.matching { it.name == "check" }.configureEach {
+        dependsOn(rootProject.tasks.named("verifyModuleDependencies"))
+    }
+}
+
 // ARCHITECTURE.md Section 7.5 & Milestone 7: Android 15+ 16KB ELF Page Alignment verification
 tasks.register("verify16KbPageAlignment") {
     group = "verification"

@@ -20,12 +20,16 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -804,6 +808,324 @@ class WorkingCopyCoordinatorTest {
         assertFalse(brokenDir.exists())
     }
 
+    @Test
+    fun acquireAndOpenSession_recoveredEngineEncryptedDocument_preservesEditsAcrossPasswordPromptAndRetry() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_recover_pw")
+        val origin = tempFolder.newFile("secret_native.odt").apply { writeText("old-origin") }
+        val originUri = DocumentUri("content://provider/document/secret_native.odt")
+        val recoveredDir = File(sessionsDir, "recover-pw-session").apply { mkdirs() }
+        val recoveredFile = File(recoveredDir, "document.odt").apply { writeText("unsaved-encrypted-edits") }
+        val journalDao = InMemoryJournalDao().apply {
+            entries["recover-pw-session"] = SessionJournalEntity(
+                sessionId = "recover-pw-session",
+                originUriRaw = originUri.raw,
+                workingFilePath = recoveredFile.absolutePath,
+                displayName = origin.name,
+                mimeType = "application/vnd.oasis.opendocument.text",
+                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                originLastModifiedMillis = 1_000L,
+                lastCheckpointMillis = 2_000L,
+                hasUnflushedChanges = true,
+            )
+        }
+        val delegate = FakeLokGateway()
+        val lok = object : LokEngineGateway by delegate {
+            override suspend fun openSession(
+                sessionId: SessionId,
+                workingFilePath: String,
+                displayName: String,
+                mimeType: String,
+                originUriRaw: String,
+                password: String?,
+                readOnly: Boolean,
+            ): Result<DocumentSession> = when (password) {
+                null -> Result.failure(DocumentPasswordRequiredException(isToModify = false, wrongPassword = false))
+                "correct-pw" -> delegate.openSession(
+                    sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly,
+                )
+                else -> Result.failure(DocumentPasswordRequiredException(isToModify = false, wrongPassword = true))
+            }
+        }
+        val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 1_000L)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+
+        // 1st attempt (no password): must ask for password without leaving STATE_OPENING behind.
+        val missing = coordinator.acquireAndOpenSession(originUri).exceptionOrNull()
+        assertTrue(missing is DocumentPasswordRequiredException && !missing.wrongPassword)
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED, journalDao.entries.getValue("recover-pw-session").state)
+        assertTrue(journalDao.entries.getValue("recover-pw-session").hasUnflushedChanges)
+        assertTrue(recoveredFile.exists())
+
+        // 2nd attempt (wrong password): still preserves the recovered copy and journal.
+        val wrong = coordinator.acquireAndOpenSession(originUri, password = "wrong").exceptionOrNull()
+        assertTrue(wrong is DocumentPasswordRequiredException && wrong.wrongPassword)
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED, journalDao.entries.getValue("recover-pw-session").state)
+        assertTrue(recoveredFile.exists())
+
+        // 3rd attempt (right password): recovers the unsaved edits instead of quarantining them.
+        val acquired = coordinator.acquireAndOpenSession(originUri, password = "correct-pw").getOrThrow()
+        assertTrue(acquired.recoveredFromCrash)
+        assertEquals(SessionId("recover-pw-session"), acquired.session.sessionId)
+        assertEquals("unsaved-encrypted-edits", File(acquired.session.workingFilePath).readText())
+        assertEquals(WorkingCopyCoordinator.STATE_ACTIVE, journalDao.entries.getValue("recover-pw-session").state)
+    }
+
+    @Test
+    fun acquireAndOpenSession_cancelledMidLoadOnRecoveredSealedCopy_resealsAndKeepsRecovery() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val inspector = DocumentSecurityInspector(dispatcher)
+        val sessionsDir = tempFolder.newFolder("sessions_recover_cancel")
+        val origin = tempFolder.newFile("sealed_origin.odt").also { writePlainOdt(it, "origin-v1") }
+        val originUri = DocumentUri(origin.toURI().toString())
+        val recoveredDir = File(sessionsDir, "recover-sealed").apply { mkdirs() }
+        val plainRecovered = tempFolder.newFile("plain_recovered.odt").also { writePlainOdt(it, "unsaved-secret-v2") }
+        val recoveredFile = File(recoveredDir, "document.odt")
+        inspector.savePasswordProtectedArchive(plainRecovered, recoveredFile, "vault-pw").getOrThrow()
+
+        val journalDao = InMemoryJournalDao().apply {
+            entries["recover-sealed"] = SessionJournalEntity(
+                sessionId = "recover-sealed",
+                originUriRaw = originUri.raw,
+                workingFilePath = recoveredFile.absolutePath,
+                displayName = origin.name,
+                mimeType = "application/vnd.oasis.opendocument.text",
+                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                originLastModifiedMillis = 1_000L,
+                lastCheckpointMillis = 2_000L,
+                hasUnflushedChanges = true,
+            )
+        }
+        val openEntered = CompletableDeferred<Unit>()
+        val openRelease = CompletableDeferred<Unit>()
+        var failOrBlock = true
+        val delegate = FakeLokGateway()
+        val lok = object : LokEngineGateway by delegate {
+            override suspend fun openSession(
+                sessionId: SessionId,
+                workingFilePath: String,
+                displayName: String,
+                mimeType: String,
+                originUriRaw: String,
+                password: String?,
+                readOnly: Boolean,
+            ): Result<DocumentSession> {
+                if (failOrBlock) {
+                    openEntered.complete(Unit)
+                    openRelease.await()
+                }
+                return delegate.openSession(
+                    sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly,
+                )
+            }
+        }
+        val connector = FakeOriginConnector(sessionsDir, origin)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher, inspector)
+
+        val openJob = launch(dispatcher) {
+            coordinator.acquireAndOpenSession(originUri, password = "vault-pw")
+        }
+        openEntered.await()
+        openJob.cancel()
+        openJob.join()
+
+        // Must never leave plaintext on disk or STATE_OPENING in the journal.
+        assertSealedOdf(recoveredFile)
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED, journalDao.entries.getValue("recover-sealed").state)
+        assertTrue(journalDao.entries.getValue("recover-sealed").hasUnflushedChanges)
+
+        // Subsequent open recovers the sealed edits cleanly.
+        failOrBlock = false
+        val reopened = coordinator.acquireAndOpenSession(originUri, password = "vault-pw").getOrThrow()
+        assertTrue(reopened.recoveredFromCrash)
+        assertSealedOdf(File(reopened.session.workingFilePath))
+        val plain = inspector.decryptPasswordProtectedArchive(File(reopened.session.workingFilePath), "vault-pw").getOrThrow()
+        assertTrue(plain.decodeToString().contains("unsaved-secret-v2"))
+    }
+
+    @Test
+    fun cleanupStaleTempArtifacts_failsClosedWhenJournalQueryThrows() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_fail_closed")
+        val printFile = File(sessionsDir, "print_spool/stale.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF-1.4") }
+        val recoverableDir = File(sessionsDir, "keep-me").apply { mkdirs(); File(this, "document.odt").writeText("unsaved") }
+        val otherDir = File(sessionsDir, "also-untouched").apply { mkdirs(); File(this, "document.odt").writeText("maybe") }
+
+        val brokenJournalDao = object : SessionJournalDao by InMemoryJournalDao() {
+            override suspend fun findRecoverableSessionIds(): List<String> {
+                throw IllegalStateException("SQLite database busy")
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(
+            FakeOriginConnector(sessionsDir, null),
+            InMemoryRecentDao(),
+            brokenJournalDao,
+            FakeLokGateway(),
+            dispatcher,
+        )
+
+        val removed = coordinator.cleanupStaleTempArtifacts()
+        assertEquals(1, removed)
+        assertFalse("Temp print spool can still be purged", printFile.exists())
+        assertTrue("Recoverable directory must not be deleted when journal fails", recoverableDir.exists())
+        assertTrue("No session directory may be deleted when journal fails", otherDir.exists())
+    }
+
+    @Test
+    fun cleanupStaleTempArtifacts_skipsLiveOpeningSessionDirectory() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_live_race")
+        val origin = tempFolder.newFile("racing.odt").apply { writeText("origin-bytes") }
+        val originUri = DocumentUri(origin.toURI().toString())
+        val openEntered = CompletableDeferred<Unit>()
+        val openRelease = CompletableDeferred<Unit>()
+        val delegate = FakeLokGateway()
+        var liveWorkingFilePath: String? = null
+        val lok = object : LokEngineGateway by delegate {
+            override suspend fun openSession(
+                sessionId: SessionId,
+                workingFilePath: String,
+                displayName: String,
+                mimeType: String,
+                originUriRaw: String,
+                password: String?,
+                readOnly: Boolean,
+            ): Result<DocumentSession> {
+                liveWorkingFilePath = workingFilePath
+                openEntered.complete(Unit)
+                openRelease.await()
+                return delegate.openSession(
+                    sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly,
+                )
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(
+            FakeOriginConnector(sessionsDir, origin),
+            InMemoryRecentDao(),
+            InMemoryJournalDao(),
+            lok,
+            dispatcher,
+        )
+
+        val openDeferred = launch(dispatcher) {
+            coordinator.acquireAndOpenSession(originUri).getOrThrow()
+        }
+        openEntered.await()
+        // Startup cleanup runs while the fresh session is still opening (not yet recoverable).
+        val removed = coordinator.cleanupStaleTempArtifacts()
+        assertEquals(0, removed)
+        assertTrue("Live opening session file must survive cleanup", File(liveWorkingFilePath!!).exists())
+
+        openRelease.complete(Unit)
+        openDeferred.join()
+    }
+
+    @Test
+    fun applyPasswordProtectionAndSave_and_writeWorkingCopyToOrigin_preserveConflictOnExternalEdit() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("shared_sec.odt").also { writePlainOdt(it, "v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_sec_conflict"), origin, modifiedMillis = 1_000L)
+        val lok = FakeLokGateway().apply {
+            onSaveWorkingCopy = { file -> writePlainOdt(file, "local-edits") }
+        }
+        val inspector = DocumentSecurityInspector(dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
+
+        val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/shared_sec.odt")).getOrThrow()
+        val session = acquired.session
+
+        // External collaborator edits the origin.
+        origin.writeText("colleague-version")
+        connector.modifiedMillis = 5_000L
+
+        // Signed/raw write detects conflict and leaves origin untouched.
+        val signedOutcome = coordinator.writeWorkingCopyToOrigin(session, baselineOriginModifiedMillis = 1_000L).getOrThrow()
+        assertTrue(signedOutcome is SaveOriginOutcome.ConflictPreserved)
+        assertEquals("colleague-version", origin.readText())
+
+        // Encrypted save also detects conflict, keeps origin untouched, and seals the conflict copy.
+        val encryptedOutcome = coordinator.applyPasswordProtectionAndSave(
+            session = session,
+            password = "Pass#2026",
+            baselineOriginModifiedMillis = 1_000L,
+        ).getOrThrow()
+        assertTrue(encryptedOutcome is SaveOriginOutcome.ConflictPreserved)
+        assertEquals("colleague-version", origin.readText())
+        val conflictFile = File(java.net.URI((encryptedOutcome as SaveOriginOutcome.ConflictPreserved).conflict.conflictCopyUri.raw))
+        assertSealedOdf(conflictFile)
+    }
+
+    @Test
+    fun preparePrintablePdf_failsInFullLokModeWhenExportFailsOrProducesInvalidPdf() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("printable.odt").apply { writeText("doc") }
+        val sessionsDir = tempFolder.newFolder("sessions_print_fail")
+        val delegate = FakeLokGateway()
+        var failSave = true
+        val lok = object : LokEngineGateway by delegate {
+            override suspend fun openSession(
+                sessionId: SessionId,
+                workingFilePath: String,
+                displayName: String,
+                mimeType: String,
+                originUriRaw: String,
+                password: String?,
+                readOnly: Boolean,
+            ): Result<DocumentSession> = delegate.openSession(
+                sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly,
+            ).map { it.copy(runtimeMode = com.libreproject.core.model.EngineRuntimeMode.FULL_LIBREOFFICE_KIT) }
+
+            override suspend fun saveWorkingCopy(
+                sessionId: SessionId,
+                exportFormatFilter: String?,
+                targetPath: String?,
+            ): Result<Unit> = if (failSave) {
+                Result.failure(java.io.IOException("LOK PDF filter failed"))
+            } else {
+                // Succeeds without writing a valid %PDF- file
+                if (targetPath != null) File(targetPath).writeText("NOT-A-PDF")
+                Result.success(Unit)
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(
+            FakeOriginConnector(sessionsDir, origin),
+            InMemoryRecentDao(),
+            InMemoryJournalDao(),
+            lok,
+            dispatcher,
+        )
+        val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
+
+        assertTrue(coordinator.preparePrintablePdf(session).isFailure)
+        failSave = false
+        assertTrue(coordinator.preparePrintablePdf(session).isFailure)
+    }
+
+    @Test
+    fun exportWorkingCopy_failsInsteadOfCopyingWorkingFileWhenEngineProducesNoOutput() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("source.odt").apply { writeText("raw-odt-bytes") }
+        val exportTarget = tempFolder.newFile("target.pdf").apply { writeText("existing-target") }
+        val sessionsDir = tempFolder.newFolder("sessions_export_missing")
+        // FakeLokGateway with writeExportBytes = null returns success without writing targetPath.
+        val coordinator = WorkingCopyCoordinator(
+            FakeOriginConnector(sessionsDir, null),
+            InMemoryRecentDao(),
+            InMemoryJournalDao(),
+            FakeLokGateway(writeExportBytes = null),
+            dispatcher,
+        )
+        val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
+
+        val result = coordinator.exportWorkingCopy(
+            session = session,
+            targetUri = DocumentUri(exportTarget.toURI().toString()),
+            formatFilter = "pdf",
+        )
+        assertTrue(result.isFailure)
+        assertEquals("existing-target", exportTarget.readText())
+    }
+
     private class InMemoryRecentDao : RecentDocumentDao {
         private val flow = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
         override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
@@ -917,7 +1239,7 @@ class WorkingCopyCoordinatorTest {
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) = Unit
         override suspend fun postImeExtTextInput(sessionId: SessionId, viewId: ViewId, phase: LokEngineGateway.ImeCompositionPhase, text: String) = Unit
         override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
-        override suspend fun sendJsDialogAction(sessionId: SessionId, viewId: ViewId, dialogId: String, widgetId: String, action: String, data: String?) = Unit
+        override suspend fun sendJsDialogAction(sessionId: SessionId, viewId: ViewId, dialogId: String, widgetId: String, action: String, data: String?, widgetType: String) = Unit
         override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> {
             saveWorkingCopyCount++
             lastExportFilter = exportFormatFilter

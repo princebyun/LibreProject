@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -18,7 +20,9 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
@@ -53,28 +57,38 @@ internal fun EditorAdaptiveWorkspace(
     onIntent: (EditorIntent) -> Unit,
     onZoomStep: (Int) -> Unit,
     onRequestCompareDocument: () -> Unit,
+    onRequestEditAsCopy: () -> Unit,
     onOpenFunctionWizard: () -> Unit,
+    renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap?,
     canvasSlot: @Composable (DocumentSession) -> Unit,
 ) {
     val isCalc = session.family == DocumentFamily.CALC
     val isImpressOrDraw = session.family == DocumentFamily.IMPRESS || session.family == DocumentFamily.DRAW
     val isMath = session.family == DocumentFamily.MATH
+    val slideAspectRatio = session.documentSizeTwips.let { size ->
+        if (size.isEmpty) 16f / 9f else size.width.value.toFloat() / size.height.value.toFloat()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        EditorLayout.readOnlyReason(session)?.let { reason -> ReadOnlyNotice(reason) }
+        EditorLayout.readOnlyReason(session)?.let { reason ->
+            ReadOnlyNotice(
+                reason = reason,
+                isExporting = uiState.isExporting,
+                onRequestEditAsCopy = onRequestEditAsCopy,
+            )
+        }
         if (!isCompact) {
             if (isCalc) {
-                if (!session.isReadOnly || uiState.calcState.activeChartEditing) {
-                    CalcToolbarStrip(
-                        formattingState = uiState.formattingState,
-                        calcState = uiState.calcState,
-                        isReadOnly = session.isReadOnly,
-                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-                        onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
-                    )
-                    HorizontalDivider()
-                }
+                CalcToolbarStrip(
+                    formattingState = uiState.formattingState,
+                    calcState = uiState.calcState,
+                    isReadOnly = session.isReadOnly,
+                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                    onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                    onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                    customFontFamilies = uiState.customFontFamilies,
+                )
+                HorizontalDivider()
                 CalcFormulaBar(
                     calcState = uiState.calcState,
                     isCompact = false,
@@ -165,6 +179,12 @@ internal fun EditorAdaptiveWorkspace(
                     onMoveSlide = { from, to -> onIntent(EditorIntent.MoveSlide(from, to)) },
                     onToggleHideSlide = { idx -> onIntent(EditorIntent.ToggleHideSlide(idx)) },
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                    onDuplicateSelectedSlides = { onIntent(EditorIntent.DuplicateSelectedSlides) },
+                    onToggleHideSelectedSlides = { onIntent(EditorIntent.ToggleHideSelectedSlides) },
+                    onDeleteSelectedSlides = { onIntent(EditorIntent.DeleteSelectedSlides) },
+                    onClearSlideSelection = { onIntent(EditorIntent.ClearSlideSelection) },
+                    slideAspectRatio = slideAspectRatio,
+                    loadSlideThumbnail = renderPartImage,
                 )
                 VerticalDivider()
             }
@@ -245,8 +265,8 @@ private fun EditorInspectorDeckContent(
             onSelectPart = onSelectPart,
             onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
             onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-            onJsDialogAction = { dialogId, widgetId, action, data ->
-                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+            onJsDialogAction = { dialogId, widgetId, widgetType, action, data ->
+                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
             },
             onAddComment = { onIntent(EditorIntent.AddComment(it)) },
             onReplyComment = { parentId, text ->
@@ -266,21 +286,17 @@ private fun EditorInspectorDeckContent(
             activeSidebarJsDialog = uiState.activeSidebarJsDialog,
             comments = uiState.comments,
             selectedCommentId = uiState.selectedCommentId,
-            trackChangesState = uiState.trackChangesState,
             onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
             onZoomStep = onZoomStep,
             onSelectPart = onSelectPart,
             onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
             onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
-            onApplyTransition = { id, dur ->
-                onIntent(EditorIntent.ApplySlideTransition(id, dur))
-            },
             onAddDrawLayer = { onIntent(EditorIntent.AddDrawLayer(it)) },
             onSelectDrawLayer = { onIntent(EditorIntent.SelectDrawLayer(it)) },
             onToggleDrawLayerVisibility = { onIntent(EditorIntent.ToggleDrawLayerVisibility(it)) },
             onDeleteDrawLayer = { onIntent(EditorIntent.DeleteDrawLayer(it)) },
-            onJsDialogAction = { dialogId, widgetId, action, data ->
-                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+            onJsDialogAction = { dialogId, widgetId, widgetType, action, data ->
+                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
             },
             onAddComment = { onIntent(EditorIntent.AddComment(it)) },
             onReplyComment = { parentId, text ->
@@ -288,7 +304,6 @@ private fun EditorInspectorDeckContent(
             },
             onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
             onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
-            onRequestCompareDocument = onRequestCompareDocument,
             modifier = modifier,
         )
         else -> WriterInspectorDecks(
@@ -304,8 +319,8 @@ private fun EditorInspectorDeckContent(
             onZoomStep = onZoomStep,
             onSelectPart = onSelectPart,
             onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-            onJsDialogAction = { dialogId, widgetId, action, data ->
-                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data))
+            onJsDialogAction = { dialogId, widgetId, widgetType, action, data ->
+                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
             },
             onAddComment = { onIntent(EditorIntent.AddComment(it)) },
             onReplyComment = { parentId, text ->
@@ -319,20 +334,40 @@ private fun EditorInspectorDeckContent(
     }
 }
 
-/** Why the document cannot be edited, so a read-only session never looks like a broken editor. */
+/** Why the document cannot be edited, with a one-tap Edit-as-Copy CTA when the origin is read-only. */
 @Composable
-private fun ReadOnlyNotice(reason: EditorLayout.ReadOnlyReason) {
+private fun ReadOnlyNotice(
+    reason: EditorLayout.ReadOnlyReason,
+    isExporting: Boolean,
+    onRequestEditAsCopy: () -> Unit,
+) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = stringResource(
-                when (reason) {
-                    EditorLayout.ReadOnlyReason.PREVIEW_ENGINE -> R.string.editor_read_only_preview_engine
-                    EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE -> R.string.editor_read_only_origin
-                },
-            ),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+        ) {
+            Text(
+                text = stringResource(
+                    when (reason) {
+                        EditorLayout.ReadOnlyReason.PREVIEW_ENGINE -> R.string.editor_read_only_preview_engine
+                        EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE -> R.string.editor_read_only_origin
+                    },
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f),
+            )
+            if (reason == EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE) {
+                FilledTonalButton(
+                    onClick = onRequestEditAsCopy,
+                    enabled = !isExporting,
+                ) {
+                    Text(text = stringResource(R.string.editor_read_only_edit_copy))
+                }
+            }
+        }
     }
 }

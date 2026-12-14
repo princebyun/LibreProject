@@ -48,7 +48,7 @@ import com.libreproject.core.model.JsWidgetNode
 @Composable
 fun JsDialogModalHost(
     payload: JsDialogPayload,
-    onWidgetAction: (dialogId: String, widgetId: String, action: String, data: String?) -> Unit,
+    onWidgetAction: (dialogId: String, widgetId: String, widgetType: String, action: String, data: String?) -> Unit,
     onDismiss: (dialogId: String) -> Unit,
     isCompact: Boolean = false,
 ) {
@@ -177,7 +177,7 @@ fun JsDialogModalHost(
 @Composable
 fun JsDialogSidebarHost(
     payload: JsDialogPayload,
-    onWidgetAction: (dialogId: String, widgetId: String, action: String, data: String?) -> Unit,
+    onWidgetAction: (dialogId: String, widgetId: String, widgetType: String, action: String, data: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -284,7 +284,7 @@ private fun JsDialogModalHostPreview() {
                     ),
                 ),
             ),
-            onWidgetAction = { _, _, _, _ -> },
+            onWidgetAction = { _, _, _, _, _ -> },
             onDismiss = {},
             isCompact = false,
         )

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +88,16 @@ fun CalcSheetTabBar(
     var menuSheetIndex by remember { mutableStateOf<Int?>(null) }
     var renameTargetPart by remember { mutableStateOf<DocumentPart?>(null) }
     var colorTargetPart by remember { mutableStateOf<DocumentPart?>(null) }
+    var deleteTargetPart by remember { mutableStateOf<DocumentPart?>(null) }
     var showAddSheetDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(currentPartIndex, parts.size) {
+        val targetPos = parts.indexOfFirst { it.index == currentPartIndex }
+        if (targetPos >= 0) {
+            listState.animateScrollToItem(targetPos)
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -109,6 +120,7 @@ fun CalcSheetTabBar(
             }
 
             LazyRow(
+                state = listState,
                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 modifier = Modifier.weight(1f),
             ) {
@@ -275,7 +287,7 @@ fun CalcSheetTabBar(
                                 enabled = parts.size > 1,
                                 onClick = {
                                     menuSheetIndex = null
-                                    onDeleteSheet(part.index)
+                                    deleteTargetPart = part
                                 },
                             )
                         }
@@ -315,6 +327,29 @@ fun CalcSheetTabBar(
                 onSetTabColor(target.index, hex)
             },
             onDismiss = { colorTargetPart = null },
+        )
+    }
+
+    deleteTargetPart?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTargetPart = null },
+            title = { Text(stringResource(R.string.suite_calc_sheet_delete_confirm_title)) },
+            text = { Text(stringResource(R.string.suite_calc_sheet_delete_confirm_message, target.name)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteTargetPart = null
+                        onDeleteSheet(target.index)
+                    },
+                ) {
+                    Text(stringResource(R.string.suite_calc_sheet_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetPart = null }) {
+                    Text(stringResource(R.string.suite_calc_dialog_cancel))
+                }
+            },
         )
     }
 }

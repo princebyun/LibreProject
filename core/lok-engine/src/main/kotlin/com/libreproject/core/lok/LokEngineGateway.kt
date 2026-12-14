@@ -98,6 +98,15 @@ sealed interface LokCallbackEvent {
         val code: String,
         val message: String,
     ) : LokCallbackEvent
+
+    /** Asynchronous completion notification for a `.uno:*` command (`LOK_CALLBACK_UNO_COMMAND_RESULT = 16`). */
+    data class UnoCommandResult(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val commandName: String,
+        val success: Boolean,
+        val resultJson: String = "",
+    ) : LokCallbackEvent
 }
 
 /**
@@ -160,6 +169,15 @@ interface LokEngineGateway {
         notifyWhenFinished: Boolean = false,
     )
 
+    /**
+     * Queries structured JSON metadata via LibreOfficeKit `getCommandValues(command)`
+     * (e.g. `.uno:ViewRowColumnHeaders`, `.uno:CharFontName`, `.uno:StyleApply`).
+     */
+    suspend fun getCommandValues(
+        sessionId: SessionId,
+        command: String,
+    ): Result<String> = Result.failure(UnsupportedOperationException("getCommandValues not supported"))
+
     suspend fun postTouchEvent(
         sessionId: SessionId,
         viewId: ViewId,
@@ -207,6 +225,10 @@ interface LokEngineGateway {
         keyCode: Int,
     )
 
+    /** Diagnostic message explaining why Full LibreOfficeKit fell back to embedded preview, if any. */
+    val lastInitDiagnostic: String?
+        get() = null
+
     suspend fun sendJsDialogAction(
         sessionId: SessionId,
         viewId: ViewId,
@@ -214,6 +236,7 @@ interface LokEngineGateway {
         widgetId: String,
         action: String,
         data: String? = null,
+        widgetType: String = "",
     )
 
     suspend fun saveWorkingCopy(

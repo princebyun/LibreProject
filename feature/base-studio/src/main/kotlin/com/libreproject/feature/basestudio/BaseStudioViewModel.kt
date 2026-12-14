@@ -14,7 +14,6 @@ import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -130,7 +129,7 @@ sealed interface BaseStudioSideEffect {
 @HiltViewModel
 class BaseStudioViewModel @Inject constructor(
     private val repository: OdbDatabaseRepository,
-    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private var sqlJob: Job? = null

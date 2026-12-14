@@ -22,6 +22,8 @@ internal class EditorDocumentServicesHandler(
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     /** Compares the open document with another one; the callback runs once the comparison started. */
     private val compareWithDocument: (DocumentUri, () -> Unit) -> Unit,
+    /** Reopens the remote origin cleanly when the user discards local edits in a sync conflict. */
+    private val reloadOriginDocument: (DocumentUri) -> Unit,
 ) : EditorDomainHandler(host, persistence::markModifiedAndScheduleCheckpoint) {
 
     fun handle(intent: EditorIntent.DocumentServices) {
@@ -33,16 +35,20 @@ internal class EditorDocumentServicesHandler(
             is EditorIntent.ApproveAndRunMacro -> {
                 val state = uiState.value
                 val session = state.session ?: return
+                if (session.isReadOnly) {
+                    emitError(R.string.editor_error_macro_read_only)
+                    return
+                }
                 if (!isMacroExecutionAllowed(state.macroPolicy, state.securityState.signatureState)) {
                     val errorRes = if (state.macroPolicy == MacroExecutionPolicy.TRUSTED_ONLY) {
                         R.string.editor_error_macro_untrusted_signature
                     } else {
                         R.string.editor_error_macro_blocked
                     }
-                    sideEffects.trySend(EditorSideEffect.ShowError(errorRes))
+                    emitError(errorRes)
                     return
                 }
-                scope.launch {
+                launchEngine {
                     gateway.postUnoCommand(
                         sessionId = session.sessionId,
                         viewId = session.primaryViewId,
@@ -53,6 +59,13 @@ internal class EditorDocumentServicesHandler(
                 }
             }
             EditorIntent.ResolveConflictByCompare -> resolveConflictByCompare()
+            EditorIntent.ResolveConflictKeepMine -> persistence.resolveConflictKeepMine()
+            EditorIntent.ResolveConflictReloadOrigin -> persistence.resolveConflictReloadOrigin(reloadOriginDocument)
+            EditorIntent.ReopenConflictDialog -> {
+                uiState.update { current ->
+                    current.latestConflict?.let { current.copy(activeConflict = it) } ?: current
+                }
+            }
             EditorIntent.DismissConflictDialog -> uiState.update { it.copy(activeConflict = null) }
             is EditorIntent.HandleDroppedText -> insertDroppedTextAt(intent.text, intent.xTwip, intent.yTwip)
             is EditorIntent.HandleDroppedImage -> {
@@ -70,7 +83,7 @@ internal class EditorDocumentServicesHandler(
     private fun resolveConflictByCompare() {
         val conflict = uiState.value.activeConflict ?: return
         uiState.update { it.copy(activeConflict = null) }
-        scope.launch {
+        launchEngine {
             // Read before the origin is copied: an edit landing in between keeps conflicting on save.
             val originModifiedMillis = workingCopyCoordinator.originModifiedMillis(conflict.originUri)
             compareWithDocument(conflict.originUri) {
@@ -97,7 +110,7 @@ internal class EditorDocumentServicesHandler(
                 }
                 .onFailure { err ->
                     uiState.update { it.copy(isPrinting = false) }
-                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_print, err.message))
+                    emitError(R.string.editor_error_print, err.message)
                 }
         }
     }
@@ -106,7 +119,7 @@ internal class EditorDocumentServicesHandler(
         val session = uiState.value.session ?: return
         val normalized = text.trim()
         if (session.isReadOnly || normalized.isEmpty()) return
-        scope.launch {
+        launchEngine {
             for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
                 gateway.postTouchEvent(
                     sessionId = session.sessionId,
@@ -145,7 +158,7 @@ internal class EditorDocumentServicesHandler(
             releaseSource()
             return
         }
-        scope.launch {
+        launchEngine {
             val stagedResult = try {
                 workingCopyCoordinator.stageComparisonFile(imageUri, sessionId = session.sessionId)
             } finally {
@@ -173,9 +186,7 @@ internal class EditorDocumentServicesHandler(
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
                 }
                 .onFailure { err ->
-                    sideEffects.trySend(
-                        EditorSideEffect.ShowError(R.string.editor_error_drop_image, err.message),
-                    )
+                    emitError(R.string.editor_error_drop_image, err.message)
                 }
         }.invokeOnCompletion { releaseSource() }
     }

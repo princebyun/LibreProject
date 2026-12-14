@@ -18,6 +18,12 @@ class ExportFormatTest {
         assertEquals(listOf(ExportFormat.ODT, ExportFormat.DOCX, ExportFormat.PDF), ExportFormat.supportedFor(DocumentFamily.WRITER))
         assertEquals(listOf(ExportFormat.ODS, ExportFormat.XLSX, ExportFormat.PDF), ExportFormat.supportedFor(DocumentFamily.CALC))
         assertEquals(listOf(ExportFormat.ODP, ExportFormat.PPTX, ExportFormat.PDF), ExportFormat.supportedFor(DocumentFamily.IMPRESS))
-        assertEquals(listOf(ExportFormat.PDF), ExportFormat.supportedFor(DocumentFamily.DRAW))
+        assertEquals(listOf(ExportFormat.ODG, ExportFormat.PDF), ExportFormat.supportedFor(DocumentFamily.DRAW))
+        assertEquals(listOf(ExportFormat.ODF, ExportFormat.PDF), ExportFormat.supportedFor(DocumentFamily.MATH))
+        assertEquals(ExportFormat.ODT, ExportFormat.editableCopyFor(DocumentFamily.WRITER))
+        assertEquals(ExportFormat.ODS, ExportFormat.editableCopyFor(DocumentFamily.CALC))
+        assertEquals(ExportFormat.ODP, ExportFormat.editableCopyFor(DocumentFamily.IMPRESS))
+        assertEquals(ExportFormat.ODG, ExportFormat.editableCopyFor(DocumentFamily.DRAW))
+        assertEquals(ExportFormat.ODF, ExportFormat.editableCopyFor(DocumentFamily.MATH))
     }
 }

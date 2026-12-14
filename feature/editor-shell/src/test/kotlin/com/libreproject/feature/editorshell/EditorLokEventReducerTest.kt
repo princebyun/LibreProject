@@ -4,6 +4,10 @@ import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.EditingContext
+import com.libreproject.core.model.JsDialogActionType
+import com.libreproject.core.model.JsDialogKind
+import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.JsWidgetNode
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
@@ -14,6 +18,8 @@ import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -107,5 +113,53 @@ class EditorLokEventReducerTest {
             LokCallbackEvent.CalcHeadersInvalidated(sessionId, viewId, axis = "row"),
         )
         assertSame(state, reduced)
+    }
+
+    @Test
+    fun `jsdialog routing isolates popups from modals, ignores notebookbar, and routes partial updates by id`() {
+        val modalRoot = JsWidgetNode.Container(
+            id = "m_root",
+            enabled = true,
+            visible = true,
+            orientation = JsWidgetNode.Orientation.VERTICAL,
+            children = listOf(JsWidgetNode.SpinField("spin_w", true, true, 1.0, 0.0, 100.0, 1.0, "pt")),
+        )
+        val modal = JsDialogPayload("10", JsDialogKind.MODAL_DIALOG, "Format", JsDialogActionType.FULL_UPDATE, modalRoot)
+        val popupRoot = JsWidgetNode.Container(
+            id = "p_root",
+            enabled = true,
+            visible = true,
+            orientation = JsWidgetNode.Orientation.VERTICAL,
+            children = listOf(JsWidgetNode.CheckOrSwitch("chk_all", true, true, "All", true)),
+        )
+        val popup = JsDialogPayload("20", JsDialogKind.POPUP, "AutoFilter", JsDialogActionType.FULL_UPDATE, popupRoot)
+        val notebookbar = JsDialogPayload("30", JsDialogKind.NOTEBOOKBAR, "NB", JsDialogActionType.FULL_UPDATE, modalRoot)
+
+        var state = EditorLokEventReducer.reduce(EditorUiState(), LokCallbackEvent.JsDialogUpdated(sessionId, viewId, modal))
+        state = EditorLokEventReducer.reduce(state, LokCallbackEvent.JsDialogUpdated(sessionId, viewId, popup))
+        state = EditorLokEventReducer.reduce(state, LokCallbackEvent.JsDialogUpdated(sessionId, viewId, notebookbar))
+
+        assertEquals("10", state.activeModalJsDialog?.dialogId)
+        assertEquals("20", state.activePopupJsDialog?.dialogId)
+        assertNull(state.activeSidebarJsDialog)
+
+        // Partial update without explicit popup jsontype still updates the popup slot by matching dialogId.
+        val popupPartial = JsDialogPayload(
+            dialogId = "20",
+            kind = JsDialogKind.MODAL_DIALOG,
+            title = null,
+            actionType = JsDialogActionType.PARTIAL_CONTROL_UPDATE,
+            rootWidget = JsWidgetNode.CheckOrSwitch("chk_all", true, true, "All", false),
+        )
+        state = EditorLokEventReducer.reduce(state, LokCallbackEvent.JsDialogUpdated(sessionId, viewId, popupPartial))
+        val updatedChk = ((state.activePopupJsDialog?.rootWidget as JsWidgetNode.Container).children[0]) as JsWidgetNode.CheckOrSwitch
+        assertFalse(updatedChk.checked)
+        assertNotNull(state.activeModalJsDialog)
+
+        // Closing popup does not close the underlying modal dialog.
+        val closePopup = JsDialogPayload("20", JsDialogKind.POPUP, null, JsDialogActionType.CLOSE, null)
+        state = EditorLokEventReducer.reduce(state, LokCallbackEvent.JsDialogUpdated(sessionId, viewId, closePopup))
+        assertNull(state.activePopupJsDialog)
+        assertEquals("10", state.activeModalJsDialog?.dialogId)
     }
 }

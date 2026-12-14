@@ -1,0 +1,423 @@
+package com.libreproject.core.canvas
+
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.UnoCommand
+import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Deterministic FIFO IME & hardware-keyboard event controller backed by a single-consumer
+ * unbounded [Channel]. Separated from Android [android.view.inputmethod.BaseInputConnection] for
+ * pure JVM testability and strict ordering across rapid Hangul jamo bursts and IME batch edits.
+ */
+class LokInputController(
+    private val sessionIdProvider: () -> SessionId,
+    private val viewIdProvider: () -> ViewId,
+    private val isReadOnlyProvider: () -> Boolean,
+    private val lokEngineGateway: LokEngineGateway,
+    scope: CoroutineScope,
+    private val onHardwareShortcut: (UnoCommand) -> Unit = {},
+    private val onDocumentEdited: () -> Unit = {},
+    /** Combines a dead key's spacing accent with the next character; 0 when they do not combine. */
+    deadCharCombiner: (accent: Int, c: Int) -> Int = KeyCharacterMap::getDeadChar,
+    /** Invoked on the calling thread whenever active IME preedit composition changes. */
+    private val onCompositionStateChanged: (composingText: String, isComposing: Boolean) -> Unit = { _, _ -> },
+) {
+    private sealed interface InputOperation {
+        data class ExtText(
+            val sessionId: SessionId,
+            val viewId: ViewId,
+            val phase: LokEngineGateway.ImeCompositionPhase,
+            val text: String,
+        ) : InputOperation
+
+        data class Key(
+            val sessionId: SessionId,
+            val viewId: ViewId,
+            val action: LokEngineGateway.KeyAction,
+            val charCode: Int,
+            val keyCode: Int,
+        ) : InputOperation
+
+        data class Uno(
+            val sessionId: SessionId,
+            val viewId: ViewId,
+            val command: UnoCommand,
+        ) : InputOperation
+
+        /** Completes once every operation queued before it has reached the gateway. */
+        class Barrier(val reached: CompletableDeferred<Unit>) : InputOperation
+    }
+
+    private val queue = Channel<InputOperation>(Channel.UNLIMITED)
+    private val pendingOperations = AtomicInteger(0)
+    private val deadKeys = DeadKeyStateMachine(deadCharCombiner)
+
+    private val consumerJob: Job = scope.launch {
+        for (op in queue) {
+            try {
+                dispatch(op)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Keep the input queue alive after an isolated engine error (e.g. session closed).
+                if (op is InputOperation.Barrier) op.reached.complete(Unit)
+            } finally {
+                pendingOperations.decrementAndGet()
+            }
+        }
+    }
+
+    private suspend fun dispatch(op: InputOperation) {
+        when (op) {
+            is InputOperation.ExtText -> lokEngineGateway.postImeExtTextInput(
+                sessionId = op.sessionId,
+                viewId = op.viewId,
+                phase = op.phase,
+                text = op.text,
+            )
+            is InputOperation.Key -> lokEngineGateway.postKeyEvent(
+                sessionId = op.sessionId,
+                viewId = op.viewId,
+                type = op.action,
+                charCode = op.charCode,
+                keyCode = op.keyCode,
+            )
+            is InputOperation.Uno -> lokEngineGateway.postUnoCommand(
+                sessionId = op.sessionId,
+                viewId = op.viewId,
+                command = op.command,
+            )
+            is InputOperation.Barrier -> op.reached.complete(Unit)
+        }
+    }
+
+    private var composingText: String = ""
+    private var isComposing: Boolean = false
+
+    val activeComposingText: String
+        get() = if (isComposing) composingText else ""
+
+    /** `true` when no composition is open and every queued input already reached the gateway. */
+    val isIdle: Boolean
+        get() = !isComposing && pendingOperations.get() == 0
+
+    /** `true` while the IME holds an uncommitted (preedit) composition. */
+    val isComposingNow: Boolean
+        get() = isComposing
+
+    private fun updateCompositionState(nextText: String, nextComposing: Boolean) {
+        if (composingText == nextText && isComposing == nextComposing) return
+        composingText = nextText
+        isComposing = nextComposing
+        onCompositionStateChanged(nextText, nextComposing)
+    }
+
+    /**
+     * Suspends until every input queued so far has been posted to the gateway, so an event sent
+     * afterwards (a canvas tap, a toolbar command) is ordered after the typed text. Returns at once
+     * when the controller is already closed.
+     */
+    suspend fun awaitDrained() {
+        val reached = CompletableDeferred<Unit>()
+        if (!send(InputOperation.Barrier(reached))) return
+        reached.await()
+    }
+
+    /** Forgets a hardware dead key waiting for its letter, e.g. when the canvas loses keyboard focus. */
+    fun dropPendingDeadKey() {
+        deadKeys.clear()
+    }
+
+    fun onSetComposingText(text: CharSequence): Boolean {
+        // Soft-keyboard input ends a hardware dead key that was waiting for its letter.
+        deadKeys.clear()
+        if (isReadOnlyProvider()) return false
+        val next = text.toString()
+        if (next.isEmpty()) {
+            if (isComposing) {
+                enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMPOSING, "")
+                enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMMITTED, "")
+                updateCompositionState("", false)
+            }
+            return true
+        }
+        updateCompositionState(next, true)
+        enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMPOSING, next)
+        return true
+    }
+
+    fun onCommitText(text: CharSequence): Boolean {
+        deadKeys.clear()
+        return commitText(text)
+    }
+
+    /** Commits [text] into the document; also how typed non-ASCII characters reach it. */
+    private fun commitText(text: CharSequence): Boolean {
+        if (isReadOnlyProvider()) return false
+        val committed = text.toString()
+        if (committed.isEmpty()) {
+            if (isComposing) {
+                enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMPOSING, "")
+                enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMMITTED, "")
+                updateCompositionState("", false)
+            }
+            return true
+        }
+
+        val segments = committed.split('\n')
+        for (index in segments.indices) {
+            val segment = segments[index]
+            if (segment.isNotEmpty()) {
+                // Upstream LibreOfficeKit LOK_EXT_TEXTINPUT_END commits whatever text is currently
+                // in the ExtTextInput preedit buffer, so ensure COMPOSING matches before COMMITTED.
+                val matchesCurrentPreedit = index == 0 && isComposing && composingText == segment
+                if (!matchesCurrentPreedit) {
+                    enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMPOSING, segment)
+                }
+                enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMMITTED, segment)
+                updateCompositionState("", false)
+            } else if (index == 0 && isComposing && composingText.isNotEmpty()) {
+                // Commit pending Hangul syllable before inserting a newline (e.g., commitText("\n")).
+                enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMMITTED, composingText)
+                updateCompositionState("", false)
+            }
+
+            if (index < segments.lastIndex) {
+                enqueueKeyPressAndRelease(charCode = 13, keyCode = LokVclKeyCodes.KEY_RETURN)
+            }
+        }
+        onDocumentEdited()
+        return true
+    }
+
+    fun onFinishComposingText(): Boolean {
+        if (!isComposing) return true
+        val pending = composingText
+        updateCompositionState("", false)
+        if (pending.isNotEmpty()) {
+            enqueueExtText(LokEngineGateway.ImeCompositionPhase.COMMITTED, pending)
+            onDocumentEdited()
+        }
+        return true
+    }
+
+    fun onDeleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        if (isReadOnlyProvider()) return false
+        val safeBefore = beforeLength.coerceAtLeast(0)
+        val safeAfter = afterLength.coerceAtLeast(0)
+        if (safeBefore == 0 && safeAfter == 0) return true
+
+        if (isComposing) {
+            onFinishComposingText()
+        }
+        repeat(safeBefore) {
+            enqueueKeyPressAndRelease(charCode = 0, keyCode = LokVclKeyCodes.KEY_BACKSPACE)
+        }
+        repeat(safeAfter) {
+            enqueueKeyPressAndRelease(charCode = 0, keyCode = LokVclKeyCodes.KEY_DELETE)
+        }
+        onDocumentEdited()
+        return true
+    }
+
+    fun onPerformEditorAction(editorAction: Int): Boolean {
+        if (isReadOnlyProvider()) return false
+        onFinishComposingText()
+        when (editorAction) {
+            EditorInfo.IME_ACTION_NEXT -> {
+                enqueueKeyPressAndRelease(charCode = 9, keyCode = LokVclKeyCodes.KEY_TAB)
+                onDocumentEdited()
+            }
+            EditorInfo.IME_ACTION_NONE,
+            EditorInfo.IME_ACTION_UNSPECIFIED -> Unit
+            else -> {
+                enqueueKeyPressAndRelease(charCode = 13, keyCode = LokVclKeyCodes.KEY_RETURN)
+                onDocumentEdited()
+            }
+        }
+        return true
+    }
+
+    fun onKeyEvent(event: KeyEvent): Boolean {
+        return onKeyEvent(
+            androidKeyCode = event.keyCode,
+            action = event.action,
+            unicodeChar = event.unicodeChar,
+            isCtrlPressed = event.isCtrlPressed,
+            isShiftPressed = event.isShiftPressed,
+            isAltPressed = event.isAltPressed,
+            altSelectsCharacter = altSelectsCharacter(
+                isAltPressed = event.isAltPressed,
+                isCtrlPressed = event.isCtrlPressed,
+                unicodeChar = event.unicodeChar,
+                unicodeCharWithoutAlt = event.getUnicodeChar(event.metaState and KeyEvent.META_ALT_MASK.inv()),
+            ),
+        )
+    }
+
+    /**
+     * [unicodeChar] is `KeyEvent.getUnicodeChar()`: it carries [KeyCharacterMap.COMBINING_ACCENT] for a
+     * dead key. [altSelectsCharacter] means Alt is AltGr for this key and [unicodeChar] is its character.
+     */
+    fun onKeyEvent(
+        androidKeyCode: Int,
+        action: Int,
+        unicodeChar: Int,
+        isCtrlPressed: Boolean,
+        isShiftPressed: Boolean,
+        isAltPressed: Boolean,
+        altSelectsCharacter: Boolean = false,
+    ): Boolean {
+        if (LokKeyMapping.isSystemNavigationKey(androidKeyCode)) return false
+        val typesCharacter = unicodeChar != 0 &&
+            !isCtrlPressed &&
+            (!isAltPressed || altSelectsCharacter) &&
+            (deadKeys.isDeadKey(unicodeChar) || !Character.isISOControl(unicodeChar))
+        if (action == KeyEvent.ACTION_UP) {
+            return typesCharacter || LokKeyMapping.isHandledKeyCode(androidKeyCode, isCtrlPressed, isAltPressed)
+        }
+        if (action != KeyEvent.ACTION_DOWN) return false
+
+        // A pending dead key only combines with the character typed next: any other key drops it.
+        if (deadKeys.hasPendingAccent && !typesCharacter && !LokKeyMapping.isModifierKey(androidKeyCode)) {
+            deadKeys.clear()
+            if (androidKeyCode == KeyEvent.KEYCODE_DEL) return true
+        }
+
+        // 1. Hardware Ctrl+Alt shortcuts (e.g. Ctrl+Alt+M insert comment)
+        if (isCtrlPressed && isAltPressed && androidKeyCode == KeyEvent.KEYCODE_M) {
+            if (isReadOnlyProvider()) return false
+            onFinishComposingText()
+            enqueueUno(UnoCommand.INSERT_ANNOTATION)
+            onHardwareShortcut(UnoCommand.INSERT_ANNOTATION)
+            onDocumentEdited()
+            return true
+        }
+
+        // 2. Hardware Ctrl+Key shortcuts (ARCHITECTURE.md Section 7.3)
+        if (isCtrlPressed && !isAltPressed) {
+            val shortcut = LokKeyMapping.mapCtrlShortcut(androidKeyCode, isShiftPressed)
+            if (shortcut != null) {
+                if (!LokKeyMapping.isReadOnlyAllowedShortcut(shortcut) && isReadOnlyProvider()) return false
+                onFinishComposingText()
+                if (!LokKeyMapping.isShellOrchestratedOnly(shortcut)) {
+                    enqueueUno(shortcut)
+                }
+                onHardwareShortcut(shortcut)
+                if (!LokKeyMapping.isNonMutatingShortcut(shortcut)) {
+                    onDocumentEdited()
+                }
+                return true
+            }
+        }
+
+        // 3. Special desktop function, backspace & navigation keys
+        if (androidKeyCode == KeyEvent.KEYCODE_F5 && !isCtrlPressed && !isAltPressed && !isShiftPressed) {
+            onFinishComposingText()
+            onHardwareShortcut(UnoCommand.IMPRESS_PRESENTATION)
+            return true
+        }
+        if (androidKeyCode == KeyEvent.KEYCODE_F11 && !isCtrlPressed && !isAltPressed && !isShiftPressed) {
+            onFinishComposingText()
+            onHardwareShortcut(UnoCommand.DESIGNER_DIALOG)
+            return true
+        }
+
+        val vclMod = LokKeyMapping.computeVclModifiers(isShiftPressed, isCtrlPressed, isAltPressed)
+        if (androidKeyCode == KeyEvent.KEYCODE_DEL) {
+            if (isReadOnlyProvider()) return false
+            if (isComposing && composingText.isNotEmpty()) {
+                onSetComposingText(composingText.dropLast(1))
+            } else {
+                enqueueKeyPressAndRelease(charCode = 0, keyCode = LokVclKeyCodes.KEY_BACKSPACE or vclMod)
+                onDocumentEdited()
+            }
+            return true
+        }
+
+        LokKeyMapping.mapSpecialKey(androidKeyCode)?.let { spec ->
+            if (spec.requiresWritable && isReadOnlyProvider()) return false
+            onFinishComposingText()
+            enqueueKeyPressAndRelease(charCode = spec.charCode, keyCode = spec.vclKeyCode or vclMod)
+            if (spec.marksEdited) onDocumentEdited()
+            return true
+        }
+
+        // 4. Printable physical keyboard character, AltGr characters and dead keys included
+        if (typesCharacter) {
+            if (isReadOnlyProvider()) {
+                deadKeys.clear()
+                return false
+            }
+            onFinishComposingText()
+            deadKeys.acceptCharacter(unicodeChar, ::typeCodePoint)
+            return true
+        }
+
+        return false
+    }
+
+    /** Types one character: ASCII as a key press like the desktop, anything else as committed text. */
+    private fun typeCodePoint(codePoint: Int) {
+        when {
+            codePoint in 32..126 -> {
+                val vclKey = if (codePoint == 32) LokVclKeyCodes.KEY_SPACE else 0
+                enqueueKeyPressAndRelease(charCode = codePoint, keyCode = vclKey)
+                onDocumentEdited()
+            }
+            Character.isValidCodePoint(codePoint) -> commitText(String(Character.toChars(codePoint)))
+            else -> Unit
+        }
+    }
+
+    fun close() {
+        onFinishComposingText()
+        queue.close()
+    }
+
+    private fun send(op: InputOperation): Boolean {
+        pendingOperations.incrementAndGet()
+        val sent = queue.trySend(op).isSuccess
+        if (!sent) pendingOperations.decrementAndGet()
+        return sent
+    }
+
+    private fun enqueueExtText(phase: LokEngineGateway.ImeCompositionPhase, text: String) {
+        send(
+            InputOperation.ExtText(
+                sessionId = sessionIdProvider(),
+                viewId = viewIdProvider(),
+                phase = phase,
+                text = text,
+            ),
+        )
+    }
+
+    private fun enqueueKeyPressAndRelease(charCode: Int, keyCode: Int) {
+        val sid = sessionIdProvider()
+        val vid = viewIdProvider()
+        send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.PRESS, charCode, keyCode))
+        send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.RELEASE, charCode, keyCode))
+    }
+
+    private fun enqueueUno(command: UnoCommand) {
+        send(
+            InputOperation.Uno(
+                sessionId = sessionIdProvider(),
+                viewId = viewIdProvider(),
+                command = command,
+            ),
+        )
+    }
+}

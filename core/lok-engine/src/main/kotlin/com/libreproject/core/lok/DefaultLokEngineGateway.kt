@@ -2,6 +2,7 @@ package com.libreproject.core.lok
 
 import android.graphics.Bitmap
 import android.hardware.HardwareBuffer
+import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.DocumentFamily
@@ -44,6 +45,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val events: Flow<LokCallbackEvent> = _events.asSharedFlow()
+
+    override val lastInitDiagnostic: String?
+        get() = nativeBackend.lastInitDiagnostic()
 
     private val callbackRouter = LokNativeCallbackRouter(emit = { _events.tryEmit(it) })
 
@@ -89,7 +93,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         readOnly: Boolean,
         file: File,
     ): DocumentSession {
-        return dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+        return dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             val runtimeMode = initializedMode ?: nativeBackend.initialize("", "").also {
                 initializedMode = it
             }
@@ -118,6 +122,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 partNames = partNames,
                 partLineBlocks = partLineBlocks,
                 password = password,
+                readOnly = readOnly,
             )
             when (handle) {
                 LokOpenResult.PASSWORD_REQUIRED, LokOpenResult.PASSWORD_TO_MODIFY_REQUIRED ->
@@ -164,6 +169,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
                     ?: fallbackSize
 
+                val effectiveReadOnly = readOnly ||
+                    runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
+                    (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && nativeBackend.isDocumentReadOnly(handle))
+
                 sessions[sessionId] = LokSessionRecord(
                     nativeHandle = handle,
                     workingFilePath = workingFilePath,
@@ -171,6 +180,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     sizeTwips = sizeTwips,
                     parts = parts,
                     currentPartIndex = currentPartIndex,
+                    isReadOnly = effectiveReadOnly,
                 )
 
                 val defaultContext = when (family) {
@@ -196,9 +206,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     currentPartIndex = currentPartIndex,
                     parts = parts,
                     documentSizeTwips = sizeTwips,
-                    // The embedded preview runtime cannot edit or save documents: it is a viewer, and
-                    // presenting it as editable would silently lose every change.
-                    isReadOnly = readOnly || runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
+                    // The embedded preview runtime cannot edit or save documents, and LibreOffice
+                    // also opens modify-password-protected documents read-only when no modify
+                    // password was supplied.
+                    isReadOnly = effectiveReadOnly,
                     isModified = false,
                     signatureState = SignatureState.NONE,
                     runtimeMode = runtimeMode,
@@ -224,7 +235,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         // Not cancellable, and the record leaves the map only on the engine thread right before the
         // native close: a caller cancelled midway can no longer drop the record and leak the document.
         withContext(NonCancellable) {
-            dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME) {
                 val record = sessions.remove(sessionId) ?: return@execute
                 nativeBackend.closeDocument(record.markClosed())
             }
@@ -273,12 +284,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
         key: TileKey,
         buffer: HardwareBuffer,
         isSpeculativePrefetch: Boolean,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val priority = if (isSpeculativePrefetch) {
             LokCommandPriority.P2_BACKGROUND
         } else {
-            LokCommandPriority.P0_REALTIME
+            LokCommandPriority.P1_UI_COMMAND
         }
         val rendered = dispatcher.execute(
             priority = priority,
@@ -302,12 +313,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
         key: TileKey,
         bitmap: Bitmap,
         isSpeculativePrefetch: Boolean,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val priority = if (isSpeculativePrefetch) {
             LokCommandPriority.P2_BACKGROUND
         } else {
-            LokCommandPriority.P0_REALTIME
+            LokCommandPriority.P1_UI_COMMAND
         }
         val rendered = dispatcher.execute(
             priority = priority,
@@ -340,7 +351,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val record = sessions[sessionId] ?: return
         val argsJson = serializeUnoArgs(args)
         var nativePartsChanged = false
-        dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postUnoCommand(record.docHandle, command.command, argsJson, notifyWhenFinished)
             if (initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && command.command in PART_MUTATING_UNO_COMMANDS) {
                 val refreshed = queryNativeParts(record.docHandle, record.family)
@@ -381,6 +392,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 ),
             )
         }
+    }
+
+    override suspend fun getCommandValues(
+        sessionId: SessionId,
+        command: String,
+    ): Result<String> = suspendRunCatching {
+        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
+        val raw = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            nativeBackend.getCommandValues(record.docHandle, command)
+        }
+        checkNotNull(raw) { "getCommandValues($command) unavailable in current runtime" }
     }
 
     override suspend fun postTouchEvent(
@@ -481,10 +503,11 @@ internal class DefaultLokEngineGateway @Inject constructor(
         widgetId: String,
         action: String,
         data: String?,
+        widgetType: String,
     ) {
         val windowId = dialogId.toLongOrNull() ?: 0L
-        val argsJson = LokJson.dialogEvent(widgetId, action, data)
-        dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+        val argsJson = LokJson.dialogEvent(widgetId, action, data, widgetType)
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             // Read on the engine thread, where a session is never half-closed.
             val docHandle = sessions[sessionId]?.docHandle ?: 0L
             nativeBackend.sendDialogEvent(docHandle, windowId, argsJson)
@@ -495,7 +518,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         sessionId: SessionId,
         exportFormatFilter: String?,
         targetPath: String?,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val destination = targetPath ?: record.workingFilePath
         if (initializedMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE) {
@@ -507,12 +530,38 @@ internal class DefaultLokEngineGateway @Inject constructor(
             if (destination != record.workingFilePath) {
                 File(record.workingFilePath).copyTo(File(destination), overwrite = true)
             }
-            return@runCatching
+            return@suspendRunCatching
         }
-        val saved = dispatcher.execute(LokCommandPriority.P2_BACKGROUND) {
-            nativeBackend.saveAs(record.docHandle, destination, exportFormatFilter.orEmpty())
+
+        val workingFile = File(record.workingFilePath)
+        val isInPlaceWorkingSave = targetPath == null ||
+            File(targetPath).absoluteFile == workingFile.absoluteFile
+        if (!isInPlaceWorkingSave) {
+            val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+                nativeBackend.saveAs(record.docHandle, destination, exportFormatFilter.orEmpty())
+            }
+            check(saved) { "Failed to persist document working copy to $destination" }
+            return@suspendRunCatching
         }
-        check(saved) { "Failed to persist document working copy to $destination" }
+
+        // Never overwrite the live working file in place: write to a same-directory sibling preserving
+        // the extension (so LOK picks the right filter) and atomically replace only on verified success.
+        val ext = workingFile.extension.ifBlank { "tmp" }
+        val stagingFile = File(workingFile.parentFile ?: File("."), ".save_${System.nanoTime()}.$ext")
+        try {
+            val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+                nativeBackend.saveAs(record.docHandle, stagingFile.absolutePath, exportFormatFilter.orEmpty())
+            }
+            check(saved) { "Failed to persist document working copy to ${workingFile.absolutePath}" }
+            check(stagingFile.isFile && stagingFile.length() > 0L) {
+                "Engine saveAs did not produce a non-empty staging file at ${stagingFile.absolutePath}"
+            }
+            AtomicFiles.replaceAtomically(stagingFile, workingFile)
+        } finally {
+            if (stagingFile.exists()) {
+                runCatching { stagingFile.delete() }
+            }
+        }
     }
 
     override suspend fun trimNativeMemory(level: Int) {

@@ -6,6 +6,7 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.Twip
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
@@ -26,7 +27,15 @@ internal class EditorCanvasInputHandler(
 
     init {
         scope.launch {
-            for (step in pointerQueue) step()
+            for (step in pointerQueue) {
+                try {
+                    step()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    host.reportEngineError(failure)
+                }
+            }
         }
     }
 

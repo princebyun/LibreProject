@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -754,14 +755,14 @@ class EditorViewModelTest {
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
-        // 1. Slide management, Master View, Bezier mode, Slide Transition, Graphic handle drag
+        // 1. Slide management, Master View, Bezier mode, Slide Transition sidebar panel, Graphic handle drag
         viewModel.onIntent(EditorIntent.AddSlide)
         viewModel.onIntent(EditorIntent.DuplicateSlide(0))
         viewModel.onIntent(EditorIntent.MoveSlide(0, 1))
         viewModel.onIntent(EditorIntent.ToggleHideSlide(0))
         viewModel.onIntent(EditorIntent.ToggleMasterView)
         viewModel.onIntent(EditorIntent.ToggleBezierMode)
-        viewModel.onIntent(EditorIntent.ApplySlideTransition("fade", 1.2f))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.IMPRESS_SLIDE_TRANSITION))
         viewModel.onIntent(
             EditorIntent.DragSelectionHandle(
                 handle = SelectionHandleKind.GRAPHIC_ROTATE,
@@ -775,10 +776,9 @@ class EditorViewModelTest {
         assertTrue(viewModel.uiState.value.impressDrawState.isMasterView)
         assertEquals(EditingContext.MASTER_PAGE, viewModel.uiState.value.activeContext)
         assertTrue(viewModel.uiState.value.impressDrawState.isBezierEditMode)
-        assertEquals("fade", viewModel.uiState.value.impressDrawState.activeTransitionId)
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertPage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideMasterPage:") })
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideChangeWindow:") && "fade" in it })
+        assertTrue(fakeLok.unoLog.any { it == ".uno:SlideChangeWindow:{}" })
         assertTrue(fakeLok.touchLog.any { it == "SELECT_GRAPHIC:END:2400,1200" })
 
         // 2. Draw Layers add, toggle visibility, delete
@@ -828,7 +828,10 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.CommitStarMathMarkup(viewModel.uiState.value.starMathState.markupText))
         runCurrent()
         assertFalse(viewModel.uiState.value.starMathState.isDirty)
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") && "{a} over {b}" in it })
+        // StarMath must replace via SelectAll + single IME commit, never double-posting .uno:EnterString.
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SelectAll:") })
+        assertTrue(fakeLok.imeLog.any { it == "COMMITTED:{a} over {b}" })
+        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") })
 
         viewModel.onIntent(EditorIntent.ExitInPlaceOle)
         runCurrent()
@@ -1033,6 +1036,7 @@ class EditorViewModelTest {
         journalUpdates: MutableList<Pair<String, Boolean>> = mutableListOf(),
         onOriginWritten: () -> Unit = {},
         onWorkingCopy: (DocumentUri) -> Unit = {},
+        writableOverride: (DocumentUri) -> Boolean = { true },
         // Kept last so existing call sites can pass it as a trailing lambda.
         originLastModifiedProvider: () -> Long = { 100L },
     ): WorkingCopyCoordinator {
@@ -1046,6 +1050,7 @@ class EditorViewModelTest {
                     mimeType = "application/vnd.oasis.opendocument.text",
                     sizeBytes = target.length(),
                     lastModifiedMillis = originLastModifiedProvider(),
+                    isWritable = writableOverride(uri),
                 )
             }
             override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
@@ -1056,7 +1061,14 @@ class EditorViewModelTest {
                 destinationFile.length()
             }
             override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> =
-                runCatching { onOriginWritten() }
+                runCatching {
+                    runCatching { File(java.net.URI(targetUri.raw)) }.getOrNull()?.let { dest ->
+                        if (dest.canonicalPath != sourceFile.canonicalPath) {
+                            sourceFile.copyTo(dest, overwrite = true)
+                        }
+                    }
+                    onOriginWritten()
+                }
         }
         val recentDao = object : RecentDocumentDao {
             override fun observeAll(): Flow<List<RecentDocumentEntity>> = MutableStateFlow(emptyList())
@@ -1327,17 +1339,496 @@ class EditorViewModelTest {
         }
     }
 
+    @Test
+    fun openDocument_ignoresDuplicateInFlightOpen_andReleasesSessionIfSwitchedDuringSecurityScan() = runTest(testDispatcher) {
+        val docA = tempFolder.newFile("first.odt").apply { writeText("doc-a") }
+        val docB = tempFolder.newFile("second.odt").apply { writeText("doc-b") }
+        val openGate = CompletableDeferred<Unit>()
+        val securityDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
+        val fakeLok = TestLokGateway().apply { this.openGate = openGate }
+        val coordinator = createCoordinator(docA, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(securityDispatcher))
+
+        val uriA = DocumentUri(docA.toURI().toString())
+        val uriB = DocumentUri(docB.toURI().toString())
+
+        // Repeated OpenDocument/RetryOpen for the same URI while loading must not open a second session.
+        viewModel.onIntent(EditorIntent.OpenDocument(uriA))
+        viewModel.onIntent(EditorIntent.OpenDocument(uriA))
+        viewModel.onIntent(EditorIntent.RetryOpen)
+        runCurrent()
+        assertEquals(1, fakeLok.openSessionCount)
+
+        // Let docA finish engine open and pause inside the security scan before the UI owns it.
+        openGate.complete(Unit)
+        runCurrent()
+        assertNull(viewModel.uiState.value.session)
+
+        // Switching to docB cancels docA's openJob mid-publish: docA's already-opened session must be released.
+        viewModel.onIntent(EditorIntent.OpenDocument(uriB))
+        runCurrent()
+        securityDispatcher.scheduler.advanceUntilIdle()
+        runCurrent()
+        securityDispatcher.scheduler.advanceUntilIdle()
+        advanceUntilIdle()
+
+        assertEquals(2, fakeLok.openSessionCount)
+        assertEquals(1, fakeLok.closeSessionCount)
+        assertEquals("second.odt", viewModel.uiState.value.session?.displayName)
+    }
+
+    @Test
+    fun encryptAndSave_and_signWithX509_surfaceConflictWhenOriginChangedExternally() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("conflict_sec.odt")
+        java.util.zip.ZipOutputStream(docFile.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("mimetype"))
+            zip.write("application/vnd.oasis.opendocument.text".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+            zip.write("<office:document-content><text:p>Original</text:p></office:document-content>".toByteArray())
+            zip.closeEntry()
+        }
+        var originModifiedMillis = 1_000L
+        val fakeLok = TestLokGateway()
+        val coordinator = createCoordinator(docFile, fakeLok) { originModifiedMillis }
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+
+        originModifiedMillis = 9_000L
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.SignDocumentWithX509("Auditor Lee"))
+            runCurrent()
+            assertTrue(awaitItem() is EditorSideEffect.OpenConflictComparison)
+            assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
+            assertNotNull(viewModel.uiState.value.activeConflict)
+
+            viewModel.onIntent(EditorIntent.SaveEncryptedCopy("Pass#2026"))
+            runCurrent()
+            assertTrue(awaitItem() is EditorSideEffect.OpenConflictComparison)
+            assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun readOnlySession_blocksMutatingUnoJsDialogMacrosBezierAndLayers_whileAllowingReadAndClose() = runTest(testDispatcher) {
+        val drawFile = tempFolder.newFile("locked.odg").apply { writeText("drawing") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.DRAW, forceReadOnly = true)
+        val coordinator = createCoordinator(drawFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(drawFile.toURI().toString())))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.session!!.isReadOnly)
+
+        // Mutating UNO and editing dialogs are blocked; pure read/copy commands still pass.
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.PARAGRAPH_DIALOG))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.COPY))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.SELECT_ALL))
+
+        // Bezier mode, layer visibility/selection, formula bar edits, StarMath edits are all blocked.
+        viewModel.onIntent(EditorIntent.ToggleBezierMode)
+        viewModel.onIntent(EditorIntent.ToggleDrawLayerVisibility(0))
+        viewModel.onIntent(EditorIntent.SelectDrawLayer(1))
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("=1+1"))
+        viewModel.onIntent(EditorIntent.UpdateStarMathMarkup("a + b"))
+
+        // JSDialog edits are blocked, while closing/cancelling a dialog is still allowed.
+        viewModel.onIntent(EditorIntent.DispatchJsDialogEvent("7", "ok", "click"))
+        viewModel.onIntent(EditorIntent.DispatchJsDialogEvent("7", "cancel", "close"))
+        runCurrent()
+
+        assertEquals(listOf(".uno:Copy:{}", ".uno:SelectAll:{}"), fakeLok.unoLog)
+        assertEquals(listOf("7:cancel:close"), fakeLok.jsDialogLog)
+        assertFalse(viewModel.uiState.value.impressDrawState.isBezierEditMode)
+        assertTrue(viewModel.uiState.value.impressDrawState.layers.first().isVisible)
+        assertFalse(viewModel.uiState.value.calcState.isFormulaEditing)
+        assertFalse(viewModel.uiState.value.starMathState.isDirty)
+
+        // Running a macro on a read-only document is rejected even under PROMPT_ALWAYS.
+        val macro = StarBasicMacroEntry("Standard", "Mod1", "Mutate", "vnd.sun.star.script:Standard.Mod1.Mutate", "Sub Mutate")
+        viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.PROMPT_ALWAYS))
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
+            runCurrent()
+            val err = awaitItem() as EditorSideEffect.ShowError
+            assertEquals(R.string.editor_error_macro_read_only, err.messageRes)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
+    }
+
+    @Test
+    fun engineExceptionsInFireAndForgetAndPointerQueue_surfaceErrorAndKeepPointerQueueAlive() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("resilient.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway().apply {
+            throwOnNextUno = true
+            throwOnNextTouch = true
+        }
+        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            // Fire-and-forget UNO exception surfaces ShowError instead of crashing viewModelScope.
+            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+            runCurrent()
+            val unoErr = awaitItem() as EditorSideEffect.ShowError
+            assertEquals(R.string.editor_error_engine, unoErr.messageRes)
+
+            // First tap throws inside pointerQueue; second tap MUST still be processed (queue stays alive).
+            viewModel.onIntent(EditorIntent.SendDocumentTap(Twip(100), Twip(200)))
+            viewModel.onIntent(EditorIntent.SendDocumentTap(Twip(300), Twip(400)))
+            runCurrent()
+            val tapErr = awaitItem() as EditorSideEffect.ShowError
+            assertEquals(R.string.editor_error_engine, tapErr.messageRes)
+            assertTrue(fakeLok.touchLog.any { it.contains("300,400") })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun earlyLokEventsDuringOpenAndSecurityScan_areBufferedAndAppliedOnceReady() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("early_events.odt").apply { writeText("content") }
+        val securityDispatcher = StandardTestDispatcher(TestCoroutineScheduler())
+        var openedSessionId: SessionId? = null
+        val fakeLok = TestLokGateway().apply {
+            onOpenSession = { sessionId ->
+                openedSessionId = sessionId
+                // Emitted synchronously during openSession, BEFORE acquireAndOpenSession returns.
+                eventsFlow.tryEmit(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), EditingContext.WRITER_TEXT))
+                // Noise from another split-screen window must be ignored when draining.
+                eventsFlow.tryEmit(LokCallbackEvent.UnoStateChanged(SessionId("other-window"), ViewId(0), UnoCommand.ITALIC, "true"))
+            }
+        }
+        val viewModel = EditorViewModel(
+            createCoordinator(sampleFile, fakeLok),
+            fakeLok,
+            DocumentSecurityInspector(securityDispatcher),
+        )
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        // Engine open completed, now paused inside securityInspector before Ready.
+        assertNotNull(openedSessionId)
+        assertNull(viewModel.uiState.value.session)
+
+        // Emit another callback while the security scan is still running.
+        fakeLok.eventsFlow.tryEmit(LokCallbackEvent.UnoStateChanged(openedSessionId!!, ViewId(0), UnoCommand.BOLD, "true"))
+        runCurrent()
+
+        // Complete security scan -> session becomes Ready and buffered events apply cleanly.
+        securityDispatcher.scheduler.advanceUntilIdle()
+        runCurrent()
+        securityDispatcher.scheduler.advanceUntilIdle()
+        advanceUntilIdle()
+
+        assertEquals(EditorUiState.LoadingPhase.Ready, viewModel.uiState.value.loadingPhase)
+        assertEquals(EditingContext.WRITER_TEXT, viewModel.uiState.value.activeContext)
+        assertTrue(viewModel.uiState.value.formattingState.isBold)
+        assertFalse("Events from other sessions must not leak into this window", viewModel.uiState.value.formattingState.isItalic)
+    }
+
+    @Test
+    fun closeDocumentFromBack_transitionsToClosedPhaseAndBlocksSubsequentIntents() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("close_state.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+
+        assertEquals(EditorUiState.LoadingPhase.Closed, viewModel.uiState.value.loadingPhase)
+        assertFalse(viewModel.uiState.value.isClosing)
+
+        // Any subsequent editing intent while Closed must be ignored.
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.isEmpty())
+    }
+
+    @Test
+    fun calcFreezePanes_guardsUnfreezeWhenUnfrozenAndRefreezesAtCursorCleanly() = runTest(testDispatcher) {
+        val sheetFile = tempFolder.newFile("budget.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val coordinator = createCoordinator(sheetFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sheetFile.toURI().toString())))
+        runCurrent()
+
+        // UNFREEZE while not frozen must NOT send the .uno:FreezePanes toggle (would accidentally turn freeze ON).
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.UNFREEZE))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.isEmpty())
+        assertFalse(viewModel.uiState.value.calcState.isFrozenPanes)
+
+        // Freeze first row -> then AT_CURSOR while already frozen must toggle off then back on (2x FreezePanes).
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.FIRST_ROW))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
+        assertEquals(listOf(".uno:FreezePanesFirstRow:{}"), fakeLok.unoLog)
+
+        fakeLok.unoLog.clear()
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.AT_CURSOR))
+        runCurrent()
+        assertEquals(listOf(".uno:FreezePanes:{}", ".uno:FreezePanes:{}"), fakeLok.unoLog)
+        assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
+
+        // Now UNFREEZE sends .uno:FreezePanes exactly once and resets freeze counts.
+        fakeLok.unoLog.clear()
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.UNFREEZE))
+        runCurrent()
+        assertEquals(listOf(".uno:FreezePanes:{}"), fakeLok.unoLog)
+        assertFalse(viewModel.uiState.value.calcState.isFrozenPanes)
+    }
+
+    @Test
+    fun impressMultiSelectBatch_speakerNotesFromOdp_andTrackChangesGuard_workCleanly() = runTest(testDispatcher) {
+        val odpFile = tempFolder.newFile("notes_deck.odp")
+        val contentXml = """
+            <office:document-content
+                xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+                xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+                xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+              <office:body>
+                <office:presentation>
+                  <draw:page draw:name="Slide 1">
+                    <presentation:notes>
+                      <draw:frame presentation:class="notes">
+                        <draw:text-box><text:p>Opening keynote note</text:p></draw:text-box>
+                      </draw:frame>
+                    </presentation:notes>
+                  </draw:page>
+                  <draw:page draw:name="Slide 2"/>
+                  <draw:page draw:name="Slide 3"/>
+                </office:presentation>
+              </office:body>
+            </office:document-content>
+        """.trimIndent()
+        java.util.zip.ZipOutputStream(odpFile.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("mimetype"))
+            zip.write("application/vnd.oasis.opendocument.presentation".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+            zip.write(contentXml.toByteArray())
+            zip.closeEntry()
+        }
+
+        val threeSlides = listOf(
+            DocumentPart(0, "Slide 1", "s0"),
+            DocumentPart(1, "Slide 2", "s1"),
+            DocumentPart(2, "Slide 3", "s2"),
+        )
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS, initialParts = threeSlides)
+        val coordinator = createCoordinator(odpFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(odpFile.toURI().toString())))
+        runCurrent()
+
+        // Selecting unsupported TRACK_CHANGES deck on Impress clamps to PROPERTIES.
+        viewModel.onIntent(EditorIntent.SelectInspectorDeck(InspectorDeckType.TRACK_CHANGES))
+        assertEquals(InspectorDeckType.PROPERTIES, viewModel.uiState.value.activeInspectorSheet)
+
+        // Multi-select slides 0, 1, 2 -> batch delete deletes highest-first and preserves at least 1 slide.
+        viewModel.onIntent(EditorIntent.ToggleSlideSelection(0))
+        viewModel.onIntent(EditorIntent.ToggleSlideSelection(1))
+        viewModel.onIntent(EditorIntent.ToggleSlideSelection(2))
+        viewModel.onIntent(EditorIntent.DeleteSelectedSlides)
+        runCurrent()
+        val deleteUno = fakeLok.unoLog.filter { it.startsWith(".uno:DeletePage:") }
+        assertEquals(2, deleteUno.size)
+        assertTrue(deleteUno[0].contains("Int32(value=2)"))
+        assertTrue(deleteUno[1].contains("Int32(value=1)"))
+        assertTrue(viewModel.uiState.value.impressDrawState.selectedSlideIndices.isEmpty())
+
+        // Opening slideshow reads authentic speaker notes from the ODP working copy.
+        viewModel.onIntent(EditorIntent.StartSlideshow)
+        runCurrent()
+        assertEquals("Opening keynote note", viewModel.uiState.value.impressDrawState.slideshow.speakerNotesBySlide[0])
+
+        // EditSlideNotesInDocument exits slideshow and switches LibreOffice Impress to NotesMode.
+        fakeLok.unoLog.clear()
+        viewModel.onIntent(EditorIntent.EditSlideNotesInDocument(0))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isActive)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:NotesMode:") })
+    }
+
+    @Test
+    fun jsDialogBackPriority_dismissesPopupBeforeModalAndForwardsWidgetType() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("dialog.odt").apply { writeText("doc") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(docFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+        val sessionId = viewModel.uiState.value.session!!.sessionId
+        val dummyRoot = JsWidgetNode.Container("r", true, true, JsWidgetNode.Orientation.VERTICAL, emptyList())
+
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.JsDialogUpdated(
+                sessionId,
+                ViewId(0),
+                JsDialogPayload("10", JsDialogKind.MODAL_DIALOG, "Format", JsDialogActionType.FULL_UPDATE, dummyRoot),
+            ),
+        )
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.JsDialogUpdated(
+                sessionId,
+                ViewId(0),
+                JsDialogPayload("20", JsDialogKind.POPUP, "Filter", JsDialogActionType.FULL_UPDATE, dummyRoot),
+            ),
+        )
+        runCurrent()
+        assertEquals("10", viewModel.uiState.value.activeModalJsDialog?.dialogId)
+        assertEquals("20", viewModel.uiState.value.activePopupJsDialog?.dialogId)
+
+        // Dispatching a widget action forwards the widgetType to the engine gateway.
+        viewModel.onIntent(EditorIntent.DispatchJsDialogEvent("20", "spin_pt", "change", "14", widgetType = "spinfield"))
+        runCurrent()
+        assertTrue(fakeLok.jsDialogLog.any { it == "20:spin_pt:spinfield:change" })
+
+        // First Back dismisses popup (20) while keeping modal (10) intact.
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertNull(viewModel.uiState.value.activePopupJsDialog)
+        assertEquals("10", viewModel.uiState.value.activeModalJsDialog?.dialogId)
+        assertTrue(fakeLok.jsDialogLog.any { it == "20:cancel:dialog:close" })
+
+        // Second Back dismisses modal (10) without closing the document.
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertNull(viewModel.uiState.value.activeModalJsDialog)
+        assertTrue(fakeLok.jsDialogLog.any { it == "10:cancel:dialog:close" })
+        assertEquals(EditorUiState.LoadingPhase.Ready, viewModel.uiState.value.loadingPhase)
+    }
+
+    @Test
+    fun syncConflictDialog_supportsReopenKeepMineAndReloadOrigin() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("sync_pick.odt").apply { writeText("v1") }
+        var originModifiedMillis = 1_000L
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(docFile, fakeLok) { originModifiedMillis }
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+
+        // Simulate external modification before local save -> CONFLICT
+        originModifiedMillis = 2_000L
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        runCurrent()
+        assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
+        assertNotNull(viewModel.uiState.value.activeConflict)
+        assertNotNull(viewModel.uiState.value.latestConflict)
+
+        // Dismiss keeps latestConflict so tapping SyncStatusPill reopens the dialog
+        viewModel.onIntent(EditorIntent.DismissConflictDialog)
+        assertNull(viewModel.uiState.value.activeConflict)
+        assertNotNull(viewModel.uiState.value.latestConflict)
+        viewModel.onIntent(EditorIntent.ReopenConflictDialog)
+        assertNotNull(viewModel.uiState.value.activeConflict)
+
+        // Keep Mine overwrites origin cleanly and clears conflict
+        viewModel.onIntent(EditorIntent.ResolveConflictKeepMine)
+        runCurrent()
+        assertNull(viewModel.uiState.value.activeConflict)
+        assertNull(viewModel.uiState.value.latestConflict)
+        assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+
+        // Trigger another conflict and choose Reload Origin
+        originModifiedMillis = 3_000L
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        runCurrent()
+        assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
+        val opensBefore = fakeLok.openSessionCount
+        val closesBefore = fakeLok.closeSessionCount
+
+        viewModel.onIntent(EditorIntent.ResolveConflictReloadOrigin)
+        runCurrent()
+        assertEquals(closesBefore + 1, fakeLok.closeSessionCount)
+        assertEquals(opensBefore + 1, fakeLok.openSessionCount)
+        assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+        assertNull(viewModel.uiState.value.activeConflict)
+    }
+
+    @Test
+    fun passwordPrompt_openReadOnlyWithoutModifyPassword_reopensInReadOnlyMode() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("modify_locked.odt").apply { writeText("locked") }
+        val fakeLok = TestLokGateway(requireModifyPassword = true)
+        val coordinator = createCoordinator(docFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+        val prompt = viewModel.uiState.value.loadingPhase as EditorUiState.LoadingPhase.PasswordPrompt
+        assertTrue(prompt.isToModify)
+
+        viewModel.onIntent(EditorIntent.OpenReadOnlyWithoutModifyPassword)
+        runCurrent()
+        assertEquals(EditorUiState.LoadingPhase.Ready, viewModel.uiState.value.loadingPhase)
+        assertTrue(viewModel.uiState.value.session!!.isReadOnly)
+    }
+
+    @Test
+    fun readOnlyOrigin_saveEditableCopyAndOpen_switchesToWritableCopy() = runTest(testDispatcher) {
+        val readOnlyFile = tempFolder.newFile("readonly.odt").apply { writeText("ro") }
+        val writableCopy = tempFolder.newFile("editable_copy.odt")
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(readOnlyFile, fakeLok, writableOverride = { uri ->
+            uri.raw != readOnlyFile.toURI().toString()
+        })
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(readOnlyFile.toURI().toString())))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.session!!.isReadOnly)
+
+        val copyUri = DocumentUri(writableCopy.toURI().toString())
+        viewModel.onIntent(EditorIntent.SaveEditableCopyAndOpen(ExportFormat.ODT, copyUri))
+        runCurrent()
+        assertEquals(EditorUiState.LoadingPhase.Ready, viewModel.uiState.value.loadingPhase)
+        assertEquals(copyUri, viewModel.uiState.value.session!!.originUri)
+        assertFalse(viewModel.uiState.value.session!!.isReadOnly)
+    }
+
     private class TestLokGateway(
         private val failOpen: Boolean = false,
         private val family: DocumentFamily = DocumentFamily.WRITER,
         private val forceReadOnly: Boolean = false,
+        private val requireModifyPassword: Boolean = false,
+        private val initialParts: List<DocumentPart> = listOf(
+            DocumentPart(0, "Page 1", "h0"),
+            DocumentPart(1, "Page 2", "h1"),
+        ),
     ) : LokEngineGateway {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
         val touchLog = mutableListOf<String>()
         val unoLog = mutableListOf<String>()
         val imeLog = mutableListOf<String>()
+        val jsDialogLog = mutableListOf<String>()
+        var openSessionCount: Int = 0
         var saveWorkingCopyCount: Int = 0
         var closeSessionCount: Int = 0
+        var throwOnNextUno: Boolean = false
+        var throwOnNextTouch: Boolean = false
+        var onOpenSession: ((SessionId) -> Unit)? = null
+
+        /** When set, openSession suspends until it completes. */
+        var openGate: CompletableDeferred<Unit>? = null
 
         /** When set, the next working-copy saves suspend until it completes (simulates slow native I/O). */
         var saveGate: CompletableDeferred<Unit>? = null
@@ -1353,7 +1844,18 @@ class EditorViewModelTest {
             password: String?,
             readOnly: Boolean,
         ): Result<DocumentSession> {
+            openSessionCount++
+            openGate?.await()
             if (failOpen) return Result.failure(IllegalStateException("Corrupted document"))
+            if (requireModifyPassword && !readOnly && password.isNullOrEmpty()) {
+                return Result.failure(
+                    com.libreproject.core.lok.DocumentPasswordRequiredException(
+                        isToModify = true,
+                        wrongPassword = false,
+                    ),
+                )
+            }
+            onOpenSession?.invoke(sessionId)
             return Result.success(
                 DocumentSession(
                     sessionId = sessionId,
@@ -1363,9 +1865,9 @@ class EditorViewModelTest {
                     displayName = displayName,
                     mimeType = mimeType,
                     family = family,
-                    pageOrPartCount = 2,
+                    pageOrPartCount = initialParts.size,
                     currentPartIndex = 0,
-                    parts = listOf(DocumentPart(0, "Page 1", "h0"), DocumentPart(1, "Page 2", "h1")),
+                    parts = initialParts,
                     documentSizeTwips = TwipRect.A4_PAGE,
                     isReadOnly = readOnly || forceReadOnly,
                     isModified = false,
@@ -1383,9 +1885,17 @@ class EditorViewModelTest {
         override suspend fun renderTileToHardwareBuffer(sessionId: SessionId, key: TileKey, buffer: HardwareBuffer, isSpeculativePrefetch: Boolean): Result<Unit> = Result.success(Unit)
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
         override suspend fun postUnoCommand(sessionId: SessionId, viewId: ViewId, command: UnoCommand, args: Map<String, UnoArgValue>, notifyWhenFinished: Boolean) {
+            if (throwOnNextUno) {
+                throwOnNextUno = false
+                throw IllegalStateException("Simulated UNO crash")
+            }
             unoLog += "${command.command}:$args"
         }
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {
+            if (throwOnNextTouch) {
+                throwOnNextTouch = false
+                throw IllegalStateException("Simulated touch crash")
+            }
             touchLog += "TOUCH:${action.name}:${xTwip.value},${yTwip.value}:count=$clickCount:mod=$modifiers"
         }
         override suspend fun setTextSelection(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.TextSelectionType, xTwip: Twip, yTwip: Twip) {
@@ -1398,11 +1908,29 @@ class EditorViewModelTest {
             imeLog += "${phase.name}:$text"
         }
         override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
-        override suspend fun sendJsDialogAction(sessionId: SessionId, viewId: ViewId, dialogId: String, widgetId: String, action: String, data: String?) = Unit
+        override suspend fun sendJsDialogAction(
+            sessionId: SessionId,
+            viewId: ViewId,
+            dialogId: String,
+            widgetId: String,
+            action: String,
+            data: String?,
+            widgetType: String,
+        ) {
+            jsDialogLog += if (widgetType.isNotBlank()) "$dialogId:$widgetId:$widgetType:$action" else "$dialogId:$widgetId:$action"
+        }
         override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> {
             saveGate?.await()
             saveWorkingCopyCount++
             lastExportFormat = exportFormatFilter
+            if (targetPath != null) {
+                val payload = if (exportFormatFilter.equals("pdf", ignoreCase = true)) {
+                    "%PDF-1.4\n%%EOF\n"
+                } else {
+                    "EXPORTED-${exportFormatFilter.orEmpty()}"
+                }
+                File(targetPath).writeText(payload)
+            }
             return Result.success(Unit)
         }
         override suspend fun trimNativeMemory(level: Int) = Unit

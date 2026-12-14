@@ -69,9 +69,6 @@ internal enum class TrackChangesDeckMode {
 
     /** Recording, visibility, accept/reject all & document comparison (Calc). */
     CALC_SUMMARY,
-
-    /** Document comparison & toggle record shortcut (Impress / Draw). */
-    COMPARE_ONLY,
 }
 
 @StringRes
@@ -92,10 +89,12 @@ internal fun SuiteInspectorScaffold(
     activeDeck: InspectorDeckType,
     onSelectDeck: (InspectorDeckType) -> Unit,
     modifier: Modifier = Modifier,
+    availableDecks: List<InspectorDeckType> = InspectorDeckType.entries,
     content: @Composable (InspectorDeckType) -> Unit,
 ) {
-    val decks = InspectorDeckType.entries
-    val selectedIdx = decks.indexOf(activeDeck).coerceAtLeast(0)
+    val decks = availableDecks.ifEmpty { InspectorDeckType.entries }
+    val effectiveDeck = if (activeDeck in decks) activeDeck else decks.first()
+    val selectedIdx = decks.indexOf(effectiveDeck).coerceAtLeast(0)
 
     Surface(modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -106,7 +105,7 @@ internal fun SuiteInspectorScaffold(
             ) {
                 decks.forEach { deck ->
                     Tab(
-                        selected = deck == activeDeck,
+                        selected = deck == effectiveDeck,
                         onClick = { onSelectDeck(deck) },
                         text = {
                             Text(
@@ -118,7 +117,7 @@ internal fun SuiteInspectorScaffold(
                     )
                 }
             }
-            content(activeDeck)
+            content(effectiveDeck)
         }
     }
 }
@@ -200,7 +199,7 @@ internal fun SharedStylesDeck(
     isReadOnly: Boolean,
     activeSidebarJsDialog: JsDialogPayload?,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (String, String, String, String?) -> Unit,
+    onJsDialogAction: (String, String, String, String, String?) -> Unit,
     quickStyles: List<QuickStylePreset> = emptyList(),
     @StringRes quickStylesHeaderRes: Int? = null,
     styleFamilyName: String = "ParagraphStyles",
@@ -453,82 +452,78 @@ internal fun SharedTrackChangesDeck(
             .padding(LibreSpacing.md),
         verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
     ) {
-        if (mode != TrackChangesDeckMode.COMPARE_ONLY) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.suite_track_record),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Switch(
-                        checked = state.isRecording,
-                        onCheckedChange = { onExecuteUno(UnoCommand.TRACK_CHANGES, emptyMap()) },
-                        enabled = !isReadOnly,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.suite_track_show),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Switch(
-                        checked = state.isShowingChanges,
-                        onCheckedChange = { onExecuteUno(UnoCommand.SHOW_TRACKED_CHANGES, emptyMap()) },
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.suite_track_record),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = state.isRecording,
+                    onCheckedChange = { onExecuteUno(UnoCommand.TRACK_CHANGES, emptyMap()) },
+                    enabled = !isReadOnly,
+                )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.suite_track_show),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Switch(
+                    checked = state.isShowingChanges,
+                    onCheckedChange = { onExecuteUno(UnoCommand.SHOW_TRACKED_CHANGES, emptyMap()) },
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
+        }
 
-            item {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    if (mode == TrackChangesDeckMode.FULL) {
-                        OutlinedButton(
-                            onClick = { onExecuteUno(UnoCommand.PREVIOUS_TRACKED_CHANGE, emptyMap()) },
-                        ) { Text(stringResource(R.string.suite_track_prev)) }
-                        OutlinedButton(
-                            onClick = { onExecuteUno(UnoCommand.NEXT_TRACKED_CHANGE, emptyMap()) },
-                        ) { Text(stringResource(R.string.suite_track_next)) }
-                        FilledTonalButton(
-                            onClick = { onExecuteUno(UnoCommand.ACCEPT_TRACKED_CHANGE, emptyMap()) },
-                            enabled = !isReadOnly,
-                        ) { Text(stringResource(R.string.suite_track_accept)) }
-                        OutlinedButton(
-                            onClick = { onExecuteUno(UnoCommand.REJECT_TRACKED_CHANGE, emptyMap()) },
-                            enabled = !isReadOnly,
-                        ) { Text(stringResource(R.string.suite_track_reject)) }
-                        Button(
-                            onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
-                            enabled = !isReadOnly,
-                        ) { Text(stringResource(R.string.suite_track_accept_all)) }
-                    } else {
-                        FilledTonalButton(
-                            onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
-                            enabled = !isReadOnly,
-                        ) { Text(stringResource(R.string.suite_track_accept_all)) }
-                    }
+        item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+            ) {
+                if (mode == TrackChangesDeckMode.FULL) {
                     OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.REJECT_ALL_TRACKED_CHANGES, emptyMap()) },
+                        onClick = { onExecuteUno(UnoCommand.PREVIOUS_TRACKED_CHANGE, emptyMap()) },
+                    ) { Text(stringResource(R.string.suite_track_prev)) }
+                    OutlinedButton(
+                        onClick = { onExecuteUno(UnoCommand.NEXT_TRACKED_CHANGE, emptyMap()) },
+                    ) { Text(stringResource(R.string.suite_track_next)) }
+                    FilledTonalButton(
+                        onClick = { onExecuteUno(UnoCommand.ACCEPT_TRACKED_CHANGE, emptyMap()) },
                         enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_track_reject_all)) }
+                    ) { Text(stringResource(R.string.suite_track_accept)) }
+                    OutlinedButton(
+                        onClick = { onExecuteUno(UnoCommand.REJECT_TRACKED_CHANGE, emptyMap()) },
+                        enabled = !isReadOnly,
+                    ) { Text(stringResource(R.string.suite_track_reject)) }
+                    Button(
+                        onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
+                        enabled = !isReadOnly,
+                    ) { Text(stringResource(R.string.suite_track_accept_all)) }
+                } else {
+                    FilledTonalButton(
+                        onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
+                        enabled = !isReadOnly,
+                    ) { Text(stringResource(R.string.suite_track_accept_all)) }
                 }
+                OutlinedButton(
+                    onClick = { onExecuteUno(UnoCommand.REJECT_ALL_TRACKED_CHANGES, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_track_reject_all)) }
             }
         }
 
         item {
-            if (mode != TrackChangesDeckMode.COMPARE_ONLY) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
-            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -558,13 +553,6 @@ internal fun SharedTrackChangesDeck(
                             modifier = Modifier.padding(end = LibreSpacing.xs),
                         )
                         Text(stringResource(R.string.suite_compare_pick_button))
-                    }
-                    if (mode == TrackChangesDeckMode.COMPARE_ONLY) {
-                        OutlinedButton(
-                            onClick = { onExecuteUno(UnoCommand.TRACK_CHANGES, emptyMap()) },
-                            enabled = !isReadOnly,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(stringResource(R.string.suite_track_record)) }
                     }
                 }
             }

@@ -1,6 +1,10 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.common.ZipReadLimits
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.lok.LokUserProfile
 import com.libreproject.core.model.CustomFontEntry
@@ -11,9 +15,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -65,7 +66,7 @@ class TemplateAndFontVault @Inject constructor(
     }
 
     suspend fun importTemplate(originUri: DocumentUri): Result<DocumentTemplateItem> = withContext(ioDispatcher) {
-        runCatching {
+        suspendRunCatching {
             val meta = originConnector.resolveMetadata(originUri).getOrThrow()
             val ext = meta.displayName.substringAfterLast('.', "").lowercase()
             require(ext in SUPPORTED_TEMPLATE_EXTENSIONS) {
@@ -76,6 +77,13 @@ class TemplateAndFontVault @Inject constructor(
                 .ifBlank { "Template_${System.currentTimeMillis()}" }
             val dest = File(templatesDirectory(), "${safeBase}.$ext")
             originConnector.copyToWorkingFile(originUri, dest).getOrThrow()
+            try {
+                // Validate archive structure and entry caps before accepting the imported template.
+                BoundedZipReader.listEntryNames(dest, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
+            } catch (err: Throwable) {
+                dest.delete()
+                throw err
+            }
             DocumentTemplateItem(
                 id = dest.name,
                 displayName = safeBase.replace('_', ' '),
@@ -93,40 +101,46 @@ class TemplateAndFontVault @Inject constructor(
         target.exists() && target.delete()
     }
 
-    /** Instantiates a fresh editable `.odt`/`.ods`/`.odp` document from [template]. */
+    /** Instantiates a fresh editable `.odt`/`.ods`/`.odp` document from [template] using bounded ZIP reading and ODF packaging rules. */
     suspend fun createDocumentFromTemplate(template: DocumentTemplateItem): Result<DocumentUri> =
         withContext(ioDispatcher) {
-            runCatching {
+            suspendRunCatching {
                 val src = File(template.localFilePath)
                 require(src.exists()) { "Template file not found: ${template.displayName}" }
                 val docsDir = File(originConnector.workingSessionsRootDir().parentFile, "local_documents").apply {
                     mkdirs()
                 }
-                val (targetExt, targetMime) = when (template.family) {
-                    DocumentFamily.CALC -> "ods" to "application/vnd.oasis.opendocument.spreadsheet"
-                    DocumentFamily.IMPRESS -> "odp" to "application/vnd.oasis.opendocument.presentation"
-                    else -> "odt" to "application/vnd.oasis.opendocument.text"
-                }
+                val (targetExt, targetMime) = OdfFormats.extensionAndMimeFor(
+                    when (template.family) {
+                        DocumentFamily.CALC -> DocumentFamily.CALC
+                        DocumentFamily.IMPRESS -> DocumentFamily.IMPRESS
+                        else -> DocumentFamily.WRITER
+                    },
+                )
                 val cleanTitle = template.displayName.removePrefix("builtin ").replace(' ', '_')
                 val dest = File(docsDir, "${cleanTitle}_${System.currentTimeMillis()}.$targetExt")
 
-                val entries = linkedMapOf<String, ByteArray>()
-                ZipInputStream(src.inputStream().buffered()).use { zip ->
-                    var entry = zip.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory) entries[entry.name] = zip.readBytes()
-                        zip.closeEntry()
-                        entry = zip.nextEntry
+                val sourceEntries = OdfPackage.readEntries(src, ZipReadLimits.PACKAGE_LIMITS)
+                    .filterNot { it.name == OdfPackage.MIMETYPE_ENTRY }
+                val hasManifest = sourceEntries.any { it.name == OdfPackage.MANIFEST_ENTRY }
+                val normalizedEntries = if (hasManifest) {
+                    sourceEntries.map { entry ->
+                        if (entry.name == OdfPackage.MANIFEST_ENTRY) {
+                            val updatedXml = OdfPackage.withRootMediaType(
+                                entry.bytes.toString(Charsets.UTF_8),
+                                targetMime,
+                            )
+                            OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, updatedXml.toByteArray(Charsets.UTF_8), entry.method)
+                        } else {
+                            entry
+                        }
                     }
+                } else {
+                    val manifestXml = OdfPackage.buildManifest(targetMime, sourceEntries.map { it.name })
+                    sourceEntries + OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, manifestXml.toByteArray(Charsets.UTF_8))
                 }
-                entries["mimetype"] = targetMime.toByteArray(Charsets.US_ASCII)
-                ZipOutputStream(dest.outputStream().buffered()).use { zip ->
-                    for ((name, bytes) in entries) {
-                        zip.putNextEntry(ZipEntry(name))
-                        zip.write(bytes)
-                        zip.closeEntry()
-                    }
-                }
+                // First entry is always STORED `mimetype`, followed by entries, fsynced and atomically moved.
+                OdfPackage.writeAtomically(dest, targetMime, normalizedEntries)
                 DocumentUri(dest.toURI().toString())
             }
         }
@@ -153,7 +167,9 @@ class TemplateAndFontVault @Inject constructor(
     }
 
     /** The engine's user font directory (LibreOffice loads it when it starts). */
-    fun engineFontsDirectory(): File = LokUserProfile.fontsDir(originConnector.workingSessionsRootDir().parentFile)
+    fun engineFontsDirectory(): File = LokUserProfile.fontsDir(
+        originConnector.workingSessionsRootDir().absoluteFile.parentFile ?: originConnector.workingSessionsRootDir(),
+    )
 
     /** Makes the engine font directory hold exactly the vault's fonts. */
     private fun syncEngineFonts() {
@@ -236,14 +252,12 @@ class TemplateAndFontVault @Inject constructor(
         for ((fileName, mime, xml) in builtIns) {
             val f = File(dir, fileName)
             if (f.exists()) continue
-            ZipOutputStream(f.outputStream().buffered()).use { zip ->
-                zip.putNextEntry(ZipEntry("mimetype"))
-                zip.write(mime.toByteArray(Charsets.US_ASCII))
-                zip.closeEntry()
-                zip.putNextEntry(ZipEntry("content.xml"))
-                zip.write(xml.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-            }
+            val contentEntry = OdfPackage.Entry("content.xml", xml.toByteArray(Charsets.UTF_8))
+            val manifestEntry = OdfPackage.Entry(
+                OdfPackage.MANIFEST_ENTRY,
+                OdfPackage.buildManifest(mime, listOf("content.xml")).toByteArray(Charsets.UTF_8),
+            )
+            OdfPackage.writeAtomically(f, mime, listOf(contentEntry, manifestEntry))
         }
     }
 

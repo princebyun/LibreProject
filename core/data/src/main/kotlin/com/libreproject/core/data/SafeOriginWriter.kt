@@ -162,7 +162,13 @@ internal object SafeOriginWriter {
         val input = target.openCurrentContent() ?: return null
         val backup = File.createTempFile("origin_", ".bak", backupDir)
         try {
-            input.use { src -> FileOutputStream(backup).use { dst -> src.copyTo(dst) } }
+            input.use { src ->
+                FileOutputStream(backup).use { dst ->
+                    src.copyTo(dst)
+                    dst.flush()
+                    dst.fd.sync()
+                }
+            }
         } catch (e: Throwable) {
             backup.delete()
             throw e
@@ -178,6 +184,7 @@ internal object SafeOriginWriter {
             target.openTruncatingStream().use { output ->
                 FileInputStream(source).use { input -> input.copyTo(output) }
                 output.flush()
+                runCatching { (output as? FileOutputStream)?.fd?.sync() }
             }
         }
     }

@@ -391,6 +391,8 @@ enum class ExportFormat(
     XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
     ODP("odp", "application/vnd.oasis.opendocument.presentation", "odp"),
     PPTX("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+    ODG("odg", "application/vnd.oasis.opendocument.graphics", "odg"),
+    ODF("odf", "application/vnd.oasis.opendocument.formula", "odf"),
     PDF("pdf", "application/pdf", "pdf");
 
     fun suggestedFileName(currentDisplayName: String): String {
@@ -404,9 +406,19 @@ enum class ExportFormat(
             DocumentFamily.WRITER -> listOf(ODT, DOCX, PDF)
             DocumentFamily.CALC -> listOf(ODS, XLSX, PDF)
             DocumentFamily.IMPRESS -> listOf(ODP, PPTX, PDF)
-            DocumentFamily.DRAW -> listOf(PDF)
-            DocumentFamily.MATH -> listOf(PDF)
+            DocumentFamily.DRAW -> listOf(ODG, PDF)
+            DocumentFamily.MATH -> listOf(ODF, PDF)
             DocumentFamily.BASE -> listOf(PDF)
+        }
+
+        /** Preferred writable OpenDocument format when creating an editable copy of a read-only file. */
+        fun editableCopyFor(family: DocumentFamily): ExportFormat = when (family) {
+            DocumentFamily.WRITER -> ODT
+            DocumentFamily.CALC -> ODS
+            DocumentFamily.IMPRESS -> ODP
+            DocumentFamily.DRAW -> ODG
+            DocumentFamily.MATH -> ODF
+            DocumentFamily.BASE -> ODT
         }
     }
 }
@@ -577,8 +589,6 @@ data class ImpressDrawState(
     val isMasterView: Boolean = false,
     val isBezierEditMode: Boolean = false,
     val selectedSlideIndices: Set<Int> = emptySet(),
-    val activeTransitionId: String = "none",
-    val transitionDurationSec: Float = 1.0f,
     val layers: List<DrawLayer> = DEFAULT_DRAW_LAYERS,
     val activeLayerIndex: Int = 0,
     val slideshow: SlideshowState = SlideshowState(),

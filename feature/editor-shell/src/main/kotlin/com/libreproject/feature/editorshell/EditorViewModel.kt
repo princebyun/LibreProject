@@ -53,12 +53,13 @@ class EditorViewModel @Inject constructor(
     private val canvas = EditorCanvasInputHandler(host, markModified)
     private val writer = EditorWriterHandler(host, markModified, workingCopyCoordinator)
     private val calc = EditorCalcHandler(host, markModified)
-    private val presentation = EditorPresentationHandler(host, markModified)
+    private val presentation = EditorPresentationHandler(host, markModified, workingCopyCoordinator)
     private val services = EditorDocumentServicesHandler(
         host = host,
         persistence = persistence,
         workingCopyCoordinator = workingCopyCoordinator,
         compareWithDocument = writer::compareWithSecondaryDocument,
+        reloadOriginDocument = sessionController::reloadDocument,
     )
 
     init {
@@ -81,7 +82,10 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onIntent(intent: EditorIntent) {
-        if (_uiState.value.isClosing && intent !is EditorIntent.OpenDocument) {
+        val state = _uiState.value
+        if ((state.isClosing || state.loadingPhase == EditorUiState.LoadingPhase.Closed) &&
+            intent !is EditorIntent.OpenDocument
+        ) {
             return
         }
         when (intent) {
@@ -93,11 +97,15 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.OpenDocument -> sessionController.openDocument(intent.uri)
             EditorIntent.RetryOpen -> sessionController.retryOpen()
             is EditorIntent.SubmitPassword -> sessionController.submitPassword(intent.password)
+            EditorIntent.OpenReadOnlyWithoutModifyPassword -> sessionController.openReadOnlyWithoutModifyPassword()
+            is EditorIntent.SaveEditableCopyAndOpen -> {
+                persistence.saveEditableCopyAndOpen(intent.format, intent.targetUri, sessionController::reloadDocument)
+            }
             is EditorIntent.ExecuteUno -> executeUno(intent)
             is EditorIntent.SelectPart -> {
                 val session = _uiState.value.session ?: return
-                viewModelScope.launch {
-                    lokEngineGateway.selectPart(session.sessionId, intent.partIndex)
+                host.launchEngine {
+                    lokEngineGateway.selectPart(session.sessionId, intent.partIndex).getOrThrow()
                 }
             }
             is EditorIntent.UpdateZoomMilli -> {
@@ -109,28 +117,19 @@ class EditorViewModel @Inject constructor(
             EditorIntent.OnAppBackgrounded -> persistence.checkpointNow()
             is EditorIntent.ToggleInspectorDeck -> {
                 _uiState.update { current ->
-                    val next = if (current.activeInspectorSheet == intent.deck) null else intent.deck
+                    val requested = normalizeInspectorDeck(intent.deck, current.session?.family)
+                    val next = if (current.activeInspectorSheet == requested) null else requested
                     current.copy(activeInspectorSheet = next)
                 }
             }
             is EditorIntent.SelectInspectorDeck -> {
-                _uiState.update { it.copy(activeInspectorSheet = intent.deck) }
+                _uiState.update { current ->
+                    current.copy(activeInspectorSheet = normalizeInspectorDeck(intent.deck, current.session?.family))
+                }
             }
             EditorIntent.ExitInPlaceOle -> exitActiveOleObject()
             is EditorIntent.HandleDesktopShortcut -> handleDesktopShortcut(intent.command)
-            is EditorIntent.DispatchJsDialogEvent -> {
-                val session = _uiState.value.session ?: return
-                viewModelScope.launch {
-                    lokEngineGateway.sendJsDialogAction(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        dialogId = intent.dialogId,
-                        widgetId = intent.widgetId,
-                        action = intent.action,
-                        data = intent.data,
-                    )
-                }
-            }
+            is EditorIntent.DispatchJsDialogEvent -> dispatchJsDialogEvent(intent)
             is EditorIntent.DismissJsDialog -> dismissJsDialog(intent.dialogId)
             EditorIntent.RequestNavigateBack -> handleBackPriorityChain()
         }
@@ -142,7 +141,10 @@ class EditorViewModel @Inject constructor(
             return
         }
         val session = _uiState.value.session ?: return
-        viewModelScope.launch {
+        if (session.isReadOnly && !isReadOnlyAllowedUnoCommand(intent.command)) {
+            return
+        }
+        host.launchEngine {
             lokEngineGateway.postUnoCommand(
                 sessionId = session.sessionId,
                 viewId = session.primaryViewId,
@@ -155,32 +157,75 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    private fun dispatchJsDialogEvent(intent: EditorIntent.DispatchJsDialogEvent) {
+        val session = _uiState.value.session ?: return
+        val isCloseAction = intent.action.equals("close", ignoreCase = true) ||
+            intent.widgetId.equals("cancel", ignoreCase = true) ||
+            intent.widgetId.equals("close", ignoreCase = true)
+        if (session.isReadOnly && !isCloseAction) {
+            return
+        }
+        host.launchEngine {
+            lokEngineGateway.sendJsDialogAction(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                dialogId = intent.dialogId,
+                widgetId = intent.widgetId,
+                action = intent.action,
+                data = intent.data,
+                widgetType = intent.widgetType,
+            )
+        }
+    }
+
     private fun dismissJsDialog(dialogId: String) {
         val session = _uiState.value.session
         if (session != null) {
-            viewModelScope.launch {
+            host.launchEngine {
                 lokEngineGateway.sendJsDialogAction(
                     sessionId = session.sessionId,
                     viewId = session.primaryViewId,
                     dialogId = dialogId,
                     widgetId = "cancel",
                     action = "close",
+                    widgetType = "dialog",
                 )
             }
         }
-        _uiState.update { it.copy(activeModalJsDialog = null) }
+        _uiState.update { current ->
+            current.copy(
+                activePopupJsDialog = current.activePopupJsDialog?.takeUnless { it.dialogId == dialogId },
+                activeModalJsDialog = current.activeModalJsDialog?.takeUnless { it.dialogId == dialogId },
+            )
+        }
+    }
+
+    private fun normalizeInspectorDeck(
+        deck: InspectorDeckType?,
+        family: DocumentFamily?,
+    ): InspectorDeckType? {
+        if (deck == null) return null
+        val isImpressOrDraw = family == DocumentFamily.IMPRESS || family == DocumentFamily.DRAW
+        return if (isImpressOrDraw && deck == InspectorDeckType.TRACK_CHANGES) {
+            InspectorDeckType.PROPERTIES
+        } else {
+            deck
+        }
     }
 
     /**
      * ARCHITECTURE.md Section 6.3 deterministic BackHandler priority chain:
-     * 1. Modal JSDialog -> 2. Inspector Sheet -> 3. Search Bar -> 4. In-place OLE
-     * -> 5. Active text/graphic selection -> 6. Close Session.
+     * 1. Slideshow -> 2. Popup/Modal JSDialog -> 3. Inspector Sheet -> 4. Search Bar -> 5. In-place OLE
+     * -> 6. Active text/graphic selection -> 7. Close Session.
      */
     private fun handleBackPriorityChain() {
         val state = _uiState.value
         when {
             state.impressDrawState.slideshow.isActive -> {
                 onIntent(EditorIntent.StopSlideshow)
+            }
+            state.activePopupJsDialog != null -> {
+                dismissJsDialog(state.activePopupJsDialog.dialogId)
             }
             state.activeModalJsDialog != null -> {
                 dismissJsDialog(state.activeModalJsDialog.dialogId)
@@ -206,7 +251,7 @@ class EditorViewModel @Inject constructor(
                 state.selectionOverlay.cellSelectionArea != null ||
                 state.selectionOverlay.graphicSelection != null -> {
                 state.session?.let { session ->
-                    viewModelScope.launch { lokEngineGateway.pressEscape(session) }
+                    host.launchEngine { lokEngineGateway.pressEscape(session) }
                 }
                 _uiState.update { current ->
                     current.copy(
@@ -221,7 +266,10 @@ class EditorViewModel @Inject constructor(
                     )
                 }
             }
-            else -> persistence.closeDocumentFromBack()
+            else -> {
+                sessionController.cancelPendingOpen()
+                persistence.closeDocumentFromBack()
+            }
         }
     }
 
@@ -268,7 +316,7 @@ class EditorViewModel @Inject constructor(
 
     private fun exitActiveOleObject() {
         _uiState.value.session?.let { session ->
-            viewModelScope.launch { lokEngineGateway.pressEscape(session) }
+            host.launchEngine { lokEngineGateway.pressEscape(session) }
         }
         _uiState.update { current ->
             current.copy(
@@ -295,25 +343,42 @@ class EditorViewModel @Inject constructor(
     companion object {
         const val AUTO_CHECKPOINT_IDLE_DELAY_MS: Long = 15_000L
 
-        /** Commands that only read, navigate or open a dialog: running them does not modify the document. */
-        private val NON_MUTATING_UNO_COMMANDS: Set<String> = setOf(
+        /** Pure viewing, copying, navigation and search commands allowed on read-only sessions. */
+        private val READ_ONLY_ALLOWED_UNO_COMMANDS: Set<String> = setOf(
             ".uno:Copy",
             ".uno:SelectAll",
             ".uno:PageUp",
             ".uno:PageDown",
-            ".uno:Save",
             ".uno:ExecuteSearch",
             ".uno:WordCountDialog",
             ".uno:Navigator",
             ".uno:DesignerDialog",
-            ".uno:ParagraphDialog",
-            ".uno:PageDialog",
-            ".uno:TableDialog",
             ".uno:ShowTrackedChanges",
             ".uno:NextTrackedChange",
             ".uno:PreviousTrackedChange",
             ".uno:GoToCell",
             ".uno:Cancel",
+            ".uno:FreezePanes",
+            ".uno:FreezePanesFirstRow",
+            ".uno:FreezePanesFirstColumn",
+            ".uno:SlideMasterPage",
+            ".uno:NormalMultiPaneGUI",
+            ".uno:NotesMode",
+            ".uno:Presentation",
+            ".uno:PrintDefault",
+            ".uno:SearchDialog",
+            ".uno:SaveAs",
+            ".uno:ZoomPlus",
+            ".uno:ZoomMinus",
+            ".uno:Zoom100Percent",
+        )
+
+        /** Commands that only read, navigate or open a dialog: running them does not modify the document. */
+        private val NON_MUTATING_UNO_COMMANDS: Set<String> = READ_ONLY_ALLOWED_UNO_COMMANDS + setOf(
+            ".uno:Save",
+            ".uno:ParagraphDialog",
+            ".uno:PageDialog",
+            ".uno:TableDialog",
             ".uno:FunctionDialog",
             ".uno:DataSort",
             ".uno:DataFilterStandardFilter",
@@ -326,15 +391,8 @@ class EditorViewModel @Inject constructor(
             ".uno:DiagramType",
             ".uno:DataRanges",
             ".uno:FormatChartArea",
-            ".uno:FreezePanes",
-            ".uno:FreezePanesFirstRow",
-            ".uno:FreezePanesFirstColumn",
-            ".uno:SlideMasterPage",
-            ".uno:NormalMultiPaneGUI",
-            ".uno:NotesMode",
             ".uno:CustomAnimation",
             ".uno:SlideChangeWindow",
-            ".uno:Presentation",
             ".uno:ToggleObjectBezierMode",
             ".uno:TransformDialog",
             ".uno:ChangeFont",
@@ -343,14 +401,11 @@ class EditorViewModel @Inject constructor(
             ".uno:ChangeAlignment",
             ".uno:Signature",
             ".uno:MacroDialog",
-            ".uno:PrintDefault",
-            ".uno:SearchDialog",
             ".uno:HyperlinkDialog",
-            ".uno:SaveAs",
-            ".uno:ZoomPlus",
-            ".uno:ZoomMinus",
-            ".uno:Zoom100Percent",
         )
+
+        private fun isReadOnlyAllowedUnoCommand(command: UnoCommand): Boolean =
+            command.command in READ_ONLY_ALLOWED_UNO_COMMANDS
 
         private fun isMutatingUnoCommand(command: UnoCommand): Boolean =
             command.command !in NON_MUTATING_UNO_COMMANDS

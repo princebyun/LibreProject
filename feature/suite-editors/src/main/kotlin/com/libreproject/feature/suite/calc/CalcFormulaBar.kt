@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,9 +49,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -132,6 +135,20 @@ private val FORMULA_FUNCTION_PREFIX_CHARS = setOf(
 )
 
 /**
+ * Syncs the formula bar's [TextFieldValue] with externally mutated [stateText] (e.g. inserting a
+ * template via the Function Wizard or switching cells) so the caret moves to the end of the
+ * inserted text instead of staying stale at index 0.
+ */
+internal fun reconcileFormulaFieldValue(
+    current: TextFieldValue,
+    stateText: String,
+): TextFieldValue = if (current.text == stateText) {
+    current
+} else {
+    TextFieldValue(text = stateText, selection = TextRange(stateText.length))
+}
+
+/**
  * WindowSizeClass-adaptive Calc Formula Bar (ARCHITECTURE.md Section 6.2):
  * - Compact: IME-sticky single-line strip above the soft keyboard
  * - Medium: Top-docked formula bar + fx Function Wizard + AutoSum
@@ -155,6 +172,17 @@ fun CalcFormulaBar(
     var nameBoxMenuExpanded by remember { mutableStateOf(false) }
     var draftAddress by remember(calcState.activeAddressLabel) {
         mutableStateOf(calcState.activeAddressLabel)
+    }
+    var formulaFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = calcState.formulaInputText,
+                selection = TextRange(calcState.formulaInputText.length),
+            ),
+        )
+    }
+    LaunchedEffect(calcState.formulaInputText) {
+        formulaFieldValue = reconcileFormulaFieldValue(formulaFieldValue, calcState.formulaInputText)
     }
 
     Surface(
@@ -260,8 +288,12 @@ fun CalcFormulaBar(
             }
 
             OutlinedTextField(
-                value = calcState.formulaInputText,
-                onValueChange = onFormulaInputChange,
+                value = formulaFieldValue,
+                onValueChange = { next ->
+                    val textChanged = next.text != formulaFieldValue.text
+                    formulaFieldValue = next
+                    if (textChanged) onFormulaInputChange(next.text)
+                },
                 readOnly = isReadOnly,
                 placeholder = {
                     Text(
@@ -277,7 +309,7 @@ fun CalcFormulaBar(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        if (!isReadOnly) onCommitFormula(calcState.formulaInputText)
+                        if (!isReadOnly) onCommitFormula(formulaFieldValue.text)
                     },
                 ),
                 modifier = Modifier.weight(1f),

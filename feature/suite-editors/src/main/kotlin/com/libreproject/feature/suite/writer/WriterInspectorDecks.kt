@@ -72,7 +72,7 @@ fun WriterInspectorDecks(
     onZoomStep: (Int) -> Unit,
     onSelectPart: (Int) -> Unit,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (dialogId: String, widgetId: String, action: String, data: String?) -> Unit,
+    onJsDialogAction: (dialogId: String, widgetId: String, widgetType: String, action: String, data: String?) -> Unit,
     onAddComment: (String) -> Unit,
     onReplyComment: (parentId: String, text: String) -> Unit,
     onResolveComment: (String) -> Unit,
@@ -197,7 +197,7 @@ private fun PropertiesDeck(
     isReadOnly: Boolean,
     activeSidebarJsDialog: JsDialogPayload?,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (String, String, String, String?) -> Unit,
+    onJsDialogAction: (String, String, String, String, String?) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -299,7 +299,7 @@ private fun WriterInspectorDecksPreview() {
             onZoomStep = {},
             onSelectPart = {},
             onExecuteUno = { _, _ -> },
-            onJsDialogAction = { _, _, _, _ -> },
+            onJsDialogAction = { _, _, _, _, _ -> },
             onAddComment = {},
             onReplyComment = { _, _ -> },
             onResolveComment = {},

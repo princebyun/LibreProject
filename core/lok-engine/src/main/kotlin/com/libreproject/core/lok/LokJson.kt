@@ -47,9 +47,15 @@ internal object LokJson {
         }.toString()
     }
 
-    /** A JSDialog widget event: `{"id":…,"cmd":…,"data":…}` (`data` omitted when null). */
-    fun dialogEvent(widgetId: String, action: String, data: String?): String = buildJsonObject {
+    /** A JSDialog widget event: `{"id":…,"type":…,"cmd":…,"data":…}` (`type`/`data` omitted when blank/null). */
+    fun dialogEvent(
+        widgetId: String,
+        action: String,
+        data: String?,
+        widgetType: String = "",
+    ): String = buildJsonObject {
         put("id", widgetId)
+        if (widgetType.isNotBlank()) put("type", widgetType)
         put("cmd", action)
         if (data != null) put("data", data)
     }.toString()

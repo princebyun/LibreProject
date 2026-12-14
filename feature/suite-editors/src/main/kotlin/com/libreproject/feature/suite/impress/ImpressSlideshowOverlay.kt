@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.hardware.display.DisplayManager
-import android.view.Display
+import android.os.Build
+import android.view.View
+import android.view.WindowInsets as PlatformWindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusable
@@ -52,7 +55,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -74,7 +76,6 @@ import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
-import com.libreproject.core.model.PresentationStrokePoint
 import com.libreproject.core.model.SlideshowState
 import com.libreproject.feature.suite.R
 import kotlinx.coroutines.delay
@@ -121,6 +122,8 @@ fun ImpressSlideshowOverlay(
     onExternalDisplayChanged: (String?) -> Unit,
     onExitSlideshow: () -> Unit,
     modifier: Modifier = Modifier,
+    isReadOnly: Boolean = false,
+    onEditDocumentNotes: (Int) -> Unit = {},
     /** Width / height of a slide. */
     slideAspectRatio: Float = 16f / 9f,
     /** Renders a slide (by part index) about `widthPx` wide; null shows the text placeholder. */
@@ -137,11 +140,24 @@ fun ImpressSlideshowOverlay(
 
     val latestState by rememberUpdatedState(state)
     val latestSlideKey by rememberUpdatedState(currentSlideKey)
-    val latestOnUpdateLaser by rememberUpdatedState(onUpdateLaser)
     val latestOnAppendStroke by rememberUpdatedState(onAppendInkStroke)
     val latestOnExternalDisplayChanged by rememberUpdatedState(onExternalDisplayChanged)
+    val latestDocumentTitle by rememberUpdatedState(documentTitle)
+    val latestSlideNumber by rememberUpdatedState(slideIdx + 1)
+    val latestTotalSlides by rememberUpdatedState(visibleSlides.size.coerceAtLeast(1))
+    val latestSlideName by rememberUpdatedState(currentSlide?.name.orEmpty())
+    val latestCurrentStrokes by rememberUpdatedState(currentStrokes)
+    val latestAspectRatio by rememberUpdatedState(slideAspectRatio)
 
-    val liveDraftPoints = remember { mutableStateListOf<PresentationStrokePoint>() }
+    // Held outside composition reads so laser/ink drag frames only invalidate Canvas draw and external monitor.
+    val liveAnnotations = remember { SlideshowLiveAnnotationState() }
+    LaunchedEffect(state.isLaserActive, state.isInkModeActive, currentSlideKey) {
+        if (!state.isLaserActive) liveAnnotations.laserPoint = null
+        if (!state.isInkModeActive) liveAnnotations.draftPoints.clear()
+    }
+    LaunchedEffect(currentSlideKey) {
+        liveAnnotations.clear()
+    }
 
     // Rendered slides, by part and size; the next slide is rendered ahead so stepping is instant.
     var stageWidthPx by remember { mutableIntStateOf(0) }
@@ -170,7 +186,7 @@ fun ImpressSlideshowOverlay(
         if (target != latestSlideIdx) latestOnGoToSlide(target)
     }
 
-    // Keep the presenter screen awake for the duration of the slideshow without clobbering pre-existing flags.
+    // Keep the presenter screen awake and enter immersive fullscreen (system bars hidden with swipe reveal).
     DisposableEffect(context) {
         val window = context.findActivity()?.window
         val hadKeepScreenOn = window != null &&
@@ -178,9 +194,48 @@ fun ImpressSlideshowOverlay(
         if (window != null && !hadKeepScreenOn) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+        var previousLegacyVisibility: Int? = null
+        var previousBarsBehavior: Int? = null
+        if (window != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val controller = window.insetsController
+                if (controller != null) {
+                    previousBarsBehavior = controller.systemBarsBehavior
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(PlatformWindowInsets.Type.systemBars())
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val decor = window.decorView
+                @Suppress("DEPRECATION")
+                run {
+                    previousLegacyVisibility = decor.systemUiVisibility
+                    decor.systemUiVisibility = decor.systemUiVisibility or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                }
+            }
+        }
         onDispose {
-            if (window != null && !hadKeepScreenOn) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (window != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val controller = window.insetsController
+                    if (controller != null) {
+                        previousBarsBehavior?.let { controller.systemBarsBehavior = it }
+                        controller.show(PlatformWindowInsets.Type.systemBars())
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    previousLegacyVisibility?.let { window.decorView.systemUiVisibility = it }
+                }
+                if (!hadKeepScreenOn) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
             }
         }
     }
@@ -200,29 +255,37 @@ fun ImpressSlideshowOverlay(
         }
     }
 
-    val draftStroke = if (liveDraftPoints.size >= 2) {
-        PresentationInkStroke(
-            points = liveDraftPoints.toList(),
-            colorHex = state.activeInkColorHex,
+    val latestCurrentImage by rememberUpdatedState(currentImage)
+
+    fun buildExternalFrame(): ExternalSlideFrame {
+        val draftPoints = liveAnnotations.draftPoints
+        val draftStroke = if (draftPoints.size >= 2) {
+            PresentationInkStroke(
+                points = draftPoints.toList(),
+                colorHex = latestState.activeInkColorHex,
+            )
+        } else {
+            null
+        }
+        val baseStrokes = latestCurrentStrokes
+        return ExternalSlideFrame(
+            documentTitle = latestDocumentTitle,
+            slideNumber = latestSlideNumber,
+            totalSlides = latestTotalSlides,
+            slideName = latestSlideName,
+            laserPoint = if (latestState.isLaserActive) liveAnnotations.laserPoint ?: latestState.laserPoint else null,
+            strokes = if (draftStroke != null) baseStrokes + draftStroke else baseStrokes,
+            slideBitmap = latestCurrentImage?.asAndroidBitmap(),
+            slideAspectRatio = latestAspectRatio,
         )
-    } else {
-        null
     }
-    val currentExternalFrame = ExternalSlideFrame(
-        documentTitle = documentTitle,
-        slideNumber = slideIdx + 1,
-        totalSlides = visibleSlides.size.coerceAtLeast(1),
-        slideName = currentSlide?.name.orEmpty(),
-        laserPoint = if (state.isLaserActive) state.laserPoint else null,
-        strokes = if (draftStroke != null) currentStrokes + draftStroke else currentStrokes,
-        slideBitmap = currentImage?.asAndroidBitmap(),
-        slideAspectRatio = slideAspectRatio,
-    )
-    val latestExternalFrame by rememberUpdatedState(currentExternalFrame)
 
     // Bind Android DisplayManager + Presentation API for external monitor dual-screen output
     val externalPresentationHolder = remember { arrayOfNulls<ExternalSlidePresentation>(1) }
     var externalPresentationGeneration by remember { mutableIntStateOf(0) }
+    fun pushExternalFrameNow() {
+        externalPresentationHolder[0]?.updateFrame(buildExternalFrame())
+    }
     DisposableEffect(context) {
         val displayManager = context.getSystemService(DisplayManager::class.java)
         fun syncPresentationDisplay() {
@@ -236,7 +299,7 @@ fun ImpressSlideshowOverlay(
                     val created = runCatching {
                         ExternalSlidePresentation(context, externalDisplay).also { presentation ->
                             // Push the live frame right away so mid-slideshow HDMI hot-plug renders immediately.
-                            presentation.updateFrame(latestExternalFrame)
+                            presentation.updateFrame(buildExternalFrame())
                             presentation.show()
                         }
                     }.getOrNull()
@@ -268,7 +331,7 @@ fun ImpressSlideshowOverlay(
         }
     }
 
-    // Push live slide, laser, and ink state to the external monitor Presentation view
+    // Push non-transient slide/strokes/image changes to the external monitor (live drag updates push imperatively).
     LaunchedEffect(
         externalPresentationGeneration,
         documentTitle,
@@ -276,14 +339,12 @@ fun ImpressSlideshowOverlay(
         slideIdx,
         visibleSlides.size,
         state.isLaserActive,
-        state.laserPoint,
         state.activeInkColorHex,
         currentStrokes,
-        liveDraftPoints.size,
         currentImage,
         slideAspectRatio,
     ) {
-        externalPresentationHolder[0]?.updateFrame(currentExternalFrame)
+        pushExternalFrameNow()
     }
 
     Surface(
@@ -382,16 +443,16 @@ fun ImpressSlideshowOverlay(
                             totalSlides = visibleSlides.size.coerceAtLeast(1),
                             slideName = currentSlide?.name.orEmpty(),
                             isLaserActive = state.isLaserActive,
-                            laserPoint = state.laserPoint,
+                            fallbackLaserPoint = state.laserPoint,
                             isInkActive = state.isInkModeActive,
                             activeInkColorHex = state.activeInkColorHex,
                             strokes = currentStrokes,
-                            liveDraftPoints = liveDraftPoints,
+                            liveAnnotations = liveAnnotations,
                             slideImage = currentImage,
                             aspectRatio = slideAspectRatio,
                             onStageWidthChanged = { stageWidthPx = it },
                             onStep = onStageStep,
-                            onLaserMove = { pt -> latestOnUpdateLaser(pt) },
+                            onLiveAnnotationChanged = { pushExternalFrameNow() },
                             onFinishStroke = { pts ->
                                 if (pts.size >= 2) {
                                     latestOnAppendStroke(
@@ -407,7 +468,9 @@ fun ImpressSlideshowOverlay(
                         nextImage = nextImage,
                         aspectRatio = slideAspectRatio,
                         speakerNotes = currentNotes,
+                        isReadOnly = isReadOnly,
                         onUpdateSpeakerNotes = { onUpdateSpeakerNotes(currentSlideKey, it) },
+                        onEditDocumentNotes = { onEditDocumentNotes(currentSlideKey) },
                         onNotesFocusChanged = { isNotesFocused = it },
                         modifier = Modifier
                             .width(300.dp)
@@ -434,16 +497,16 @@ fun ImpressSlideshowOverlay(
                             totalSlides = visibleSlides.size.coerceAtLeast(1),
                             slideName = currentSlide?.name.orEmpty(),
                             isLaserActive = state.isLaserActive,
-                            laserPoint = state.laserPoint,
+                            fallbackLaserPoint = state.laserPoint,
                             isInkActive = state.isInkModeActive,
                             activeInkColorHex = state.activeInkColorHex,
                             strokes = currentStrokes,
-                            liveDraftPoints = liveDraftPoints,
+                            liveAnnotations = liveAnnotations,
                             slideImage = currentImage,
                             aspectRatio = slideAspectRatio,
                             onStageWidthChanged = { stageWidthPx = it },
                             onStep = onStageStep,
-                            onLaserMove = { pt -> latestOnUpdateLaser(pt) },
+                            onLiveAnnotationChanged = { pushExternalFrameNow() },
                             onFinishStroke = { pts ->
                                 if (pts.size >= 2) {
                                     latestOnAppendStroke(
@@ -459,7 +522,9 @@ fun ImpressSlideshowOverlay(
                         nextImage = nextImage,
                         aspectRatio = slideAspectRatio,
                         speakerNotes = currentNotes,
+                        isReadOnly = isReadOnly,
                         onUpdateSpeakerNotes = { onUpdateSpeakerNotes(currentSlideKey, it) },
+                        onEditDocumentNotes = { onEditDocumentNotes(currentSlideKey) },
                         onNotesFocusChanged = { isNotesFocused = it },
                         modifier = Modifier.fillMaxWidth(),
                     )

@@ -19,41 +19,38 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$LOK_VERSION = "26.2.7.3"
-$LOK_BUILD_ID = "08dfbf04dcac895fc3a8d30dbf5a00de1b9dda5e"
-$LOK_GIT_TAG = "libreoffice-26.2.7.3"
-
-$ABI_SOURCES = @{
-    "arm64-v8a" = @{
-        Url = "https://f-droid.org/repo/org.documentfoundation.libreoffice_135.apk"
-        Sha256 = "e921bfb14170824572eb1e33643538803681226427948c245084f5e6356c3775"
-        FileName = "org.documentfoundation.libreoffice_135.apk"
-    }
-    "x86_64" = @{
-        Url = "https://f-droid.org/repo/org.documentfoundation.libreoffice_133.apk"
-        Sha256 = "4c1162398ce8d96ff9dad91165945892f7f57428f3a59a08085d9dd39c125469"
-        FileName = "org.documentfoundation.libreoffice_133.apk"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
+$lockPath = Join-Path $scriptDir "lok-prebuilt.lock"
+if (-not (Test-Path $lockPath)) { throw "Missing lockfile: $lockPath" }
+$lock = @{}
+foreach ($rawLine in (Get-Content -Path $lockPath)) {
+    $trimmed = $rawLine.Trim()
+    if ([string]::IsNullOrEmpty($trimmed) -or $trimmed.StartsWith("#")) { continue }
+    $idx = $trimmed.IndexOf("=")
+    if ($idx -gt 0) {
+        $lock[$trimmed.Substring(0, $idx).Trim()] = $trimmed.Substring($idx + 1).Trim()
     }
 }
 
-$REQUIRED_SO_NAMES = @(
-    "liblo-native-code.so",
-    "libfreebl3.so",
-    "libnspr4.so",
-    "libnss3.so",
-    "libnssckbi.so",
-    "libnssdbm3.so",
-    "libnssutil3.so",
-    "libplc4.so",
-    "libplds4.so",
-    "libsmime3.so",
-    "libsoftokn3.so",
-    "libsqlite3.so",
-    "libssl3.so"
-)
+$LOK_VERSION = $lock["LOK_VERSION"]
+$LOK_BUILD_ID = $lock["LOK_BUILD_ID"]
+$LOK_GIT_TAG = $lock["LOK_GIT_TAG"]
 
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot = (Resolve-Path (Join-Path $scriptDir "..")).Path
+$ABI_SOURCES = @{
+    "arm64-v8a" = @{
+        Url = $lock["ARM64_URL"]
+        Sha256 = $lock["ARM64_SHA256"]
+        FileName = $lock["ARM64_FILENAME"]
+    }
+    "x86_64" = @{
+        Url = $lock["X86_64_URL"]
+        Sha256 = $lock["X86_64_SHA256"]
+        FileName = $lock["X86_64_FILENAME"]
+    }
+}
+
+$REQUIRED_SO_NAMES = @($lock["LOK_REQUIRED_SOS"] -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
 
 function Resolve-ReadelfExe([string]$Root) {
     $sdkDir = $null

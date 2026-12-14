@@ -72,8 +72,6 @@ fun WriterFormattingBar(
     customFontFamilies: List<String> = emptyList(),
 ) {
     val editable = !isReadOnly
-    var showFontMenu by remember { mutableStateOf(false) }
-    var showSizeMenu by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -109,99 +107,13 @@ fun WriterFormattingBar(
 
             ToolbarSectionDivider()
 
-            // Font family selector
-            Box {
-                OutlinedButton(
-                    onClick = { showFontMenu = true },
-                    enabled = editable,
-                    contentPadding = PaddingValues(horizontal = LibreSpacing.xs, vertical = 0.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .widthIn(min = 104.dp, max = 148.dp),
-                ) {
-                    Text(
-                        text = formattingState.fontName,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowDropDown,
-                        contentDescription = stringResource(R.string.suite_fmt_font_family),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = showFontMenu,
-                    onDismissRequest = { showFontMenu = false },
-                ) {
-                    val selectFont: (String) -> Unit = { font ->
-                        showFontMenu = false
-                        onExecuteUno(
-                            UnoCommand.CHAR_FONT_NAME,
-                            mapOf("CharFontName.FamilyName" to UnoArgValue.Str(font)),
-                        )
-                    }
-                    STANDARD_FONT_FAMILIES.forEach { font ->
-                        DropdownMenuItem(text = { Text(text = font) }, onClick = { selectFont(font) })
-                    }
-                    val customOnly = customFontFamilies.filterNot { it in STANDARD_FONT_FAMILIES }
-                    if (customOnly.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text(
-                            text = stringResource(R.string.suite_fmt_custom_fonts),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xxs),
-                        )
-                        customOnly.forEach { font ->
-                            DropdownMenuItem(text = { Text(text = font) }, onClick = { selectFont(font) })
-                        }
-                    }
-                }
-            }
-
-            // Font size selector
-            Box {
-                val formattedSize = formatFontSize(formattingState.fontSizePt)
-                OutlinedButton(
-                    onClick = { showSizeMenu = true },
-                    enabled = editable,
-                    contentPadding = PaddingValues(horizontal = LibreSpacing.xs, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.suite_fmt_font_size_pt, formattedSize),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowDropDown,
-                        contentDescription = stringResource(R.string.suite_fmt_font_size),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = showSizeMenu,
-                    onDismissRequest = { showSizeMenu = false },
-                ) {
-                    STANDARD_FONT_SIZES_PT.forEach { sizePt ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(text = stringResource(R.string.suite_fmt_font_size_pt, sizePt.toString()))
-                            },
-                            onClick = {
-                                showSizeMenu = false
-                                onExecuteUno(
-                                    UnoCommand.FONT_HEIGHT,
-                                    mapOf("FontHeight.Height" to UnoArgValue.Float64(sizePt.toDouble())),
-                                )
-                            },
-                        )
-                    }
-                }
-            }
+            FontFamilyAndSizeSelectors(
+                fontName = formattingState.fontName,
+                fontSizePt = formattingState.fontSizePt,
+                editable = editable,
+                customFontFamilies = customFontFamilies,
+                onExecuteUno = onExecuteUno,
+            )
 
             ToolbarSectionDivider()
 
@@ -289,7 +201,111 @@ fun WriterFormattingBar(
 }
 
 @Composable
-private fun FormattingToggleButton(
+internal fun FontFamilyAndSizeSelectors(
+    fontName: String,
+    fontSizePt: Float,
+    editable: Boolean,
+    customFontFamilies: List<String>,
+    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
+) {
+    var showFontMenu by remember { mutableStateOf(false) }
+    var showSizeMenu by remember { mutableStateOf(false) }
+
+    Box {
+        OutlinedButton(
+            onClick = { showFontMenu = true },
+            enabled = editable,
+            contentPadding = PaddingValues(horizontal = LibreSpacing.xs, vertical = 0.dp),
+            modifier = Modifier
+                .height(36.dp)
+                .widthIn(min = 104.dp, max = 148.dp),
+        ) {
+            Text(
+                text = fontName,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                imageVector = Icons.Outlined.ArrowDropDown,
+                contentDescription = stringResource(R.string.suite_fmt_font_family),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = showFontMenu,
+            onDismissRequest = { showFontMenu = false },
+        ) {
+            val selectFont: (String) -> Unit = { font ->
+                showFontMenu = false
+                onExecuteUno(
+                    UnoCommand.CHAR_FONT_NAME,
+                    mapOf("CharFontName.FamilyName" to UnoArgValue.Str(font)),
+                )
+            }
+            STANDARD_FONT_FAMILIES.forEach { font ->
+                DropdownMenuItem(text = { Text(text = font) }, onClick = { selectFont(font) })
+            }
+            val customOnly = customFontFamilies.filterNot { it in STANDARD_FONT_FAMILIES }
+            if (customOnly.isNotEmpty()) {
+                HorizontalDivider()
+                Text(
+                    text = stringResource(R.string.suite_fmt_custom_fonts),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xxs),
+                )
+                customOnly.forEach { font ->
+                    DropdownMenuItem(text = { Text(text = font) }, onClick = { selectFont(font) })
+                }
+            }
+        }
+    }
+
+    Box {
+        val formattedSize = formatFontSize(fontSizePt)
+        OutlinedButton(
+            onClick = { showSizeMenu = true },
+            enabled = editable,
+            contentPadding = PaddingValues(horizontal = LibreSpacing.xs, vertical = 0.dp),
+            modifier = Modifier.height(36.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.suite_fmt_font_size_pt, formattedSize),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Outlined.ArrowDropDown,
+                contentDescription = stringResource(R.string.suite_fmt_font_size),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = showSizeMenu,
+            onDismissRequest = { showSizeMenu = false },
+        ) {
+            STANDARD_FONT_SIZES_PT.forEach { sizePt ->
+                DropdownMenuItem(
+                    text = {
+                        Text(text = stringResource(R.string.suite_fmt_font_size_pt, sizePt.toString()))
+                    },
+                    onClick = {
+                        showSizeMenu = false
+                        onExecuteUno(
+                            UnoCommand.FONT_HEIGHT,
+                            mapOf("FontHeight.Height" to UnoArgValue.Float64(sizePt.toDouble())),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FormattingToggleButton(
     checked: Boolean,
     enabled: Boolean,
     icon: ImageVector,
@@ -310,7 +326,7 @@ private fun FormattingToggleButton(
 }
 
 @Composable
-private fun ToolbarSectionDivider() {
+internal fun ToolbarSectionDivider() {
     VerticalDivider(
         modifier = Modifier
             .height(24.dp)

@@ -39,8 +39,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreErrorState
 import com.libreproject.core.designsystem.LibreLoadingState
@@ -70,28 +69,20 @@ fun BaseStudioRoute(
         viewModel.onIntent(BaseStudioIntent.Load(documentUri))
     }
 
-    LaunchedEffect(Unit) {
-        var snackbarJob: Job? = null
-        fun showToast(message: String) {
-            snackbarJob?.cancel()
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarJob = launch { snackbarHostState.showSnackbar(message) }
-        }
-        viewModel.sideEffects.collect { effect ->
-            when (effect) {
-                BaseStudioSideEffect.ShowSavedNotice -> {
-                    showToast(context.getString(R.string.base_saved_notice))
-                }
-                is BaseStudioSideEffect.ShowMessage -> {
-                    val arg = effect.arg
-                    showToast(
-                        if (arg == null) context.getString(effect.messageRes) else context.getString(effect.messageRes, arg),
-                    )
-                }
-                BaseStudioSideEffect.CloseStudio -> {
-                    snackbarJob?.cancel()
-                    onClose()
-                }
+    CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
+        when (effect) {
+            BaseStudioSideEffect.ShowSavedNotice -> {
+                show(context.getString(R.string.base_saved_notice))
+            }
+            is BaseStudioSideEffect.ShowMessage -> {
+                val arg = effect.arg
+                show(
+                    if (arg == null) context.getString(effect.messageRes) else context.getString(effect.messageRes, arg),
+                )
+            }
+            BaseStudioSideEffect.CloseStudio -> {
+                cancel()
+                onClose()
             }
         }
     }

@@ -58,8 +58,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
 import com.libreproject.core.designsystem.LibreSpacing
@@ -113,39 +112,25 @@ fun HomeRoute(
         }
     }
 
-    LaunchedEffect(Unit) {
-        var snackbarJob: Job? = null
-        fun showToast(message: String) {
-            snackbarJob?.cancel()
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarJob = launch { snackbarHostState.showSnackbar(message) }
-        }
-        viewModel.sideEffects.collect { effect ->
-            when (effect) {
-                HomeSideEffect.LaunchSystemFilePicker -> {
-                    openDocumentLauncher.launch(arrayOf("*/*"))
-                }
-                is HomeSideEffect.NavigateToDocument -> {
-                    onOpenDocument(effect.uri, effect.family)
-                }
-                is HomeSideEffect.WebDavSyncScheduled -> {
-                    showToast(
-                        context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName),
-                    )
-                }
-                is HomeSideEffect.WebDavNothingToSync -> {
-                    showToast(context.getString(R.string.home_cloud_sync_nothing))
-                }
-                is HomeSideEffect.ShowInfoMessage -> {
-                    showToast(
-                        context.getString(R.string.home_vault_notice_imported, effect.label),
-                    )
-                }
-                is HomeSideEffect.ShowErrorMessage -> {
-                    showToast(
-                        context.getString(R.string.home_error_create_failed, effect.detail),
-                    )
-                }
+    CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
+        when (effect) {
+            HomeSideEffect.LaunchSystemFilePicker -> {
+                openDocumentLauncher.launch(arrayOf("*/*"))
+            }
+            is HomeSideEffect.NavigateToDocument -> {
+                onOpenDocument(effect.uri, effect.family)
+            }
+            is HomeSideEffect.WebDavSyncScheduled -> {
+                show(context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName))
+            }
+            is HomeSideEffect.WebDavNothingToSync -> {
+                show(context.getString(R.string.home_cloud_sync_nothing))
+            }
+            is HomeSideEffect.ShowInfoMessage -> {
+                show(context.getString(R.string.home_vault_notice_imported, effect.label))
+            }
+            is HomeSideEffect.ShowErrorMessage -> {
+                show(context.getString(R.string.home_error_create_failed, effect.detail))
             }
         }
     }

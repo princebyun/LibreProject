@@ -18,18 +18,18 @@ import kotlinx.serialization.json.intOrNull
  */
 internal object LokSelectionCallbackParser {
 
-    const val CALLBACK_INVALIDATE_VISIBLE_CURSOR = 1
-    const val CALLBACK_TEXT_SELECTION = 2
-    const val CALLBACK_TEXT_SELECTION_START = 3
-    const val CALLBACK_TEXT_SELECTION_END = 4
-    const val CALLBACK_CURSOR_VISIBLE = 5
-    const val CALLBACK_GRAPHIC_SELECTION = 6
-    const val CALLBACK_SEARCH_RESULT_SELECTION = 15
-    const val CALLBACK_CELL_CURSOR = 17
-    const val CALLBACK_CELL_FORMULA = 19
-    const val CALLBACK_CELL_ADDRESS = 34
-    const val CALLBACK_CELL_SELECTION_AREA = 42
-    const val CALLBACK_CELL_AUTO_FILL_AREA = 43
+    const val CALLBACK_INVALIDATE_VISIBLE_CURSOR = LokCallbackType.INVALIDATE_VISIBLE_CURSOR
+    const val CALLBACK_TEXT_SELECTION = LokCallbackType.TEXT_SELECTION
+    const val CALLBACK_TEXT_SELECTION_START = LokCallbackType.TEXT_SELECTION_START
+    const val CALLBACK_TEXT_SELECTION_END = LokCallbackType.TEXT_SELECTION_END
+    const val CALLBACK_CURSOR_VISIBLE = LokCallbackType.CURSOR_VISIBLE
+    const val CALLBACK_GRAPHIC_SELECTION = LokCallbackType.GRAPHIC_SELECTION
+    const val CALLBACK_SEARCH_RESULT_SELECTION = LokCallbackType.SEARCH_RESULT_SELECTION
+    const val CALLBACK_CELL_CURSOR = LokCallbackType.CELL_CURSOR
+    const val CALLBACK_CELL_FORMULA = LokCallbackType.CELL_FORMULA
+    const val CALLBACK_CELL_ADDRESS = LokCallbackType.CELL_ADDRESS
+    const val CALLBACK_CELL_SELECTION_AREA = LokCallbackType.CELL_SELECTION_AREA
+    const val CALLBACK_CELL_AUTO_FILL_AREA = LokCallbackType.CELL_AUTO_FILL_AREA
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 

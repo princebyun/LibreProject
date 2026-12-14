@@ -1,6 +1,8 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.EditingContext
@@ -16,48 +18,35 @@ import kotlinx.coroutines.launch
 internal class EditorPresentationHandler(
     host: EditorHost,
     markModified: () -> Unit,
+    private val workingCopyCoordinator: WorkingCopyCoordinator,
 ) : EditorDomainHandler(host, markModified) {
 
     fun handle(intent: EditorIntent.Presentation) {
         when (intent) {
-            EditorIntent.AddSlide -> {
-                val session = editableSession() ?: return
-                postUno(session, UnoCommand.IMPRESS_INSERT_SLIDE)
-                markModified()
-            }
-            is EditorIntent.DuplicateSlide -> {
-                val session = editableSession() ?: return
-                postUnoOnPart(session, intent.partIndex, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
-                markModified()
-            }
+            EditorIntent.AddSlide -> editUno(UnoCommand.IMPRESS_INSERT_SLIDE)
+            is EditorIntent.DuplicateSlide -> editUnoOnPart(intent.partIndex, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
             is EditorIntent.DeleteSlide -> {
                 val session = editableSession() ?: return
                 if (session.parts.size <= 1) return
-                postUnoOnPart(
-                    session,
+                editUnoOnPart(
                     intent.partIndex,
                     UnoCommand.IMPRESS_DELETE_SLIDE,
                     mapOf("Index" to UnoArgValue.Int32(intent.partIndex)),
                 )
-                markModified()
             }
             is EditorIntent.MoveSlide -> {
-                val session = editableSession() ?: return
                 if (intent.fromIndex == intent.toIndex) return
-                postUnoOnPart(
-                    session,
+                editUnoOnPart(
                     intent.fromIndex,
                     UnoCommand.IMPRESS_MOVE_SLIDE,
                     mapOf("TargetIndex" to UnoArgValue.Int32(intent.toIndex)),
                 )
-                markModified()
             }
             is EditorIntent.ToggleHideSlide -> {
                 val session = editableSession() ?: return
                 val part = session.parts.getOrNull(intent.partIndex) ?: return
                 val command = if (part.isVisible) UnoCommand.IMPRESS_HIDE_SLIDE else UnoCommand.IMPRESS_SHOW_SLIDE
-                postUnoOnPart(session, intent.partIndex, command)
-                markModified()
+                editUnoOnPart(intent.partIndex, command)
             }
             is EditorIntent.ToggleSlideSelection -> {
                 updateImpressDraw { state ->
@@ -66,16 +55,24 @@ internal class EditorPresentationHandler(
                     state.copy(selectedSlideIndices = nextSet)
                 }
             }
+            EditorIntent.DuplicateSelectedSlides -> duplicateSelectedSlides()
+            EditorIntent.ToggleHideSelectedSlides -> toggleHideSelectedSlides()
+            EditorIntent.DeleteSelectedSlides -> deleteSelectedSlides()
+            EditorIntent.ClearSlideSelection -> {
+                updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+            }
             EditorIntent.ToggleMasterView -> toggleMasterView()
             EditorIntent.ToggleBezierMode -> {
-                val session = uiState.value.session ?: return
+                val session = editableSession() ?: return
                 val nextBezier = !uiState.value.impressDrawState.isBezierEditMode
                 postUno(session, UnoCommand.DRAW_TOGGLE_BEZIER_MODE)
                 updateImpressDraw { it.copy(isBezierEditMode = nextBezier) }
             }
-            is EditorIntent.ApplySlideTransition -> applySlideTransition(intent.transitionId, intent.durationSec)
             is EditorIntent.AddDrawLayer -> addDrawLayer(intent.name)
-            is EditorIntent.SelectDrawLayer -> updateImpressDraw { it.copy(activeLayerIndex = intent.index) }
+            is EditorIntent.SelectDrawLayer -> {
+                if (editableSession() == null) return
+                updateImpressDraw { it.copy(activeLayerIndex = intent.index) }
+            }
             is EditorIntent.ToggleDrawLayerVisibility -> toggleDrawLayerVisibility(intent.index)
             is EditorIntent.DeleteDrawLayer -> deleteDrawLayer(intent.index)
             EditorIntent.StartSlideshow -> startSlideshow()
@@ -126,10 +123,12 @@ internal class EditorPresentationHandler(
                     show.copy(speakerNotesBySlide = show.speakerNotesBySlide + (intent.slideIndex to intent.notes))
                 }
             }
+            is EditorIntent.EditSlideNotesInDocument -> editSlideNotesInDocument(intent.partIndex)
             is EditorIntent.UpdateExternalDisplayName -> {
                 updateSlideshow { it.copy(externalDisplayName = intent.displayName) }
             }
             is EditorIntent.UpdateStarMathMarkup -> {
+                if (editableSession() == null) return
                 uiState.update { current ->
                     current.copy(
                         starMathState = current.starMathState.copy(
@@ -151,6 +150,7 @@ internal class EditorPresentationHandler(
                 }
             }
             is EditorIntent.InsertStarMathSymbol -> {
+                if (editableSession() == null) return
                 uiState.update { current ->
                     val cur = current.starMathState
                     val (nextText, nextCursor) = insertStarMathToken(cur.markupText, cur.cursorPosition, intent.token)
@@ -166,9 +166,6 @@ internal class EditorPresentationHandler(
             is EditorIntent.CommitStarMathMarkup -> commitStarMathMarkup(intent.markup)
         }
     }
-
-    /** The open session when it may be edited, otherwise `null`. */
-    private fun editableSession(): DocumentSession? = uiState.value.session?.takeUnless { it.isReadOnly }
 
     private inline fun updateImpressDraw(crossinline transform: (ImpressDrawState) -> ImpressDrawState) {
         uiState.update { current -> current.copy(impressDrawState = transform(current.impressDrawState)) }
@@ -191,19 +188,66 @@ internal class EditorPresentationHandler(
         }
     }
 
-    private fun applySlideTransition(transitionId: String, durationSec: Float) {
+    private fun duplicateSelectedSlides() {
         val session = editableSession() ?: return
-        val clampedDuration = durationSec.coerceIn(0.2f, 3.0f)
-        updateImpressDraw { it.copy(activeTransitionId = transitionId, transitionDurationSec = clampedDuration) }
-        postUno(
-            session,
-            UnoCommand.IMPRESS_SLIDE_TRANSITION,
-            mapOf(
-                "Transition" to UnoArgValue.Str(transitionId),
-                "Duration" to UnoArgValue.Float64(clampedDuration.toDouble()),
-            ),
-        )
+        val validIndices = selectedValidPartIndices(session).sortedDescending()
+        if (validIndices.isEmpty()) return
+        launchEngine {
+            for (partIndex in validIndices) {
+                gateway.selectPart(session.sessionId, partIndex).getOrThrow()
+                gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
+            }
+        }
+        updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
         markModified()
+    }
+
+    private fun toggleHideSelectedSlides() {
+        val session = editableSession() ?: return
+        if (session.family != DocumentFamily.IMPRESS) return
+        val selectedParts = selectedValidPartIndices(session)
+            .sorted()
+            .mapNotNull { idx -> session.parts.firstOrNull { it.index == idx } }
+        if (selectedParts.isEmpty()) return
+        val shouldHide = selectedParts.any { it.isVisible }
+        val command = if (shouldHide) UnoCommand.IMPRESS_HIDE_SLIDE else UnoCommand.IMPRESS_SHOW_SLIDE
+        val targets = selectedParts.filter { it.isVisible == shouldHide }
+        if (targets.isEmpty()) return
+        launchEngine {
+            for (part in targets) {
+                gateway.selectPart(session.sessionId, part.index).getOrThrow()
+                gateway.postUnoCommand(session.sessionId, session.primaryViewId, command)
+            }
+        }
+        updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+        markModified()
+    }
+
+    private fun deleteSelectedSlides() {
+        val session = editableSession() ?: return
+        val maxDeletable = (session.parts.size - 1).coerceAtLeast(0)
+        if (maxDeletable == 0) return
+        // Delete from highest index down so earlier slide indices do not shift mid-batch.
+        val toDelete = selectedValidPartIndices(session).sortedDescending().take(maxDeletable)
+        if (toDelete.isEmpty()) return
+        launchEngine {
+            for (partIndex in toDelete) {
+                gateway.selectPart(session.sessionId, partIndex).getOrThrow()
+                gateway.postUnoCommand(
+                    session.sessionId,
+                    session.primaryViewId,
+                    UnoCommand.IMPRESS_DELETE_SLIDE,
+                    mapOf("Index" to UnoArgValue.Int32(partIndex)),
+                )
+            }
+        }
+        updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+        markModified()
+    }
+
+    private fun selectedValidPartIndices(session: DocumentSession): List<Int> {
+        val valid = session.parts.mapTo(HashSet()) { it.index }
+        return uiState.value.impressDrawState.selectedSlideIndices.filter { it in valid }
     }
 
     private fun addDrawLayer(name: String) {
@@ -222,7 +266,7 @@ internal class EditorPresentationHandler(
     }
 
     private fun toggleDrawLayerVisibility(index: Int) {
-        val session = uiState.value.session ?: return
+        val session = editableSession() ?: return
         val target = uiState.value.impressDrawState.layers.firstOrNull { it.index == index } ?: return
         val nextVisible = !target.isVisible
         updateImpressDraw { state ->
@@ -240,6 +284,7 @@ internal class EditorPresentationHandler(
                 "IsVisible" to UnoArgValue.Bool(nextVisible),
             ),
         )
+        markModified()
     }
 
     private fun deleteDrawLayer(index: Int) {
@@ -268,6 +313,32 @@ internal class EditorPresentationHandler(
                 laserPoint = null,
             )
         }
+        // Populate Presenter Console speaker notes from the presentation file without overwriting in-session edits.
+        val sessionId = session.sessionId
+        val workingPath = session.workingFilePath
+        scope.launch {
+            val docNotes = runCatching { workingCopyCoordinator.readPresentationSpeakerNotes(workingPath) }
+                .getOrDefault(emptyMap())
+            if (docNotes.isEmpty()) return@launch
+            if (uiState.value.session?.sessionId != sessionId) return@launch
+            updateSlideshow { show ->
+                val merged = docNotes.toMutableMap()
+                show.speakerNotesBySlide.forEach { (idx, existingNote) ->
+                    if (existingNote.isNotBlank()) merged[idx] = existingNote
+                }
+                show.copy(speakerNotesBySlide = merged)
+            }
+        }
+    }
+
+    private fun editSlideNotesInDocument(partIndex: Int) {
+        val session = editableSession() ?: return
+        if (session.family != DocumentFamily.IMPRESS) return
+        updateSlideshow { it.copy(isActive = false, isTimerRunning = false, laserPoint = null) }
+        launchEngine {
+            gateway.selectPart(session.sessionId, partIndex).getOrThrow()
+            gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_NOTES_MODE)
+        }
     }
 
     /** [slideIndex] counts visible slides only; the engine's current part follows it. */
@@ -278,25 +349,25 @@ internal class EditorPresentationHandler(
         val targetPart = visibleSlides.getOrNull(bounded)
         updateSlideshow { it.copy(currentSlideIndex = bounded, laserPoint = null) }
         if (targetPart != null) {
-            scope.launch { gateway.selectPart(session.sessionId, targetPart.index) }
+            launchEngine { gateway.selectPart(session.sessionId, targetPart.index).getOrThrow() }
         }
     }
 
     private fun commitStarMathMarkup(markup: String) {
         val session = editableSession() ?: return
         if (markup.isBlank()) return
-        scope.launch {
+        // Replace existing formula text in one atomic sequence without double-sending `.uno:EnterString`.
+        launchEngine {
+            gateway.postUnoCommand(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                command = UnoCommand.SELECT_ALL,
+            )
             gateway.postImeExtTextInput(
                 sessionId = session.sessionId,
                 viewId = session.primaryViewId,
                 phase = LokEngineGateway.ImeCompositionPhase.COMMITTED,
                 text = markup,
-            )
-            gateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = UnoCommand.CALC_ENTER_STRING,
-                args = mapOf("StringName" to UnoArgValue.Str(markup)),
             )
         }
         uiState.update { current ->

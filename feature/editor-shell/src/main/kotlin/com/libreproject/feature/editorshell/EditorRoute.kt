@@ -32,8 +32,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +39,7 @@ import com.libreproject.core.canvas.DocumentTiledSurface
 import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.rememberCanvasInputBridge
 import com.libreproject.core.canvas.rememberViewportController
+import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
@@ -79,6 +78,7 @@ fun EditorRoute(
     val viewportController = rememberViewportController()
     val context = LocalContext.current
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    var pendingEditableCopyFormat by remember { mutableStateOf<ExportFormat?>(null) }
     val canvasInput = rememberCanvasInputBridge()
 
     // Screen commands (toolbars, sheets, menus, Back) run after any text still composing in the canvas
@@ -112,6 +112,23 @@ fun EditorRoute(
         }
     }
 
+    val editAsCopyLauncher = rememberLauncherForActivityResult(
+        contract = CreateTypedDocumentContract(),
+    ) { targetUri ->
+        val format = pendingEditableCopyFormat
+        pendingEditableCopyFormat = null
+        if (targetUri != null && format != null) {
+            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(targetUri, readWriteFlags) }
+            viewModel.onIntent(
+                EditorIntent.SaveEditableCopyAndOpen(
+                    format = format,
+                    targetUri = DocumentUri(targetUri.toString()),
+                ),
+            )
+        }
+    }
+
     val compareDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { selectedUri ->
@@ -124,69 +141,72 @@ fun EditorRoute(
         viewModel.onIntent(EditorIntent.OpenDocument(documentUri))
     }
 
+    // State-driven closure guarantees the Activity finishes even if a one-shot side effect was
+    // emitted while the collector was inactive (never strands the screen in isClosing).
+    LaunchedEffect(uiState.loadingPhase) {
+        if (uiState.loadingPhase == EditorUiState.LoadingPhase.Closed) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            onCloseDocument()
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         viewModel.onIntent(EditorIntent.OnAppBackgrounded)
     }
 
-    LaunchedEffect(Unit) {
-        var snackbarJob: Job? = null
-        fun showToast(message: String) {
-            snackbarJob?.cancel()
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarJob = launch { snackbarHostState.showSnackbar(message) }
-        }
-        viewModel.sideEffects.collect { effect ->
-            when (effect) {
-                is EditorSideEffect.ShowRecoveryBanner -> {
-                    showToast(context.getString(R.string.editor_recovery_notice))
+    CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
+        when (effect) {
+            is EditorSideEffect.ShowRecoveryBanner -> {
+                show(context.getString(R.string.editor_recovery_notice))
+            }
+            EditorSideEffect.ShowSavedToast -> {
+                show(context.getString(R.string.editor_saved_notice))
+            }
+            EditorSideEffect.ShowEncryptedToast -> {
+                show(context.getString(R.string.editor_encrypted_notice))
+            }
+            EditorSideEffect.ShowSignedToast -> {
+                show(context.getString(R.string.editor_signed_notice))
+            }
+            is EditorSideEffect.ShowMacroExecutedToast -> {
+                show(context.getString(R.string.editor_macro_executed_notice, effect.macroName))
+            }
+            is EditorSideEffect.ShowExportedToast -> {
+                show(context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()))
+            }
+            is EditorSideEffect.LaunchSystemPrintJob -> {
+                val launched = launchSystemPrintJob(context, effect.jobName, effect.pdfTempPath)
+                if (!launched) {
+                    show(context.getString(R.string.editor_print_unavailable))
                 }
-                EditorSideEffect.ShowSavedToast -> {
-                    showToast(context.getString(R.string.editor_saved_notice))
-                }
-                EditorSideEffect.ShowEncryptedToast -> {
-                    showToast(context.getString(R.string.editor_encrypted_notice))
-                }
-                EditorSideEffect.ShowSignedToast -> {
-                    showToast(context.getString(R.string.editor_signed_notice))
-                }
-                is EditorSideEffect.ShowMacroExecutedToast -> {
-                    showToast(
-                        context.getString(R.string.editor_macro_executed_notice, effect.macroName),
-                    )
-                }
-                is EditorSideEffect.ShowExportedToast -> {
-                    showToast(
-                        context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()),
-                    )
-                }
-                is EditorSideEffect.LaunchSystemPrintJob -> {
-                    val launched = launchSystemPrintJob(context, effect.jobName, effect.pdfTempPath)
-                    if (!launched) {
-                        showToast(context.getString(R.string.editor_print_unavailable))
-                    }
-                }
-                is EditorSideEffect.OpenConflictComparison -> {
-                    showToast(context.getString(R.string.editor_conflict_title))
-                }
-                EditorSideEffect.ShowDroppedTextToast -> {
-                    showToast(context.getString(R.string.editor_dropped_text_notice))
-                }
-                is EditorSideEffect.ShowDroppedImageToast -> {
-                    showToast(
-                        context.getString(R.string.editor_dropped_image_notice, effect.fileName),
-                    )
-                }
-                is EditorSideEffect.ShowError -> {
-                    val message = context.getString(effect.messageRes)
-                    val detail = effect.detail?.takeIf { it.isNotBlank() }
-                    showToast(
-                        if (detail == null) message else context.getString(R.string.editor_error_with_detail, message, detail),
-                    )
-                }
-                EditorSideEffect.FinishDocumentActivity -> {
-                    snackbarJob?.cancel()
-                    onCloseDocument()
-                }
+            }
+            is EditorSideEffect.OpenConflictComparison -> {
+                show(context.getString(R.string.editor_conflict_title))
+            }
+            EditorSideEffect.ShowConflictReloadedToast -> {
+                show(context.getString(R.string.editor_conflict_reloaded_notice))
+            }
+            EditorSideEffect.ShowEditableCopyOpenedToast -> {
+                show(context.getString(R.string.editor_edit_copy_opened_notice))
+            }
+            EditorSideEffect.ShowDroppedTextToast -> {
+                show(context.getString(R.string.editor_dropped_text_notice))
+            }
+            is EditorSideEffect.ShowDroppedImageToast -> {
+                show(context.getString(R.string.editor_dropped_image_notice, effect.fileName))
+            }
+            is EditorSideEffect.ShowError -> {
+                val message = context.getString(effect.messageRes)
+                val detail = effect.detail?.takeIf { it.isNotBlank() }
+                show(
+                    if (detail == null) message else context.getString(R.string.editor_error_with_detail, message, detail),
+                )
+            }
+            EditorSideEffect.FinishDocumentActivity -> {
+                cancel()
+                // Primary finish is driven by LoadingPhase.Closed above; keep this as an
+                // immediate trigger when collected live.
+                onCloseDocument()
             }
         }
     }
@@ -232,6 +252,17 @@ fun EditorRoute(
             val current = viewportController.currentSnapshot().zoomMilli
             val updated = viewportController.setZoomMilli(current + deltaMilli)
             viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
+        },
+        onRequestEditAsCopy = {
+            val session = uiState.session ?: return@EditorScreen
+            val copyFormat = ExportFormat.editableCopyFor(session.family)
+            pendingEditableCopyFormat = copyFormat
+            editAsCopyLauncher.launch(
+                SafExportRequest(
+                    format = copyFormat,
+                    suggestedFileName = copyFormat.suggestedFileName(session.displayName),
+                ),
+            )
         },
         renderPartImage = { partIndex, widthPx -> viewModel.renderPartImage(partIndex, widthPx) },
         canvasSlot = { session ->

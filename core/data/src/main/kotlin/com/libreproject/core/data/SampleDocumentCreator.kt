@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import kotlinx.coroutines.CoroutineDispatcher
@@ -26,10 +27,9 @@ class SampleDocumentCreator @Inject constructor(
                     mkdirs()
                 }
                 val stamp = System.currentTimeMillis()
-                val (ext, mime, contentXml) = when (family) {
-                    DocumentFamily.WRITER -> Triple(
-                        "odt",
-                        "application/vnd.oasis.opendocument.text",
+                val (ext, mime) = OdfFormats.extensionAndMimeFor(family)
+                val contentXml = when (family) {
+                    DocumentFamily.WRITER ->
                         """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -40,11 +40,8 @@ class SampleDocumentCreator @Inject constructor(
                             <text:p>Pinch to zoom, pan smoothly at 60fps via HardwareBuffer tiles, and inspect pages.</text:p>
                           </office:text></office:body>
                         </office:document-content>
-                        """.trimIndent(),
-                    )
-                    DocumentFamily.CALC -> Triple(
-                        "ods",
-                        "application/vnd.oasis.opendocument.spreadsheet",
+                        """.trimIndent()
+                    DocumentFamily.CALC ->
                         """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -77,11 +74,8 @@ class SampleDocumentCreator @Inject constructor(
                             </table:table>
                           </office:spreadsheet></office:body>
                         </office:document-content>
-                        """.trimIndent(),
-                    )
-                    DocumentFamily.IMPRESS -> Triple(
-                        "odp",
-                        "application/vnd.oasis.opendocument.presentation",
+                        """.trimIndent()
+                    DocumentFamily.IMPRESS ->
                         """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -103,11 +97,8 @@ class SampleDocumentCreator @Inject constructor(
                             </draw:page>
                           </office:presentation></office:body>
                         </office:document-content>
-                        """.trimIndent(),
-                    )
-                    DocumentFamily.DRAW -> Triple(
-                        "odg",
-                        "application/vnd.oasis.opendocument.graphics",
+                        """.trimIndent()
+                    DocumentFamily.DRAW ->
                         """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -122,11 +113,8 @@ class SampleDocumentCreator @Inject constructor(
                             </draw:page>
                           </office:drawing></office:body>
                         </office:document-content>
-                        """.trimIndent(),
-                    )
-                    DocumentFamily.MATH -> Triple(
-                        "odf",
-                        "application/vnd.oasis.opendocument.formula",
+                        """.trimIndent()
+                    DocumentFamily.MATH ->
                         """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <math xmlns="http://www.w3.org/1998/Math/MathML">
@@ -134,11 +122,8 @@ class SampleDocumentCreator @Inject constructor(
                             <annotation encoding="StarMath 5.0">f(x) = int from {0} to {infinity} e^{-x^2} dx = sqrt{pi} over 2</annotation>
                           </semantics>
                         </math>
-                        """.trimIndent(),
-                    )
-                    DocumentFamily.BASE -> Triple(
-                        "odb",
-                        "application/vnd.oasis.opendocument.database",
+                        """.trimIndent()
+                    DocumentFamily.BASE ->
                         """
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -148,8 +133,7 @@ class SampleDocumentCreator @Inject constructor(
                             <db:queries><db:query db:name="ActiveInventory" db:command="SELECT * FROM ITEMS"/></db:queries>
                           </office:database></office:body>
                         </office:document-content>
-                        """.trimIndent(),
-                    )
+                        """.trimIndent()
                 }
 
                 val prefix = titleBase?.takeIf { it.isNotBlank() } ?: family.name.lowercase().replaceFirstChar { it.uppercase() }
@@ -193,7 +177,7 @@ class SampleDocumentCreator @Inject constructor(
                 }
                 val manifest = OdfPackage.buildManifest(mime, entries.map { it.name })
                 entries += OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, manifest.toByteArray(Charsets.UTF_8))
-                OdfPackage.write(targetFile, mime, entries)
+                OdfPackage.writeAtomically(targetFile, mime, entries)
                 DocumentUri(targetFile.toURI().toString())
             }
         }

@@ -1,11 +1,14 @@
 package com.libreproject.feature.editorshell
 
+import androidx.annotation.StringRes
 import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -19,14 +22,36 @@ internal class EditorHost(
     val gateway: LokEngineGateway,
     val uiState: MutableStateFlow<EditorUiState>,
     val sideEffects: SendChannel<EditorSideEffect>,
-)
+) {
+    /**
+     * Runs a fire-and-forget engine interaction on [scope], rethrowing cancellation while surfacing
+     * unexpected runtime exceptions as [EditorSideEffect.ShowError] instead of crashing [scope].
+     */
+    fun launchEngine(block: suspend () -> Unit): Job = scope.launch {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            reportEngineError(failure)
+        }
+    }
+
+    fun reportEngineError(failure: Throwable) {
+        emitError(R.string.editor_error_engine, failure.message)
+    }
+
+    fun emitError(@StringRes messageRes: Int, detail: String? = null) {
+        sideEffects.trySend(EditorSideEffect.ShowError(messageRes, detail))
+    }
+}
 
 /**
  * Base of the per-domain intent handlers. [markModified] marks the document as edited and schedules
  * the idle checkpoint ([EditorPersistence.markModifiedAndScheduleCheckpoint]).
  */
 internal abstract class EditorDomainHandler(
-    host: EditorHost,
+    protected val host: EditorHost,
     protected val markModified: () -> Unit,
 ) {
     protected val uiState: MutableStateFlow<EditorUiState> = host.uiState
@@ -34,13 +59,22 @@ internal abstract class EditorDomainHandler(
     protected val gateway: LokEngineGateway = host.gateway
     protected val sideEffects: SendChannel<EditorSideEffect> = host.sideEffects
 
+    protected fun launchEngine(block: suspend () -> Unit): Job = host.launchEngine(block)
+
+    protected fun emitError(@StringRes messageRes: Int, detail: String? = null) {
+        host.emitError(messageRes, detail)
+    }
+
+    /** The open session when it may be edited, otherwise `null`. */
+    protected fun editableSession(): DocumentSession? = uiState.value.session?.takeUnless { it.isReadOnly }
+
     /** Posts [command] to the primary view of [session] without waiting for it. */
     protected fun postUno(
         session: DocumentSession,
         command: UnoCommand,
         args: Map<String, UnoArgValue> = emptyMap(),
     ) {
-        scope.launch {
+        launchEngine {
             gateway.postUnoCommand(
                 sessionId = session.sessionId,
                 viewId = session.primaryViewId,
@@ -50,6 +84,17 @@ internal abstract class EditorDomainHandler(
         }
     }
 
+    /** If the open session is editable, posts [command] and marks the document modified. */
+    protected fun editUno(
+        command: UnoCommand,
+        args: Map<String, UnoArgValue> = emptyMap(),
+    ): Boolean {
+        val session = editableSession() ?: return false
+        postUno(session, command, args)
+        markModified()
+        return true
+    }
+
     /** Makes part [partIndex] current if it is not yet, then posts [command] to it. */
     protected fun postUnoOnPart(
         session: DocumentSession,
@@ -57,9 +102,9 @@ internal abstract class EditorDomainHandler(
         command: UnoCommand,
         args: Map<String, UnoArgValue> = emptyMap(),
     ) {
-        scope.launch {
+        launchEngine {
             if (session.currentPartIndex != partIndex) {
-                gateway.selectPart(session.sessionId, partIndex)
+                gateway.selectPart(session.sessionId, partIndex).getOrThrow()
             }
             gateway.postUnoCommand(
                 sessionId = session.sessionId,
@@ -68,6 +113,18 @@ internal abstract class EditorDomainHandler(
                 args = args,
             )
         }
+    }
+
+    /** If the open session is editable, switches to [partIndex] if needed, posts [command], and marks modified. */
+    protected fun editUnoOnPart(
+        partIndex: Int,
+        command: UnoCommand,
+        args: Map<String, UnoArgValue> = emptyMap(),
+    ): Boolean {
+        val session = editableSession() ?: return false
+        postUnoOnPart(session, partIndex, command, args)
+        markModified()
+        return true
     }
 }
 

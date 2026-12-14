@@ -1,0 +1,84 @@
+package com.libreproject.core.data
+
+import com.libreproject.core.common.AtomicFiles
+import com.libreproject.core.data.db.SessionJournalDao
+import kotlin.coroutines.cancellation.CancellationException
+import java.io.File
+
+/**
+ * Purges stale plaintext temp artifacts and orphaned clean session directories while preserving
+ * conflicts, crash-recoverable sessions, live sessions, and leftover origin write backups.
+ */
+internal class WorkingSandboxCleaner(
+    private val originConnector: DocumentOriginConnector,
+    private val sessionJournalDao: SessionJournalDao,
+) {
+    suspend fun cleanupStaleTempArtifacts(
+        liveSessionIds: Set<String>,
+        sealedSessionIds: Set<String>,
+    ): Int {
+        val rootDir = originConnector.workingSessionsRootDir()
+        if (!rootDir.isDirectory) return 0
+        var removed = 0
+
+        for (tempDirName in listOf(WorkingCopyCoordinator.PRINT_SPOOL_DIR, WorkingCopyCoordinator.COMPARE_CACHE_DIR)) {
+            val dir = File(rootDir, tempDirName)
+            if (dir.isDirectory) {
+                dir.listFiles().orEmpty().forEach { child ->
+                    if (child.deleteRecursively()) removed += 1
+                }
+            }
+        }
+        preserveLeftoverOriginBackups(rootDir)
+
+        val recoverableIds = try {
+            sessionJournalDao.findRecoverableSessionIds().toSet()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Fail closed: without the journal no directory can be told apart from a recoverable one.
+            return removed
+        }
+
+        val reservedDirs = setOf(
+            WorkingCopyCoordinator.PRINT_SPOOL_DIR,
+            WorkingCopyCoordinator.COMPARE_CACHE_DIR,
+            WorkingCopyCoordinator.ORIGIN_BACKUP_DIR,
+            WorkingCopyCoordinator.PRESERVED_BACKUP_DIR,
+            WorkingCopyCoordinator.CONFLICTS_DIR,
+        )
+        rootDir.listFiles().orEmpty().forEach { entry ->
+            if (!entry.isDirectory) return@forEach
+            if (entry.name in reservedDirs) return@forEach
+            if (entry.name in recoverableIds || entry.name in liveSessionIds || entry.name in sealedSessionIds) {
+                return@forEach
+            }
+            if (entry.deleteRecursively()) removed += 1
+        }
+        return removed
+    }
+
+    fun deleteSessionDirectoryIfOwned(sessionId: String, workingFilePath: String) {
+        val workingFile = File(workingFilePath)
+        val sessionDir = workingFile.parentFile ?: return
+        val rootCanonical = runCatching { originConnector.workingSessionsRootDir().canonicalFile }.getOrNull() ?: return
+        val dirCanonical = runCatching { sessionDir.canonicalFile }.getOrNull() ?: return
+        if (dirCanonical.parentFile == rootCanonical && dirCanonical.name == sessionId) {
+            runCatching { dirCanonical.deleteRecursively() }
+        }
+    }
+
+    private fun preserveLeftoverOriginBackups(rootDir: File) {
+        val leftovers = File(rootDir, WorkingCopyCoordinator.ORIGIN_BACKUP_DIR)
+            .listFiles().orEmpty().filter { it.isFile }
+        if (leftovers.isEmpty()) return
+        val preservedDir = File(rootDir, WorkingCopyCoordinator.PRESERVED_BACKUP_DIR).apply { mkdirs() }
+        leftovers.forEach { backup ->
+            val target = File(preservedDir, "${backup.lastModified()}_${backup.name}")
+            if (!backup.renameTo(target)) {
+                runCatching { AtomicFiles.copyFileAtomically(backup, target) }
+                    .onSuccess { backup.delete() }
+            }
+        }
+    }
+}

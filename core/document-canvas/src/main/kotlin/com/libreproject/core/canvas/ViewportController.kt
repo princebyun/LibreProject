@@ -82,6 +82,25 @@ class ViewportController(
     }
 
     /**
+     * Updates the base display DPI in place (e.g. when moving between phone, external display or
+     * Samsung DeX without recreating the Activity) so the same controller instance survives and
+     * the top-left document point stays anchored.
+     */
+    fun updateDpi(newDpi: Float): ViewportSnapshot {
+        if (newDpi <= 0f || newDpi.isNaN()) return snapshot
+        val current = snapshot
+        if (current.dpi == newDpi) return current
+        val ratio = newDpi / current.dpi
+        return updateSnapshot(
+            current.copy(
+                dpi = newDpi,
+                scrollXPx = current.scrollXPx * ratio,
+                scrollYPx = current.scrollYPx * ratio,
+            ).clamped(),
+        )
+    }
+
+    /**
      * Reserves leading/top chrome space (e.g. Calc row/column headers) so document coordinate (0, 0)
      * begins below/beside the headers instead of underneath them.
      */
@@ -256,6 +275,32 @@ class ViewportController(
             topPx = s.scrollYPx.coerceAtLeast(0f),
             widthPx = contentWidth,
             heightPx = contentHeight,
+            dpi = s.dpi,
+            zoomMilli = s.zoomMilli,
+        )
+    }
+
+    /**
+     * Visible document rectangle expanded by [ringTiles] tiles on every edge so pending
+     * speculative prefetch tiles stay queued while panning instead of cancelling every frame.
+     */
+    fun prefetchDocumentTwipRect(ringTiles: Int = 1): TwipRect {
+        val s = snapshot
+        if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return TwipRect.EMPTY
+        val padPx = (ringTiles.coerceAtLeast(0) * tileSizePx).toFloat()
+        val contentWidth = (s.viewportWidthPx - s.contentInsetLeftPx).coerceAtLeast(0f)
+        val contentHeight = (s.viewportHeightPx - s.contentInsetTopPx).coerceAtLeast(0f)
+        val rawLeft = s.scrollXPx - padPx
+        val rawTop = s.scrollYPx - padPx
+        val left = rawLeft.coerceAtLeast(0f)
+        val top = rawTop.coerceAtLeast(0f)
+        val right = (s.scrollXPx + contentWidth + padPx).coerceAtLeast(left)
+        val bottom = (s.scrollYPx + contentHeight + padPx).coerceAtLeast(top)
+        return TwipConverter.pxRectToTwipRect(
+            leftPx = left,
+            topPx = top,
+            widthPx = (right - left).coerceAtLeast(0f),
+            heightPx = (bottom - top).coerceAtLeast(0f),
             dpi = s.dpi,
             zoomMilli = s.zoomMilli,
         )

@@ -3,6 +3,7 @@ package com.libreproject.core.canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -40,6 +41,10 @@ class CanvasInputSequencer(
                 try {
                     inputController.awaitDrained()
                     action()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Never kill the sequencer loop on an isolated action failure.
                 } finally {
                     queuedActions--
                 }

@@ -18,22 +18,19 @@
 
 set -euo pipefail
 
-LOK_PINNED_VERSION="26.2.7.3"
-LOK_REQUIRED_SOS=(
-    liblo-native-code.so
-    libfreebl3.so
-    libnspr4.so
-    libnss3.so
-    libnssckbi.so
-    libnssdbm3.so
-    libnssutil3.so
-    libplc4.so
-    libplds4.so
-    libsmime3.so
-    libsoftokn3.so
-    libsqlite3.so
-    libssl3.so
-)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+LOCK_FILE="$SCRIPT_DIR/lok-prebuilt.lock"
+[[ -f "$LOCK_FILE" ]] || { echo "ERROR: Missing lockfile: $LOCK_FILE" >&2; exit 1; }
+while IFS='=' read -r raw_key raw_val; do
+    key="${raw_key%%#*}"
+    key="${key//[$'\r\n[:space:]]/}"
+    [[ -n "$key" ]] || continue
+    val="${raw_val%$'\r'}"
+    printf -v "$key" '%s' "$val"
+done < "$LOCK_FILE"
+LOK_PINNED_VERSION="$LOK_VERSION"
+IFS=',' read -r -a LOK_REQUIRED_SOS <<< "$LOK_REQUIRED_SOS"
 
 MODE="release"
 BUILD_AAB=0
@@ -63,9 +60,6 @@ while [[ $# -gt 0 ]]; do
             exit 1 ;;
     esac
 done
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 UNAME_S="$(uname -s)"
 IS_WIN_BASH=0
 case "$UNAME_S" in

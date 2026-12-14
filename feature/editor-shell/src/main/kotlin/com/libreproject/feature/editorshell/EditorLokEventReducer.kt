@@ -75,11 +75,27 @@ internal object EditorLokEventReducer {
             when {
                 payload.actionType == JsDialogActionType.CLOSE -> current.copy(
                     activeModalJsDialog = JsDialogTreeMerger.applyUpdate(current.activeModalJsDialog, payload),
+                    activePopupJsDialog = JsDialogTreeMerger.applyUpdate(current.activePopupJsDialog, payload),
                     activeSidebarJsDialog = JsDialogTreeMerger.applyUpdate(current.activeSidebarJsDialog, payload),
                 )
-                payload.kind == JsDialogKind.SIDEBAR_DECK ||
-                    current.activeSidebarJsDialog?.dialogId == payload.dialogId -> current.copy(
+                payload.kind == JsDialogKind.NOTEBOOKBAR -> current
+                payload.actionType == JsDialogActionType.PARTIAL_CONTROL_UPDATE -> when (payload.dialogId) {
+                    current.activeSidebarJsDialog?.dialogId -> current.copy(
+                        activeSidebarJsDialog = JsDialogTreeMerger.applyUpdate(current.activeSidebarJsDialog, payload),
+                    )
+                    current.activePopupJsDialog?.dialogId -> current.copy(
+                        activePopupJsDialog = JsDialogTreeMerger.applyUpdate(current.activePopupJsDialog, payload),
+                    )
+                    current.activeModalJsDialog?.dialogId -> current.copy(
+                        activeModalJsDialog = JsDialogTreeMerger.applyUpdate(current.activeModalJsDialog, payload),
+                    )
+                    else -> current
+                }
+                payload.kind == JsDialogKind.SIDEBAR_DECK -> current.copy(
                     activeSidebarJsDialog = JsDialogTreeMerger.applyUpdate(current.activeSidebarJsDialog, payload),
+                )
+                payload.kind == JsDialogKind.POPUP -> current.copy(
+                    activePopupJsDialog = JsDialogTreeMerger.applyUpdate(current.activePopupJsDialog, payload),
                 )
                 else -> current.copy(
                     activeModalJsDialog = JsDialogTreeMerger.applyUpdate(current.activeModalJsDialog, payload),

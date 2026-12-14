@@ -9,11 +9,8 @@ android {
 
 dependencies {
     api(projects.core.model)
-    implementation(projects.core.common)
     implementation(projects.core.designsystem)
     implementation(projects.core.jsdialogCompose)
-    implementation(projects.core.documentCanvas)
-    implementation(projects.core.data)
 
     testImplementation(libs.junit)
 }

@@ -3,6 +3,7 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.SaveOriginOutcome
 import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.SyncBadgeState
@@ -19,7 +20,7 @@ import kotlinx.coroutines.sync.withLock
  * All writes are serialized by [persistenceMutex]; [editTracker] decides what is still unsaved.
  */
 internal class EditorPersistence(
-    host: EditorHost,
+    private val host: EditorHost,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
 ) {
@@ -148,38 +149,94 @@ internal class EditorPersistence(
         }
     }
 
-    fun saveToOrigin() {
-        val currentSession = uiState.value.session ?: return
-        if (currentSession.isReadOnly) return
-        idleCheckpointJob?.cancel()
+    /** Serializes a write/export operation under [persistenceMutex], guarding against closed/read-only sessions. */
+    private fun runExclusiveWrite(
+        cancelCheckpoint: Boolean = true,
+        requireWritable: Boolean = true,
+        block: suspend (DocumentSession) -> Unit,
+    ) {
+        val current = uiState.value.session ?: return
+        if (requireWritable && current.isReadOnly) return
+        if (cancelCheckpoint) idleCheckpointJob?.cancel()
         scope.launch {
             persistenceMutex.withLock {
-                val activeSession = uiState.value.session ?: return@withLock
-                if (sessionReleased) return@withLock
-                uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                // Edits arriving after this point are not acknowledged by this save.
-                val snapshot = editTracker.snapshot()
-                workingCopyCoordinator.saveToOriginWithConflictCheck(
-                    session = activeSession,
-                    baselineOriginModifiedMillis = originBaselineModifiedMillis,
-                )
-                    .onSuccess { outcome ->
-                        when (outcome) {
-                            is SaveOriginOutcome.Saved -> {
-                                editTracker.markOriginSaved(snapshot)
-                                originBaselineModifiedMillis = outcome.originModifiedMillis
-                                uiState.update { it.copy(activeConflict = null) }
-                                publishPersistenceState()
-                                sideEffects.trySend(EditorSideEffect.ShowSavedToast)
-                            }
-                            is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
+                val active = uiState.value.session ?: return@withLock
+                if (sessionReleased || (requireWritable && active.isReadOnly)) return@withLock
+                block(active)
+            }
+        }
+    }
+
+    fun saveToOrigin() {
+        runExclusiveWrite { activeSession ->
+            uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+            // Edits arriving after this point are not acknowledged by this save.
+            val snapshot = editTracker.snapshot()
+            workingCopyCoordinator.saveToOriginWithConflictCheck(
+                session = activeSession,
+                baselineOriginModifiedMillis = originBaselineModifiedMillis,
+            )
+                .onSuccess { outcome ->
+                    when (outcome) {
+                        is SaveOriginOutcome.Saved -> {
+                            editTracker.markOriginSaved(snapshot)
+                            originBaselineModifiedMillis = outcome.originModifiedMillis
+                            uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                            publishPersistenceState()
+                            sideEffects.trySend(EditorSideEffect.ShowSavedToast)
                         }
+                        is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
                     }
-                    .onFailure { err ->
-                        uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
-                        sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_save, err.message))
-                        if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
-                    }
+                }
+                .onFailure { err ->
+                    uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
+                    host.emitError(R.string.editor_error_save, err.message)
+                    if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
+                }
+        }
+    }
+
+    /**
+     * Resolves an active sync conflict by keeping the user's local edits and overwriting the origin
+     * (the conflict copy preserved earlier remains untouched in `conflicts/` as an extra safety net).
+     */
+    fun resolveConflictKeepMine() {
+        runExclusiveWrite { activeSession ->
+            uiState.update { it.copy(activeConflict = null, syncStatus = SyncBadgeState.SYNCING) }
+            val snapshot = editTracker.snapshot()
+            workingCopyCoordinator.saveToOrigin(activeSession)
+                .onSuccess { newOriginModifiedMillis ->
+                    editTracker.markOriginSaved(snapshot)
+                    originBaselineModifiedMillis = newOriginModifiedMillis
+                    uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                    publishPersistenceState()
+                    sideEffects.trySend(EditorSideEffect.ShowSavedToast)
+                }
+                .onFailure { err ->
+                    uiState.update { it.copy(syncStatus = SyncBadgeState.CONFLICT) }
+                    host.emitError(R.string.editor_error_save, err.message)
+                }
+        }
+    }
+
+    /**
+     * Resolves an active sync conflict by closing the current session cleanly (keeping the saved
+     * conflict copy in `conflicts/`) and reopening the remote origin's latest version.
+     */
+    fun resolveConflictReloadOrigin(onReloadOrigin: (DocumentUri) -> Unit) {
+        runExclusiveWrite(requireWritable = false) { activeSession ->
+            uiState.update { it.copy(activeConflict = null, latestConflict = null, syncStatus = SyncBadgeState.SYNCING) }
+            workingCopyCoordinator.flushAndCloseSession(
+                session = activeSession,
+                flushToOrigin = false,
+                hasUnsavedChanges = false,
+            ).onSuccess {
+                sessionReleased = true
+                sideEffects.trySend(EditorSideEffect.ShowConflictReloadedToast)
+                onReloadOrigin(activeSession.originUri)
+            }.onFailure { err ->
+                uiState.update { it.copy(syncStatus = SyncBadgeState.CONFLICT) }
+                host.emitError(R.string.editor_error_save, err.message)
             }
         }
     }
@@ -190,37 +247,30 @@ internal class EditorPersistence(
      * (encrypting first and saving afterwards let the engine overwrite the encrypted copy in plain).
      */
     fun encryptAndSave(password: String) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly || password.isBlank()) return
-        idleCheckpointJob?.cancel()
-        scope.launch {
-            persistenceMutex.withLock {
-                val active = uiState.value.session ?: return@withLock
-                if (sessionReleased) return@withLock
-                uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                val snapshot = editTracker.snapshot()
-                workingCopyCoordinator.applyPasswordProtectionAndSave(active, password, originBaselineModifiedMillis)
-                    .onSuccess { outcome ->
-                        // Either way the working copy is now sealed with the password.
-                        val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
-                        uiState.update { current -> current.copy(securityState = refreshedSecurity) }
-                        when (outcome) {
-                            is SaveOriginOutcome.Saved -> {
-                                originBaselineModifiedMillis = outcome.originModifiedMillis
-                                editTracker.markOriginSaved(snapshot)
-                                publishPersistenceState()
-                                sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
-                            }
-                            is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
+        if (password.isBlank()) return
+        runExclusiveWrite { active ->
+            uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+            val snapshot = editTracker.snapshot()
+            workingCopyCoordinator.applyPasswordProtectionAndSave(active, password, originBaselineModifiedMillis)
+                .onSuccess { outcome ->
+                    // Either way the working copy is now sealed with the password.
+                    val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
+                    uiState.update { current -> current.copy(securityState = refreshedSecurity) }
+                    when (outcome) {
+                        is SaveOriginOutcome.Saved -> {
+                            originBaselineModifiedMillis = outcome.originModifiedMillis
+                            editTracker.markOriginSaved(snapshot)
+                            uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                            publishPersistenceState()
+                            sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
                         }
+                        is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
                     }
-                    .onFailure { err ->
-                        publishPersistenceState()
-                        sideEffects.trySend(
-                            EditorSideEffect.ShowError(R.string.editor_error_encrypt_save, err.message),
-                        )
-                    }
-            }
+                }
+                .onFailure { err ->
+                    publishPersistenceState()
+                    host.emitError(R.string.editor_error_encrypt_save, err.message)
+                }
         }
     }
 
@@ -230,56 +280,48 @@ internal class EditorPersistence(
      * which invalidates the signature, does).
      */
     fun signWithX509(signerCommonName: String) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly) return
-        idleCheckpointJob?.cancel()
-        scope.launch {
-            persistenceMutex.withLock {
-                val active = uiState.value.session ?: return@withLock
-                if (sessionReleased) return@withLock
-                val snapshot = editTracker.snapshot()
-                workingCopyCoordinator.checkpointWorkingCopy(active).onFailure { err ->
-                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_sign, err.message))
-                    return@withLock
+        runExclusiveWrite { active ->
+            val snapshot = editTracker.snapshot()
+            workingCopyCoordinator.checkpointWorkingCopy(active).onFailure { err ->
+                host.emitError(R.string.editor_error_sign, err.message)
+                return@runExclusiveWrite
+            }
+            editTracker.markCheckpointed(snapshot)
+            securityInspector.signDocumentArchive(
+                workingFilePath = active.workingFilePath,
+                signerCommonName = signerCommonName,
+            ).onSuccess { updatedSecurity ->
+                uiState.update { current ->
+                    current.copy(
+                        session = current.session?.copy(signatureState = updatedSecurity.signatureState),
+                        securityState = updatedSecurity,
+                    )
                 }
-                editTracker.markCheckpointed(snapshot)
-                securityInspector.signDocumentArchive(
-                    workingFilePath = active.workingFilePath,
-                    signerCommonName = signerCommonName,
-                ).onSuccess { updatedSecurity ->
-                    uiState.update { current ->
-                        current.copy(
-                            session = current.session?.copy(signatureState = updatedSecurity.signatureState),
-                            securityState = updatedSecurity,
-                        )
-                    }
-                    // The package changed after the checkpoint: the origin is behind until written.
-                    val signedSnapshot = editTracker.recordEdit()
-                    editTracker.markCheckpointed(signedSnapshot)
-                    uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                    var conflict: SaveOriginOutcome.ConflictPreserved? = null
-                    workingCopyCoordinator.writeWorkingCopyToOrigin(active, originBaselineModifiedMillis)
-                        .onSuccess { outcome ->
-                            when (outcome) {
-                                is SaveOriginOutcome.Saved -> {
-                                    originBaselineModifiedMillis = outcome.originModifiedMillis
-                                    editTracker.markOriginSaved(signedSnapshot)
-                                    sideEffects.trySend(EditorSideEffect.ShowSignedToast)
-                                }
-                                is SaveOriginOutcome.ConflictPreserved -> conflict = outcome
+                // The package changed after the checkpoint: the origin is behind until written.
+                val signedSnapshot = editTracker.recordEdit()
+                editTracker.markCheckpointed(signedSnapshot)
+                uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+                var conflict: SaveOriginOutcome.ConflictPreserved? = null
+                workingCopyCoordinator.writeWorkingCopyToOrigin(active, originBaselineModifiedMillis)
+                    .onSuccess { outcome ->
+                        when (outcome) {
+                            is SaveOriginOutcome.Saved -> {
+                                originBaselineModifiedMillis = outcome.originModifiedMillis
+                                editTracker.markOriginSaved(signedSnapshot)
+                                uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                                sideEffects.trySend(EditorSideEffect.ShowSignedToast)
                             }
+                            is SaveOriginOutcome.ConflictPreserved -> conflict = outcome
                         }
-                        .onFailure { err ->
-                            sideEffects.trySend(
-                                EditorSideEffect.ShowError(R.string.editor_error_signed_save, err.message),
-                            )
-                        }
-                    // After the badge refresh, so the conflict badge is the one that stays.
-                    publishPersistenceState()
-                    conflict?.let { onConflictPreserved(signedSnapshot, it) }
-                }.onFailure { err ->
-                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_sign, err.message))
-                }
+                    }
+                    .onFailure { err ->
+                        host.emitError(R.string.editor_error_signed_save, err.message)
+                    }
+                // After the badge refresh, so the conflict badge is the one that stays.
+                publishPersistenceState()
+                conflict?.let { onConflictPreserved(signedSnapshot, it) }
+            }.onFailure { err ->
+                host.emitError(R.string.editor_error_sign, err.message)
             }
         }
     }
@@ -294,6 +336,7 @@ internal class EditorPersistence(
             current.copy(
                 syncStatus = SyncBadgeState.CONFLICT,
                 activeConflict = outcome.conflict,
+                latestConflict = outcome.conflict,
             )
         }
         sideEffects.trySend(
@@ -305,22 +348,50 @@ internal class EditorPersistence(
     }
 
     fun export(format: ExportFormat, targetUri: DocumentUri) {
-        if (uiState.value.session == null) return
-        scope.launch {
-            persistenceMutex.withLock {
-                val activeSession = uiState.value.session ?: return@withLock
-                uiState.update { it.copy(isExporting = true) }
-                workingCopyCoordinator.exportWorkingCopy(
+        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
+            uiState.update { it.copy(isExporting = true) }
+            workingCopyCoordinator.exportWorkingCopy(
+                session = activeSession,
+                targetUri = targetUri,
+                formatFilter = format.lokFilterFormat,
+            ).onSuccess {
+                uiState.update { it.copy(isExporting = false) }
+                sideEffects.trySend(EditorSideEffect.ShowExportedToast(format))
+            }.onFailure { err ->
+                uiState.update { it.copy(isExporting = false) }
+                host.emitError(R.string.editor_error_export, err.message)
+            }
+        }
+    }
+
+    /**
+     * Creates a writable copy of a read-only document at [targetUri] and immediately switches the
+     * editor over to that new editable copy.
+     */
+    fun saveEditableCopyAndOpen(
+        format: ExportFormat,
+        targetUri: DocumentUri,
+        onOpenCopy: (DocumentUri) -> Unit,
+    ) {
+        runExclusiveWrite(cancelCheckpoint = true, requireWritable = false) { activeSession ->
+            uiState.update { it.copy(isExporting = true) }
+            workingCopyCoordinator.exportWorkingCopy(
+                session = activeSession,
+                targetUri = targetUri,
+                formatFilter = format.lokFilterFormat,
+            ).onSuccess {
+                uiState.update { it.copy(isExporting = false) }
+                workingCopyCoordinator.flushAndCloseSession(
                     session = activeSession,
-                    targetUri = targetUri,
-                    formatFilter = format.lokFilterFormat,
-                ).onSuccess {
-                    uiState.update { it.copy(isExporting = false) }
-                    sideEffects.trySend(EditorSideEffect.ShowExportedToast(format))
-                }.onFailure { err ->
-                    uiState.update { it.copy(isExporting = false) }
-                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_export, err.message))
-                }
+                    flushToOrigin = false,
+                    hasUnsavedChanges = false,
+                )
+                sessionReleased = true
+                sideEffects.trySend(EditorSideEffect.ShowEditableCopyOpenedToast)
+                onOpenCopy(targetUri)
+            }.onFailure { err ->
+                uiState.update { it.copy(isExporting = false) }
+                host.emitError(R.string.editor_error_export, err.message)
             }
         }
     }
@@ -365,7 +436,17 @@ internal class EditorPersistence(
                     .onFailure { failedExitFlushSequence = snapshot }
             }
             closeResult
-                .onSuccess { sideEffects.trySend(EditorSideEffect.FinishDocumentActivity) }
+                .onSuccess {
+                    // Represent closure in persistent UI state so a dropped/missed one-shot event
+                    // can never strand the screen in an infinite isClosing spinner.
+                    uiState.update {
+                        it.copy(
+                            loadingPhase = EditorUiState.LoadingPhase.Closed,
+                            isClosing = false,
+                        )
+                    }
+                    sideEffects.trySend(EditorSideEffect.FinishDocumentActivity)
+                }
                 .onFailure { err ->
                     uiState.update { it.copy(isClosing = false, syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
                     sideEffects.trySend(

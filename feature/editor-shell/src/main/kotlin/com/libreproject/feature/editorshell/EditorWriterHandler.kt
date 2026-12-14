@@ -9,7 +9,6 @@ import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.writer.LokSearchCommand
 import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 /** Writer search & replace bar, comment threads and document comparison (track changes). */
 internal class EditorWriterHandler(
@@ -95,8 +94,7 @@ internal class EditorWriterHandler(
     }
 
     private fun executeReplace(replaceAll: Boolean) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly) return
+        val session = editableSession() ?: return
         val sb = uiState.value.searchBarState ?: return
         if (sb.query.isEmpty()) return
         val args = buildExecuteSearchUnoArgs(
@@ -113,10 +111,7 @@ internal class EditorWriterHandler(
 
     /** Comment edits change the document: ignored when it is read-only. */
     private fun postCommentCommand(command: UnoCommand, args: Map<String, UnoArgValue>) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly) return
-        postUno(session, command, args)
-        markModified()
+        editUno(command, args)
     }
 
     /**
@@ -124,9 +119,8 @@ internal class EditorWriterHandler(
      * [onCompared] runs once the comparison was started.
      */
     fun compareWithSecondaryDocument(compareUri: DocumentUri, onCompared: () -> Unit = {}) {
-        val session = uiState.value.session ?: return
-        if (session.isReadOnly) return
-        scope.launch {
+        val session = editableSession() ?: return
+        launchEngine {
             workingCopyCoordinator.stageComparisonFile(compareUri, sessionId = session.sessionId)
                 .onSuccess { staged ->
                     gateway.postUnoCommand(
@@ -148,9 +142,7 @@ internal class EditorWriterHandler(
                     onCompared()
                 }
                 .onFailure { err ->
-                    sideEffects.trySend(
-                        EditorSideEffect.ShowError(R.string.editor_error_compare_stage, err.message),
-                    )
+                    emitError(R.string.editor_error_compare_stage, err.message)
                 }
         }
     }

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -16,19 +17,20 @@ import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Magnifier
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import com.libreproject.core.designsystem.DocumentCanvasColors
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.Collections
@@ -41,7 +43,7 @@ internal class LibreTiledSurfaceView(
     context: Context,
     @Volatile private var session: DocumentSession,
     private val lokEngineGateway: LokEngineGateway,
-    private val viewportController: ViewportController,
+    @Volatile private var viewportController: ViewportController,
     private val tileCache: HardwareBufferTileCache,
     private val inputController: LokInputController,
     private val scope: CoroutineScope,
@@ -59,6 +61,15 @@ internal class LibreTiledSurfaceView(
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }
+    private val fallbackTilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val anchorMatrix = Matrix()
+    private val anchorLocation = IntArray(2)
+    private var latestSelectionOverlay = SelectionOverlayState()
+    private var monitorCursorUpdates = false
+    private var lastReportedSelection: ImeSelectionSnapshot? = null
+    private var lastReportedAnchorKey: String? = null
+    private var lastCancelledZoomMilli: Int = -1
+    private var lastCancelledPrefetchBounds: TwipRect = TwipRect.EMPTY
 
     @Volatile
     private var deskBackgroundColor = DocumentCanvasColors.Light.desk.toArgb()
@@ -186,23 +197,113 @@ internal class LibreTiledSurfaceView(
         session = updated
     }
 
+    fun updateViewportController(updated: ViewportController) {
+        if (viewportController === updated) return
+        viewportController = updated
+        onViewportTransformed()
+    }
+
     override fun onCheckIsTextEditor(): Boolean = !session.isReadOnly
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         if (session.isReadOnly) return null
+        val sel = computeImeSelectionSnapshot(inputController.activeComposingText, inputController.isComposingNow)
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
             InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN
-        return LokInputConnection(targetView = this, controller = inputController)
+        outAttrs.initialSelStart = sel.selectionStart
+        outAttrs.initialSelEnd = sel.selectionEnd
+        return LokInputConnection(
+            targetView = this,
+            controller = inputController,
+            onRequestCursorUpdates = ::handleRequestCursorUpdates,
+        )
+    }
+
+    /** Updates the IME selection / CursorAnchorInfo when engine caret or cell cursor moves. */
+    fun updateSelectionOverlay(overlay: SelectionOverlayState) {
+        latestSelectionOverlay = overlay
+        if (session.isReadOnly || !hasFocus()) return
+        pushImeSelectionUpdate(force = false)
+        if (monitorCursorUpdates) {
+            pushCursorAnchorInfo(force = false)
+        }
+    }
+
+    /** Updates IMM selection/composing indices immediately as Hangul/CJK preedit state changes. */
+    fun onImeCompositionChanged() {
+        if (session.isReadOnly || !hasFocus()) return
+        pushImeSelectionUpdate(force = false)
+        if (monitorCursorUpdates) {
+            pushCursorAnchorInfo(force = false)
+        }
+    }
+
+    private fun handleRequestCursorUpdates(cursorUpdateMode: Int): Boolean {
+        if (session.isReadOnly) {
+            monitorCursorUpdates = false
+            return false
+        }
+        monitorCursorUpdates = (cursorUpdateMode and InputConnection.CURSOR_UPDATE_MONITOR) != 0
+        if ((cursorUpdateMode and InputConnection.CURSOR_UPDATE_IMMEDIATE) != 0) {
+            pushCursorAnchorInfo(force = true)
+        }
+        return true
+    }
+
+    private fun pushImeSelectionUpdate(force: Boolean) {
+        val imm = context.getSystemService(InputMethodManager::class.java) ?: return
+        val snap = computeImeSelectionSnapshot(inputController.activeComposingText, inputController.isComposingNow)
+        if (!force && snap == lastReportedSelection) return
+        lastReportedSelection = snap
+        imm.updateSelection(this, snap.selectionStart, snap.selectionEnd, snap.candidatesStart, snap.candidatesEnd)
+    }
+
+    private fun pushCursorAnchorInfo(force: Boolean) {
+        if (session.isReadOnly || !isAttachedToWindow) return
+        val imm = context.getSystemService(InputMethodManager::class.java) ?: return
+        val focusTwips = latestSelectionOverlay.caretRect?.takeIf { latestSelectionOverlay.isCaretVisible }
+            ?: latestSelectionOverlay.cellCursor?.bounds
+            ?: return
+        val screenRect = viewportController.documentTwipRectToScreenRect(focusTwips)
+        val minHeightPx = 16f * resources.displayMetrics.density
+        val geom = computeCursorAnchorGeometry(screenRect, width, height, minHeightPx)
+        getLocationOnScreen(anchorLocation)
+        val sel = computeImeSelectionSnapshot(inputController.activeComposingText, inputController.isComposingNow)
+        val dedupKey = "${anchorLocation[0]},${anchorLocation[1]}:${geom.horizontalPx.toInt()},${geom.topPx.toInt()},${geom.bottomPx.toInt()},${geom.isVisible}:${sel.selectionStart},${sel.candidatesEnd}:${inputController.activeComposingText}"
+        if (!force && dedupKey == lastReportedAnchorKey) return
+        lastReportedAnchorKey = dedupKey
+
+        anchorMatrix.reset()
+        anchorMatrix.setTranslate(anchorLocation[0].toFloat(), anchorLocation[1].toFloat())
+        val builder = CursorAnchorInfo.Builder()
+            .setMatrix(anchorMatrix)
+            .setSelectionRange(sel.selectionStart, sel.selectionEnd)
+            .setInsertionMarkerLocation(
+                geom.horizontalPx,
+                geom.topPx,
+                geom.bottomPx,
+                geom.bottomPx,
+                if (geom.isVisible) CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION else CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION,
+            )
+        if (inputController.isComposingNow && inputController.activeComposingText.isNotEmpty()) {
+            builder.setComposingText(0, inputController.activeComposingText)
+        }
+        imm.updateCursorAnchorInfo(this, builder.build())
     }
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
         // A dead key pressed here must not combine with a letter typed after focus comes back.
-        if (!gainFocus) inputController.dropPendingDeadKey()
+        if (!gainFocus) {
+            monitorCursorUpdates = false
+            lastReportedSelection = null
+            lastReportedAnchorKey = null
+            inputController.dropPendingDeadKey()
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -227,6 +328,8 @@ internal class LibreTiledSurfaceView(
     /** Drops the IME's own composing state after the canvas committed the composition itself. */
     fun restartImeInput() {
         if (session.isReadOnly) return
+        lastReportedSelection = null
+        lastReportedAnchorKey = null
         val imm = context.getSystemService(InputMethodManager::class.java)
         imm?.restartInput(this)
     }
@@ -292,10 +395,15 @@ internal class LibreTiledSurfaceView(
         } else {
             requestRedrawAndTiles()
         }
+        if (monitorCursorUpdates && hasFocus() && !session.isReadOnly) {
+            pushCursorAnchorInfo(force = false)
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
+        monitorCursorUpdates = false
+        lastReportedAnchorKey = null
         if (frameScheduled) {
             choreographer.removeFrameCallback(frameCallback)
             frameScheduled = false
@@ -305,11 +413,17 @@ internal class LibreTiledSurfaceView(
 
     fun onViewportTransformed() {
         val snap = viewportController.currentSnapshot()
-        lokEngineGateway.cancelPendingTiles(
-            sessionId = session.sessionId,
-            keepZoomMilli = snap.zoomMilli,
-            visibleBounds = viewportController.visibleDocumentTwipRect(),
-        )
+        // Keep the 1-tile prefetch ring alive while panning so prefetched buffers are not cancelled every frame.
+        val prefetchBounds = viewportController.prefetchDocumentTwipRect(ringTiles = 1)
+        if (snap.zoomMilli != lastCancelledZoomMilli || prefetchBounds != lastCancelledPrefetchBounds) {
+            lastCancelledZoomMilli = snap.zoomMilli
+            lastCancelledPrefetchBounds = prefetchBounds
+            lokEngineGateway.cancelPendingTiles(
+                sessionId = session.sessionId,
+                keepZoomMilli = snap.zoomMilli,
+                visibleBounds = prefetchBounds,
+            )
+        }
         requestRedrawAndTiles()
     }
 
@@ -339,6 +453,9 @@ internal class LibreTiledSurfaceView(
         tileCache.adaptCapacityForViewport(snap.viewportWidthPx, snap.viewportHeightPx)
         val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = true)
         drawFrame(placements, snap)
+        if (monitorCursorUpdates && hasFocus() && !session.isReadOnly) {
+            pushCursorAnchorInfo(force = false)
+        }
 
         val useHardwareBuffer = TileRenderingStrategy.usesHardwareBufferTiles(Build.VERSION.SDK_INT)
         for (placement in placements) {
@@ -349,35 +466,49 @@ internal class LibreTiledSurfaceView(
             scope.launch {
                 try {
                     if (useHardwareBuffer) {
-                        val buffer = tileCache.allocateBuffer(placement.key.pixelSize)
-                        val renderRes = lokEngineGateway.renderTileToHardwareBuffer(
-                            sessionId = session.sessionId,
-                            key = placement.key,
-                            buffer = buffer,
-                            isSpeculativePrefetch = placement.isPrefetch,
-                        )
-                        if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
-                            tileCache.put(placement.key, buffer)
-                            if (!placement.isPrefetch) requestRedrawAndTiles()
-                        } else {
-                            if (!buffer.isClosed) buffer.close()
-                            // Painted before the area changed: request it again with the new content.
-                            if (renderRes.isSuccess) requestRedrawAndTiles()
+                        val buffer = tileCache.acquireBuffer(placement.key.pixelSize)
+                        var committed = false
+                        try {
+                            val renderRes = lokEngineGateway.renderTileToHardwareBuffer(
+                                sessionId = session.sessionId,
+                                key = placement.key,
+                                buffer = buffer,
+                                isSpeculativePrefetch = placement.isPrefetch,
+                            )
+                            if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
+                                tileCache.put(placement.key, buffer)
+                                committed = true
+                                if (!placement.isPrefetch) requestRedrawAndTiles()
+                            } else if (renderRes.isSuccess) {
+                                // Painted before the area changed: request it again with the new content.
+                                requestRedrawAndTiles()
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } finally {
+                            if (!committed) tileCache.recycleBuffer(buffer)
                         }
                     } else {
-                        val bitmap = tileCache.allocateSoftwareBitmap(placement.key.pixelSize)
-                        val renderRes = lokEngineGateway.renderTileToBitmap(
-                            sessionId = session.sessionId,
-                            key = placement.key,
-                            bitmap = bitmap,
-                            isSpeculativePrefetch = placement.isPrefetch,
-                        )
-                        if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
-                            tileCache.putBitmap(placement.key, bitmap)
-                            if (!placement.isPrefetch) requestRedrawAndTiles()
-                        } else {
-                            if (!bitmap.isRecycled) bitmap.recycle()
-                            if (renderRes.isSuccess) requestRedrawAndTiles()
+                        val bitmap = tileCache.acquireSoftwareBitmap(placement.key.pixelSize)
+                        var committed = false
+                        try {
+                            val renderRes = lokEngineGateway.renderTileToBitmap(
+                                sessionId = session.sessionId,
+                                key = placement.key,
+                                bitmap = bitmap,
+                                isSpeculativePrefetch = placement.isPrefetch,
+                            )
+                            if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
+                                tileCache.putBitmap(placement.key, bitmap)
+                                committed = true
+                                if (!placement.isPrefetch) requestRedrawAndTiles()
+                            } else if (renderRes.isSuccess) {
+                                requestRedrawAndTiles()
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } finally {
+                            if (!committed) tileCache.recycleSoftwareBitmap(bitmap)
                         }
                     }
                 } finally {
@@ -423,8 +554,54 @@ internal class LibreTiledSurfaceView(
                 )
             }
             val dst = RectF()
+            var hasMissingVisible = false
+            val exactTiles = ArrayList<Pair<TilePlacement, HardwareBufferTileCache.CachedTile>>(placements.size)
             for (placement in placements) {
                 if (placement.isPrefetch) continue
+                val cached = tileCache.get(placement.key)
+                val bmp = cached?.bitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    exactTiles += placement to cached
+                } else {
+                    hasMissingVisible = true
+                    val size = placement.key.pixelSize.toFloat()
+                    dst.set(
+                        placement.screenLeftPx,
+                        placement.screenTopPx,
+                        placement.screenLeftPx + size,
+                        placement.screenTopPx + size,
+                    )
+                    canvas.drawRect(dst, placeholderPaint)
+                    canvas.drawRect(dst, tileBorderPaint)
+                }
+            }
+            // Pass 2: draw prior-zoom cached tiles scaled into place so pinch-zoom never flickers placeholders.
+            if (hasMissingVisible) {
+                val visibleBounds = viewportController.visibleDocumentTwipRect()
+                val fallbacks = tileCache.findFallbackTiles(
+                    viewId = session.primaryViewId,
+                    partIndex = snapshot.partIndex,
+                    bounds = visibleBounds,
+                    currentZoomMilli = snapshot.zoomMilli,
+                )
+                if (fallbacks.isNotEmpty()) {
+                    val docRect = viewportController.documentTwipRectToScreenRect(snapshot.documentSizeTwips)
+                    canvas.save()
+                    canvas.clipRect(docRect.left, docRect.top, docRect.right, docRect.bottom)
+                    for (fallback in fallbacks) {
+                        val bmp = fallback.bitmap ?: continue
+                        if (bmp.isRecycled) continue
+                        val mapped = viewportController.documentTwipRectToScreenRect(fallback.key.tileTwipRect)
+                        dst.set(mapped.left, mapped.top, mapped.right, mapped.bottom)
+                        canvas.drawBitmap(bmp, null, dst, fallbackTilePaint)
+                    }
+                    canvas.restore()
+                }
+            }
+            // Pass 3: crisp exact-zoom tiles paint over any fallback backdrop.
+            for ((placement, cached) in exactTiles) {
+                val bmp = cached.bitmap ?: continue
+                if (bmp.isRecycled) continue
                 val size = placement.key.pixelSize.toFloat()
                 dst.set(
                     placement.screenLeftPx,
@@ -432,14 +609,7 @@ internal class LibreTiledSurfaceView(
                     placement.screenLeftPx + size,
                     placement.screenTopPx + size,
                 )
-                val cached = tileCache.get(placement.key)
-                val bmp = cached?.bitmap
-                if (bmp != null && !bmp.isRecycled) {
-                    canvas.drawBitmap(bmp, null, dst, null)
-                } else {
-                    canvas.drawRect(dst, placeholderPaint)
-                    canvas.drawRect(dst, tileBorderPaint)
-                }
+                canvas.drawBitmap(bmp, null, dst, null)
             }
             if (hasInsets) {
                 canvas.restore()

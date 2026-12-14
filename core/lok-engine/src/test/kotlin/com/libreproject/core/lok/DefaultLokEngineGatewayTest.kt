@@ -6,15 +6,24 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class DefaultLokEngineGatewayTest {
 
@@ -426,10 +435,11 @@ class DefaultLokEngineGatewayTest {
             assertEquals(3, afterInsert.currentPart)
             assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
 
-            // JSDialog action forwards session's docHandle + windowId.
-            gateway.sendJsDialogAction(session.sessionId, ViewId(0), "77", "ok", "click")
+            // JSDialog action forwards session's docHandle + windowId + widget type.
+            gateway.sendJsDialogAction(session.sessionId, ViewId(0), "77", "ok", "click", widgetType = "pushbutton")
             assertEquals(1, fakeBackend.dialogEvents.size)
             assertTrue(fakeBackend.dialogEvents[0].startsWith("101:77:"))
+            assertTrue(fakeBackend.dialogEvents[0].contains("\"type\":\"pushbutton\""))
 
             gateway.closeSession(session.sessionId)
             cancelAndIgnoreRemainingEvents()
@@ -509,12 +519,302 @@ class DefaultLokEngineGatewayTest {
         }
     }
 
+    @Test
+    fun openSession_closesNativeHandleWhenPostOpenQueryThrows() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            throwOnGetDocumentSize = true
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+
+        val result = openTextSession(gateway, "post-open-fail")
+        assertTrue(result.isFailure)
+        assertEquals(listOf(101L), fakeBackend.closedHandles)
+    }
+
+    @Test
+    fun openSession_closesNativeHandleWhenCallerCancelsMidLoad() = runTest {
+        val openEntered = CountDownLatch(1)
+        val openProceed = CountDownLatch(1)
+        val closedLatch = CountDownLatch(1)
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            onOpenDocumentBlock = {
+                openEntered.countDown()
+                assertTrue(openProceed.await(5, TimeUnit.SECONDS))
+            }
+            onCloseDocument = { closedLatch.countDown() }
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val file = tempFolder.newFile("cancel_open.txt").apply { writeText("Hello") }
+
+        var caughtCancellation = false
+        val openJob = launch(Dispatchers.Default) {
+            try {
+                gateway.openSession(
+                    sessionId = SessionId("cancel-mid-open"),
+                    workingFilePath = file.absolutePath,
+                    displayName = "cancel_open.txt",
+                    mimeType = "text/plain",
+                    originUriRaw = file.toURI().toString(),
+                )
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+        }
+        assertTrue("openDocument did not start", withContext(Dispatchers.IO) { openEntered.await(5, TimeUnit.SECONDS) })
+        openJob.cancel()
+        openProceed.countDown()
+        openJob.join()
+
+        assertTrue(caughtCancellation)
+        assertTrue("Cancelled openSession must still close its native handle", withContext(Dispatchers.IO) { closedLatch.await(5, TimeUnit.SECONDS) })
+        assertEquals(listOf(101L), fakeBackend.closedHandles)
+    }
+
+    @Test
+    fun documentCommands_runInStrictFifoOrderAcrossUnoKeyTouchPartSaveAndClose() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            partNamesByIndex.addAll(listOf("Sheet1", "Sheet2"))
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = openTextSession(gateway, "fifo-order").getOrThrow()
+
+        // Hold the engine thread while queuing every document-mutating/lifecycle call in sequence.
+        val blockerEntered = CountDownLatch(1)
+        val blockerRelease = CountDownLatch(1)
+        fakeBackend.onTrimMemory = {
+            blockerEntered.countDown()
+            assertTrue(blockerRelease.await(5, TimeUnit.SECONDS))
+        }
+        val blockerJob = launch(Dispatchers.Default) { gateway.trimNativeMemory(5) }
+        assertTrue(withContext(Dispatchers.IO) { blockerEntered.await(5, TimeUnit.SECONDS) })
+
+        // Enqueue strictly in order: UNO(Bold) -> Key('a') -> Touch(DOWN) -> SelectPart(1) -> Save -> Close.
+        val jobs = mutableListOf<kotlinx.coroutines.Job>()
+        fun queueStep(expectedPending: Int, block: suspend () -> Unit) {
+            jobs += launch(Dispatchers.Default) { block() }
+            while (dispatcher.pendingCount() < expectedPending) {
+                Thread.yield()
+            }
+        }
+        queueStep(1) { gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.BOLD) }
+        queueStep(2) { gateway.postKeyEvent(session.sessionId, ViewId(0), LokEngineGateway.KeyAction.PRESS, 'a'.code, 0) }
+        queueStep(3) { gateway.postTouchEvent(session.sessionId, ViewId(0), LokEngineGateway.TouchAction.DOWN, Twip(10), Twip(20)) }
+        queueStep(4) { gateway.selectPart(session.sessionId, 1) }
+        queueStep(5) { gateway.saveWorkingCopy(session.sessionId) }
+        queueStep(6) { gateway.closeSession(session.sessionId) }
+
+        blockerRelease.countDown()
+        blockerJob.join()
+        jobs.forEach { it.join() }
+
+        assertEquals(
+            listOf("UNO:.uno:Bold", "KEY:97", "MOUSE:0", "PART:1", "SAVE", "CLOSE:101"),
+            fakeBackend.commandOrder,
+        )
+    }
+
+    @Test
+    fun openSession_propagatesReadOnlyOptionAndHonorsNativeReadOnlyFlag() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            nativeReadOnly = false
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val file1 = tempFolder.newFile("ro_flag.txt").apply { writeText("Hello") }
+        val explicitRo = gateway.openSession(
+            sessionId = SessionId("ro-1"),
+            workingFilePath = file1.absolutePath,
+            displayName = "ro_flag.txt",
+            mimeType = "text/plain",
+            originUriRaw = file1.toURI().toString(),
+            readOnly = true,
+        ).getOrThrow()
+        assertTrue(explicitRo.isReadOnly)
+        assertEquals(listOf(true), fakeBackend.openReadOnlyFlags)
+
+        // Simulate LibreOffice opening a modify-password-protected doc read-only on nullptr answer.
+        fakeBackend.nativeReadOnly = true
+        val file2 = tempFolder.newFile("ro_modify_pw.txt").apply { writeText("Hello") }
+        val nativeRo = gateway.openSession(
+            sessionId = SessionId("ro-2"),
+            workingFilePath = file2.absolutePath,
+            displayName = "ro_modify_pw.txt",
+            mimeType = "text/plain",
+            originUriRaw = file2.toURI().toString(),
+            readOnly = false,
+        ).getOrThrow()
+        assertTrue("Native read-only fallback must mark session read-only", nativeRo.isReadOnly)
+        assertEquals(listOf(true, false), fakeBackend.openReadOnlyFlags)
+    }
+
+    @Test
+    fun closeSession_completesEvenWhenCallerIsCancelled_andClosedRecordRejectsStaleHandle() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = openTextSession(gateway, "cancel-close").getOrThrow()
+
+        val blockerEntered = CountDownLatch(1)
+        val blockerRelease = CountDownLatch(1)
+        val closedLatch = CountDownLatch(1)
+        fakeBackend.onTrimMemory = {
+            blockerEntered.countDown()
+            assertTrue(blockerRelease.await(5, TimeUnit.SECONDS))
+        }
+        fakeBackend.onCloseDocument = { closedLatch.countDown() }
+
+        val blockerJob = launch(Dispatchers.Default) { gateway.trimNativeMemory(10) }
+        assertTrue(withContext(Dispatchers.IO) { blockerEntered.await(5, TimeUnit.SECONDS) })
+
+        val closeJob = launch(Dispatchers.Default) {
+            gateway.closeSession(session.sessionId)
+        }
+        while (dispatcher.pendingCount() < 1) {
+            Thread.yield()
+        }
+        closeJob.cancel()
+        blockerRelease.countDown()
+
+        blockerJob.join()
+        closeJob.join()
+
+        assertTrue(withContext(Dispatchers.IO) { closedLatch.await(5, TimeUnit.SECONDS) })
+        assertEquals(listOf(101L), fakeBackend.closedHandles)
+
+        // Also verify LokSessionRecord rejects any queued background work that captured a record before close.
+        val record = LokSessionRecord(
+            nativeHandle = 999L,
+            workingFilePath = "/tmp/doc.odt",
+            family = DocumentFamily.WRITER,
+            sizeTwips = com.libreproject.core.model.TwipRect.A4_PAGE,
+            parts = emptyList(),
+        )
+        assertEquals(999L, record.markClosed())
+        val closedAccess = runCatching { record.docHandle }
+        assertTrue(closedAccess.isFailure)
+    }
+
+    @Test
+    fun invalidateTilesCallback_parsesPartIndexFromFiveTupleEmptyPartAndLegacyPayloads() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex += listOf("Sheet1", "Sheet2", "Sheet3", "Sheet4")
+            partHashesByIndex += listOf("h0", "h1", "h2", "h3")
+            currentPart = 1
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val file = tempFolder.newFile("book.ods").apply { writeText("stub") }
+
+        gateway.events.test {
+            val session = gateway.openSession(
+                sessionId = SessionId("inv-part"),
+                workingFilePath = file.absolutePath,
+                displayName = "book.ods",
+                mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+                originUriRaw = file.toURI().toString(),
+            ).getOrThrow()
+            awaitItem() // initial ContextChanged
+
+            // 5-tuple & 6-tuple payloads carry explicit part index.
+            fakeBackend.emitNativeCallback("inv-part", 0, 0, "100, 200, 300, 400, 2")
+            val ev5 = awaitItem() as LokCallbackEvent.InvalidateTiles
+            assertEquals(2, ev5.partIndex)
+            assertEquals(TwipRect(Twip(100), Twip(200), Twip(300), Twip(400)), ev5.dirtyRect)
+
+            fakeBackend.emitNativeCallback("inv-part", 0, 0, "10, 20, 30, 40, 3, 0")
+            val ev6 = awaitItem() as LokCallbackEvent.InvalidateTiles
+            assertEquals(3, ev6.partIndex)
+            assertEquals(TwipRect(Twip(10), Twip(20), Twip(30), Twip(40)), ev6.dirtyRect)
+
+            // EMPTY with explicit part invalidates that whole part.
+            fakeBackend.emitNativeCallback("inv-part", 0, 0, "EMPTY, 3")
+            val evEmptyPart = awaitItem() as LokCallbackEvent.InvalidateTiles
+            assertEquals(3, evEmptyPart.partIndex)
+            assertNull(evEmptyPart.dirtyRect)
+
+            // Negative part (-1 in Writer) and legacy 4-tuple fall back to currentPartIndex (1).
+            fakeBackend.emitNativeCallback("inv-part", 0, 0, "50, 60, 70, 80, -1")
+            val evNegPart = awaitItem() as LokCallbackEvent.InvalidateTiles
+            assertEquals(1, evNegPart.partIndex)
+
+            fakeBackend.emitNativeCallback("inv-part", 0, 0, "50, 60, 70, 80")
+            val evLegacy = awaitItem() as LokCallbackEvent.InvalidateTiles
+            assertEquals(1, evLegacy.partIndex)
+
+            gateway.closeSession(session.sessionId)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun defaultSaveWorkingCopy_stagesToSiblingTempFileAndPreservesOriginalOnFailure() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.TEXT
+            partNamesByIndex += "Page 1"
+            partHashesByIndex += "h0"
+            currentPart = 0
+            saveAsPayload = "UPDATED-ATOMIC-CONTENT"
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val working = tempFolder.newFile("contract.odt").apply { writeText("ORIGINAL-CONTENT") }
+
+        val session = gateway.openSession(
+            sessionId = SessionId("atomic-save"),
+            workingFilePath = working.absolutePath,
+            displayName = "contract.odt",
+            mimeType = "application/vnd.oasis.opendocument.text",
+            originUriRaw = working.toURI().toString(),
+        ).getOrThrow()
+
+        // 1. Default save writes to a sibling .save_*.odt staging file, NEVER directly over working file, then swaps atomically.
+        val ok = gateway.saveWorkingCopy(session.sessionId)
+        assertTrue(ok.isSuccess)
+        assertEquals("UPDATED-ATOMIC-CONTENT", working.readText())
+        val recordedTarget = fakeBackend.savedTargets.single().substringBefore('|')
+        assertTrue("staging target must be a sibling .odt file", recordedTarget.endsWith(".odt"))
+        assertTrue("staging target must not equal open working path", recordedTarget != working.absolutePath)
+        assertFalse("staging file must be moved/cleaned after save", java.io.File(recordedTarget).exists())
+
+        // 2. If native saveAs fails mid-write, working file remains intact and temp staging file is cleaned up.
+        fakeBackend.saveAsResult = false
+        fakeBackend.saveAsPayload = "CORRUPT-PARTIAL"
+        val failed = gateway.saveWorkingCopy(session.sessionId)
+        assertTrue(failed.isFailure)
+        assertEquals("UPDATED-ATOMIC-CONTENT", working.readText())
+        val leftoverTemps = working.parentFile!!.listFiles().orEmpty().filter { it.name.startsWith(".save_") }
+        assertTrue("no leftover staging files after failed save", leftoverTemps.isEmpty())
+
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun lastInitDiagnostic_surfacesNativeFallbackReason() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
+            initDiagnostic = "dlopen(liblo-native-code.so) failed: library not found"
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        assertEquals("dlopen(liblo-native-code.so) failed: library not found", gateway.lastInitDiagnostic)
+    }
+
     private class FakeLokNativeBackend : LokNativeBackend {
         private var nextHandle = 101L
         val closedHandles = mutableListOf<Long>()
         val trimmedLevels = mutableListOf<Int>()
         val selectionCalls = mutableListOf<String>()
         val openPasswords = mutableListOf<String?>()
+        val openReadOnlyFlags = mutableListOf<Boolean>()
+        val commandOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var nativeReadOnly = false
+        var initDiagnostic: String? = null
+        var saveAsResult: Boolean = true
+        var saveAsPayload: String? = "SAVED-DOC"
         /** Results the next openDocument calls return instead of a fresh handle. */
         val openResults = ArrayDeque<Long>()
         var reportedSize: LongArray? = null
@@ -525,6 +825,10 @@ class DefaultLokEngineGatewayTest {
         var mode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
         val savedTargets = mutableListOf<String>()
         val dialogEvents = mutableListOf<String>()
+        var throwOnGetDocumentSize = false
+        var onOpenDocumentBlock: (() -> Unit)? = null
+        var onCloseDocument: ((Long) -> Unit)? = null
+        var onTrimMemory: ((Int) -> Unit)? = null
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
         fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
@@ -537,6 +841,8 @@ class DefaultLokEngineGatewayTest {
 
         override fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode = mode
 
+        override fun lastInitDiagnostic(): String? = initDiagnostic
+
         override fun openDocument(
             sessionId: String,
             filePath: String,
@@ -547,17 +853,25 @@ class DefaultLokEngineGatewayTest {
             partNames: Array<String>,
             partLineBlocks: Array<String>,
             password: String?,
+            readOnly: Boolean,
         ): Long {
             openPasswords += password
+            openReadOnlyFlags += readOnly
+            onOpenDocumentBlock?.invoke()
             return openResults.removeFirstOrNull() ?: nextHandle++
         }
+
+        override fun isDocumentReadOnly(docHandle: Long): Boolean = nativeReadOnly
 
         override fun getDocumentType(docHandle: Long): Int = documentType
         override fun getPartsCount(docHandle: Long): Int = partNamesByIndex.size.takeIf { it > 0 } ?: -1
         override fun getCurrentPart(docHandle: Long): Int = currentPart
         override fun getPartName(docHandle: Long, partIndex: Int): String? = partNamesByIndex.getOrNull(partIndex)
         override fun getPartHash(docHandle: Long, partIndex: Int): String? = partHashesByIndex.getOrNull(partIndex)
-        override fun getDocumentSizeTwips(docHandle: Long): LongArray? = reportedSize
+        override fun getDocumentSizeTwips(docHandle: Long): LongArray? {
+            if (throwOnGetDocumentSize) throw IllegalStateException("Simulated native metadata failure")
+            return reportedSize
+        }
 
         override fun paintTileToHardwareBuffer(
             docHandle: Long,
@@ -569,29 +883,47 @@ class DefaultLokEngineGatewayTest {
             buffer: HardwareBuffer,
         ): Boolean = true
 
-        override fun setPart(docHandle: Long, partIndex: Int) = Unit
-        override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) = Unit
-        override fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int) = Unit
+        override fun setPart(docHandle: Long, partIndex: Int) {
+            commandOrder += "PART:$partIndex"
+        }
+        override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) {
+            commandOrder += "UNO:$command"
+        }
+        override fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int) {
+            commandOrder += "MOUSE:$type"
+        }
         override fun setTextSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {
             selectionCalls += "text:$type:$xTwip:$yTwip"
         }
         override fun setGraphicSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {
             selectionCalls += "graphic:$type:$xTwip:$yTwip"
         }
-        override fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int) = Unit
+        override fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int) {
+            commandOrder += "KEY:$charCode"
+        }
         override fun postExtTextInput(docHandle: Long, phase: Int, text: String) = Unit
         override fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String) {
             dialogEvents += "$docHandle:$windowId:$argsJson"
         }
         override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean {
+            commandOrder += "SAVE"
             savedTargets += "$targetPath|$formatFilter"
-            return true
+            saveAsPayload?.let { payload ->
+                java.io.File(targetPath).apply {
+                    parentFile?.mkdirs()
+                    writeText(payload)
+                }
+            }
+            return saveAsResult
         }
         override fun trimMemory(level: Int) {
             trimmedLevels += level
+            onTrimMemory?.invoke(level)
         }
         override fun closeDocument(docHandle: Long) {
+            commandOrder += "CLOSE:$docHandle"
             closedHandles += docHandle
+            onCloseDocument?.invoke(docHandle)
         }
     }
 }

@@ -1,16 +1,24 @@
 package com.libreproject.feature.suite.impress
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -91,8 +100,16 @@ fun ImpressSlideSorterPanel(
     onToggleHideSlide: (Int) -> Unit,
     onToggleMasterView: () -> Unit,
     modifier: Modifier = Modifier,
+    onDuplicateSelectedSlides: () -> Unit = {},
+    onToggleHideSelectedSlides: () -> Unit = {},
+    onDeleteSelectedSlides: () -> Unit = {},
+    onClearSlideSelection: () -> Unit = {},
+    slideAspectRatio: Float = 16f / 9f,
+    loadSlideThumbnail: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
 ) {
     var railCollapsed by remember { mutableStateOf(false) }
+    var pendingDeletePart by remember { mutableStateOf<DocumentPart?>(null) }
+    var pendingBatchDeleteCount by remember { mutableStateOf<Int?>(null) }
 
     if (!isExpanded && railCollapsed) {
         Surface(
@@ -183,9 +200,92 @@ fun ImpressSlideSorterPanel(
                 )
             }
 
+            val validSelectedCount = selectedSlideIndices.count { idx -> parts.any { it.index == idx } }
+            if (isExpanded && !isReadOnly && validSelectedCount > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = LibreSpacing.xs, vertical = LibreSpacing.xxs),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = LibreSpacing.xs, vertical = LibreSpacing.xxs)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.suite_impress_selected_count, validSelectedCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            IconButton(
+                                onClick = onClearSlideSelection,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.suite_impress_clear_selection),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = onDuplicateSelectedSlides,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = stringResource(R.string.suite_impress_batch_duplicate),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            if (family == DocumentFamily.IMPRESS) {
+                                IconButton(
+                                    onClick = onToggleHideSelectedSlides,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.VisibilityOff,
+                                        contentDescription = stringResource(R.string.suite_impress_batch_toggle_hide),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { pendingBatchDeleteCount = validSelectedCount },
+                                enabled = parts.size > 1,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Delete,
+                                    contentDescription = stringResource(R.string.suite_impress_batch_delete),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             HorizontalDivider(modifier = Modifier.padding(top = LibreSpacing.xxs))
 
             val listState = rememberLazyListState()
+            LaunchedEffect(currentPartIndex, parts.size) {
+                val targetPos = parts.indexOfFirst { it.index == currentPartIndex }
+                if (targetPos >= 0) {
+                    listState.animateScrollToItem(targetPos)
+                }
+            }
             // Long-press a thumbnail and drag it to reorder; the move is sent once, on release.
             var draggingPosition by remember { mutableStateOf<Int?>(null) }
             var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -263,18 +363,42 @@ fun ImpressSlideSorterPanel(
                         canMoveDown = part.index < parts.lastIndex,
                         canDelete = parts.size > 1,
                         isImpress = family == DocumentFamily.IMPRESS,
+                        slideAspectRatio = slideAspectRatio,
+                        loadSlideThumbnail = loadSlideThumbnail,
                         onSelect = { onSelectPart(part.index) },
                         onToggleSelect = { onToggleSelectSlide(part.index) },
                         onMoveUp = { onMoveSlide(part.index, (part.index - 1).coerceAtLeast(0)) },
                         onMoveDown = { onMoveSlide(part.index, (part.index + 1).coerceAtMost(parts.lastIndex)) },
                         onDuplicate = { onDuplicateSlide(part.index) },
                         onToggleHide = { onToggleHideSlide(part.index) },
-                        onDelete = { onDeleteSlide(part.index) },
+                        onDelete = { pendingDeletePart = part },
                     )
                     }
                 }
             }
         }
+    }
+
+    pendingDeletePart?.let { target ->
+        SlideDeleteConfirmDialog(
+            message = stringResource(R.string.suite_impress_delete_confirm_message, target.name),
+            onConfirm = {
+                pendingDeletePart = null
+                onDeleteSlide(target.index)
+            },
+            onDismiss = { pendingDeletePart = null },
+        )
+    }
+
+    pendingBatchDeleteCount?.let { count ->
+        SlideDeleteConfirmDialog(
+            message = stringResource(R.string.suite_impress_batch_delete_confirm_message, count),
+            onConfirm = {
+                pendingBatchDeleteCount = null
+                onDeleteSelectedSlides()
+            },
+            onDismiss = { pendingBatchDeleteCount = null },
+        )
     }
 }
 
@@ -298,8 +422,15 @@ fun ImpressCompactSlidePillBar(
     onToggleHideSlide: (Int) -> Unit,
     onToggleMasterView: () -> Unit,
     modifier: Modifier = Modifier,
+    onDuplicateSelectedSlides: () -> Unit = {},
+    onToggleHideSelectedSlides: () -> Unit = {},
+    onDeleteSelectedSlides: () -> Unit = {},
+    onClearSlideSelection: () -> Unit = {},
+    slideAspectRatio: Float = 16f / 9f,
+    loadSlideThumbnail: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
 ) {
     var showCarouselSheet by remember { mutableStateOf(false) }
+    var pendingDeletePart by remember { mutableStateOf<DocumentPart?>(null) }
     val total = parts.size.coerceAtLeast(1)
     val pillText = if (family == DocumentFamily.IMPRESS) {
         stringResource(R.string.suite_impress_slide_pill, currentPartIndex + 1, total)
@@ -389,7 +520,16 @@ fun ImpressCompactSlidePillBar(
                     }
                 }
 
+                val carouselListState = rememberLazyListState()
+                LaunchedEffect(currentPartIndex, parts.size) {
+                    val targetPos = parts.indexOfFirst { it.index == currentPartIndex }
+                    if (targetPos >= 0) {
+                        carouselListState.animateScrollToItem(targetPos)
+                    }
+                }
+
                 LazyRow(
+                    state = carouselListState,
                     horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -404,6 +544,8 @@ fun ImpressCompactSlidePillBar(
                                 canMoveDown = part.index < parts.lastIndex,
                                 canDelete = parts.size > 1,
                                 isImpress = family == DocumentFamily.IMPRESS,
+                                slideAspectRatio = slideAspectRatio,
+                                loadSlideThumbnail = loadSlideThumbnail,
                                 onSelect = {
                                     onSelectPart(part.index)
                                     showCarouselSheet = false
@@ -413,7 +555,7 @@ fun ImpressCompactSlidePillBar(
                                 onMoveDown = { onMoveSlide(part.index, (part.index + 1).coerceAtMost(parts.lastIndex)) },
                                 onDuplicate = { onDuplicateSlide(part.index) },
                                 onToggleHide = { onToggleHideSlide(part.index) },
-                                onDelete = { onDeleteSlide(part.index) },
+                                onDelete = { pendingDeletePart = part },
                             )
                         }
                     }
@@ -421,6 +563,40 @@ fun ImpressCompactSlidePillBar(
             }
         }
     }
+
+    pendingDeletePart?.let { target ->
+        SlideDeleteConfirmDialog(
+            message = stringResource(R.string.suite_impress_delete_confirm_message, target.name),
+            onConfirm = {
+                pendingDeletePart = null
+                onDeleteSlide(target.index)
+            },
+            onDismiss = { pendingDeletePart = null },
+        )
+    }
+}
+
+@Composable
+private fun SlideDeleteConfirmDialog(
+    message: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.suite_impress_delete_confirm_title)) },
+        text = { Text(message) },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(stringResource(R.string.suite_impress_delete_confirm_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.suite_calc_dialog_cancel))
+            }
+        },
+    )
 }
 
 @Composable
@@ -433,6 +609,8 @@ private fun SlideThumbnailCard(
     canMoveDown: Boolean,
     canDelete: Boolean,
     isImpress: Boolean,
+    slideAspectRatio: Float,
+    loadSlideThumbnail: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap?,
     onSelect: () -> Unit,
     onToggleSelect: () -> Unit,
     onMoveUp: () -> Unit,
@@ -441,6 +619,9 @@ private fun SlideThumbnailCard(
     onToggleHide: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = part.index, key2 = part.hash) {
+        value = loadSlideThumbnail(part.index, 240)
+    }
     OutlinedCard(
         border = BorderStroke(
             width = if (isCurrent) 2.dp else 1.dp,
@@ -499,7 +680,7 @@ private fun SlideThumbnailCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = LibreSpacing.xxs)
-                    .aspectRatio(16f / 9f)
+                    .aspectRatio(slideAspectRatio.coerceIn(0.5f, 2.5f))
                     .background(
                         color = if (part.isVisible) {
                             MaterialTheme.colorScheme.surfaceContainerLowest
@@ -510,14 +691,24 @@ private fun SlideThumbnailCard(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = part.name,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(LibreSpacing.xs),
-                )
+                val rendered = thumbnail
+                if (rendered != null) {
+                    Image(
+                        bitmap = rendered,
+                        contentDescription = part.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(
+                        text = part.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(LibreSpacing.xs),
+                    )
+                }
             }
         }
     }

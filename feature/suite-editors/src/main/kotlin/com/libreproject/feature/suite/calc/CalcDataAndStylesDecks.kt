@@ -31,7 +31,7 @@ internal fun CalcDataToolsDeck(
     calcState: CalcSpreadsheetState,
     activeSidebarJsDialog: JsDialogPayload?,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (String, String, String, String?) -> Unit,
+    onJsDialogAction: (String, String, String, String, String?) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -138,11 +138,11 @@ internal fun CalcDataToolsDeck(
                 ) { Text(stringResource(R.string.suite_calc_chart_insert)) }
                 OutlinedButton(
                     onClick = { onExecuteUno(UnoCommand.CHART_DIAGRAM_TYPE, emptyMap()) },
-                    enabled = !isReadOnly,
+                    enabled = !isReadOnly && calcState.activeChartEditing,
                 ) { Text(stringResource(R.string.suite_calc_chart_type)) }
                 OutlinedButton(
                     onClick = { onExecuteUno(UnoCommand.CHART_DATA_RANGES, emptyMap()) },
-                    enabled = !isReadOnly,
+                    enabled = !isReadOnly && calcState.activeChartEditing,
                 ) { Text(stringResource(R.string.suite_calc_chart_data_ranges)) }
             }
         }

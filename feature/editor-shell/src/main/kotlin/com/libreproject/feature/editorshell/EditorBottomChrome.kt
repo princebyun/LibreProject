@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.UnoCommand
@@ -38,11 +39,15 @@ internal fun EditorBottomChrome(
     isCompact: Boolean,
     onIntent: (EditorIntent) -> Unit,
     onOpenFunctionWizard: () -> Unit,
+    renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
 ) {
     val readySession = session.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
     val isCalc = session.family == DocumentFamily.CALC
     val isImpressOrDraw = session.family == DocumentFamily.IMPRESS || session.family == DocumentFamily.DRAW
     val isMath = session.family == DocumentFamily.MATH
+    val slideAspectRatio = session.documentSizeTwips.let { size ->
+        if (size.isEmpty) 16f / 9f else size.width.value.toFloat() / size.height.value.toFloat()
+    }
 
     Column(
         modifier = Modifier
@@ -69,17 +74,16 @@ internal fun EditorBottomChrome(
                     onOpenFunctionWizard = onOpenFunctionWizard,
                     onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
                 )
-                if (!readySession.isReadOnly || uiState.calcState.activeChartEditing) {
-                    HorizontalDivider()
-                    CalcToolbarStrip(
-                        formattingState = uiState.formattingState,
-                        calcState = uiState.calcState,
-                        isReadOnly = readySession.isReadOnly,
-                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-                        onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
-                    )
-                }
+                HorizontalDivider()
+                CalcToolbarStrip(
+                    formattingState = uiState.formattingState,
+                    calcState = uiState.calcState,
+                    isReadOnly = readySession.isReadOnly,
+                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                    onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                    onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                    customFontFamilies = uiState.customFontFamilies,
+                )
             } else if (isImpressOrDraw && !readySession.isReadOnly) {
                 HorizontalDivider()
                 DrawShapeToolbarStrip(
@@ -146,6 +150,8 @@ internal fun EditorBottomChrome(
                     onMoveSlide = { from, to -> onIntent(EditorIntent.MoveSlide(from, to)) },
                     onToggleHideSlide = { idx -> onIntent(EditorIntent.ToggleHideSlide(idx)) },
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                    slideAspectRatio = slideAspectRatio,
+                    loadSlideThumbnail = renderPartImage,
                 )
             }
             else -> {

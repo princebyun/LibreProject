@@ -7,7 +7,8 @@ import android.hardware.HardwareBuffer
 import android.os.Build
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.TwipRect
-
+import com.libreproject.core.model.ViewId
+import kotlin.math.abs
 import kotlin.math.ceil
 
 /**
@@ -98,6 +99,33 @@ class BoundedTilePool<T>(
     }
 
     fun get(key: TileKey): T? = synchronized(lock) { lru[key] }
+
+    /**
+     * Returns cached tiles for [viewId]/[partIndex] at zoom levels other than [currentZoomMilli]
+     * intersecting [bounds], ordered farthest-to-closest zoom (painter's order; tie-breaking higher
+     * zoom last for sharper downscaled fallback rendering during pinch-zoom).
+     */
+    fun findIntersectingFallbackTiles(
+        viewId: ViewId,
+        partIndex: Int,
+        bounds: TwipRect,
+        currentZoomMilli: Int,
+    ): List<Pair<TileKey, T>> = synchronized(lock) {
+        if (bounds.isEmpty) return emptyList()
+        val matches = ArrayList<Pair<TileKey, T>>()
+        for ((key, entry) in lru.entries) {
+            if (key.viewId != viewId || key.partIndex != partIndex) continue
+            if (key.zoomMilli == currentZoomMilli) continue
+            if (key.tileTwipRect.intersects(bounds)) {
+                matches += key to entry
+            }
+        }
+        matches.sortWith(
+            compareByDescending<Pair<TileKey, T>> { abs(it.first.zoomMilli - currentZoomMilli) }
+                .thenBy { it.first.zoomMilli },
+        )
+        matches
+    }
 
     fun put(key: TileKey, value: T): T {
         synchronized(lock) {
@@ -196,14 +224,43 @@ class HardwareBufferTileCache(
         }
     }
 
+    private val freeListLock = Any()
+    private val hardwareFreeList = ArrayDeque<HardwareBuffer>()
+    private val bitmapFreeList = ArrayDeque<Bitmap>()
+
     private val pool = BoundedTilePool<CachedTile>(
         maxTiles = maxTiles,
-        onRelease = { it.release() },
+        onRelease = ::releaseCachedTile,
     )
 
     fun get(key: TileKey): CachedTile? = pool.get(key)
 
-    fun allocateBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer {
+    /** Cached tiles from other zoom levels intersecting [bounds] for flicker-free pinch zoom. */
+    fun findFallbackTiles(
+        viewId: ViewId,
+        partIndex: Int,
+        bounds: TwipRect,
+        currentZoomMilli: Int,
+    ): List<CachedTile> = pool
+        .findIntersectingFallbackTiles(viewId, partIndex, bounds, currentZoomMilli)
+        .map { it.second }
+
+    fun allocateBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer =
+        acquireBuffer(pixelSize)
+
+    /** Acquires a recycled FIFO [HardwareBuffer] of [pixelSize] when available, otherwise allocates one. */
+    fun acquireBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer {
+        synchronized(freeListLock) {
+            val iter = hardwareFreeList.iterator()
+            while (iter.hasNext()) {
+                val candidate = iter.next()
+                iter.remove()
+                if (!candidate.isClosed && candidate.width == pixelSize && candidate.height == pixelSize) {
+                    return candidate
+                }
+                if (!candidate.isClosed) candidate.close()
+            }
+        }
         return HardwareBuffer.create(
             pixelSize,
             pixelSize,
@@ -213,8 +270,76 @@ class HardwareBufferTileCache(
         )
     }
 
-    fun allocateSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap {
+    /** Returns an unused or evicted [HardwareBuffer] to the bounded FIFO free-list for reuse. */
+    fun recycleBuffer(buffer: HardwareBuffer) {
+        if (buffer.isClosed) return
+        var dropped: HardwareBuffer? = null
+        synchronized(freeListLock) {
+            if (hardwareFreeList.size >= MAX_RECYCLED_BUFFERS) {
+                dropped = hardwareFreeList.removeFirstOrNull()
+            }
+            hardwareFreeList.addLast(buffer)
+        }
+        if (dropped != null && !dropped!!.isClosed) {
+            dropped!!.close()
+        }
+    }
+
+    fun allocateSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap =
+        acquireSoftwareBitmap(pixelSize)
+
+    /** Acquires a recycled FIFO `ARGB_8888` [Bitmap] of [pixelSize] when available, otherwise allocates one. */
+    fun acquireSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap {
+        synchronized(freeListLock) {
+            val iter = bitmapFreeList.iterator()
+            while (iter.hasNext()) {
+                val candidate = iter.next()
+                iter.remove()
+                if (!candidate.isRecycled && candidate.width == pixelSize && candidate.height == pixelSize) {
+                    return candidate
+                }
+                if (!candidate.isRecycled) candidate.recycle()
+            }
+        }
         return Bitmap.createBitmap(pixelSize, pixelSize, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Returns an unused or evicted software [Bitmap] to the bounded FIFO free-list for reuse. */
+    fun recycleSoftwareBitmap(bitmap: Bitmap) {
+        if (bitmap.isRecycled) return
+        var dropped: Bitmap? = null
+        synchronized(freeListLock) {
+            if (bitmapFreeList.size >= MAX_RECYCLED_BUFFERS) {
+                dropped = bitmapFreeList.removeFirstOrNull()
+            }
+            bitmapFreeList.addLast(bitmap)
+        }
+        if (dropped != null && !dropped!!.isRecycled) {
+            dropped!!.recycle()
+        }
+    }
+
+    private fun releaseCachedTile(tile: CachedTile) {
+        if (tile.buffer != null) {
+            // Release the Java hardware-bitmap wrapper first; the underlying HardwareBuffer returns to FIFO reuse.
+            tile.bitmap?.recycle()
+            recycleBuffer(tile.buffer)
+        } else if (tile.bitmap != null) {
+            recycleSoftwareBitmap(tile.bitmap)
+        }
+    }
+
+    private fun drainRecyclePools() {
+        val buffersToClose: List<HardwareBuffer>
+        val bitmapsToRecycle: List<Bitmap>
+        synchronized(freeListLock) {
+            buffersToClose = hardwareFreeList.toList()
+            hardwareFreeList.clear()
+            bitmapsToRecycle = bitmapFreeList.toList()
+            bitmapFreeList.clear()
+        }
+        buffersToClose.forEach { if (!it.isClosed) it.close() }
+        bitmapsToRecycle.forEach { if (!it.isRecycled) it.recycle() }
     }
 
     fun put(key: TileKey, buffer: HardwareBuffer): CachedTile {
@@ -246,12 +371,21 @@ class HardwareBufferTileCache(
 
     fun invalidate(partIndex: Int, dirtyRect: TwipRect?): Int = pool.invalidate(partIndex, dirtyRect)
 
-    fun clearAll(): Int = pool.clearAll()
+    fun clearAll(): Int {
+        val cleared = pool.clearAll()
+        drainRecyclePools()
+        return cleared
+    }
 
     fun trimToVisible(visibleKeys: Set<TileKey>): Int = pool.trimToVisible(visibleKeys)
 
-    fun trimForMemoryLevel(trimLevel: Int, visibleKeys: Set<TileKey>): Int =
-        pool.trimForMemoryLevel(trimLevel, visibleKeys)
+    fun trimForMemoryLevel(trimLevel: Int, visibleKeys: Set<TileKey>): Int {
+        val removed = pool.trimForMemoryLevel(trimLevel, visibleKeys)
+        if (TileMemoryTrimPolicy.decideAction(trimLevel) != TileTrimAction.NONE) {
+            drainRecyclePools()
+        }
+        return removed
+    }
 
     fun metrics(): TileCacheMetrics = pool.metrics()
 
@@ -259,6 +393,7 @@ class HardwareBufferTileCache(
         const val DEFAULT_MAX_TILES = 96
         const val MAX_ADAPTIVE_TILES = 256
         private const val ADAPTIVE_HEADROOM_TILES = 16
+        private const val MAX_RECYCLED_BUFFERS = 24
 
         /**
          * Computes a thrash-free tile cache capacity covering every visible tile plus its 1-tile

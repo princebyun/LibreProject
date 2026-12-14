@@ -1,8 +1,8 @@
 package com.libreproject.feature.suite.impress
 
 import android.view.KeyEvent
-import com.libreproject.feature.suite.draw.shouldCommitTransitionDuration
-import com.libreproject.feature.suite.draw.snapTransitionDurationSec
+import com.libreproject.core.model.InspectorDeckType
+import com.libreproject.feature.suite.draw.IMPRESS_DRAW_INSPECTOR_DECKS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -77,14 +77,10 @@ class SlideGestureMathTest {
     }
 
     @Test
-    fun transitionDurationSlider_snapsToTenthSecondAndSkipsUnchangedCommit() {
-        assertEquals(0.2f, snapTransitionDurationSec(0.01f), 0.001f)
-        assertEquals(3.0f, snapTransitionDurationSec(9.5f), 0.001f)
-        assertEquals(1.2f, snapTransitionDurationSec(1.24f), 0.001f)
-        assertEquals(1.3f, snapTransitionDurationSec(1.26f), 0.001f)
-
-        assertFalse(shouldCommitTransitionDuration(1.0f, 1.02f))
-        assertTrue(shouldCommitTransitionDuration(1.0f, 1.3f))
+    fun impressDrawInspectorDecks_excludesUnsupportedTrackChangesTab() {
+        assertFalse(InspectorDeckType.TRACK_CHANGES in IMPRESS_DRAW_INSPECTOR_DECKS)
+        assertTrue(InspectorDeckType.PROPERTIES in IMPRESS_DRAW_INSPECTOR_DECKS)
+        assertTrue(InspectorDeckType.COMMENTS in IMPRESS_DRAW_INSPECTOR_DECKS)
     }
 
     @Test

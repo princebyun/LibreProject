@@ -25,6 +25,8 @@ sealed interface JsWidgetNode {
     val id: String
     val enabled: Boolean
     val visible: Boolean
+    /** Canonical LibreOffice `vcl/jsdialog/executor.cxx` control type sent in `sendDialogEvent`. */
+    val widgetType: String
 
     data class Container(
         override val id: String,
@@ -36,6 +38,7 @@ sealed interface JsWidgetNode {
         val collapsible: Boolean = false,
         val expanded: Boolean = true,
         val columns: Int = 2,
+        override val widgetType: String = if (collapsible) "expander" else "container",
     ) : JsWidgetNode
 
     data class TabControl(
@@ -44,6 +47,7 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val selectedTabId: String,
         val tabs: List<TabPage>,
+        override val widgetType: String = "tabcontrol",
     ) : JsWidgetNode
 
     data class ActionButton(
@@ -53,6 +57,7 @@ sealed interface JsWidgetNode {
         val label: String,
         val unoCommand: String?,
         val role: ButtonRole = ButtonRole.STANDARD,
+        override val widgetType: String = "pushbutton",
     ) : JsWidgetNode
 
     data class FixedText(
@@ -60,6 +65,7 @@ sealed interface JsWidgetNode {
         override val enabled: Boolean,
         override val visible: Boolean,
         val text: String,
+        override val widgetType: String = "fixedtext",
     ) : JsWidgetNode
 
     data class EditInput(
@@ -69,6 +75,7 @@ sealed interface JsWidgetNode {
         val text: String,
         val placeholder: String?,
         val multiline: Boolean = false,
+        override val widgetType: String = "edit",
     ) : JsWidgetNode
 
     data class SpinField(
@@ -80,6 +87,7 @@ sealed interface JsWidgetNode {
         val max: Double,
         val step: Double,
         val unit: String?,
+        override val widgetType: String = "spinfield",
     ) : JsWidgetNode
 
     data class CheckOrSwitch(
@@ -89,6 +97,10 @@ sealed interface JsWidgetNode {
         val label: String,
         val checked: Boolean,
         val style: CheckStyle = CheckStyle.CHECKBOX,
+        override val widgetType: String = when (style) {
+            CheckStyle.RADIO -> "radiobutton"
+            CheckStyle.CHECKBOX, CheckStyle.SWITCH -> "checkbox"
+        },
     ) : JsWidgetNode
 
     data class ComboOrList(
@@ -98,6 +110,7 @@ sealed interface JsWidgetNode {
         val entries: List<String>,
         val selectedIndex: Int,
         val label: String? = null,
+        override val widgetType: String = "combobox",
     ) : JsWidgetNode
 
     data class TreeList(
@@ -106,6 +119,7 @@ sealed interface JsWidgetNode {
         override val visible: Boolean,
         val headers: List<String>,
         val rows: List<TreeRow>,
+        override val widgetType: String = "treeview",
     ) : JsWidgetNode
 
     data class ColorPicker(
@@ -115,6 +129,7 @@ sealed interface JsWidgetNode {
         val label: String,
         val selectedColorHex: String,
         val paletteHexColors: List<String> = DEFAULT_COLOR_PALETTE,
+        override val widgetType: String = "combobox",
     ) : JsWidgetNode
 
     enum class Orientation { HORIZONTAL, VERTICAL, GRID }

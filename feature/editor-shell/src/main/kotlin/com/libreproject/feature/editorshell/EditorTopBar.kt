@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -88,7 +89,14 @@ internal fun EditorTopBar(
                             .weight(1f, fill = false)
                             .semantics { heading() },
                     )
-                    SyncStatusPill(syncStatus = uiState.syncStatus)
+                    SyncStatusPill(
+                        syncStatus = uiState.syncStatus,
+                        onClick = if (uiState.syncStatus == SyncBadgeState.CONFLICT && uiState.latestConflict != null) {
+                            { onIntent(EditorIntent.ReopenConflictDialog) }
+                        } else {
+                            null
+                        },
+                    )
                     if (uiState.securityState.isPasswordEncrypted) {
                         Icon(
                             imageVector = Icons.Outlined.Lock,
@@ -293,6 +301,7 @@ internal fun EditorTopBar(
 @Composable
 private fun SyncStatusPill(
     syncStatus: SyncBadgeState,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val (labelRes, containerColor, contentColor) = when (syncStatus) {
@@ -324,9 +333,11 @@ private fun SyncStatusPill(
     }
 
     Surface(
-        modifier = modifier.semantics {
-            liveRegion = LiveRegionMode.Polite
-        },
+        modifier = modifier
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+            },
         shape = RoundedCornerShape(6.dp),
         color = containerColor,
     ) {

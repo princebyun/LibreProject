@@ -293,34 +293,174 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^CREATE\s+TABLE\s+($SQL_IDENTIFIER)\s*\((.+)\)$""",
-            option = RegexOption.IGNORE_CASE,
+            pattern = """^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|($SQL_IDENTIFIER))\s*\((.+)\)$""",
+            options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
         val match = pattern.matchEntire(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid CREATE TABLE syntax", isError = true)
 
-        val tableName = match.groupValues[1].trim()
+        val tableName = match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
+        val ifNotExists = sql.contains(Regex("""\bIF\s+NOT\s+EXISTS\b""", RegexOption.IGNORE_CASE))
         if (tables.any { it.name.equals(tableName, ignoreCase = true) }) {
-            return tables to OdbSqlQueryResult(sql = sql, message = "Table already exists: $tableName", isError = true)
+            return if (ifNotExists) {
+                tables to OdbSqlQueryResult(sql = sql, affectedRows = 0, message = "Table $tableName already exists")
+            } else {
+                tables to OdbSqlQueryResult(sql = sql, message = "Table already exists: $tableName", isError = true)
+            }
         }
-        val colDefs = match.groupValues[2].split(',').mapNotNull { def ->
-            val tokens = def.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            if (tokens.isEmpty()) return@mapNotNull null
-            val name = tokens[0]
-            val type = tokens.getOrNull(1)?.uppercase() ?: "TEXT"
-            val isPk = def.contains("PRIMARY KEY", ignoreCase = true)
-            OdbColumnSpec(name = name, type = type, isPrimaryKey = isPk)
+
+        val items = splitTopLevelCommaItems(match.groupValues[3])
+            ?: return tables to OdbSqlQueryResult(sql = sql, message = "Unbalanced parentheses or quotes in CREATE TABLE", isError = true)
+
+        val parsedCols = mutableListOf<OdbColumnSpec>()
+        val tableLevelPkNames = linkedSetOf<String>()
+
+        for (rawItem in items) {
+            val clause = rawItem.trim()
+            if (clause.isEmpty()) continue
+
+            val tablePkMatch = TABLE_PRIMARY_KEY_REGEX.matchEntire(clause)
+            if (tablePkMatch != null) {
+                val pkList = splitTopLevelCommaItems(tablePkMatch.groupValues[1])
+                    ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid PRIMARY KEY clause", isError = true)
+                pkList.map { it.trim().trim('"', '`', '[', ']') }
+                    .filter { it.isNotEmpty() }
+                    .forEach { tableLevelPkNames += it.lowercase() }
+                continue
+            }
+
+            if (TABLE_CONSTRAINT_PREFIX_REGEX.containsMatchIn(clause)) {
+                // Table-level UNIQUE / FOREIGN KEY / CHECK / CONSTRAINT clauses are not columns.
+                continue
+            }
+
+            val parsed = parseColumnDefinition(clause)
+                ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid column definition: $clause", isError = true)
+            parsedCols += parsed
         }
-        if (colDefs.isEmpty()) {
+
+        if (parsedCols.isEmpty()) {
             return tables to OdbSqlQueryResult(sql = sql, message = "CREATE TABLE requires at least one column", isError = true)
         }
-        val created = OdbTableData(name = tableName, columns = colDefs, rows = emptyList())
+        val missingPk = tableLevelPkNames.firstOrNull { pk -> parsedCols.none { it.name.equals(pk, ignoreCase = true) } }
+        if (missingPk != null) {
+            return tables to OdbSqlQueryResult(sql = sql, message = "PRIMARY KEY column not found: $missingPk", isError = true)
+        }
+
+        val finalCols = parsedCols.map { col ->
+            if (col.name.lowercase() in tableLevelPkNames) col.copy(isPrimaryKey = true) else col
+        }
+        val created = OdbTableData(name = tableName, columns = finalCols, rows = emptyList())
         return (tables + created) to OdbSqlQueryResult(
             sql = sql,
             affectedRows = 0,
-            message = "Table $tableName created (${colDefs.size} columns)",
+            message = "Table $tableName created (${finalCols.size} columns)",
         )
     }
+
+    /** Splits comma-separated DDL clauses while respecting nested parentheses (e.g. `DECIMAL(10,2)`) and quotes. */
+    private fun splitTopLevelCommaItems(body: String): List<String>? {
+        val out = mutableListOf<String>()
+        val current = StringBuilder()
+        var depth = 0
+        var quote: Char? = null
+        var i = 0
+        while (i < body.length) {
+            val ch = body[i]
+            if (quote != null) {
+                current.append(ch)
+                if (ch == quote) {
+                    if (i + 1 < body.length && body[i + 1] == quote) {
+                        current.append(body[i + 1])
+                        i += 2
+                        continue
+                    }
+                    quote = null
+                }
+            } else {
+                when (ch) {
+                    '\'', '"' -> {
+                        quote = ch
+                        current.append(ch)
+                    }
+                    '(' -> {
+                        depth++
+                        current.append(ch)
+                    }
+                    ')' -> {
+                        depth--
+                        if (depth < 0) return null
+                        current.append(ch)
+                    }
+                    ',' -> if (depth == 0) {
+                        out += current.toString()
+                        current.setLength(0)
+                    } else {
+                        current.append(ch)
+                    }
+                    else -> current.append(ch)
+                }
+            }
+            i++
+        }
+        if (depth != 0 || quote != null) return null
+        out += current.toString()
+        return out
+    }
+
+    private fun parseColumnDefinition(clause: String): OdbColumnSpec? {
+        val headMatch = COLUMN_NAME_REGEX.find(clause) ?: return null
+        val colName = headMatch.groupValues[1].ifEmpty { headMatch.groupValues[2] }.trim()
+        if (colName.isEmpty()) return null
+
+        val rest = clause.substring(headMatch.range.last + 1).trim()
+        val isPk = Regex("""\bPRIMARY\s+KEY\b""", RegexOption.IGNORE_CASE).containsMatchIn(rest)
+
+        // Extract complete SQL type including parenthesized parameters (e.g. DECIMAL(10, 2), DOUBLE PRECISION)
+        // up to the first column constraint keyword at paren depth 0.
+        val typeEnd = findTypeClauseEnd(rest)
+        val rawType = rest.substring(0, typeEnd).trim().replace(Regex("""\s+"""), " ")
+        val normalizedType = rawType.ifEmpty { "TEXT" }.uppercase()
+        return OdbColumnSpec(name = colName, type = normalizedType, isPrimaryKey = isPk)
+    }
+
+    private fun findTypeClauseEnd(rest: String): Int {
+        if (rest.isEmpty()) return 0
+        var depth = 0
+        var i = 0
+        while (i < rest.length) {
+            val ch = rest[i]
+            when (ch) {
+                '(' -> depth++
+                ')' -> depth = (depth - 1).coerceAtLeast(0)
+                else -> if (depth == 0 && (i == 0 || rest[i - 1].isWhitespace())) {
+                    val tail = rest.substring(i)
+                    if (COLUMN_CONSTRAINT_START_REGEX.containsMatchIn(tail)) {
+                        return i
+                    }
+                }
+            }
+            i++
+        }
+        return rest.length
+    }
+
+    private val TABLE_PRIMARY_KEY_REGEX = Regex(
+        """^(?:CONSTRAINT\s+(?:"[^"]+"|$SQL_IDENTIFIER)\s+)?PRIMARY\s+KEY\s*\((.+)\)$""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+
+    private val TABLE_CONSTRAINT_PREFIX_REGEX = Regex(
+        """^(?:CONSTRAINT\s+(?:"[^"]+"|$SQL_IDENTIFIER)\s+)?(?:FOREIGN\s+KEY|UNIQUE|CHECK)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val COLUMN_NAME_REGEX = Regex("""^(?:"([^"]+)"|($SQL_IDENTIFIER))(?:\s+|$)""")
+
+    private val COLUMN_CONSTRAINT_START_REGEX = Regex(
+        """^(?:PRIMARY\s+KEY|NOT\s+NULL|NULL|UNIQUE|DEFAULT|CHECK|REFERENCES|CONSTRAINT|AUTO_INCREMENT|AUTOINCREMENT|GENERATED)\b""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * Parses a WHERE clause into a row predicate, or returns `null` when the clause is not fully

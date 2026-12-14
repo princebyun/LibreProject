@@ -689,6 +689,7 @@ class LokInputControllerTest {
             widgetId: String,
             action: String,
             data: String?,
+            widgetType: String,
         ) = Unit
 
         override suspend fun saveWorkingCopy(

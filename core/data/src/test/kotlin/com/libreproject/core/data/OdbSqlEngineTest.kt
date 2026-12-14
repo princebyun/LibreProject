@@ -130,4 +130,50 @@ class OdbSqlEngineTest {
         assertFalse(deleteRes.message, deleteRes.isError)
         assertTrue(afterDelete.single().rows.isEmpty())
     }
+
+    @Test
+    fun `ORDER BY on 64 mixed numeric and text rows uses total order without TimSort crash`() {
+        // Classic non-transitive cycle under naive numeric/text comparison: "9" < "10" < "5a" < "9".
+        // TimSort checks transitivity once row count >= 32 (MIN_MERGE).
+        val cycle = listOf("9", "10", "5a", "2", "100", "-3.5", "alpha", "Beta", "", "0")
+        val mixedRows = (0 until 64).map { idx -> listOf(idx.toString(), cycle[idx % cycle.size]) }
+        val mixedTable = OdbTableData(
+            name = "MIXED",
+            columns = listOf(
+                OdbColumnSpec("ID", "INTEGER", isPrimaryKey = true),
+                OdbColumnSpec("VAL", "TEXT"),
+            ),
+            rows = mixedRows,
+        )
+
+        val (_, ascRes) = OdbSqlEngine.execute(listOf(mixedTable), "SELECT VAL FROM MIXED ORDER BY VAL ASC")
+        assertFalse(ascRes.message, ascRes.isError)
+        assertEquals(64, ascRes.rows.size)
+        val ascVals = ascRes.rows.map { it.single() }
+        // Numbers come first in numeric order (-3.5, 0, 2, 9, 10, 100), followed by text ("", "5a", "alpha", "Beta").
+        assertEquals("-3.5", ascVals.first())
+        assertEquals("Beta", ascVals.last())
+        assertTrue(ascVals.indexOf("9") < ascVals.indexOf("10"))
+        assertTrue(ascVals.indexOf("100") < ascVals.indexOf(""))
+        assertTrue(ascVals.indexOf("") < ascVals.indexOf("5a"))
+
+        val (_, descRes) = OdbSqlEngine.execute(listOf(mixedTable), "SELECT VAL FROM MIXED ORDER BY VAL DESC")
+        assertFalse(descRes.message, descRes.isError)
+        assertEquals(64, descRes.rows.size)
+        assertEquals("Beta", descRes.rows.first().single())
+        assertEquals("-3.5", descRes.rows.last().single())
+    }
+
+    @Test
+    fun `deeply nested WHERE clauses fail cleanly instead of overflowing the stack`() {
+        val deepParens = "(".repeat(80) + "ID = 1" + ")".repeat(80)
+        val (nextParens, parensRes) = OdbSqlEngine.execute(tables, "SELECT ID FROM ITEMS WHERE $deepParens")
+        assertTrue(parensRes.isError)
+        assertSame(tables, nextParens)
+
+        val deepNot = "NOT ".repeat(80) + "ID = 1"
+        val (nextNot, notRes) = OdbSqlEngine.execute(tables, "DELETE FROM ITEMS WHERE $deepNot")
+        assertTrue(notRes.isError)
+        assertSame(tables, nextNot)
+    }
 }

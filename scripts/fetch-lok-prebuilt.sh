@@ -11,30 +11,18 @@
 
 set -euo pipefail
 
-LOK_VERSION="26.2.7.3"
-LOK_BUILD_ID="08dfbf04dcac895fc3a8d30dbf5a00de1b9dda5e"
-LOK_GIT_TAG="libreoffice-26.2.7.3"
-
-ARM64_URL="https://f-droid.org/repo/org.documentfoundation.libreoffice_135.apk"
-ARM64_SHA256="e921bfb14170824572eb1e33643538803681226427948c245084f5e6356c3775"
-X86_64_URL="https://f-droid.org/repo/org.documentfoundation.libreoffice_133.apk"
-X86_64_SHA256="4c1162398ce8d96ff9dad91165945892f7f57428f3a59a08085d9dd39c125469"
-
-REQUIRED_SO_NAMES=(
-    liblo-native-code.so
-    libfreebl3.so
-    libnspr4.so
-    libnss3.so
-    libnssckbi.so
-    libnssdbm3.so
-    libnssutil3.so
-    libplc4.so
-    libplds4.so
-    libsmime3.so
-    libsoftokn3.so
-    libsqlite3.so
-    libssl3.so
-)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+LOCK_FILE="$SCRIPT_DIR/lok-prebuilt.lock"
+[[ -f "$LOCK_FILE" ]] || { echo "ERROR: Missing lockfile: $LOCK_FILE" >&2; exit 1; }
+while IFS='=' read -r raw_key raw_val; do
+    key="${raw_key%%#*}"
+    key="${key//[$'\r\n[:space:]]/}"
+    [[ -n "$key" ]] || continue
+    val="${raw_val%$'\r'}"
+    printf -v "$key" '%s' "$val"
+done < "$LOCK_FILE"
+IFS=',' read -r -a REQUIRED_SO_NAMES <<< "$LOK_REQUIRED_SOS"
 
 ABI_LIST="arm64-v8a"
 OUT_DIR=""
@@ -53,9 +41,6 @@ while [[ $# -gt 0 ]]; do
         *) echo "ERROR: Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 if [[ -z "$OUT_DIR" ]]; then
     if [[ -n "${LIBRE_LOK_PREBUILT_DIR:-}" ]]; then

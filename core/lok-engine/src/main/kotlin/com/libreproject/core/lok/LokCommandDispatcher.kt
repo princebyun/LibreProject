@@ -12,13 +12,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class LokCommandPriority(val rank: Int) {
-    /** Realtime input and visible viewport tiles. */
+    /**
+     * All session lifecycle, input, UNO, JSDialog, part switch, and save operations share this
+     * single FIFO tier so document state mutations never overtake one another.
+     */
     P0_REALTIME(0),
 
-    /** Interactive UNO formatting commands and JSDialog events. */
+    /** Visible viewport tile paints — prioritized ahead of speculative prefetch, behind user commands. */
     P1_UI_COMMAND(1),
 
-    /** Speculative prefetch tiles, thumbnails, and idle checkpoints. */
+    /** Speculative prefetch tiles and background memory trim requests. */
     P2_BACKGROUND(2),
 }
 

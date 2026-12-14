@@ -11,7 +11,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * Thread-safe per-session accumulator parsing upstream LibreOfficeKit `LOK_CALLBACK_COMMENT` (30)
+ * Thread-safe per-session accumulator parsing upstream LibreOfficeKit `LOK_CALLBACK_COMMENT` (32)
  * Add / Modify / Remove / batch JSON notifications into ordered [DocumentComment] lists.
  */
 internal class SessionCommentStore {
@@ -107,7 +107,7 @@ internal class SessionCommentStore {
     }
 
     companion object {
-        const val CALLBACK_COMMENT = 32
+        const val CALLBACK_COMMENT = LokCallbackType.COMMENT
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     }
 }
