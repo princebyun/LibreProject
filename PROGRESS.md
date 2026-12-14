@@ -9,7 +9,8 @@
 
 - **현재 작업 브랜치 및 빌드 상태**
   - **브랜치**: `main`. 묶음 1~4-⑮ = `df3ca05`, 빌드 스크립트 복구·테스트 서명 = `ec06b22`, 전체 재점검 후속 = `82cf044`, 캔버스 High ②③④ = `12652ec`, Calc 패치 보관 = `cd4aa4e`, Full LOK 계획·README 정정 = `e2391db`·`5e34a41`, **2026-12-14 Full LOK 26.2.7.3 통합(1~4단계) + 전체 High/Medium 수정 + 인스펙터 덱 공통화 + 미사용 코드 정리 = `45388e9`**, **2026-12-14 전체 재점검(약 120건) 인계서 작성 + 묶음 R1 수정 = `1883446`**, **2026-12-14 R1 회귀 테스트(+16건) + 묶음 R2(+8건) + 묶음 R3(+15건, +1 스위트) + 묶음 R4(+19건, +4 스위트) 전체 완료 및 `origin/main` 반영**. **main은 미완성 코드 없음(전체 44개 스위트 · 313건 단위 테스트 + `verifyModuleDependencies` + `:app:hiltJavaCompileDebug` + NDK 27 C++20 JNI 양 ABI 교차 컴파일 통과).**
-  - **2026-12-14 (밤) Full LOK 5단계 스모크 테스트(에뮬레이터) + 발견 결함 6건 수정**: 아래 [이번 세션 완료 항목 — Full LOK 5단계 에뮬레이터 스모크 테스트] 참조. **44개 스위트 · 316건 단위 테스트 통과**, 서명 Full-LOK Release APK(arm64-v8a·x86_64) 재빌드 완료.
+  - **2026-12-14 (밤) Full LOK 5단계 스모크 테스트(에뮬레이터) + 발견 결함 6건 수정 = `0dec891`(`origin/main` 반영 완료)**: 아래 [이번 세션 완료 항목 — Full LOK 5단계 에뮬레이터 스모크 테스트] 참조. **44개 스위트 · 316건 단위 테스트 통과**, 서명 Full-LOK Release APK(arm64-v8a·x86_64) 재빌드 완료. **main은 미완성 코드 없음.**
+  - **세션 종료 상태 (2026-12-15)**: 이 Windows PC에는 USB 실기기가 없어 **5단계 실기기 전용 항목은 미진행으로 세션 종료**(사용자 지시). 에뮬레이터로 가능한 범위만 완료. 실기기 연결 가능한 PC/환경에서 아래 [다음 PC 첫 작업 지시서]의 실기기 항목부터 이어서 진행할 것. 이 세션에서 띄운 에뮬레이터는 종료함(AVD `libre_smoke_api35`는 남아 있음).
   - **브랜치 정책: `main` 하나만 사용(WIP 브랜치 만들지 않음).** 보류 작업은 `patches/`에 patch 파일로 보관.
   - **보류 patch 없음**: 기존 `patches/calc-header-touch.patch`는 2026-12-14 Calc 핸들 터치 UX(B안) 구현과 함께 통합 완료 후 삭제됨.
   - **Windows PC 검증 (2026-12-14, Full LOK 26.2.7.3 + 전체 High + Medium/인스펙터 덱 공통화 + 미사용 코드 정리 완료)**:
@@ -173,7 +174,7 @@
 - **다음 PC 첫 작업 지시서**
   - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **44개 스위트 · 316건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **최우선(Full LOK 5단계 실기기 스모크 테스트)**: `scripts/fetch-lok-prebuilt.sh --abi arm64-v8a` (Windows: `scripts/fetch-lok-prebuilt.ps1 -AbiList arm64-v8a`)로 LibreOffice `26.2.7.3` 프리빌트를 받은 뒤 `build-android-apk --release --abi arm64-v8a`로 서명 Release APK를 생성해 실기기에 설치하고, `adb logcat`에서 `LokBridgeJNI: Initialized full LibreOfficeKit runtime` 확인 및 Writer/Calc/Impress/Draw 열기·타일 렌더링·한글 IME 입력/확정·Calc 헤더 인셋/핸들(탭 통과/드래그 점유/자동 채우기)·SAF/로컬 저장(충돌 선택 UI·사본으로 편집)·암호 문서(읽기 전용 열기 포함)·슬라이드쇼(몰입 모드/화면 유지/블루투스 리모컨/HDMI 외부 디스플레이) 동작을 검증하세요.
-  - **2026-12-14 밤 진행 상황**: 5단계 중 **에뮬레이터(x86_64, API 35)로 가능한 범위는 완료**(위 [Full LOK 5단계 에뮬레이터 스모크 테스트] 참조, 결함 6건 수정). **남은 것은 실기기 전용 항목**: arm64 서명 APK(dist-apk/LibreProject-1.0.0-android-arm64-release.apk, SHA-256 88c104a9…)를 실기기에 설치해 한글 IME 조합/확정, 핀치 줌, Calc 핸들 드래그, 블루투스 리모컨·HDMI, SAF 클라우드 충돌 처리를 확인하세요.
+  - **2026-12-14 밤 진행 상황 (2026-12-15 세션 종료, 실기기 미연결)**: 5단계 중 **에뮬레이터(x86_64, API 35)로 가능한 범위는 완료**(위 [Full LOK 5단계 에뮬레이터 스모크 테스트] 참조, 결함 6건 수정). **남은 것은 실기기 전용 항목**: arm64 서명 APK(`dist-apk/LibreProject-1.0.0-android-arm64-release.apk`, SHA-256 `88c104a9…`)를 실기기에 설치해 한글 IME 조합/확정, 핀치 줌, Calc 핸들 드래그, 블루투스 리모컨·HDMI, SAF 클라우드 충돌 처리를 확인하세요. (`dist-apk/`의 APK와 테스트 서명 키 `%USERPROFILE%\.libre-signing\`는 이 Windows PC에만 있고 Git에 없음 — 다른 PC에서는 `fetch-lok-prebuilt` → `build-android-apk --release --abi arm64-v8a`로 재빌드하고, 서명 키가 달라지므로 기존 설치본은 삭제 후 설치)
   - **후속 과제**: 실기기 스모크 테스트에서 Calc/Impress 주석 UNO·`.uno:MovePage`·JSDialog(`26.2.7.3`) 호환성(△) 확인 및 최종 서명 Release APK 패키징.
   - **2026-12-14 전체 재점검 결과**: 아래 [전체 코드 재점검 인계서 (2026-12-14)]의 **묶음 R1~R4 전 항목 수정 및 단위 테스트 검증 완료(44개 스위트 · 313건 통과, 잔여 묶음 없음)**. 다음 단계는 위 실기기 Full LOK 스모크 테스트입니다.
 ---
