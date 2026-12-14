@@ -79,7 +79,11 @@ internal fun EditorTopBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 uiState.session?.let { session ->
-                    DocumentFamilyBadge(family = session.family)
+                    // On phone widths the action icons leave ~70dp here: skip the family badge so the
+                    // document name and sync status stay readable (the bottom toolbar already shows the family).
+                    if (!isCompact) {
+                        DocumentFamilyBadge(family = session.family)
+                    }
                     Text(
                         text = session.displayName,
                         maxLines = 1,
@@ -345,6 +349,8 @@ private fun SyncStatusPill(
             text = stringResource(labelRes),
             style = MaterialTheme.typography.labelSmall,
             color = contentColor,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = LibreSpacing.xs, vertical = 2.dp),
         )
     }

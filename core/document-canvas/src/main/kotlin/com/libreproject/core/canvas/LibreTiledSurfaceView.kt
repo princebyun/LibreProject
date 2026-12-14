@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.text.InputType
+import android.util.Log
 import android.view.Choreographer
 import android.view.DragEvent
 import android.view.KeyEvent
@@ -38,6 +39,9 @@ import java.util.Collections
 private class TileInvalidation(val sequence: Long, val partIndex: Int, val dirtyRect: TwipRect?)
 
 private const val MAX_TRACKED_INVALIDATIONS = 64
+private const val MAX_FRAME_FAILURE_LOGS = 5
+private const val RESIZE_REDRAW_FRAMES = 3
+private const val TAG = "LibreTiledSurface"
 
 internal class LibreTiledSurfaceView(
     context: Context,
@@ -100,7 +104,19 @@ internal class LibreTiledSurfaceView(
     private val frameCallback = Choreographer.FrameCallback {
         frameScheduled = false
         renderFrame()
+        if (resizeRedrawsLeft > 0) {
+            resizeRedrawsLeft--
+            requestRedrawAndTiles()
+        }
     }
+
+    /**
+     * Frames still to draw after a resize. The first frame after surfaceChanged can still be rendered
+     * into a buffer of the old size, which the system rejects (BLASTBufferQueue: rejecting buffer), and
+     * this view only draws on demand: with every tile cached and nothing scrolling, the stale picture
+     * would stay up, e.g. clipped to the keyboard height after a dialog's keyboard closes.
+     */
+    private var resizeRedrawsLeft = 0
     private var invalidationSequence = 0L
     private val recentInvalidations = ArrayDeque<TileInvalidation>()
 
@@ -377,11 +393,14 @@ internal class LibreTiledSurfaceView(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        Log.i(TAG, "surfaceCreated")
         surfaceReady = true
         requestRedrawAndTiles()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        Log.i(TAG, "surfaceChanged ${width}x$height")
+        resizeRedrawsLeft = RESIZE_REDRAW_FRAMES
         val shrank = lastSurfaceHeight in (height + 1)..Int.MAX_VALUE
         lastSurfaceHeight = height
         tileCache.adaptCapacityForViewport(width, height)
@@ -401,6 +420,7 @@ internal class LibreTiledSurfaceView(
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        Log.i(TAG, "surfaceDestroyed")
         surfaceReady = false
         monitorCursorUpdates = false
         lastReportedAnchorKey = null
@@ -518,6 +538,15 @@ internal class LibreTiledSurfaceView(
         }
     }
 
+    private var frameFailureLogs = 0
+
+    /** Logs why a frame could not be drawn or shown (first few only: a broken surface fails every frame). */
+    private fun logFrameFailure(stage: String, error: Throwable) {
+        if (frameFailureLogs >= MAX_FRAME_FAILURE_LOGS) return
+        frameFailureLogs++
+        Log.w(TAG, "Canvas $stage failed", error)
+    }
+
     private fun invalidatedSince(sequence: Long, key: TileKey): Boolean {
         if (invalidationSequence == sequence) return false
         val oldestTracked = recentInvalidations.firstOrNull()?.sequence ?: return true
@@ -537,7 +566,8 @@ internal class LibreTiledSurfaceView(
             } else {
                 holder.lockCanvas()
             }
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            logFrameFailure("lock", error)
             null
         } ?: return
 
@@ -617,8 +647,9 @@ internal class LibreTiledSurfaceView(
         } finally {
             try {
                 holder.unlockCanvasAndPost(canvas)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
                 // Surface released concurrently while posting frame.
+                logFrameFailure("post", error)
             }
         }
     }

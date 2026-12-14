@@ -702,8 +702,12 @@ void paintLokTileIntoRgba(
     std::vector<unsigned char> scratch;
     unsigned char* canvas = dstPixels;
     if (!packed) {
-        scratch.resize(tightRowBytes * static_cast<size_t>(height));
+        scratch.resize(tightRowBytes * static_cast<size_t>(height));  // value-initialised to 0
         canvas = scratch.data();
+    } else {
+        // LOK leaves pixels outside pages/slides untouched, and tile buffers are recycled from a pool:
+        // clear to transparent so stale content from an earlier tile never shows through.
+        std::memset(canvas, 0, tightRowBytes * static_cast<size_t>(height));
     }
 
     if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile)) {

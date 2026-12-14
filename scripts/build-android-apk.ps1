@@ -351,7 +351,9 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
     $tasks = @($(if ($mode -eq "release") { ":app:assembleRelease" } else { ":app:assembleDebug" }))
     if ($Aab) { $tasks += ":app:bundleRelease" }
     $taskArgStr = ($tasks -join " ")
-    $gradleCmd = "gradlew.bat $taskArgStr -PskipExternalNativeBuild=true -PabiList=$($targetAbis -join ',') -Dkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain > `"$buildLog`" 2>&1"
+    # Call the wrapper as .\gradlew.bat: cmd.exe skips the current directory for bare names when
+    # NoDefaultCurrentDirectoryInExePath is set, so a bare "gradlew.bat" would not resolve.
+    $gradleCmd = ".\gradlew.bat $taskArgStr -PskipExternalNativeBuild=true -PabiList=$($targetAbis -join ',') -Dkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain > `"$buildLog`" 2>&1"
 
     Push-Location $repoRoot
     try {
@@ -433,7 +435,7 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
     $bytesBefore = Get-DirectorySizeBytes $repoRoot
     Push-Location $repoRoot
     try {
-        & cmd.exe /d /c "gradlew.bat --stop >nul 2>&1"
+        & cmd.exe /d /c ".\gradlew.bat --stop >nul 2>&1"
     } finally {
         Pop-Location
     }
@@ -466,7 +468,7 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
     if (Test-Path $buildLog) { Remove-Item -Path $buildLog -Force -ErrorAction SilentlyContinue }
     if (-not $cleanupDone) {
         Push-Location $repoRoot
-        try { & cmd.exe /d /c "gradlew.bat --stop >nul 2>&1" } catch {} finally { Pop-Location }
+        try { & cmd.exe /d /c ".\gradlew.bat --stop >nul 2>&1" } catch {} finally { Pop-Location }
         Start-Sleep -Seconds 1
         if (-not $KeepCache) { Remove-BuildCaches $repoRoot }
     }

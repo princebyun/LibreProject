@@ -80,16 +80,23 @@ class SampleDocumentCreator @Inject constructor(
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
                             xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+                            xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+                            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
                             xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3">
+                          <office:automatic-styles>
+                            <style:style style:name="gr1" style:family="graphic">
+                              <style:graphic-properties draw:fill="none" draw:stroke="none"/>
+                            </style:style>
+                          </office:automatic-styles>
                           <office:body><office:presentation>
                             <draw:page draw:name="Slide 1">
-                              <draw:frame><draw:text-box>
+                              <draw:frame draw:style-name="gr1" svg:x="2cm" svg:y="3cm" svg:width="24cm" svg:height="6cm"><draw:text-box>
                                 <text:h>LibreProject Impress</text:h>
                                 <text:p>Native Android Presentation Suite</text:p>
                               </draw:text-box></draw:frame>
                             </draw:page>
                             <draw:page draw:name="Slide 2">
-                              <draw:frame><draw:text-box>
+                              <draw:frame draw:style-name="gr1" svg:x="2cm" svg:y="2cm" svg:width="24cm" svg:height="10cm"><draw:text-box>
                                 <text:h>Architecture Highlights</text:h>
                                 <text:p>- Zero-Copy AHardwareBuffer Tiled Rendering</text:p>
                                 <text:p>- Adaptive Mobile &amp; Tablet Split-Screen</text:p>
@@ -103,10 +110,17 @@ class SampleDocumentCreator @Inject constructor(
                         <?xml version="1.0" encoding="UTF-8"?>
                         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
                             xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+                            xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+                            xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
                             xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3">
+                          <office:automatic-styles>
+                            <style:style style:name="gr1" style:family="graphic">
+                              <style:graphic-properties draw:fill="none" draw:stroke="none"/>
+                            </style:style>
+                          </office:automatic-styles>
                           <office:body><office:drawing>
                             <draw:page draw:name="Diagram 1">
-                              <draw:frame><draw:text-box>
+                              <draw:frame draw:style-name="gr1" svg:x="2cm" svg:y="2cm" svg:width="17cm" svg:height="5cm"><draw:text-box>
                                 <text:h>LibreProject Vector Canvas</text:h>
                                 <text:p>Layers, Connectors, and Bezier Shapes</text:p>
                               </draw:text-box></draw:frame>

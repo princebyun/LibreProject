@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.designsystem.DocumentCanvasColors
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
@@ -190,11 +191,16 @@ fun DocumentTiledSurface(
     ) {
         surfaceView.updateViewportController(viewportController)
         viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
+        // A newly shown document starts fitted to its real width (pages, slides). Calc starts at 100%:
+        // a sheet fitted to the screen shrinks its cells to unreadable sizes on a phone.
+        val isNewSession = configuredSessionId[0] != session.sessionId
+        val isCalc = session.family == DocumentFamily.CALC
         viewportController.configureDocument(
             documentSizeTwips = session.documentSizeTwips,
             partIndex = session.currentPartIndex,
-            fitToWidth = false,
-            resetScroll = configuredSessionId[0] != session.sessionId,
+            fitToWidth = isNewSession && !isCalc,
+            resetScroll = isNewSession,
+            initialZoomMilli = if (isNewSession && isCalc) TwipConverter.ZOOM_100_MILLI else null,
         )
         configuredSessionId[0] = session.sessionId
         surfaceView.updateSession(session)

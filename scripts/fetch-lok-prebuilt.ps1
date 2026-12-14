@@ -142,8 +142,9 @@ try {
             $localOverride
         } else {
             $dlPath = Join-Path $tempDir $srcInfo.FileName
-            Write-Output "==> [$abi] Downloading LibreOffice $LOK_VERSION from $($srcInfo.Url)..."
-            & curl.exe -fL --retry 3 --progress-bar $srcInfo.Url -o $dlPath
+            # Write-Host (not Write-Output): anything written to the pipeline here becomes part of $apkPath.
+            Write-Host "==> [$abi] Downloading LibreOffice $LOK_VERSION from $($srcInfo.Url)..."
+            & curl.exe -fL --retry 3 --progress-bar $srcInfo.Url -o $dlPath | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "curl download failed for $($srcInfo.Url) (exit $LASTEXITCODE)" }
             $dlPath
         }

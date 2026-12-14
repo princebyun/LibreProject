@@ -64,6 +64,13 @@ class ViewportController(
     @Volatile
     private var revisionListener: (() -> Unit)? = null
 
+    /**
+     * Set when [configureDocument] chose an explicit starting zoom: the first [updateViewportSize]
+     * then keeps it instead of fitting the width.
+     */
+    @Volatile
+    private var explicitInitialZoom = false
+
     fun setRevisionListener(listener: (() -> Unit)?) {
         revisionListener = listener
     }
@@ -122,18 +129,29 @@ class ViewportController(
      * document) starts again at the top-left: the engine reports a new size whenever the content
      * grows or shrinks, e.g. on every line typed at the end of a page, and that must not throw the
      * view back to the start. The kept position is clamped to the new bounds.
+     *
+     * A newly shown document passes either [fitToWidth] or [initialZoomMilli]. Fitting needs the
+     * viewport width: before the surface reports it, the fit happens in the first [updateViewportSize]
+     * against this document's real size, while an [initialZoomMilli] is kept there instead.
      */
     fun configureDocument(
         documentSizeTwips: TwipRect,
         partIndex: Int,
         fitToWidth: Boolean = false,
         resetScroll: Boolean = false,
+        initialZoomMilli: Int? = null,
     ) {
         val current = snapshot
         val safeDoc = if (documentSizeTwips.isEmpty) TwipRect.A4_PAGE else documentSizeTwips
         var nextZoom = current.zoomMilli
-        if (fitToWidth && current.viewportWidthPx > 0) {
-            nextZoom = computeFitWidthZoomMilli(safeDoc, current.viewportWidthPx, current.contentInsetLeftPx, current.dpi)
+        if (initialZoomMilli != null) {
+            nextZoom = initialZoomMilli.coerceIn(MIN_ZOOM_MILLI, MAX_ZOOM_MILLI)
+            explicitInitialZoom = true
+        } else if (fitToWidth) {
+            explicitInitialZoom = false
+            if (current.viewportWidthPx > 0) {
+                nextZoom = computeFitWidthZoomMilli(safeDoc, current.viewportWidthPx, current.contentInsetLeftPx, current.dpi)
+            }
         }
         val startOver = resetScroll || partIndex != current.partIndex
         // Scroll is in pixels at the current zoom: rescale it so the same document point stays at
@@ -154,7 +172,7 @@ class ViewportController(
         if (widthPx <= 0 || heightPx <= 0) return
         val current = snapshot
         val wasUnset = current.viewportWidthPx == 0
-        val nextZoom = if (wasUnset && fitWidthIfUnset) {
+        val nextZoom = if (wasUnset && fitWidthIfUnset && !explicitInitialZoom) {
             computeFitWidthZoomMilli(current.documentSizeTwips, widthPx, current.contentInsetLeftPx, current.dpi)
         } else {
             current.zoomMilli

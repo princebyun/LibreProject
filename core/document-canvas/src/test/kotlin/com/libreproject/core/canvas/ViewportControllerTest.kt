@@ -292,4 +292,46 @@ class ViewportControllerTest {
         controller.updateDpi(Float.NaN)
         assertEquals(1, revisions)
     }
+
+    @Test
+    fun configureDocument_fitToWidthRefitsToRealSizeWhenSurfaceWasSizedFirst() {
+        // The surface reports its size before the session arrives: the first fit uses the A4 default.
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        controller.updateViewportSize(widthPx = 1080, heightPx = 1800)
+        val a4FitZoom = controller.currentSnapshot().zoomMilli
+
+        // A 16:9 slide (28 cm = 15,875 twips) then arrives for a newly shown document.
+        val slide = TwipRect(Twip.ZERO, Twip.ZERO, Twip(15_875), Twip(8_930))
+        controller.configureDocument(slide, partIndex = 0, fitToWidth = true, resetScroll = true)
+
+        val snap = controller.currentSnapshot()
+        assertTrue(snap.zoomMilli < a4FitZoom)
+        val slideWidthPx = controller.documentTwipRectToScreenRect(slide).width
+        assertTrue("slide must fit the viewport, was $slideWidthPx px", slideWidthPx <= 1080f)
+    }
+
+    @Test
+    fun configureDocument_fitToWidthBeforeSurfaceSizeFitsOnFirstViewportSize() {
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        val page = TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_808), Twip(16_408))
+        controller.configureDocument(page, partIndex = 0, fitToWidth = true, resetScroll = true)
+        controller.updateViewportSize(widthPx = 1080, heightPx = 1800)
+
+        val pageWidthPx = controller.documentTwipRectToScreenRect(page).width
+        assertTrue("page must fit the viewport, was $pageWidthPx px", pageWidthPx <= 1080f)
+        assertTrue(pageWidthPx >= 1000f)
+    }
+
+    @Test
+    fun configureDocument_initialZoomIsKeptWhenSurfaceIsSizedAfterwards() {
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        val sheet = TwipRect(Twip.ZERO, Twip.ZERO, Twip(14_000), Twip(16_000))
+        controller.configureDocument(sheet, partIndex = 0, resetScroll = true, initialZoomMilli = 1_000)
+        controller.updateViewportSize(widthPx = 1080, heightPx = 1800)
+        assertEquals(1_000, controller.currentSnapshot().zoomMilli)
+
+        // With the surface already sized, an explicit starting zoom applies immediately too.
+        controller.configureDocument(sheet, partIndex = 0, resetScroll = true, initialZoomMilli = 50_000)
+        assertEquals(ViewportController.MAX_ZOOM_MILLI, controller.currentSnapshot().zoomMilli)
+    }
 }
