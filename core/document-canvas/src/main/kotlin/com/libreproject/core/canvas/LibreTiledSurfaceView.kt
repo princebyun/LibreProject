@@ -281,6 +281,7 @@ internal class LibreTiledSurfaceView(
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         val shrank = lastSurfaceHeight in (height + 1)..Int.MAX_VALUE
         lastSurfaceHeight = height
+        tileCache.adaptCapacityForViewport(width, height)
         viewportController.updateViewportSize(width, height, fitWidthIfUnset = true)
         surfaceReady = true
         // The keyboard (or a bar above it) took space: bring the caret / active cell back into view.
@@ -334,9 +335,12 @@ internal class LibreTiledSurfaceView(
 
     private fun renderFrame() {
         if (!surfaceReady) return
+        val snap = viewportController.currentSnapshot()
+        tileCache.adaptCapacityForViewport(snap.viewportWidthPx, snap.viewportHeightPx)
         val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = true)
-        drawFrame(placements)
+        drawFrame(placements, snap)
 
+        val useHardwareBuffer = TileRenderingStrategy.usesHardwareBufferTiles(Build.VERSION.SDK_INT)
         for (placement in placements) {
             if (tileCache.get(placement.key) != null) continue
             if (!inFlightKeys.add(placement.key)) continue
@@ -344,20 +348,37 @@ internal class LibreTiledSurfaceView(
             val requestedAt = invalidationSequence
             scope.launch {
                 try {
-                    val buffer = tileCache.allocateBuffer(placement.key.pixelSize)
-                    val renderRes = lokEngineGateway.renderTileToHardwareBuffer(
-                        sessionId = session.sessionId,
-                        key = placement.key,
-                        buffer = buffer,
-                        isSpeculativePrefetch = placement.isPrefetch,
-                    )
-                    if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
-                        tileCache.put(placement.key, buffer)
-                        if (!placement.isPrefetch) requestRedrawAndTiles()
+                    if (useHardwareBuffer) {
+                        val buffer = tileCache.allocateBuffer(placement.key.pixelSize)
+                        val renderRes = lokEngineGateway.renderTileToHardwareBuffer(
+                            sessionId = session.sessionId,
+                            key = placement.key,
+                            buffer = buffer,
+                            isSpeculativePrefetch = placement.isPrefetch,
+                        )
+                        if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
+                            tileCache.put(placement.key, buffer)
+                            if (!placement.isPrefetch) requestRedrawAndTiles()
+                        } else {
+                            if (!buffer.isClosed) buffer.close()
+                            // Painted before the area changed: request it again with the new content.
+                            if (renderRes.isSuccess) requestRedrawAndTiles()
+                        }
                     } else {
-                        if (!buffer.isClosed) buffer.close()
-                        // Painted before the area changed: request it again with the new content.
-                        if (renderRes.isSuccess) requestRedrawAndTiles()
+                        val bitmap = tileCache.allocateSoftwareBitmap(placement.key.pixelSize)
+                        val renderRes = lokEngineGateway.renderTileToBitmap(
+                            sessionId = session.sessionId,
+                            key = placement.key,
+                            bitmap = bitmap,
+                            isSpeculativePrefetch = placement.isPrefetch,
+                        )
+                        if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
+                            tileCache.putBitmap(placement.key, bitmap)
+                            if (!placement.isPrefetch) requestRedrawAndTiles()
+                        } else {
+                            if (!bitmap.isRecycled) bitmap.recycle()
+                            if (renderRes.isSuccess) requestRedrawAndTiles()
+                        }
                     }
                 } finally {
                     inFlightKeys.remove(placement.key)
@@ -377,7 +398,7 @@ internal class LibreTiledSurfaceView(
         }
     }
 
-    private fun drawFrame(placements: List<TilePlacement>) {
+    private fun drawFrame(placements: List<TilePlacement>, snapshot: ViewportSnapshot) {
         if (!surfaceReady) return
         val canvas = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -391,6 +412,16 @@ internal class LibreTiledSurfaceView(
 
         try {
             canvas.drawColor(deskBackgroundColor)
+            val hasInsets = snapshot.contentInsetLeftPx > 0f || snapshot.contentInsetTopPx > 0f
+            if (hasInsets) {
+                canvas.save()
+                canvas.clipRect(
+                    snapshot.contentInsetLeftPx,
+                    snapshot.contentInsetTopPx,
+                    canvas.width.toFloat(),
+                    canvas.height.toFloat(),
+                )
+            }
             val dst = RectF()
             for (placement in placements) {
                 if (placement.isPrefetch) continue
@@ -409,6 +440,9 @@ internal class LibreTiledSurfaceView(
                     canvas.drawRect(dst, placeholderPaint)
                     canvas.drawRect(dst, tileBorderPaint)
                 }
+            }
+            if (hasInsets) {
+                canvas.restore()
             }
         } finally {
             try {

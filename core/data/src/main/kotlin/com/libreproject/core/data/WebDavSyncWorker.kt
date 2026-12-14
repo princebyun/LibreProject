@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import android.content.Context
+import android.os.Build
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.MalformedURLException
 import java.net.URI
 import javax.inject.Inject
 
@@ -47,30 +49,18 @@ class WebDavSyncWorker @AssistedInject constructor(
         val localFile = File(localPath)
         if (remoteUrl.isBlank() || !localFile.exists()) return Result.failure()
 
-        val head = httpClient.headMetadata(remoteUrl, username, password).getOrNull()
-            ?: return Result.retry()
-
-        val etagChanged = !expectedEtag.isNullOrBlank() &&
-            !head.etag.isNullOrBlank() &&
-            head.etag != expectedEtag
-
-        val targetUrl = if (etagChanged) {
-            val name = remoteUrl.substringAfterLast('/')
-            val parent = remoteUrl.substringBeforeLast('/')
-            "$parent/${WebDavSyncEngine.buildConflictCopyName(name, System.currentTimeMillis())}"
-        } else {
-            remoteUrl
-        }
-
-        return httpClient.uploadFile(
-            url = targetUrl,
+        return WebDavSyncEngine.uploadWithConflictCheck(
+            httpClient = httpClient,
+            remoteUrl = remoteUrl,
             username = username,
             password = password,
-            sourceFile = localFile,
-            ifMatchEtag = if (etagChanged) null else expectedEtag,
+            localFile = localFile,
+            expectedEtag = expectedEtag,
         ).fold(
             onSuccess = { Result.success() },
-            onFailure = { Result.retry() },
+            onFailure = { err ->
+                if (isPermanentWebDavFailure(err, runAttemptCount)) Result.failure() else Result.retry()
+            },
         )
     }
 
@@ -80,7 +70,30 @@ class WebDavSyncWorker @AssistedInject constructor(
         const val KEY_USERNAME = "username"
         const val KEY_ACCOUNT_ID = "account_id"
         const val KEY_EXPECTED_ETAG = "expected_etag"
+        const val MAX_RETRY_ATTEMPTS = 5
     }
+}
+
+/**
+ * Classifies whether a WebDAV upload failure is permanent (auth/4xx/invalid URL or retry budget
+ * exhausted) so WorkManager fails cleanly instead of looping forever on 401/403/404 responses.
+ */
+internal fun isPermanentWebDavFailure(
+    error: Throwable,
+    runAttemptCount: Int,
+    maxRetryAttempts: Int = WebDavSyncWorker.MAX_RETRY_ATTEMPTS,
+): Boolean {
+    if (runAttemptCount >= maxRetryAttempts) return true
+    if (error is WebDavHttpException) {
+        return when (error.statusCode) {
+            408, 429 -> false
+            in 400..499 -> true
+            else -> false
+        }
+    }
+    return error is IllegalArgumentException ||
+        error is MalformedURLException ||
+        error is SecurityException
 }
 
 /** Where background WebDAV uploads are queued; a fake in tests, WorkManager in the app. */
@@ -100,11 +113,14 @@ class WorkManagerWebDavUploadQueue @Inject constructor(
             .putString(WebDavSyncWorker.KEY_USERNAME, account.username)
             .putString(WebDavSyncWorker.KEY_ACCOUNT_ID, account.id)
             .build()
-        val request = OneTimeWorkRequestBuilder<WebDavSyncWorker>()
+        val requestBuilder = OneTimeWorkRequestBuilder<WebDavSyncWorker>()
             .setInputData(input)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Expedited work on API 26-30 requires overriding getForegroundInfo(); restrict to API 31+.
+            requestBuilder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        }
+        val request = requestBuilder.build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             "webdav_${account.id}",
             ExistingWorkPolicy.REPLACE,

@@ -3,11 +3,9 @@ package com.libreproject.core.data
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.OdbArchiveSummary
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -199,58 +197,4 @@ class SampleDocumentCreator @Inject constructor(
                 DocumentUri(targetFile.toURI().toString())
             }
         }
-}
-
-@Singleton
-class OdbArchiveInspector @Inject constructor(
-    private val originConnector: DocumentOriginConnector,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
-    suspend fun inspect(originUri: DocumentUri): Result<OdbArchiveSummary> = withContext(ioDispatcher) {
-        runCatching {
-            val meta = originConnector.resolveMetadata(originUri).getOrThrow()
-            val tempFile = File(originConnector.workingSessionsRootDir(), "odb_inspect_${System.nanoTime()}.odb")
-            try {
-                originConnector.copyToWorkingFile(originUri, tempFile).getOrThrow()
-                val entries = mutableListOf<String>()
-                var contentXml = ""
-                ZipInputStream(tempFile.inputStream().buffered()).use { zip ->
-                    var entry = zip.nextEntry
-                    while (entry != null) {
-                        entries += entry.name
-                        if (entry.name == "content.xml") {
-                            contentXml = zip.readBytes().toString(Charsets.UTF_8)
-                        }
-                        zip.closeEntry()
-                        entry = zip.nextEntry
-                    }
-                }
-                val engine = when {
-                    entries.any { it.contains("firebird", ignoreCase = true) } ||
-                        contentXml.contains("firebird", ignoreCase = true) -> "Embedded Firebird"
-                    entries.any { it.contains("hsqldb", ignoreCase = true) || it.startsWith("database/script") } ->
-                        "Legacy HSQLDB (Firebird Migration Required)"
-                    else -> "External / Standard ODB"
-                }
-                val queryRegex = Regex("""db:name="([^"]+)"""")
-                val queries = queryRegex.findAll(contentXml).map { it.groupValues[1] }.distinct().toList()
-                val tables = entries.filter { it.startsWith("database/") && !it.endsWith("/") }
-                val forms = entries.filter { it.startsWith("forms/") && it.endsWith("content.xml") }
-                    .map { it.removePrefix("forms/").substringBefore('/') }
-                val reports = entries.filter { it.startsWith("reports/") && it.endsWith("content.xml") }
-                    .map { it.removePrefix("reports/").substringBefore('/') }
-
-                OdbArchiveSummary(
-                    displayName = meta.displayName,
-                    databaseEngine = engine,
-                    tableEntries = tables,
-                    queryEntries = queries,
-                    formEntries = forms,
-                    reportEntries = reports,
-                )
-            } finally {
-                tempFile.delete()
-            }
-        }
-    }
 }

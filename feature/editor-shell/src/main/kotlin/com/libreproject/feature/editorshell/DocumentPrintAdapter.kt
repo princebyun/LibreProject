@@ -75,6 +75,12 @@ class LibrePdfPrintDocumentAdapter(
             callback.onWriteFailed(t.message ?: "Failed to spool PDF for printing")
         }
     }
+
+    override fun onFinish() {
+        super.onFinish()
+        // Delete the plaintext print spool PDF as soon as the Android print framework finishes or cancels.
+        runCatching { pdfFile.delete() }
+    }
 }
 
 fun launchSystemPrintJob(context: Context, jobName: String, pdfTempPath: String): Boolean {

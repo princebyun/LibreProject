@@ -236,21 +236,36 @@ class HomeViewModel @Inject constructor(
                     username = intent.username,
                     remoteRootPath = intent.remoteRootPath.ifBlank { "/Documents" },
                 )
-                if (intent.secret.isNotEmpty()) credentialStore.save(account.id, intent.secret)
+                if (intent.secret.isNotEmpty()) {
+                    val saved = runCatching { credentialStore.save(account.id, intent.secret) }
+                    if (saved.isFailure) {
+                        _sideEffects.trySend(
+                            HomeSideEffect.ShowErrorMessage(saved.exceptionOrNull()?.message.orEmpty()),
+                        )
+                        return@launch
+                    }
+                }
                 preferencesStore.upsertWebDavAccount(account)
                 refreshCredentials()
             }
             is HomeIntent.SetWebDavSecret -> viewModelScope.launch {
-                if (intent.secret.isEmpty()) {
-                    credentialStore.remove(intent.accountId)
-                } else {
-                    credentialStore.save(intent.accountId, intent.secret)
+                val op = runCatching {
+                    if (intent.secret.isEmpty()) {
+                        credentialStore.remove(intent.accountId)
+                    } else {
+                        credentialStore.save(intent.accountId, intent.secret)
+                    }
+                }
+                if (op.isFailure) {
+                    _sideEffects.trySend(
+                        HomeSideEffect.ShowErrorMessage(op.exceptionOrNull()?.message.orEmpty()),
+                    )
                 }
                 refreshCredentials()
             }
             is HomeIntent.RemoveWebDavAccount -> viewModelScope.launch {
                 preferencesStore.removeWebDavAccount(intent.accountId)
-                credentialStore.remove(intent.accountId)
+                runCatching { credentialStore.remove(intent.accountId) }
                 refreshCredentials()
             }
             is HomeIntent.TriggerWebDavSync -> viewModelScope.launch { scheduleWebDavSync(intent.account) }
@@ -266,7 +281,10 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun refreshCredentials() {
-        viewModelScope.launch { accountsWithSecretFlow.value = credentialStore.accountsWithSecret() }
+        viewModelScope.launch {
+            accountsWithSecretFlow.value = runCatching { credentialStore.accountsWithSecret() }
+                .getOrDefault(emptySet())
+        }
     }
 
     private fun refreshVaults() {

@@ -112,6 +112,7 @@ internal fun EditorBottomChrome(
                 onInsertSymbol = { onIntent(EditorIntent.InsertStarMathSymbol(it)) },
                 onApplyMarkup = { onIntent(EditorIntent.CommitStarMathMarkup(it)) },
                 onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                onCursorChange = { onIntent(EditorIntent.UpdateStarMathCursor(it)) },
             )
         }
         HorizontalDivider()

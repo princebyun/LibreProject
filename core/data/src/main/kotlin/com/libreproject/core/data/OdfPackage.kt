@@ -1,10 +1,11 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.BoundedZipReader
+import com.libreproject.core.common.ZipReadLimits
 import java.io.File
 import java.io.IOException
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
@@ -18,17 +19,11 @@ internal object OdfPackage {
 
     class Entry(val name: String, val bytes: ByteArray, val method: Int = ZipEntry.DEFLATED)
 
-    /** Reads every file entry in central-directory order. An empty file is an empty package. */
-    fun readEntries(file: File): List<Entry> {
+    /** Reads every file entry in central-directory order with Zip-Bomb size/count caps. An empty file is an empty package. */
+    fun readEntries(file: File, limits: ZipReadLimits = ZipReadLimits.PACKAGE_LIMITS): List<Entry> {
         if (!file.isFile || file.length() == 0L) return emptyList()
-        return ZipFile(file).use { zip ->
-            zip.entries().asSequence()
-                .filterNot { it.isDirectory }
-                .map { entry ->
-                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                    Entry(entry.name, bytes, if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED)
-                }
-                .toList()
+        return BoundedZipReader.readAllOrderedEntries(file, limits).map { raw ->
+            Entry(raw.name, raw.bytes, raw.method)
         }
     }
 

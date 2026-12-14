@@ -58,6 +58,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
 import com.libreproject.core.designsystem.LibreSpacing
@@ -82,11 +84,14 @@ fun HomeRoute(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
+            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+                context.contentResolver.takePersistableUriPermission(uri, readWriteFlags)
+            }.onFailure {
+                // Read-only SAF providers reject WRITE grants; fall back to persisting READ-only access.
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
             viewModel.onIntent(HomeIntent.OpenDocument(DocumentUri(uri.toString())))
         }
@@ -109,6 +114,12 @@ fun HomeRoute(
     }
 
     LaunchedEffect(Unit) {
+        var snackbarJob: Job? = null
+        fun showToast(message: String) {
+            snackbarJob?.cancel()
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarJob = launch { snackbarHostState.showSnackbar(message) }
+        }
         viewModel.sideEffects.collect { effect ->
             when (effect) {
                 HomeSideEffect.LaunchSystemFilePicker -> {
@@ -118,20 +129,20 @@ fun HomeRoute(
                     onOpenDocument(effect.uri, effect.family)
                 }
                 is HomeSideEffect.WebDavSyncScheduled -> {
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName),
                     )
                 }
                 is HomeSideEffect.WebDavNothingToSync -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.home_cloud_sync_nothing))
+                    showToast(context.getString(R.string.home_cloud_sync_nothing))
                 }
                 is HomeSideEffect.ShowInfoMessage -> {
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         context.getString(R.string.home_vault_notice_imported, effect.label),
                     )
                 }
                 is HomeSideEffect.ShowErrorMessage -> {
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         context.getString(R.string.home_error_create_failed, effect.detail),
                     )
                 }

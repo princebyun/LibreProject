@@ -45,6 +45,7 @@ fun InPlaceOleContextualBar(
     onInsertMathSymbol: (String) -> Unit,
     onApplyMathMarkup: (String) -> Unit,
     onExitOleEditing: () -> Unit,
+    onMathCursorChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     when (editingContext) {
@@ -58,6 +59,7 @@ fun InPlaceOleContextualBar(
                 onApplyMarkup = onApplyMathMarkup,
                 onExecuteUno = onExecuteUno,
                 onExitInlineOle = onExitOleEditing,
+                onCursorChange = onMathCursorChange,
                 modifier = modifier,
             )
         }

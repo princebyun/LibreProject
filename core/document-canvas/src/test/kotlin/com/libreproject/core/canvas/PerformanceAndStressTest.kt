@@ -168,4 +168,52 @@ class PerformanceAndStressTest {
         assertEquals(96L, afterCritical.trimReclaimedCount)
         assertEquals(500, releasedTokens.size)
     }
+
+    @Test
+    fun tileRenderingStrategy_selectsSoftwareBitmapsForApi26To28AndHardwareBufferForApi29Plus() {
+        assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(26))
+        assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(27))
+        assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(28))
+        assertEquals(true, TileRenderingStrategy.usesHardwareBufferTiles(29))
+        assertEquals(true, TileRenderingStrategy.usesHardwareBufferTiles(34))
+        assertEquals(true, TileRenderingStrategy.usesHardwareBufferTiles(35))
+    }
+
+    @Test
+    fun adaptiveTilePool_coversQhdAnd4kGridsWithoutThrashingAndRespectsCeiling() {
+        // QHD+ phone (1440x3120): visible 7x14 = 98 tiles, with 1-tile prefetch ring = 9x16 = 144 tiles
+        val qhdCap = HardwareBufferTileCache.recommendedCapacityForViewport(1440, 3120, 256)
+        assertTrue("QHD+ capacity ($qhdCap) must exceed 144 visible+prefetch tiles", qhdCap >= 144)
+        assertTrue("QHD+ capacity ($qhdCap) must stay bounded", qhdCap <= HardwareBufferTileCache.MAX_ADAPTIVE_TILES)
+
+        // 4K external monitor (3840x2160) stays safely capped at MAX_ADAPTIVE_TILES (256)
+        val uhdCap = HardwareBufferTileCache.recommendedCapacityForViewport(3840, 2160, 256)
+        assertTrue(uhdCap in 216..HardwareBufferTileCache.MAX_ADAPTIVE_TILES)
+
+        // Resizing pool to QHD+ capacity allows caching all 144 tiles with zero evictions
+        val released = mutableListOf<Int>()
+        val pool = BoundedTilePool<Int>(
+            maxTiles = HardwareBufferTileCache.DEFAULT_MAX_TILES,
+            onRelease = { released += it },
+        )
+        pool.resize(qhdCap)
+        repeat(144) { idx ->
+            val key = TileKey(
+                viewId = ViewId(0),
+                partIndex = 0,
+                zoomMilli = 1000,
+                tileTwipRect = TwipRect(Twip((idx % 9) * 2000L), Twip((idx / 9) * 2000L), Twip(2000L), Twip(2000L)),
+                pixelSize = 256,
+            )
+            pool.put(key, idx)
+        }
+        assertEquals(144, pool.metrics().cachedTileCount)
+        assertEquals(0L, pool.metrics().evictionCount)
+
+        // Shrinking pool evicts eldest entries cleanly
+        val evicted = pool.resize(HardwareBufferTileCache.DEFAULT_MAX_TILES)
+        assertEquals(48, evicted)
+        assertEquals(96, pool.metrics().cachedTileCount)
+        assertEquals(48, released.size)
+    }
 }

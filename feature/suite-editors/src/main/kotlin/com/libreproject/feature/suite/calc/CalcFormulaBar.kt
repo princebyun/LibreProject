@@ -115,10 +115,21 @@ fun insertFunctionIntoFormula(currentFormula: String, functionName: String): Str
     val trimmed = currentFormula.trim()
     return when {
         trimmed.isEmpty() -> "=$cleanName("
-        trimmed.startsWith("=") -> "$currentFormula$cleanName("
+        trimmed.startsWith("=") -> {
+            val lastNonSpace = trimmed.last()
+            if (lastNonSpace in FORMULA_FUNCTION_PREFIX_CHARS) {
+                "$currentFormula$cleanName("
+            } else {
+                "${currentFormula.trimEnd()}+$cleanName("
+            }
+        }
         else -> "=$cleanName($trimmed)"
     }
 }
+
+private val FORMULA_FUNCTION_PREFIX_CHARS = setOf(
+    '=', '+', '-', '*', '/', '^', '&', '(', ';', ',', '<', '>', ':',
+)
 
 /**
  * WindowSizeClass-adaptive Calc Formula Bar (ARCHITECTURE.md Section 6.2):

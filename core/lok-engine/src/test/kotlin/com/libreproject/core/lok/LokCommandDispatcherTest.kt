@@ -6,17 +6,21 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LokCommandDispatcherTest {
 
@@ -126,5 +130,37 @@ class LokCommandDispatcherTest {
 
         val next = dispatcher.execute(LokCommandPriority.P0_REALTIME) { 42 }
         assertEquals(42, next)
+    }
+
+    @Test
+    fun callerCoroutineCancellation_cancelsAndRemovesQueuedTaskBeforeExecution() = runBlocking {
+        val blockerStarted = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val cancelledBlockExecuted = AtomicBoolean(false)
+
+        val blocker = async(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+                blockerStarted.countDown()
+                gate.await(2, TimeUnit.SECONDS)
+            }
+        }
+        assertTrue(blockerStarted.await(2, TimeUnit.SECONDS))
+
+        val cancelledJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.execute(LokCommandPriority.P2_BACKGROUND) {
+                cancelledBlockExecuted.set(true)
+            }
+        }
+        assertEquals(1, dispatcher.pendingCount())
+
+        cancelledJob.cancel()
+        cancelledJob.join()
+        assertEquals(0, dispatcher.pendingCount())
+
+        gate.countDown()
+        blocker.await()
+        // Drain worker thread to be sure the cancelled task never runs
+        assertEquals("ok", dispatcher.execute(LokCommandPriority.P2_BACKGROUND) { "ok" })
+        assertFalse("Cancelled caller's task block must not execute", cancelledBlockExecuted.get())
     }
 }

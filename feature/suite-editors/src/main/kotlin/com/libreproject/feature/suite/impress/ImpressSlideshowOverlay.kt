@@ -1,13 +1,19 @@
 package com.libreproject.feature.suite.impress
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.hardware.display.DisplayManager
 import android.view.Display
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -51,7 +57,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -153,9 +164,31 @@ fun ImpressSlideshowOverlay(
     val lastSlideIndex = visibleSlides.lastIndex.coerceAtLeast(0)
     val latestSlideIdx by rememberUpdatedState(slideIdx)
     val latestOnGoToSlide by rememberUpdatedState(onGoToSlide)
+    val latestOnExitSlideshow by rememberUpdatedState(onExitSlideshow)
     val onStageStep: (Int) -> Unit = { step ->
         val target = SlideGestureMath.steppedIndex(latestSlideIdx, step, lastSlideIndex)
         if (target != latestSlideIdx) latestOnGoToSlide(target)
+    }
+
+    // Keep the presenter screen awake for the duration of the slideshow without clobbering pre-existing flags.
+    DisposableEffect(context) {
+        val window = context.findActivity()?.window
+        val hadKeepScreenOn = window != null &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+        if (window != null && !hadKeepScreenOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (window != null && !hadKeepScreenOn) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    val overlayFocusRequester = remember { FocusRequester() }
+    var isNotesFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        runCatching { overlayFocusRequester.requestFocus() }
     }
 
     // 1-second presentation timer loop
@@ -167,8 +200,29 @@ fun ImpressSlideshowOverlay(
         }
     }
 
+    val draftStroke = if (liveDraftPoints.size >= 2) {
+        PresentationInkStroke(
+            points = liveDraftPoints.toList(),
+            colorHex = state.activeInkColorHex,
+        )
+    } else {
+        null
+    }
+    val currentExternalFrame = ExternalSlideFrame(
+        documentTitle = documentTitle,
+        slideNumber = slideIdx + 1,
+        totalSlides = visibleSlides.size.coerceAtLeast(1),
+        slideName = currentSlide?.name.orEmpty(),
+        laserPoint = if (state.isLaserActive) state.laserPoint else null,
+        strokes = if (draftStroke != null) currentStrokes + draftStroke else currentStrokes,
+        slideBitmap = currentImage?.asAndroidBitmap(),
+        slideAspectRatio = slideAspectRatio,
+    )
+    val latestExternalFrame by rememberUpdatedState(currentExternalFrame)
+
     // Bind Android DisplayManager + Presentation API for external monitor dual-screen output
     val externalPresentationHolder = remember { arrayOfNulls<ExternalSlidePresentation>(1) }
+    var externalPresentationGeneration by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
         val displayManager = context.getSystemService(DisplayManager::class.java)
         fun syncPresentationDisplay() {
@@ -180,14 +234,20 @@ fun ImpressSlideshowOverlay(
                 if (active == null || active.display.displayId != externalDisplay.displayId) {
                     active?.dismiss()
                     val created = runCatching {
-                        ExternalSlidePresentation(context, externalDisplay).also { it.show() }
+                        ExternalSlidePresentation(context, externalDisplay).also { presentation ->
+                            // Push the live frame right away so mid-slideshow HDMI hot-plug renders immediately.
+                            presentation.updateFrame(latestExternalFrame)
+                            presentation.show()
+                        }
                     }.getOrNull()
                     externalPresentationHolder[0] = created
+                    externalPresentationGeneration += 1
                 }
                 latestOnExternalDisplayChanged(externalDisplay.name)
             } else {
                 active?.dismiss()
                 externalPresentationHolder[0] = null
+                externalPresentationGeneration += 1
                 latestOnExternalDisplayChanged(null)
             }
         }
@@ -210,38 +270,45 @@ fun ImpressSlideshowOverlay(
 
     // Push live slide, laser, and ink state to the external monitor Presentation view
     LaunchedEffect(
+        externalPresentationGeneration,
         documentTitle,
         currentSlide?.name,
         slideIdx,
         visibleSlides.size,
+        state.isLaserActive,
         state.laserPoint,
+        state.activeInkColorHex,
         currentStrokes,
         liveDraftPoints.size,
         currentImage,
+        slideAspectRatio,
     ) {
-        val draftStroke = if (liveDraftPoints.size >= 2) {
-            PresentationInkStroke(
-                points = liveDraftPoints.toList(),
-                colorHex = state.activeInkColorHex,
-            )
-        } else {
-            null
-        }
-        externalPresentationHolder[0]?.updateFrame(
-            ExternalSlideFrame(
-                documentTitle = documentTitle,
-                slideNumber = slideIdx + 1,
-                totalSlides = visibleSlides.size.coerceAtLeast(1),
-                slideName = currentSlide?.name.orEmpty(),
-                laserPoint = if (state.isLaserActive) state.laserPoint else null,
-                strokes = if (draftStroke != null) currentStrokes + draftStroke else currentStrokes,
-                slideBitmap = currentImage?.asAndroidBitmap(),
-            ),
-        )
+        externalPresentationHolder[0]?.updateFrame(currentExternalFrame)
     }
 
     Surface(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .focusRequester(overlayFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (SlideGestureMath.remoteKeyAction(keyEvent.nativeKeyEvent.keyCode, isNotesFocused)) {
+                    SlideshowRemoteAction.NEXT_SLIDE -> {
+                        onStageStep(1)
+                        true
+                    }
+                    SlideshowRemoteAction.PREVIOUS_SLIDE -> {
+                        onStageStep(-1)
+                        true
+                    }
+                    SlideshowRemoteAction.EXIT_SLIDESHOW -> {
+                        latestOnExitSlideshow()
+                        true
+                    }
+                    null -> false
+                }
+            },
         color = MaterialTheme.colorScheme.surface,
     ) {
         // Fullscreen over the status/navigation bars and any cutout: controls stay reachable.
@@ -341,6 +408,7 @@ fun ImpressSlideshowOverlay(
                         aspectRatio = slideAspectRatio,
                         speakerNotes = currentNotes,
                         onUpdateSpeakerNotes = { onUpdateSpeakerNotes(currentSlideKey, it) },
+                        onNotesFocusChanged = { isNotesFocused = it },
                         modifier = Modifier
                             .width(300.dp)
                             .fillMaxHeight(),
@@ -392,6 +460,7 @@ fun ImpressSlideshowOverlay(
                         aspectRatio = slideAspectRatio,
                         speakerNotes = currentNotes,
                         onUpdateSpeakerNotes = { onUpdateSpeakerNotes(currentSlideKey, it) },
+                        onNotesFocusChanged = { isNotesFocused = it },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -478,6 +547,12 @@ internal fun parseSlideshowColor(hex: String): Color {
     val clean = hex.trim().removePrefix("#")
     val rgb = clean.toLongOrNull(16) ?: 0xD32F2FL
     return Color((0xFF000000L or (rgb and 0xFFFFFFL)).toInt())
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Preview(showBackground = true, widthDp = 920, heightDp = 540)

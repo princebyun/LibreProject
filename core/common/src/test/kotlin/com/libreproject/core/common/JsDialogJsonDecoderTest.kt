@@ -157,4 +157,43 @@ class JsDialogJsonDecoderTest {
         val close = JsDialogJsonDecoder.parse("""{"id":"99","action":"close"}""").getOrThrow()
         assertNull(JsDialogTreeMerger.applyUpdate(merged, close))
     }
+
+    @Test
+    fun parseMalformedJson_returnsFailureSafely() {
+        assertTrue(JsDialogJsonDecoder.parse("{not valid json").isFailure)
+    }
+
+    @Test
+    fun treeMerger_updatesSidebarColorPickerWithoutLosingSiblingSwitch() {
+        val base = JsDialogJsonDecoder.parse(
+            """
+            {
+              "id": "55",
+              "jsontype": "sidebar",
+              "title": "Properties",
+              "type": "container",
+              "children": [
+                { "id": "clr", "type": "colorlistbox", "text": "Text Color", "color": "#000000" },
+                { "id": "sw", "type": "switch", "text": "Auto", "checked": false }
+              ]
+            }
+            """.trimIndent(),
+        ).getOrThrow()
+
+        val delta = JsDialogJsonDecoder.parse(
+            """
+            {
+              "id": "55",
+              "action": "update",
+              "control": { "id": "clr", "type": "colorlistbox", "text": "Text Color", "color": "#1565C0" }
+            }
+            """.trimIndent(),
+        ).getOrThrow()
+
+        val merged = JsDialogTreeMerger.applyUpdate(base, delta)!!
+        assertEquals(JsDialogKind.SIDEBAR_DECK, merged.kind)
+        val container = merged.rootWidget as JsWidgetNode.Container
+        assertEquals("#1565C0", (container.children[0] as JsWidgetNode.ColorPicker).selectedColorHex)
+        assertEquals(JsWidgetNode.CheckStyle.SWITCH, (container.children[1] as JsWidgetNode.CheckOrSwitch).style)
+    }
 }

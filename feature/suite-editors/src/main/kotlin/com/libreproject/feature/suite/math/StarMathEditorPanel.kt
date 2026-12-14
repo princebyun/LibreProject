@@ -31,7 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
@@ -134,11 +136,26 @@ fun StarMathEditorPanel(
     onApplyMarkup: (String) -> Unit,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onExitInlineOle: (() -> Unit)? = null,
+    onCursorChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var selectedCategory by remember { mutableStateOf(StarMathSymbolCategory.FRACTIONS_POWERS) }
     val symbols = remember(selectedCategory) {
         STARMATH_SYMBOL_CATALOG.filter { it.category == selectedCategory }
+    }
+    var markupFieldValue by remember {
+        mutableStateOf(
+            TextFieldValue(
+                text = state.markupText,
+                selection = TextRange(state.cursorPosition.coerceIn(0, state.markupText.length)),
+            ),
+        )
+    }
+    if (markupFieldValue.text != state.markupText) {
+        markupFieldValue = TextFieldValue(
+            text = state.markupText,
+            selection = TextRange(state.cursorPosition.coerceIn(0, state.markupText.length)),
+        )
     }
 
     Surface(
@@ -220,10 +237,20 @@ fun StarMathEditorPanel(
                 }
             }
 
-            // StarMath markup text input
+            // StarMath markup text input (tracks live cursor position so symbol insertion lands at caret)
             OutlinedTextField(
-                value = state.markupText,
-                onValueChange = onMarkupChange,
+                value = markupFieldValue,
+                onValueChange = { next ->
+                    val textChanged = next.text != markupFieldValue.text
+                    val cursorChanged = next.selection.end != markupFieldValue.selection.end
+                    markupFieldValue = next
+                    if (textChanged) {
+                        onMarkupChange(next.text)
+                    }
+                    if (textChanged || cursorChanged) {
+                        onCursorChange(next.selection.end.coerceIn(0, next.text.length))
+                    }
+                },
                 readOnly = isReadOnly,
                 placeholder = { Text(stringResource(R.string.suite_math_markup_hint)) },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),

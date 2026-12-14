@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -36,6 +37,12 @@ interface DocumentOriginConnector {
     fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long>
     fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit>
     fun workingSessionsRootDir(): File
+
+    /**
+     * Releases any persisted SAF URI read/write grant for [uri] when the document is removed
+     * from Recents so the app stays within Android's per-app persistable URI grant quota.
+     */
+    fun releasePersistableUriPermission(uri: DocumentUri) = Unit
 }
 
 @Singleton
@@ -45,6 +52,22 @@ class AndroidDocumentOriginConnector @Inject constructor(
 
     override fun workingSessionsRootDir(): File {
         return File(context.filesDir, "working_sessions").apply { mkdirs() }
+    }
+
+    override fun releasePersistableUriPermission(uri: DocumentUri) {
+        val parsed = Uri.parse(uri.raw)
+        if (parsed.scheme != "content") return
+        val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(parsed, readWriteFlags)
+        }.onFailure {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    parsed,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
     }
 
     override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {

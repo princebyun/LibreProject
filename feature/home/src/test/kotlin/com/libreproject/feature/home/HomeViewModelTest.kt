@@ -191,6 +191,63 @@ class HomeViewModelTest {
         }
     }
 
+    @Test
+    fun removeRecent_releasesSafPersistablePermission() = runTest(testDispatcher) {
+        val safUri = DocumentUri("content://com.android.externalstorage.documents/document/primary:Report.odt")
+        val releasedUris = mutableListOf<DocumentUri>()
+        val recentDao = FakeRecentDao(
+            listOf(
+                RecentDocumentEntity(
+                    uriRaw = safUri.raw,
+                    displayName = "Report.odt",
+                    mimeType = "application/vnd.oasis.opendocument.text",
+                    familyName = DocumentFamily.WRITER.name,
+                    lastOpenedEpochMillis = 100L,
+                    fileSizeBytes = 1024L,
+                ),
+            ),
+        )
+        val viewModel = buildViewModel(recentDao, releasedUris = releasedUris)
+        viewModel.onIntent(HomeIntent.RemoveRecent(safUri))
+        advanceUntilIdle()
+
+        assertEquals(listOf(safUri), releasedUris)
+    }
+
+    @Test
+    fun webDavKeystoreFailure_emitsErrorSideEffectWithoutCrashing() = runTest(testDispatcher) {
+        val failingCredentials = object : WebDavCredentialStore {
+            override suspend fun save(accountId: String, secret: String): Unit =
+                throw java.security.GeneralSecurityException("Keystore unavailable")
+            override suspend fun load(accountId: String): String? = null
+            override suspend fun remove(accountId: String) = Unit
+            override suspend fun accountsWithSecret(): Set<String> = emptySet()
+        }
+        val viewModel = buildViewModel(FakeRecentDao(emptyList()), credentials = failingCredentials)
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(
+                HomeIntent.AddWebDavAccount(
+                    displayName = "Broken Keystore",
+                    serverBaseUrl = "https://dav.example.com",
+                    username = "alice",
+                    remoteRootPath = "/Docs",
+                    secret = "secret-token",
+                ),
+            )
+            advanceUntilIdle()
+            val err = awaitItem()
+            assertTrue(err is HomeSideEffect.ShowErrorMessage)
+            assertTrue((err as HomeSideEffect.ShowErrorMessage).detail.contains("Keystore unavailable"))
+
+            viewModel.onIntent(HomeIntent.SetWebDavSecret("acc-1", "new-secret"))
+            advanceUntilIdle()
+            val err2 = awaitItem()
+            assertTrue(err2 is HomeSideEffect.ShowErrorMessage)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private class InMemoryCredentialStore : WebDavCredentialStore {
         val secrets = linkedMapOf<String, String>()
         override suspend fun save(accountId: String, secret: String) {
@@ -214,6 +271,7 @@ class HomeViewModelTest {
         recentDao: RecentDocumentDao,
         credentials: WebDavCredentialStore = InMemoryCredentialStore(),
         uploads: WebDavUploadQueue = RecordingUploadQueue(),
+        releasedUris: MutableList<DocumentUri> = mutableListOf(),
     ): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
         val connector = object : DocumentOriginConnector {
@@ -221,16 +279,20 @@ class HomeViewModelTest {
             override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.failure(UnsupportedOperationException())
             override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = Result.failure(UnsupportedOperationException())
             override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = Result.success(Unit)
+            override fun releasePersistableUriPermission(uri: DocumentUri) {
+                releasedUris += uri
+            }
         }
         val journalDao = object : SessionJournalDao {
             override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? = null
             override fun observePendingRecoveryUris(): Flow<List<String>> = MutableStateFlow(emptyList())
+            override suspend fun findRecoverableSessionIds(): List<String> = emptyList()
             override suspend fun upsert(entity: SessionJournalEntity) = Unit
             override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) = Unit
             override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) = Unit
             override suspend fun delete(sessionId: String) = Unit
         }
-        val recentStore = RecentDocumentsStore(recentDao, journalDao, testDispatcher)
+        val recentStore = RecentDocumentsStore(recentDao, journalDao, connector, testDispatcher)
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val prefsStore = UserPreferencesStore(InMemoryPrefsDataStore())
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)

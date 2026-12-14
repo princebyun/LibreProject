@@ -40,10 +40,6 @@ internal class EditorCanvasInputHandler(
                 val session = uiState.value.session ?: return
                 enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
             }
-            is EditorIntent.SendDocumentLongPress -> {
-                val session = uiState.value.session ?: return
-                enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
-            }
             is EditorIntent.SendDocumentLongPressDrag -> handleLongPressDrag(intent)
             is EditorIntent.DragSelectionHandle -> dragSelectionHandle(intent)
         }
@@ -141,6 +137,9 @@ internal class EditorCanvasInputHandler(
         val x = intent.xTwip
         val y = intent.yTwip
         val isGraphicHandle = handle.name.startsWith("GRAPHIC_")
+        if (session.isReadOnly && (handle == SelectionHandleKind.CELL_AUTO_FILL || isGraphicHandle)) {
+            return
+        }
         when {
             handle == SelectionHandleKind.CELL_AUTO_FILL -> {
                 enqueuePointer { postPointer(session, action, x, y) }

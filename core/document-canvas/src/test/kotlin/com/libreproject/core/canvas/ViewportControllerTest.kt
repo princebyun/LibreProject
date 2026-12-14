@@ -201,4 +201,73 @@ class ViewportControllerTest {
         assertEquals(216f, screenRect.width, 0.5f)
         assertEquals(108f, screenRect.height, 0.5f)
     }
+
+    @Test
+    fun contentInsets_shiftCalcOriginBelowHeadersAndPreserveCoordinateRoundTrip() {
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(24_000), Twip(24_000)), partIndex = 0)
+        controller.updateViewportSize(widthPx = 1000, heightPx = 800, fitWidthIfUnset = false)
+        controller.setContentInsets(leftPx = 88f, topPx = 52f)
+
+        // Document origin (cell A1 top-left) starts right at (88, 52), never under headers
+        val cellA1 = TwipRect(Twip.ZERO, Twip.ZERO, Twip(1280), Twip(256))
+        val cellScreen = controller.documentTwipRectToScreenRect(cellA1)
+        assertEquals(88f, cellScreen.left, 0.01f)
+        assertEquals(52f, cellScreen.top, 0.01f)
+
+        // First tile aligns to (88, 52) as well
+        val firstTile = controller.computeTileGrid(ViewId(0), includePrefetchRing = false).first()
+        assertEquals(88f, firstTile.screenLeftPx, 0.01f)
+        assertEquals(52f, firstTile.screenTopPx, 0.01f)
+
+        // Round-trip screen -> twip -> screen with insets + scroll + zoom
+        controller.panBy(deltaXPx = -120f, deltaYPx = -90f)
+        val focalX = 400f
+        val focalY = 300f
+        val beforeTwip = controller.screenPointToDocumentTwips(focalX, focalY)
+        controller.zoomAt(scaleFactor = 1.5f, focalXPx = focalX, focalYPx = focalY)
+        val afterTwip = controller.screenPointToDocumentTwips(focalX, focalY)
+        assertEquals(beforeTwip.first.value.toDouble(), afterTwip.first.value.toDouble(), 20.0)
+        assertEquals(beforeTwip.second.value.toDouble(), afterTwip.second.value.toDouble(), 20.0)
+
+        // Scrolling back to cell A1 via ensureVisible lands clear of headers (>= inset)
+        controller.ensureVisible(cellA1, marginPx = 0f)
+        val a1AfterEnsure = controller.documentTwipRectToScreenRect(cellA1)
+        assertTrue(a1AfterEnsure.left >= 88f - 0.1f)
+        assertTrue(a1AfterEnsure.top >= 52f - 0.1f)
+    }
+
+    @Test
+    fun computeTileGrid_nonIntegerTwipSpanPerTile_neverAccumulatesDriftAcrossColumnsAndRows() {
+        // At 440 dpi and zoomMilli = 1137, 256 px = 736.86735... twips (fractional!)
+        val dpi = 440f
+        val zoomMilli = 1137
+        val tilePx = 256
+        val controller = ViewportController(dpi = dpi, tileSizePx = tilePx)
+        val hugeDoc = TwipRect(Twip.ZERO, Twip.ZERO, Twip(1_000_000L), Twip(5_000_000L))
+        controller.configureDocument(hugeDoc, partIndex = 0)
+        controller.updateViewportSize(widthPx = 1080, heightPx = 1920, fitWidthIfUnset = false)
+        controller.setZoomMilli(zoomMilli)
+        // Pan deep into the sheet (~500 tiles across, ~4000 tiles down)
+        controller.panBy(deltaXPx = -(500f * tilePx), deltaYPx = -(4_000f * tilePx))
+
+        val placements = controller.computeTileGrid(ViewId(0), includePrefetchRing = false)
+        assertTrue(placements.isNotEmpty())
+
+        val s = controller.currentSnapshot()
+        for (placement in placements) {
+            val col = ((placement.screenLeftPx + s.scrollXPx) / tilePx).toLong()
+            val row = ((placement.screenTopPx + s.scrollYPx) / tilePx).toLong()
+            val expectedX = com.libreproject.core.common.TwipConverter.pxToTwip(col.toDouble() * tilePx, dpi, zoomMilli)
+            val expectedY = com.libreproject.core.common.TwipConverter.pxToTwip(row.toDouble() * tilePx, dpi, zoomMilli)
+            val expectedNextX = com.libreproject.core.common.TwipConverter.pxToTwip((col + 1).toDouble() * tilePx, dpi, zoomMilli)
+            val expectedNextY = com.libreproject.core.common.TwipConverter.pxToTwip((row + 1).toDouble() * tilePx, dpi, zoomMilli)
+
+            // Exact boundary match (old multiplication formula drifted by > 500 twips here!)
+            assertEquals(expectedX.value, placement.key.tileTwipRect.x.value)
+            assertEquals(expectedY.value, placement.key.tileTwipRect.y.value)
+            assertEquals(expectedNextX.value, placement.key.tileTwipRect.right.value)
+            assertEquals(expectedNextY.value, placement.key.tileTwipRect.bottom.value)
+        }
+    }
 }

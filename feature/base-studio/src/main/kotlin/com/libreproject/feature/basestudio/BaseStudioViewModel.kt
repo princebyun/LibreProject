@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.libreproject.core.common.DefaultDispatcher
 import com.libreproject.core.data.OdbDatabaseRepository
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbColumnSpec
@@ -12,6 +13,9 @@ import com.libreproject.core.model.OdbSavedQuery
 import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 enum class BaseStudioTab {
@@ -42,6 +47,8 @@ sealed interface BaseStudioUiState {
         val lastQueryResult: OdbSqlQueryResult? = null,
         val selectedFormId: String? = null,
         val activeFormRecordIndex: Int = 0,
+        /** Unsubmitted field edits typed into the active form record; included in unsaved-change checks. */
+        val formFieldDraft: List<String>? = null,
         val selectedReportId: String? = null,
         val isDirty: Boolean = false,
         val isSaving: Boolean = false,
@@ -51,6 +58,33 @@ sealed interface BaseStudioUiState {
         val activeTable: OdbTableData?
             get() = document.tables.firstOrNull { it.name.equals(selectedTableName, ignoreCase = true) }
                 ?: document.tables.firstOrNull()
+
+        val activeFormBoundTable: OdbTableData?
+            get() {
+                val form = document.forms.firstOrNull { it.id == selectedFormId } ?: document.forms.firstOrNull()
+                return form?.let { f ->
+                    document.tables.firstOrNull { it.name.equals(f.boundTable, ignoreCase = true) }
+                } ?: activeTable
+            }
+
+        val hasUnsavedFormDraft: Boolean
+            get() {
+                val draft = formFieldDraft ?: return false
+                val table = activeFormBoundTable ?: return false
+                val idx = activeFormRecordIndex.coerceIn(0, (table.rows.size - 1).coerceAtLeast(0))
+                val committed = table.rows.getOrNull(idx) ?: List(table.columns.size) { "" }
+                val normalizedCommitted = List(table.columns.size) { c -> committed.getOrElse(c) { "" } }
+                val normalizedDraft = List(table.columns.size) { c -> draft.getOrElse(c) { "" } }
+                return normalizedDraft != normalizedCommitted
+            }
+
+        val hasUnsavedChanges: Boolean
+            get() = isDirty || hasUnsavedFormDraft
+
+        fun displayedFormFieldValues(table: OdbTableData, recordIndex: Int): List<String> {
+            val source = formFieldDraft ?: table.rows.getOrNull(recordIndex)
+            return List(table.columns.size) { c -> source?.getOrElse(c) { "" }.orEmpty() }
+        }
     }
 }
 
@@ -68,6 +102,12 @@ sealed interface BaseStudioIntent {
     data class SaveCurrentQuery(val queryName: String) : BaseStudioIntent
     data class SelectForm(val formId: String) : BaseStudioIntent
     data class NavigateFormRecord(val recordIndex: Int) : BaseStudioIntent
+    data class UpdateFormField(
+        val tableName: String,
+        val recordIndex: Int,
+        val columnIndex: Int,
+        val value: String,
+    ) : BaseStudioIntent
     data class SaveFormRecord(val tableName: String, val recordIndex: Int, val values: List<String>) : BaseStudioIntent
     data class AppendFormRecord(val tableName: String, val values: List<String>) : BaseStudioIntent
     data class SelectReport(val reportId: String) : BaseStudioIntent
@@ -90,7 +130,10 @@ sealed interface BaseStudioSideEffect {
 @HiltViewModel
 class BaseStudioViewModel @Inject constructor(
     private val repository: OdbDatabaseRepository,
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+
+    private var sqlJob: Job? = null
 
     private val _uiState = MutableStateFlow<BaseStudioUiState>(BaseStudioUiState.Loading)
     val uiState: StateFlow<BaseStudioUiState> = _uiState.asStateFlow()
@@ -121,8 +164,8 @@ class BaseStudioViewModel @Inject constructor(
                 table.copy(rows = updated)
             }
             is BaseStudioIntent.CreateTable -> {
-                val cleanName = intent.tableName.trim().replace(Regex("[^A-Za-z0-9_]"), "_")
-                val cols = intent.columnNames.map { it.trim().replace(Regex("[^A-Za-z0-9_]"), "_") }
+                val cleanName = sanitizeSqlIdentifier(intent.tableName)
+                val cols = intent.columnNames.map(::sanitizeSqlIdentifier)
                     .filter { it.isNotEmpty() }
                     .distinct()
                 if (cleanName.isEmpty() || cols.isEmpty()) return
@@ -149,23 +192,31 @@ class BaseStudioViewModel @Inject constructor(
             }
             is BaseStudioIntent.UpdateSqlDraft -> updateLoaded { it.copy(sqlDraft = intent.sql) }
             BaseStudioIntent.RunSqlQuery -> {
-                updateLoaded { loaded ->
-                    val (updatedDoc, result) = repository.executeSql(loaded.document, loaded.sqlDraft)
-                    val mutated = !result.isError && updatedDoc.tables != loaded.document.tables
-                    loaded.copy(
-                        document = updatedDoc,
-                        lastQueryResult = result,
-                        isDirty = loaded.isDirty || mutated,
-                    )
-                }
-            }
-            is BaseStudioIntent.LoadSavedQuery -> updateLoaded {
-                val (updatedDoc, result) = repository.executeSql(it.document, intent.query.sql)
-                it.copy(
-                    document = updatedDoc,
-                    sqlDraft = intent.query.sql,
-                    lastQueryResult = result,
+                val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+                executeSqlAsync(
+                    sql = loaded.sqlDraft,
+                    updateDraft = false,
+                    allowMutation = true,
                 )
+            }
+            is BaseStudioIntent.LoadSavedQuery -> {
+                if (isReadOnlySelectSql(intent.query.sql)) {
+                    updateLoaded { it.copy(sqlDraft = intent.query.sql) }
+                    executeSqlAsync(
+                        sql = intent.query.sql,
+                        updateDraft = true,
+                        allowMutation = false,
+                    )
+                } else {
+                    // Never execute saved DML/DDL on chip tap: load it into the SQL editor for explicit review.
+                    updateLoaded {
+                        it.copy(
+                            sqlDraft = intent.query.sql,
+                            lastQueryResult = null,
+                        )
+                    }
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_sql_dml_loaded_notice))
+                }
             }
             is BaseStudioIntent.SaveCurrentQuery -> {
                 val cleanName = intent.queryName.trim()
@@ -186,10 +237,24 @@ class BaseStudioViewModel @Inject constructor(
                 }
             }
             is BaseStudioIntent.SelectForm -> updateLoaded {
-                it.copy(selectedFormId = intent.formId, activeFormRecordIndex = 0)
+                it.copy(selectedFormId = intent.formId, activeFormRecordIndex = 0, formFieldDraft = null)
             }
             is BaseStudioIntent.NavigateFormRecord -> updateLoaded {
-                it.copy(activeFormRecordIndex = intent.recordIndex.coerceAtLeast(0))
+                it.copy(activeFormRecordIndex = intent.recordIndex.coerceAtLeast(0), formFieldDraft = null)
+            }
+            is BaseStudioIntent.UpdateFormField -> updateLoaded { loaded ->
+                val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) }
+                    ?: return@updateLoaded loaded
+                if (intent.columnIndex !in table.columns.indices) return@updateLoaded loaded
+                val committed = normalizeRow(
+                    table.rows.getOrNull(intent.recordIndex).orEmpty(),
+                    table.columns.size,
+                )
+                val nextDraft = normalizeRow(loaded.formFieldDraft ?: committed, table.columns.size).toMutableList()
+                nextDraft[intent.columnIndex] = intent.value
+                loaded.copy(
+                    formFieldDraft = if (nextDraft == committed) null else nextDraft,
+                )
             }
             is BaseStudioIntent.SaveFormRecord -> {
                 mutateTable(intent.tableName) { table ->
@@ -210,7 +275,7 @@ class BaseStudioViewModel @Inject constructor(
                     val rowsCount = loaded.document.tables
                         .firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) }
                         ?.rows?.size ?: 1
-                    loaded.copy(activeFormRecordIndex = (rowsCount - 1).coerceAtLeast(0))
+                    loaded.copy(activeFormRecordIndex = (rowsCount - 1).coerceAtLeast(0), formFieldDraft = null)
                 }
             }
             is BaseStudioIntent.SelectReport -> updateLoaded { it.copy(selectedReportId = intent.reportId) }
@@ -234,7 +299,7 @@ class BaseStudioViewModel @Inject constructor(
             loaded == null -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
             // Leaving now could cancel the write half-way; let it finish first.
             loaded.isSaving -> _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_notice_saving_wait))
-            loaded.isDirty -> updateLoaded { it.copy(showUnsavedChangesDialog = true) }
+            loaded.hasUnsavedChanges -> updateLoaded { it.copy(showUnsavedChangesDialog = true) }
             else -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
         }
     }
@@ -264,7 +329,11 @@ class BaseStudioViewModel @Inject constructor(
     private fun persistCurrentDatabase(closeOnSuccess: Boolean) {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
         if (loaded.isSaving) return
-        val savedDocument = loaded.document
+        val committedState = commitPendingFormDraft(loaded)
+        if (committedState !== loaded) {
+            _uiState.value = committedState
+        }
+        val savedDocument = committedState.document
         viewModelScope.launch {
             updateLoaded { it.copy(isSaving = true) }
             repository.saveDatabase(savedDocument)
@@ -272,8 +341,8 @@ class BaseStudioViewModel @Inject constructor(
                     var stillDirty = false
                     updateLoaded { current ->
                         // Edits made while the write was running are not in the file: stay dirty.
-                        stillDirty = current.document != savedDocument
-                        current.copy(isSaving = false, isDirty = stillDirty)
+                        stillDirty = current.document != savedDocument || current.hasUnsavedFormDraft
+                        current.copy(isSaving = false, isDirty = current.document != savedDocument)
                     }
                     _sideEffects.trySend(BaseStudioSideEffect.ShowSavedNotice)
                     if (closeOnSuccess) {
@@ -298,6 +367,30 @@ class BaseStudioViewModel @Inject constructor(
         }
     }
 
+    private fun commitPendingFormDraft(loaded: BaseStudioUiState.Loaded): BaseStudioUiState.Loaded {
+        val draft = loaded.formFieldDraft ?: return loaded
+        if (!loaded.hasUnsavedFormDraft) return loaded.copy(formFieldDraft = null)
+        val table = loaded.activeFormBoundTable ?: return loaded.copy(formFieldDraft = null)
+        val idx = loaded.activeFormRecordIndex.coerceIn(0, (table.rows.size - 1).coerceAtLeast(0))
+        val normalized = normalizeRow(draft, table.columns.size)
+        val nextTables = loaded.document.tables.map { t ->
+            if (!t.name.equals(table.name, ignoreCase = true)) {
+                t
+            } else if (idx in t.rows.indices) {
+                val updated = t.rows.toMutableList()
+                updated[idx] = normalized
+                t.copy(rows = updated)
+            } else {
+                t.copy(rows = t.rows + listOf(normalized))
+            }
+        }
+        return loaded.copy(
+            document = loaded.document.copy(tables = nextTables),
+            formFieldDraft = null,
+            isDirty = true,
+        )
+    }
+
     private fun mutateTable(tableName: String, transform: (OdbTableData) -> OdbTableData) {
         updateLoaded { loaded ->
             val nextTables = loaded.document.tables.map { table ->
@@ -305,8 +398,40 @@ class BaseStudioViewModel @Inject constructor(
             }
             loaded.copy(
                 document = loaded.document.copy(tables = nextTables),
+                formFieldDraft = null,
                 isDirty = true,
             )
+        }
+    }
+
+    private fun executeSqlAsync(
+        sql: String,
+        updateDraft: Boolean,
+        allowMutation: Boolean,
+    ) {
+        sqlJob?.cancel()
+        sqlJob = viewModelScope.launch {
+            val snapshot = (_uiState.value as? BaseStudioUiState.Loaded)?.document ?: return@launch
+            val (updatedDoc, result) = withContext(defaultDispatcher) {
+                repository.executeSql(snapshot, sql)
+            }
+            updateLoaded { current ->
+                if (allowMutation) {
+                    val mutated = !result.isError && updatedDoc.tables != snapshot.tables
+                    val canApplyMutation = mutated && current.document == snapshot
+                    current.copy(
+                        document = if (canApplyMutation) updatedDoc else current.document,
+                        lastQueryResult = result,
+                        isDirty = current.isDirty || canApplyMutation,
+                        formFieldDraft = if (canApplyMutation) null else current.formFieldDraft,
+                    )
+                } else {
+                    current.copy(
+                        sqlDraft = if (updateDraft) sql else current.sqlDraft,
+                        lastQueryResult = result,
+                    )
+                }
+            }
         }
     }
 
@@ -318,4 +443,73 @@ class BaseStudioViewModel @Inject constructor(
 
     private fun normalizeRow(values: List<String>, colCount: Int): List<String> =
         List(colCount) { idx -> values.getOrElse(idx) { "" } }
+}
+
+/**
+ * Sanitizes a user-supplied table or column name while preserving Unicode letters (e.g. Hangul)
+ * and digits. Rejects names containing no letter or digit so blank/punctuation-only input cannot
+ * become `"___"`.
+ */
+internal fun sanitizeSqlIdentifier(raw: String): String {
+    val cleaned = raw.trim().replace(SQL_IDENTIFIER_DISALLOWED_REGEX, "_")
+    if (cleaned.isEmpty() || cleaned.all { it == '_' }) return ""
+    return if (cleaned.first().isDigit()) "_$cleaned" else cleaned
+}
+
+private val SQL_IDENTIFIER_DISALLOWED_REGEX = Regex("[^\\p{L}\\p{N}_]")
+
+/**
+ * Returns `true` strictly for a single read-only `SELECT` query (ignoring leading whitespace and
+ * SQL comments, and rejecting chained `;` statements or DML/DDL such as INSERT/UPDATE/DELETE/CREATE).
+ */
+internal fun isReadOnlySelectSql(sql: String): Boolean {
+    var i = 0
+    val n = sql.length
+    while (i < n) {
+        while (i < n && sql[i].isWhitespace()) i++
+        if (i + 1 < n && sql[i] == '-' && sql[i + 1] == '-') {
+            i += 2
+            while (i < n && sql[i] != '\n') i++
+        } else if (i + 1 < n && sql[i] == '/' && sql[i + 1] == '*') {
+            val end = sql.indexOf("*/", i + 2)
+            if (end < 0) return false
+            i = end + 2
+        } else {
+            break
+        }
+    }
+    if (i >= n) return false
+    val kwStart = i
+    while (i < n && sql[i].isLetter()) i++
+    val firstKeyword = sql.substring(kwStart, i)
+    if (!firstKeyword.equals("SELECT", ignoreCase = true)) return false
+    if (i < n && !sql[i].isWhitespace()) return false
+
+    // Reject multi-statement scripts (any non-whitespace/comment tokens after a semicolon outside quotes).
+    var inSingle = false
+    var inDouble = false
+    var idx = i
+    while (idx < n) {
+        val c = sql[idx]
+        when {
+            inSingle -> {
+                if (c == '\'') {
+                    if (idx + 1 < n && sql[idx + 1] == '\'') idx++ else inSingle = false
+                }
+            }
+            inDouble -> {
+                if (c == '"') {
+                    if (idx + 1 < n && sql[idx + 1] == '"') idx++ else inDouble = false
+                }
+            }
+            c == '\'' -> inSingle = true
+            c == '"' -> inDouble = true
+            c == ';' -> {
+                val tail = sql.substring(idx + 1).trim()
+                if (tail.isNotEmpty()) return false
+            }
+        }
+        idx++
+    }
+    return true
 }

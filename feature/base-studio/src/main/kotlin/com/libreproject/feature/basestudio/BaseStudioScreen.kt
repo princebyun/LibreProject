@@ -39,6 +39,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreErrorState
 import com.libreproject.core.designsystem.LibreLoadingState
@@ -69,18 +71,27 @@ fun BaseStudioRoute(
     }
 
     LaunchedEffect(Unit) {
+        var snackbarJob: Job? = null
+        fun showToast(message: String) {
+            snackbarJob?.cancel()
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarJob = launch { snackbarHostState.showSnackbar(message) }
+        }
         viewModel.sideEffects.collect { effect ->
             when (effect) {
                 BaseStudioSideEffect.ShowSavedNotice -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.base_saved_notice))
+                    showToast(context.getString(R.string.base_saved_notice))
                 }
                 is BaseStudioSideEffect.ShowMessage -> {
                     val arg = effect.arg
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         if (arg == null) context.getString(effect.messageRes) else context.getString(effect.messageRes, arg),
                     )
                 }
-                BaseStudioSideEffect.CloseStudio -> onClose()
+                BaseStudioSideEffect.CloseStudio -> {
+                    snackbarJob?.cancel()
+                    onClose()
+                }
             }
         }
     }
@@ -174,7 +185,7 @@ fun BaseStudioScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.Save,
                                     contentDescription = stringResource(R.string.base_action_save),
-                                    tint = if (loaded.isDirty) {
+                                    tint = if (loaded.hasUnsavedChanges) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant

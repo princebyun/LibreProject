@@ -1,5 +1,6 @@
 package com.libreproject.core.canvas
 
+import androidx.compose.ui.geometry.Offset
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
@@ -215,5 +216,144 @@ class SelectionOverlayHitTestTest {
             hitTestGraphicHandle(rot.x, rot.y, overlay, controller, rotateStemPx, 20f),
         )
         assertNull(hitTestGraphicHandle(950f, 1350f, overlay, controller, rotateStemPx, 20f))
+    }
+
+    @Test
+    fun hitTestCalcHandleTarget_usesTighterRadiusDisambiguatesClosestKnobAndRespectsReadOnly() {
+        val controller = createController()
+        // Narrow single cell where both knobs are ~20px apart horizontally, ~17px vertically.
+        val overlay = SelectionOverlayState(
+            cellCursor = CellCursorState(
+                bounds = TwipRect(Twip(1280), Twip(512), Twip(200), Twip(170)),
+                column = 1,
+                row = 2,
+                addressLabel = "B3",
+                formulaText = "",
+            ),
+        )
+        val handles = requireNotNull(resolveCalcHandles(overlay, controller))
+        val tightRadiusPx = CALC_HANDLE_HIT_RADIUS_DP // density = 1f for dp == px check
+
+        // Point 22dp away from AutoFill misses the tightened 18dp radius (previously captured at 28dp).
+        assertNull(
+            hitTestCalcHandleTarget(
+                handles.autoFillKnobCenter.x + 22f,
+                handles.autoFillKnobCenter.y,
+                overlay,
+                controller,
+                tightRadiusPx,
+            ),
+        )
+
+        // When both knobs lie inside hitRadiusPx, the closer knob wins; exact midpoint breaks to AutoFill.
+        val nearTopLeft = hitTestCalcHandleTarget(
+            handles.topLeftKnobCenter.x + 1f,
+            handles.topLeftKnobCenter.y + 1f,
+            overlay,
+            controller,
+            hitRadiusPx = 40f,
+        )
+        assertEquals(SelectionHandleKind.CELL_RANGE_TOP_LEFT, nearTopLeft?.kind)
+        assertEquals(handles.topLeftKnobCenter, nearTopLeft?.knobCenter)
+
+        val mid = Offset(
+            (handles.topLeftKnobCenter.x + handles.autoFillKnobCenter.x) / 2f,
+            (handles.topLeftKnobCenter.y + handles.autoFillKnobCenter.y) / 2f,
+        )
+        assertEquals(
+            SelectionHandleKind.CELL_AUTO_FILL,
+            hitTestCalcHandleTarget(mid.x, mid.y, overlay, controller, hitRadiusPx = 40f)?.kind,
+        )
+
+        // Read-only mode disables AutoFill while keeping range selection handle active.
+        assertNull(
+            hitTestCalcHandleTarget(
+                handles.autoFillKnobCenter.x,
+                handles.autoFillKnobCenter.y,
+                overlay,
+                controller,
+                hitRadiusPx = 10f,
+                allowAutoFill = false,
+            ),
+        )
+        assertEquals(
+            SelectionHandleKind.CELL_RANGE_TOP_LEFT,
+            hitTestCalcHandleTarget(
+                handles.topLeftKnobCenter.x,
+                handles.topLeftKnobCenter.y,
+                overlay,
+                controller,
+                hitRadiusPx = 10f,
+                allowAutoFill = false,
+            )?.kind,
+        )
+    }
+
+    @Test
+    fun evaluateCalcHandleTouchDecision_passesThroughTapsLongPressAndMultiTouchAndClaimsQuickDrag() {
+        val down = Offset(100f, 100f)
+        val slop = 16f
+        val longPressMs = 400L
+
+        // Slight jitter inside slop before timeout stays pending.
+        assertEquals(
+            CalcHandleTouchDecision.PENDING,
+            evaluateCalcHandleTouchDecision(down, Offset(108f, 104f), slop, 50L, longPressMs, true, 1, false),
+        )
+
+        // Tap (pointer lifted before crossing slop) passes through to document tap/double-tap.
+        assertEquals(
+            CalcHandleTouchDecision.PASS_THROUGH,
+            evaluateCalcHandleTouchDecision(down, Offset(104f, 102f), slop, 80L, longPressMs, false, 1, false),
+        )
+
+        // Quick single-finger move past slop before timeout claims the Calc handle drag.
+        assertEquals(
+            CalcHandleTouchDecision.CLAIM_DRAG,
+            evaluateCalcHandleTouchDecision(down, Offset(120f, 100f), slop, 120L, longPressMs, true, 1, false),
+        )
+
+        // Holding until long-press timeout passes through to document long press, even if moving at timeout.
+        assertEquals(
+            CalcHandleTouchDecision.PASS_THROUGH,
+            evaluateCalcHandleTouchDecision(down, Offset(100f, 100f), slop, 400L, longPressMs, true, 1, false),
+        )
+        assertEquals(
+            CalcHandleTouchDecision.PASS_THROUGH,
+            evaluateCalcHandleTouchDecision(down, Offset(140f, 100f), slop, 400L, longPressMs, true, 1, false),
+        )
+
+        // Second finger (pinch zoom) passes through even past touch slop.
+        assertEquals(
+            CalcHandleTouchDecision.PASS_THROUGH,
+            evaluateCalcHandleTouchDecision(down, Offset(140f, 100f), slop, 60L, longPressMs, true, 2, false),
+        )
+
+        // Event already consumed by an overlay above passes through.
+        assertEquals(
+            CalcHandleTouchDecision.PASS_THROUGH,
+            evaluateCalcHandleTouchDecision(down, Offset(140f, 100f), slop, 60L, longPressMs, true, 1, true),
+        )
+    }
+
+    @Test
+    fun computeCalcHandleDragPoint_anchorsAtKnobCenterAndTranslatesFingerDeltaContinuously() {
+        val knob = Offset(200f, 150f)
+        val fingerDown = Offset(212f, 158f) // finger landed 12px right, 8px below knob
+
+        // Zero finger delta lands exactly on the knob center (DOWN anchor).
+        assertEquals(knob, computeCalcHandleDragPoint(knob, fingerDown, fingerDown))
+
+        // Dragging finger +0px horizontally and +60px vertically moves knob point by (0, +60).
+        assertEquals(
+            Offset(200f, 210f),
+            computeCalcHandleDragPoint(knob, fingerDown, Offset(212f, 218f)),
+        )
+
+        // Dragging off the top-left edge clamps cleanly to 0f.
+        assertEquals(
+            Offset(0f, 0f),
+            computeCalcHandleDragPoint(knob, fingerDown, Offset(0f, 0f)),
+        )
     }
 }

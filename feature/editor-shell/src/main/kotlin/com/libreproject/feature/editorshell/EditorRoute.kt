@@ -32,6 +32,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -127,55 +129,64 @@ fun EditorRoute(
     }
 
     LaunchedEffect(Unit) {
+        var snackbarJob: Job? = null
+        fun showToast(message: String) {
+            snackbarJob?.cancel()
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarJob = launch { snackbarHostState.showSnackbar(message) }
+        }
         viewModel.sideEffects.collect { effect ->
             when (effect) {
                 is EditorSideEffect.ShowRecoveryBanner -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.editor_recovery_notice))
+                    showToast(context.getString(R.string.editor_recovery_notice))
                 }
                 EditorSideEffect.ShowSavedToast -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.editor_saved_notice))
+                    showToast(context.getString(R.string.editor_saved_notice))
                 }
                 EditorSideEffect.ShowEncryptedToast -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.editor_encrypted_notice))
+                    showToast(context.getString(R.string.editor_encrypted_notice))
                 }
                 EditorSideEffect.ShowSignedToast -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.editor_signed_notice))
+                    showToast(context.getString(R.string.editor_signed_notice))
                 }
                 is EditorSideEffect.ShowMacroExecutedToast -> {
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         context.getString(R.string.editor_macro_executed_notice, effect.macroName),
                     )
                 }
                 is EditorSideEffect.ShowExportedToast -> {
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()),
                     )
                 }
                 is EditorSideEffect.LaunchSystemPrintJob -> {
                     val launched = launchSystemPrintJob(context, effect.jobName, effect.pdfTempPath)
                     if (!launched) {
-                        snackbarHostState.showSnackbar(context.getString(R.string.editor_print_unavailable))
+                        showToast(context.getString(R.string.editor_print_unavailable))
                     }
                 }
                 is EditorSideEffect.OpenConflictComparison -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.editor_conflict_title))
+                    showToast(context.getString(R.string.editor_conflict_title))
                 }
                 EditorSideEffect.ShowDroppedTextToast -> {
-                    snackbarHostState.showSnackbar(context.getString(R.string.editor_dropped_text_notice))
+                    showToast(context.getString(R.string.editor_dropped_text_notice))
                 }
                 is EditorSideEffect.ShowDroppedImageToast -> {
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         context.getString(R.string.editor_dropped_image_notice, effect.fileName),
                     )
                 }
                 is EditorSideEffect.ShowError -> {
                     val message = context.getString(effect.messageRes)
                     val detail = effect.detail?.takeIf { it.isNotBlank() }
-                    snackbarHostState.showSnackbar(
+                    showToast(
                         if (detail == null) message else context.getString(R.string.editor_error_with_detail, message, detail),
                     )
                 }
-                EditorSideEffect.FinishDocumentActivity -> onCloseDocument()
+                EditorSideEffect.FinishDocumentActivity -> {
+                    snackbarJob?.cancel()
+                    onCloseDocument()
+                }
             }
         }
     }

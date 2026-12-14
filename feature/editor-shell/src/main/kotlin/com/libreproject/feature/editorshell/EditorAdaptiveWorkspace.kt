@@ -124,6 +124,7 @@ internal fun EditorAdaptiveWorkspace(
                 onInsertMathSymbol = { onIntent(EditorIntent.InsertStarMathSymbol(it)) },
                 onApplyMathMarkup = { onIntent(EditorIntent.CommitStarMathMarkup(it)) },
                 onExitOleEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                onMathCursorChange = { onIntent(EditorIntent.UpdateStarMathCursor(it)) },
             )
             HorizontalDivider()
         }

@@ -88,6 +88,7 @@ internal fun EditorSheetsAndDialogs(
         MacroSandboxSheet(
             macros = uiState.detectedMacros,
             policy = uiState.macroPolicy,
+            signatureState = uiState.securityState.signatureState,
             onChangePolicy = { onIntent(EditorIntent.SetMacroPolicy(it)) },
             onApproveAndRun = { macro ->
                 dialogs.showMacroSandboxSheet = false

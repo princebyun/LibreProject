@@ -81,6 +81,9 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onIntent(intent: EditorIntent) {
+        if (_uiState.value.isClosing && intent !is EditorIntent.OpenDocument) {
+            return
+        }
         when (intent) {
             is EditorIntent.Canvas -> canvas.handle(intent)
             is EditorIntent.Writer -> writer.handle(intent)

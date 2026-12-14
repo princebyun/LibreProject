@@ -148,10 +148,11 @@ fun DigitalSignatureSheet(
             Text(
                 text = stringResource(R.string.editor_signature_status, securityState.signatureState.name),
                 style = MaterialTheme.typography.labelLarge,
-                color = if (securityState.signatureState == SignatureState.INVALID) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.primary
+                color = when (securityState.signatureState) {
+                    SignatureState.INVALID -> MaterialTheme.colorScheme.error
+                    SignatureState.UNTRUSTED_CERT, SignatureState.PARTIAL -> MaterialTheme.colorScheme.tertiary
+                    SignatureState.VALID -> MaterialTheme.colorScheme.primary
+                    SignatureState.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
 
@@ -223,10 +224,12 @@ fun DigitalSignatureSheet(
 fun MacroSandboxSheet(
     macros: List<StarBasicMacroEntry>,
     policy: MacroExecutionPolicy,
+    signatureState: SignatureState = SignatureState.NONE,
     onChangePolicy: (MacroExecutionPolicy) -> Unit,
     onApproveAndRun: (StarBasicMacroEntry) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val macroRunAllowed = isMacroExecutionAllowed(policy, signatureState)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -264,6 +267,14 @@ fun MacroSandboxSheet(
                         label = { Text(stringResource(item.labelRes())) },
                     )
                 }
+            }
+
+            if (policy == MacroExecutionPolicy.TRUSTED_ONLY && !macroRunAllowed) {
+                Text(
+                    text = stringResource(R.string.editor_error_macro_untrusted_signature),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
 
             HorizontalDivider()
@@ -313,7 +324,7 @@ fun MacroSandboxSheet(
                                 ) {
                                     FilledTonalButton(
                                         onClick = { onApproveAndRun(macro) },
-                                        enabled = policy != MacroExecutionPolicy.BLOCK_ALL,
+                                        enabled = macroRunAllowed,
                                     ) {
                                         Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                                         Text(

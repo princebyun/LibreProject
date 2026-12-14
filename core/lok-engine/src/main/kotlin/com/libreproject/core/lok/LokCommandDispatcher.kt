@@ -72,7 +72,14 @@ class LokCommandDispatcher @Inject constructor() {
             }
         }
         queue.offer(task)
-        return deferred.await()
+        return try {
+            deferred.await()
+        } catch (cancelled: CancellationException) {
+            task.cancelled.set(true)
+            queue.remove(task)
+            deferred.cancel(cancelled)
+            throw cancelled
+        }
     }
 
     /**

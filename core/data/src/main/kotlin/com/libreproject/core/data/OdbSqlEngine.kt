@@ -30,6 +30,9 @@ internal data class SerializedOdbPayload(
  */
 object OdbSqlEngine {
 
+    /** Unicode SQL identifier (supports Latin, Hangul, CJK, digits & underscore; cannot start with a digit). */
+    private const val SQL_IDENTIFIER = """[\p{L}_][\p{L}\p{N}_]*"""
+
     fun execute(
         tables: List<OdbTableData>,
         rawSql: String,
@@ -58,7 +61,7 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^SELECT\s+(.+?)\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(ASC|DESC))?)?(?:\s+LIMIT\s+(\d+))?$""",
+            pattern = """^SELECT\s+(.+?)\s+FROM\s+($SQL_IDENTIFIER)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+($SQL_IDENTIFIER)(?:\s+(ASC|DESC))?)?(?:\s+LIMIT\s+(\d+))?$""",
             option = RegexOption.IGNORE_CASE,
         )
         val match = pattern.matchEntire(sql)
@@ -137,7 +140,7 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([^)]+)\))?\s*VALUES\s*\((.+)\)$""",
+            pattern = """^INSERT\s+INTO\s+($SQL_IDENTIFIER)\s*(?:\(([^)]+)\))?\s*VALUES\s*\((.+)\)$""",
             option = RegexOption.IGNORE_CASE,
         )
         val match = pattern.matchEntire(sql)
@@ -183,7 +186,7 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^UPDATE\s+([A-Za-z_][A-Za-z0-9_]*)\s+SET\s+(.+?)(?:\s+WHERE\s+(.+))?$""",
+            pattern = """^UPDATE\s+($SQL_IDENTIFIER)\s+SET\s+(.+?)(?:\s+WHERE\s+(.+))?$""",
             option = RegexOption.IGNORE_CASE,
         )
         val match = pattern.matchEntire(sql)
@@ -240,7 +243,7 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^DELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+WHERE\s+(.+))?$""",
+            pattern = """^DELETE\s+FROM\s+($SQL_IDENTIFIER)(?:\s+WHERE\s+(.+))?$""",
             option = RegexOption.IGNORE_CASE,
         )
         val match = pattern.matchEntire(sql)
@@ -272,7 +275,7 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^CREATE\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.+)\)$""",
+            pattern = """^CREATE\s+TABLE\s+($SQL_IDENTIFIER)\s*\((.+)\)$""",
             option = RegexOption.IGNORE_CASE,
         )
         val match = pattern.matchEntire(sql)

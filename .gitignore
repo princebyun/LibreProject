@@ -33,7 +33,6 @@ dist-apk/
 Thumbs.db
 desktop.ini
 
-# Prebuilt massive LibreOffice core binaries & script-staged native libs (managed via artifact cache / CI)
-core/lok-engine/src/main/jniLibs/**/liblo-native-code.so
-core/lok-engine/src/main/jniLibs/**/liblok_bridge.so
-core/lok-engine/src/main/jniLibs/**/libc++_shared.so
+# Prebuilt massive LibreOffice core binaries, NSS deps & staged runtime assets (managed via external cache / fetch-lok-prebuilt)
+core/lok-engine/src/main/jniLibs/**/*.so
+core/lok-engine/src/main/assets/

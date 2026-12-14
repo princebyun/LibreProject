@@ -21,11 +21,14 @@ object TwipConverter {
         return ((twip.value / Twip.TWIPS_PER_INCH) * dpi * scale).toFloat()
     }
 
-    fun pxToTwip(px: Float, dpi: Float = DEFAULT_BASE_DPI, zoomMilli: Int = ZOOM_100_MILLI): Twip {
+    fun pxToTwip(px: Float, dpi: Float = DEFAULT_BASE_DPI, zoomMilli: Int = ZOOM_100_MILLI): Twip =
+        pxToTwip(px.toDouble(), dpi = dpi, zoomMilli = zoomMilli)
+
+    fun pxToTwip(px: Double, dpi: Float = DEFAULT_BASE_DPI, zoomMilli: Int = ZOOM_100_MILLI): Twip {
         require(dpi > 0f) { "dpi must be positive" }
         require(zoomMilli > 0) { "zoomMilli must be positive" }
         val scale = zoomMilli / 1000.0
-        val twips = (px / (dpi * scale)) * Twip.TWIPS_PER_INCH
+        val twips = (px / (dpi.toDouble() * scale)) * Twip.TWIPS_PER_INCH
         return Twip(twips.roundToLong())
     }
 

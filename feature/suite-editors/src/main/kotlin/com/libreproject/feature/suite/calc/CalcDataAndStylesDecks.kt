@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -15,8 +14,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.libreproject.core.designsystem.LibreSpacing
@@ -150,79 +147,6 @@ internal fun CalcDataToolsDeck(
             }
         }
 
-        if (activeSidebarJsDialog != null) {
-            item {
-                HorizontalDivider()
-                JsDialogSidebarHost(
-                    payload = activeSidebarJsDialog,
-                    onWidgetAction = onJsDialogAction,
-                    modifier = Modifier.padding(top = LibreSpacing.xs),
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun CalcStylesDeck(
-    isReadOnly: Boolean,
-    activeSidebarJsDialog: JsDialogPayload?,
-    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (String, String, String, String?) -> Unit,
-) {
-    val cellStyles = listOf(
-        R.string.suite_calc_style_default to "Default",
-        R.string.suite_calc_style_heading to "Heading",
-        R.string.suite_calc_style_accent to "Accent",
-        R.string.suite_calc_style_good to "Good",
-        R.string.suite_calc_style_bad to "Bad",
-        R.string.suite_calc_style_neutral to "Neutral",
-    )
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(LibreSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-    ) {
-        item {
-            Button(
-                onClick = { onExecuteUno(UnoCommand.DESIGNER_DIALOG, emptyMap()) },
-                enabled = !isReadOnly,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.suite_writer_tool_styles_manager))
-            }
-        }
-        item {
-            Text(
-                text = stringResource(R.string.suite_calc_quick_styles_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
-                modifier = Modifier.padding(top = LibreSpacing.xs),
-            ) {
-                cellStyles.forEach { (labelRes, styleName) ->
-                    AssistChip(
-                        onClick = {
-                            onExecuteUno(
-                                UnoCommand.STYLE_APPLY,
-                                mapOf(
-                                    "Style" to UnoArgValue.Str(styleName),
-                                    "FamilyName" to UnoArgValue.Str("CellStyles"),
-                                ),
-                            )
-                        },
-                        enabled = !isReadOnly,
-                        label = { Text(stringResource(labelRes)) },
-                    )
-                }
-            }
-        }
         if (activeSidebarJsDialog != null) {
             item {
                 HorizontalDivider()

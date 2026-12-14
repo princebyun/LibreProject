@@ -28,10 +28,6 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -70,15 +66,9 @@ internal fun BaseFormsTab(
         if (activeForm != null && boundTable != null) {
             val total = boundTable.rows.size
             val idx = state.activeFormRecordIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
-            val currentRow = boundTable.rows.getOrNull(idx) ?: List(boundTable.columns.size) { "" }
+            val fieldValues = state.displayedFormFieldValues(boundTable, idx)
 
             item(key = "${activeForm.id}_$idx") {
-                val fieldValues = remember(activeForm.id, idx, currentRow) {
-                    mutableStateListOf<String>().apply {
-                        boundTable.columns.indices.forEach { c -> add(currentRow.getOrElse(c) { "" }) }
-                    }
-                }
-
                 OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
@@ -106,7 +96,14 @@ internal fun BaseFormsTab(
                             OutlinedTextField(
                                 value = fieldValues.getOrElse(colIdx) { "" },
                                 onValueChange = { next ->
-                                    if (colIdx < fieldValues.size) fieldValues[colIdx] = next
+                                    onIntent(
+                                        BaseStudioIntent.UpdateFormField(
+                                            tableName = boundTable.name,
+                                            recordIndex = idx,
+                                            columnIndex = colIdx,
+                                            value = next,
+                                        ),
+                                    )
                                 },
                                 label = { Text(stringResource(R.string.base_column_label, col.name, col.type)) },
                                 singleLine = true,

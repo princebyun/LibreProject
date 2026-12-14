@@ -1,36 +1,18 @@
 package com.libreproject.feature.suite.calc
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
@@ -41,7 +23,6 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
@@ -51,14 +32,31 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.QuickStylePreset
 import com.libreproject.feature.suite.R
+import com.libreproject.feature.suite.SharedCommentsDeck
+import com.libreproject.feature.suite.SharedStylesDeck
+import com.libreproject.feature.suite.SharedTrackChangesDeck
+import com.libreproject.feature.suite.SuiteInspectorScaffold
+import com.libreproject.feature.suite.TrackChangesDeckMode
+import com.libreproject.feature.suite.inspectorEngineModeItem
+import com.libreproject.feature.suite.inspectorPartsSection
+import com.libreproject.feature.suite.inspectorZoomSection
+
+private val CALC_QUICK_STYLES = listOf(
+    QuickStylePreset(R.string.suite_calc_style_default, "Default"),
+    QuickStylePreset(R.string.suite_calc_style_heading, "Heading"),
+    QuickStylePreset(R.string.suite_calc_style_accent, "Accent"),
+    QuickStylePreset(R.string.suite_calc_style_good, "Good"),
+    QuickStylePreset(R.string.suite_calc_style_bad, "Bad"),
+    QuickStylePreset(R.string.suite_calc_style_neutral, "Neutral"),
+)
 
 /**
  * Multi-deck Calc Inspector hosted in the tablet docked side panel (Expanded) or
  * mobile ModalBottomSheet (Compact/Medium), exposing Freeze Panes, row/column tools,
  * Pivot Table, Conditional Formatting, Data Validation, Chart2, Styles, Comments, and Track Changes.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalcInspectorDecks(
     activeDeck: InspectorDeckType,
@@ -83,71 +81,54 @@ fun CalcInspectorDecks(
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val decks = InspectorDeckType.entries
-    val selectedIdx = decks.indexOf(activeDeck).coerceAtLeast(0)
-
-    Surface(modifier = modifier) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            PrimaryScrollableTabRow(
-                selectedTabIndex = selectedIdx,
-                edgePadding = LibreSpacing.xs,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                decks.forEach { deck ->
-                    Tab(
-                        selected = deck == activeDeck,
-                        onClick = { onSelectDeck(deck) },
-                        text = {
-                            Text(
-                                text = stringResource(deck.calcDeckTitleRes()),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
-            }
-
-            when (activeDeck) {
-                InspectorDeckType.NAVIGATOR -> CalcNavigatorDeck(
-                    session = session,
-                    calcState = calcState,
-                    zoomPercent = zoomPercent,
-                    showZoomControls = showZoomControls,
-                    onZoomStep = onZoomStep,
-                    onSelectPart = onSelectPart,
-                    onExecuteUno = onExecuteUno,
-                    onSelectFreezeMode = onSelectFreezeMode,
-                )
-                InspectorDeckType.PROPERTIES -> CalcDataToolsDeck(
-                    isReadOnly = session.isReadOnly,
-                    calcState = calcState,
-                    activeSidebarJsDialog = activeSidebarJsDialog,
-                    onExecuteUno = onExecuteUno,
-                    onJsDialogAction = onJsDialogAction,
-                )
-                InspectorDeckType.STYLES -> CalcStylesDeck(
-                    isReadOnly = session.isReadOnly,
-                    activeSidebarJsDialog = activeSidebarJsDialog,
-                    onExecuteUno = onExecuteUno,
-                    onJsDialogAction = onJsDialogAction,
-                )
-                InspectorDeckType.COMMENTS -> CalcCommentsDeck(
-                    isReadOnly = session.isReadOnly,
-                    comments = comments,
-                    selectedCommentId = selectedCommentId,
-                    onAddComment = onAddComment,
-                    onReplyComment = onReplyComment,
-                    onResolveComment = onResolveComment,
-                    onDeleteComment = onDeleteComment,
-                )
-                InspectorDeckType.TRACK_CHANGES -> CalcTrackChangesDeck(
-                    isReadOnly = session.isReadOnly,
-                    state = trackChangesState,
-                    onExecuteUno = onExecuteUno,
-                    onRequestCompareDocument = onRequestCompareDocument,
-                )
-            }
+    SuiteInspectorScaffold(
+        activeDeck = activeDeck,
+        onSelectDeck = onSelectDeck,
+        modifier = modifier,
+    ) { deck ->
+        when (deck) {
+            InspectorDeckType.NAVIGATOR -> CalcNavigatorDeck(
+                session = session,
+                calcState = calcState,
+                zoomPercent = zoomPercent,
+                showZoomControls = showZoomControls,
+                onZoomStep = onZoomStep,
+                onSelectPart = onSelectPart,
+                onExecuteUno = onExecuteUno,
+                onSelectFreezeMode = onSelectFreezeMode,
+            )
+            InspectorDeckType.PROPERTIES -> CalcDataToolsDeck(
+                isReadOnly = session.isReadOnly,
+                calcState = calcState,
+                activeSidebarJsDialog = activeSidebarJsDialog,
+                onExecuteUno = onExecuteUno,
+                onJsDialogAction = onJsDialogAction,
+            )
+            InspectorDeckType.STYLES -> SharedStylesDeck(
+                isReadOnly = session.isReadOnly,
+                activeSidebarJsDialog = activeSidebarJsDialog,
+                onExecuteUno = onExecuteUno,
+                onJsDialogAction = onJsDialogAction,
+                quickStyles = CALC_QUICK_STYLES,
+                quickStylesHeaderRes = R.string.suite_calc_quick_styles_header,
+                styleFamilyName = "CellStyles",
+            )
+            InspectorDeckType.COMMENTS -> SharedCommentsDeck(
+                isReadOnly = session.isReadOnly,
+                comments = comments,
+                selectedCommentId = selectedCommentId,
+                onAddComment = onAddComment,
+                onReplyComment = onReplyComment,
+                onResolveComment = onResolveComment,
+                onDeleteComment = onDeleteComment,
+            )
+            InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
+                mode = TrackChangesDeckMode.CALC_SUMMARY,
+                isReadOnly = session.isReadOnly,
+                state = trackChangesState,
+                onExecuteUno = onExecuteUno,
+                onRequestCompareDocument = onRequestCompareDocument,
+            )
         }
     }
 }
@@ -170,26 +151,7 @@ private fun CalcNavigatorDeck(
             .padding(LibreSpacing.md),
         verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
     ) {
-        if (showZoomControls) {
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    IconButton(onClick = { onZoomStep(-200) }) {
-                        Icon(Icons.Outlined.ZoomOut, contentDescription = stringResource(R.string.suite_zoom_out))
-                    }
-                    Text(
-                        text = stringResource(R.string.suite_zoom_percent, zoomPercent),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    IconButton(onClick = { onZoomStep(200) }) {
-                        Icon(Icons.Outlined.ZoomIn, contentDescription = stringResource(R.string.suite_zoom_in))
-                    }
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xxs))
-            }
-        }
+        inspectorZoomSection(showZoomControls, zoomPercent, onZoomStep)
 
         item {
             Text(
@@ -269,39 +231,9 @@ private fun CalcNavigatorDeck(
             HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
         }
 
-        item {
-            val engineLabel = when (session.runtimeMode) {
-                EngineRuntimeMode.FULL_LIBREOFFICE_KIT -> stringResource(R.string.suite_engine_full)
-                EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE -> stringResource(R.string.suite_engine_embedded)
-            }
-            Text(
-                text = engineLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = stringResource(R.string.suite_parts_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = LibreSpacing.xs),
-            )
-        }
-        items(session.parts, key = { "${it.index}_${it.hash}" }) { part ->
-            ListItem(
-                headlineContent = { Text(text = part.name) },
-                supportingContent = { Text(text = "#${part.index + 1}") },
-                modifier = Modifier.clickable { onSelectPart(part.index) },
-            )
-        }
+        inspectorEngineModeItem(session.runtimeMode)
+        inspectorPartsSection(session.parts, onSelectPart)
     }
-}
-
-private fun InspectorDeckType.calcDeckTitleRes(): Int = when (this) {
-    InspectorDeckType.NAVIGATOR -> R.string.suite_deck_navigator
-    InspectorDeckType.PROPERTIES -> R.string.suite_deck_properties
-    InspectorDeckType.STYLES -> R.string.suite_deck_styles
-    InspectorDeckType.COMMENTS -> R.string.suite_deck_comments
-    InspectorDeckType.TRACK_CHANGES -> R.string.suite_deck_track_changes
 }
 
 @Preview(showBackground = true, widthDp = 340, heightDp = 520)

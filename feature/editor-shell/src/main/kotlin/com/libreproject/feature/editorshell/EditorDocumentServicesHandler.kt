@@ -4,6 +4,7 @@ import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.MacroExecutionPolicy
+import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -30,9 +31,15 @@ internal class EditorDocumentServicesHandler(
             is EditorIntent.SignDocumentWithX509 -> persistence.signWithX509(intent.signerCommonName)
             is EditorIntent.SetMacroPolicy -> uiState.update { it.copy(macroPolicy = intent.policy) }
             is EditorIntent.ApproveAndRunMacro -> {
-                val session = uiState.value.session ?: return
-                if (uiState.value.macroPolicy == MacroExecutionPolicy.BLOCK_ALL) {
-                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_macro_blocked))
+                val state = uiState.value
+                val session = state.session ?: return
+                if (!isMacroExecutionAllowed(state.macroPolicy, state.securityState.signatureState)) {
+                    val errorRes = if (state.macroPolicy == MacroExecutionPolicy.TRUSTED_ONLY) {
+                        R.string.editor_error_macro_untrusted_signature
+                    } else {
+                        R.string.editor_error_macro_blocked
+                    }
+                    sideEffects.trySend(EditorSideEffect.ShowError(errorRes))
                     return
                 }
                 scope.launch {
@@ -140,7 +147,7 @@ internal class EditorDocumentServicesHandler(
         }
         scope.launch {
             val stagedResult = try {
-                workingCopyCoordinator.stageComparisonFile(imageUri)
+                workingCopyCoordinator.stageComparisonFile(imageUri, sessionId = session.sessionId)
             } finally {
                 // The copy is done (or failed): the source grant is no longer needed.
                 releaseSource()
@@ -177,4 +184,19 @@ internal class EditorDocumentServicesHandler(
         val done = AtomicBoolean(false)
         return { if (done.compareAndSet(false, true)) action() }
     }
+}
+
+/**
+ * Pure policy check for StarBasic macro execution:
+ * - [MacroExecutionPolicy.BLOCK_ALL]: always denied.
+ * - [MacroExecutionPolicy.TRUSTED_ONLY]: permitted strictly when the document carries a CA-verified [SignatureState.VALID] signature.
+ * - [MacroExecutionPolicy.PROMPT_ALWAYS]: permitted after explicit user approval.
+ */
+internal fun isMacroExecutionAllowed(
+    policy: MacroExecutionPolicy,
+    signatureState: SignatureState,
+): Boolean = when (policy) {
+    MacroExecutionPolicy.BLOCK_ALL -> false
+    MacroExecutionPolicy.TRUSTED_ONLY -> signatureState == SignatureState.VALID
+    MacroExecutionPolicy.PROMPT_ALWAYS -> true
 }

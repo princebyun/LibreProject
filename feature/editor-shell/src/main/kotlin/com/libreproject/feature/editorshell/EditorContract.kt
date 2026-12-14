@@ -55,6 +55,8 @@ data class EditorUiState(
     val syncStatus: SyncBadgeState = SyncBadgeState.SAVED,
     val isExporting: Boolean = false,
     val isPrinting: Boolean = false,
+    /** `true` while Back is saving and closing the session; blocks further edits and shows progress. */
+    val isClosing: Boolean = false,
     val searchBarState: SearchBarState? = null,
     val recoveredFromCrash: Boolean = false,
     val securityState: DocumentSecurityState = DocumentSecurityState(),
@@ -98,7 +100,6 @@ sealed interface EditorIntent {
     data class UpdateZoomMilli(val zoomMilli: Int) : EditorIntent
     data class SendDocumentTap(val xTwip: Twip, val yTwip: Twip) : Canvas
     data class SendDocumentDoubleTap(val xTwip: Twip, val yTwip: Twip) : Canvas
-    data class SendDocumentLongPress(val xTwip: Twip, val yTwip: Twip) : Canvas
 
     /** A long press that may keep moving to extend the selection; see [LongPressDragPhase]. */
     data class SendDocumentLongPressDrag(val phase: LongPressDragPhase, val xTwip: Twip, val yTwip: Twip) : Canvas
@@ -174,6 +175,7 @@ sealed interface EditorIntent {
     data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : Presentation
     data class UpdateExternalDisplayName(val displayName: String?) : Presentation
     data class UpdateStarMathMarkup(val markup: String) : Presentation
+    data class UpdateStarMathCursor(val cursorPosition: Int) : Presentation
     data class InsertStarMathSymbol(val token: String) : Presentation
     data class CommitStarMathMarkup(val markup: String) : Presentation
     // Milestone 6: Security, X.509 Signatures, StarBasic Macros, Print & Conflict Compare

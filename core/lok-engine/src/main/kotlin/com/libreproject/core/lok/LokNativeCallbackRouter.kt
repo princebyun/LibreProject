@@ -64,6 +64,22 @@ internal class LokNativeCallbackRouter(
                     )
                 }
             }
+            CALLBACK_SET_PART -> {
+                val partIdx = payload.trim().toIntOrNull()
+                if (partIdx != null && record != null) {
+                    val bounded = partIdx.coerceIn(0, (record.parts.size - 1).coerceAtLeast(0))
+                    record.currentPartIndex = bounded
+                    emit(
+                        LokCallbackEvent.DocumentSizeOrPartsChanged(
+                            sessionId = sessionId,
+                            viewId = viewId,
+                            sizeTwips = record.sizeTwips,
+                            currentPart = bounded,
+                            parts = record.parts,
+                        ),
+                    )
+                }
+            }
             CALLBACK_DOCUMENT_PASSWORD, CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY -> {
                 emit(
                     LokCallbackEvent.PasswordRequired(
@@ -160,12 +176,14 @@ internal class LokNativeCallbackRouter(
     private companion object {
         const val CALLBACK_INVALIDATE_TILES = 0
         const val CALLBACK_STATE_CHANGED = 8
-        const val CALLBACK_DOCUMENT_SIZE_CHANGED = 13
         const val CALLBACK_SEARCH_NOT_FOUND = 12
+        const val CALLBACK_DOCUMENT_SIZE_CHANGED = 13
+        const val CALLBACK_SET_PART = 14
         const val CALLBACK_DOCUMENT_PASSWORD = 20
         const val CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY = 21
-        const val CALLBACK_CONTEXT_CHANGED = 39
         const val CALLBACK_INVALIDATE_HEADER = 33
-        const val CALLBACK_JSDIALOG = 50
+        const val CALLBACK_CONTEXT_CHANGED = 39
+        // Upstream LibreOfficeKitEnums.h (libreoffice-26.2.7.3): LOK_CALLBACK_JSDIALOG = 46 (50 is INVALIDATE_SHEET_GEOMETRY).
+        const val CALLBACK_JSDIALOG = 46
     }
 }

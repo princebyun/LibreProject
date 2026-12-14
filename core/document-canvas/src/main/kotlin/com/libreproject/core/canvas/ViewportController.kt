@@ -37,6 +37,8 @@ data class ViewportSnapshot(
     val dpi: Float,
     val partIndex: Int,
     val documentSizeTwips: TwipRect,
+    val contentInsetLeftPx: Float = 0f,
+    val contentInsetTopPx: Float = 0f,
 )
 
 /**
@@ -80,6 +82,23 @@ class ViewportController(
     }
 
     /**
+     * Reserves leading/top chrome space (e.g. Calc row/column headers) so document coordinate (0, 0)
+     * begins below/beside the headers instead of underneath them.
+     */
+    fun setContentInsets(leftPx: Float, topPx: Float): ViewportSnapshot {
+        val safeLeft = leftPx.coerceAtLeast(0f)
+        val safeTop = topPx.coerceAtLeast(0f)
+        val current = snapshot
+        if (current.contentInsetLeftPx == safeLeft && current.contentInsetTopPx == safeTop) return current
+        return updateSnapshot(
+            current.copy(
+                contentInsetLeftPx = safeLeft,
+                contentInsetTopPx = safeTop,
+            ).clamped(),
+        )
+    }
+
+    /**
      * Sets the document size and the shown part. Only another part (or [resetScroll], for another
      * document) starts again at the top-left: the engine reports a new size whenever the content
      * grows or shrinks, e.g. on every line typed at the end of a page, and that must not throw the
@@ -95,7 +114,7 @@ class ViewportController(
         val safeDoc = if (documentSizeTwips.isEmpty) TwipRect.A4_PAGE else documentSizeTwips
         var nextZoom = current.zoomMilli
         if (fitToWidth && current.viewportWidthPx > 0) {
-            nextZoom = computeFitWidthZoomMilli(safeDoc, current.viewportWidthPx, current.dpi)
+            nextZoom = computeFitWidthZoomMilli(safeDoc, current.viewportWidthPx, current.contentInsetLeftPx, current.dpi)
         }
         val startOver = resetScroll || partIndex != current.partIndex
         // Scroll is in pixels at the current zoom: rescale it so the same document point stays at
@@ -117,7 +136,7 @@ class ViewportController(
         val current = snapshot
         val wasUnset = current.viewportWidthPx == 0
         val nextZoom = if (wasUnset && fitWidthIfUnset) {
-            computeFitWidthZoomMilli(current.documentSizeTwips, widthPx, current.dpi)
+            computeFitWidthZoomMilli(current.documentSizeTwips, widthPx, current.contentInsetLeftPx, current.dpi)
         } else {
             current.zoomMilli
         }
@@ -149,10 +168,12 @@ class ViewportController(
         if (targetZoom == current.zoomMilli) return current
 
         val ratio = targetZoom.toFloat() / current.zoomMilli.toFloat()
-        val docFocalX = current.scrollXPx + focalXPx
-        val docFocalY = current.scrollYPx + focalYPx
-        val nextScrollX = (docFocalX * ratio) - focalXPx
-        val nextScrollY = (docFocalY * ratio) - focalYPx
+        val relFocalX = focalXPx - current.contentInsetLeftPx
+        val relFocalY = focalYPx - current.contentInsetTopPx
+        val docFocalX = current.scrollXPx + relFocalX
+        val docFocalY = current.scrollYPx + relFocalY
+        val nextScrollX = (docFocalX * ratio) - relFocalX
+        val nextScrollY = (docFocalY * ratio) - relFocalY
 
         return updateSnapshot(
             current.copy(
@@ -165,29 +186,32 @@ class ViewportController(
 
     fun setZoomMilli(zoomMilli: Int): ViewportSnapshot {
         val current = snapshot
-        val centerX = current.viewportWidthPx / 2f
-        val centerY = current.viewportHeightPx / 2f
+        val centerX = current.contentInsetLeftPx + (current.viewportWidthPx - current.contentInsetLeftPx) / 2f
+        val centerY = current.contentInsetTopPx + (current.viewportHeightPx - current.contentInsetTopPx) / 2f
         val factor = zoomMilli.coerceIn(MIN_ZOOM_MILLI, MAX_ZOOM_MILLI).toFloat() / current.zoomMilli.toFloat()
         return zoomAt(factor, centerX, centerY)
     }
 
     /**
-     * Scrolls as little as possible so [rect] (plus [marginPx] around it) is inside the viewport;
-     * a rect taller/wider than the viewport is aligned to its top/left. Used to keep the caret or
-     * the active cell visible when the keyboard shrinks the canvas.
+     * Scrolls as little as possible so [rect] (plus [marginPx] around it) is inside the usable
+     * content area (excluding header insets); a rect taller/wider than the viewport is aligned to
+     * its top/left. Used to keep the caret or the active cell visible when the keyboard shrinks
+     * the canvas.
      */
     fun ensureVisible(rect: TwipRect, marginPx: Float = 0f): ViewportSnapshot {
         val s = snapshot
         if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return s
+        val contentWidth = (s.viewportWidthPx - s.contentInsetLeftPx).coerceAtLeast(1f)
+        val contentHeight = (s.viewportHeightPx - s.contentInsetTopPx).coerceAtLeast(1f)
         val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli)
         val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli)
         val right = left + TwipConverter.twipToPx(Twip(rect.width.value.coerceAtLeast(0L)), s.dpi, s.zoomMilli)
         val bottom = top + TwipConverter.twipToPx(Twip(rect.height.value.coerceAtLeast(0L)), s.dpi, s.zoomMilli)
         var scrollX = s.scrollXPx
         var scrollY = s.scrollYPx
-        if (bottom + marginPx > scrollY + s.viewportHeightPx) scrollY = bottom + marginPx - s.viewportHeightPx
+        if (bottom + marginPx > scrollY + contentHeight) scrollY = bottom + marginPx - contentHeight
         if (top - marginPx < scrollY) scrollY = top - marginPx
-        if (right + marginPx > scrollX + s.viewportWidthPx) scrollX = right + marginPx - s.viewportWidthPx
+        if (right + marginPx > scrollX + contentWidth) scrollX = right + marginPx - contentWidth
         if (left - marginPx < scrollX) scrollX = left - marginPx
         if (scrollX == s.scrollXPx && scrollY == s.scrollYPx) return s
         return updateSnapshot(s.copy(scrollXPx = scrollX, scrollYPx = scrollY).clamped())
@@ -195,23 +219,23 @@ class ViewportController(
 
     fun screenPointToDocumentTwips(screenXPx: Float, screenYPx: Float): Pair<Twip, Twip> {
         val s = snapshot
-        val docPxX = s.scrollXPx + screenXPx
-        val docPxY = s.scrollYPx + screenYPx
+        val docPxX = s.scrollXPx + screenXPx - s.contentInsetLeftPx
+        val docPxY = s.scrollYPx + screenYPx - s.contentInsetTopPx
         return TwipConverter.pxToTwip(docPxX, s.dpi, s.zoomMilli) to
             TwipConverter.pxToTwip(docPxY, s.dpi, s.zoomMilli)
     }
 
     fun documentTwipPointToScreenPx(xTwip: Twip, yTwip: Twip): Pair<Float, Float> {
         val s = snapshot
-        val screenX = TwipConverter.twipToPx(xTwip, s.dpi, s.zoomMilli) - s.scrollXPx
-        val screenY = TwipConverter.twipToPx(yTwip, s.dpi, s.zoomMilli) - s.scrollYPx
+        val screenX = TwipConverter.twipToPx(xTwip, s.dpi, s.zoomMilli) - s.scrollXPx + s.contentInsetLeftPx
+        val screenY = TwipConverter.twipToPx(yTwip, s.dpi, s.zoomMilli) - s.scrollYPx + s.contentInsetTopPx
         return screenX to screenY
     }
 
     fun documentTwipRectToScreenRect(rect: TwipRect): ScreenRectPx {
         val s = snapshot
-        val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli) - s.scrollXPx
-        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli) - s.scrollYPx
+        val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli) - s.scrollXPx + s.contentInsetLeftPx
+        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli) - s.scrollYPx + s.contentInsetTopPx
         val width = TwipConverter.twipToPx(rect.width, s.dpi, s.zoomMilli)
         val height = TwipConverter.twipToPx(rect.height, s.dpi, s.zoomMilli)
         return ScreenRectPx(
@@ -225,11 +249,13 @@ class ViewportController(
     fun visibleDocumentTwipRect(): TwipRect {
         val s = snapshot
         if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return TwipRect.EMPTY
+        val contentWidth = (s.viewportWidthPx - s.contentInsetLeftPx).coerceAtLeast(0f)
+        val contentHeight = (s.viewportHeightPx - s.contentInsetTopPx).coerceAtLeast(0f)
         return TwipConverter.pxRectToTwipRect(
             leftPx = s.scrollXPx.coerceAtLeast(0f),
             topPx = s.scrollYPx.coerceAtLeast(0f),
-            widthPx = s.viewportWidthPx.toFloat(),
-            heightPx = s.viewportHeightPx.toFloat(),
+            widthPx = contentWidth,
+            heightPx = contentHeight,
             dpi = s.dpi,
             zoomMilli = s.zoomMilli,
         )
@@ -238,20 +264,25 @@ class ViewportController(
     /**
      * Computes aligned 256x256 tiles covering the visible viewport plus an optional
      * 1-tile speculative prefetch ring.
+     *
+     * Each tile's twip boundaries are computed directly from its absolute pixel edges via Double
+     * precision so rounding error never accumulates across columns or rows (zero overlay/tap drift).
      */
     fun computeTileGrid(viewId: ViewId, includePrefetchRing: Boolean = true): List<TilePlacement> {
         val s = snapshot
         if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return emptyList()
 
+        val contentWidth = (s.viewportWidthPx - s.contentInsetLeftPx).coerceAtLeast(0f)
+        val contentHeight = (s.viewportHeightPx - s.contentInsetTopPx).coerceAtLeast(0f)
         val docWidthPx = TwipConverter.twipToPx(s.documentSizeTwips.width, s.dpi, s.zoomMilli)
         val docHeightPx = TwipConverter.twipToPx(s.documentSizeTwips.height, s.dpi, s.zoomMilli)
         val maxCol = maxOf(0, ceil(docWidthPx / tileSizePx).toInt() - 1)
         val maxRow = maxOf(0, ceil(docHeightPx / tileSizePx).toInt() - 1)
 
         val visStartCol = floor(s.scrollXPx / tileSizePx).toInt().coerceIn(0, maxCol)
-        val visEndCol = floor((s.scrollXPx + s.viewportWidthPx) / tileSizePx).toInt().coerceIn(0, maxCol)
+        val visEndCol = floor((s.scrollXPx + contentWidth) / tileSizePx).toInt().coerceIn(0, maxCol)
         val visStartRow = floor(s.scrollYPx / tileSizePx).toInt().coerceIn(0, maxRow)
-        val visEndRow = floor((s.scrollYPx + s.viewportHeightPx) / tileSizePx).toInt().coerceIn(0, maxRow)
+        val visEndRow = floor((s.scrollYPx + contentHeight) / tileSizePx).toInt().coerceIn(0, maxRow)
 
         val ring = if (includePrefetchRing) 1 else 0
         val startCol = (visStartCol - ring).coerceAtLeast(0)
@@ -259,25 +290,29 @@ class ViewportController(
         val startRow = (visStartRow - ring).coerceAtLeast(0)
         val endRow = (visEndRow + ring).coerceAtMost(maxRow)
 
-        val tileTwipSpan = TwipConverter.pixelSizeToTwipSpan(tileSizePx, s.dpi, s.zoomMilli)
         val placements = ArrayList<TilePlacement>((endCol - startCol + 1) * (endRow - startRow + 1))
 
         for (row in startRow..endRow) {
+            val tileYTwips = TwipConverter.pxToTwip(row.toDouble() * tileSizePx, s.dpi, s.zoomMilli)
+            val nextYTwips = TwipConverter.pxToTwip((row + 1).toDouble() * tileSizePx, s.dpi, s.zoomMilli)
+            val tileHeightTwips = Twip((nextYTwips.value - tileYTwips.value).coerceAtLeast(1L))
+            val screenTopPx = (row * tileSizePx) - s.scrollYPx + s.contentInsetTopPx
             for (col in startCol..endCol) {
                 val isPrefetch = col < visStartCol || col > visEndCol || row < visStartRow || row > visEndRow
-                val tileXTwips = Twip(col.toLong() * tileTwipSpan.value)
-                val tileYTwips = Twip(row.toLong() * tileTwipSpan.value)
+                val tileXTwips = TwipConverter.pxToTwip(col.toDouble() * tileSizePx, s.dpi, s.zoomMilli)
+                val nextXTwips = TwipConverter.pxToTwip((col + 1).toDouble() * tileSizePx, s.dpi, s.zoomMilli)
+                val tileWidthTwips = Twip((nextXTwips.value - tileXTwips.value).coerceAtLeast(1L))
                 val key = TileKey(
                     viewId = viewId,
                     partIndex = s.partIndex,
                     zoomMilli = s.zoomMilli,
-                    tileTwipRect = TwipRect(tileXTwips, tileYTwips, tileTwipSpan, tileTwipSpan),
+                    tileTwipRect = TwipRect(tileXTwips, tileYTwips, tileWidthTwips, tileHeightTwips),
                     pixelSize = tileSizePx,
                 )
                 placements += TilePlacement(
                     key = key,
-                    screenLeftPx = (col * tileSizePx) - s.scrollXPx,
-                    screenTopPx = (row * tileSizePx) - s.scrollYPx,
+                    screenLeftPx = (col * tileSizePx) - s.scrollXPx + s.contentInsetLeftPx,
+                    screenTopPx = screenTopPx,
                     isPrefetch = isPrefetch,
                 )
             }
@@ -285,10 +320,15 @@ class ViewportController(
         return placements
     }
 
-    private fun computeFitWidthZoomMilli(docSize: TwipRect, viewportWidthPx: Int, dpi: Float): Int {
+    private fun computeFitWidthZoomMilli(
+        docSize: TwipRect,
+        viewportWidthPx: Int,
+        contentInsetLeftPx: Float,
+        dpi: Float,
+    ): Int {
         val baseDocWidthPx = TwipConverter.twipToPx(docSize.width, dpi, TwipConverter.ZOOM_100_MILLI)
         if (baseDocWidthPx <= 0f) return TwipConverter.ZOOM_100_MILLI
-        val usableWidth = (viewportWidthPx - 24f).coerceAtLeast(120f)
+        val usableWidth = (viewportWidthPx - contentInsetLeftPx - 24f).coerceAtLeast(120f)
         val rawZoom = ((usableWidth / baseDocWidthPx) * 1000f).roundToInt()
         return rawZoom.coerceIn(MIN_ZOOM_MILLI, MAX_ZOOM_MILLI)
     }
@@ -296,17 +336,19 @@ class ViewportController(
     private fun ViewportSnapshot.clamped(): ViewportSnapshot {
         val docWidthPx = TwipConverter.twipToPx(documentSizeTwips.width, dpi, zoomMilli)
         val docHeightPx = TwipConverter.twipToPx(documentSizeTwips.height, dpi, zoomMilli)
+        val contentWidth = (viewportWidthPx - contentInsetLeftPx).coerceAtLeast(0f)
+        val contentHeight = (viewportHeightPx - contentInsetTopPx).coerceAtLeast(0f)
 
-        val clampedX = if (docWidthPx <= viewportWidthPx) {
-            -((viewportWidthPx - docWidthPx) / 2f)
+        val clampedX = if (docWidthPx <= contentWidth) {
+            if (contentInsetLeftPx > 0f) 0f else -((contentWidth - docWidthPx) / 2f)
         } else {
-            scrollXPx.coerceIn(0f, (docWidthPx - viewportWidthPx).coerceAtLeast(0f))
+            scrollXPx.coerceIn(0f, (docWidthPx - contentWidth).coerceAtLeast(0f))
         }
 
-        val clampedY = if (docHeightPx <= viewportHeightPx) {
-            -((viewportHeightPx - docHeightPx) / 2f)
+        val clampedY = if (docHeightPx <= contentHeight) {
+            if (contentInsetTopPx > 0f) 0f else -((contentHeight - docHeightPx) / 2f)
         } else {
-            scrollYPx.coerceIn(0f, (docHeightPx - viewportHeightPx).coerceAtLeast(0f))
+            scrollYPx.coerceIn(0f, (docHeightPx - contentHeight).coerceAtLeast(0f))
         }
 
         return copy(scrollXPx = clampedX, scrollYPx = clampedY)

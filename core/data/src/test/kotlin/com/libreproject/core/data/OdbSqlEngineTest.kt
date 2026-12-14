@@ -93,4 +93,41 @@ class OdbSqlEngineTest {
         assertEquals(listOf("1"), ids("SELECT ID FROM ITEMS WHERE NAME = Apple"))
         assertEquals(listOf("4"), ids("SELECT ID FROM ITEMS WHERE QTY = -0"))
     }
+
+    @Test
+    fun `unicode Hangul table and column identifiers work across DDL and DML`() {
+        val (created, createRes) = OdbSqlEngine.execute(
+            emptyList(),
+            "CREATE TABLE 재고_목록 (번호 INTEGER PRIMARY KEY, 상품명 TEXT, 수량 INTEGER)",
+        )
+        assertFalse(createRes.message, createRes.isError)
+        assertEquals("재고_목록", created.single().name)
+
+        val (inserted, insertRes) = OdbSqlEngine.execute(
+            created,
+            "INSERT INTO 재고_목록 (번호, 상품명, 수량) VALUES ('1', '노트북', '15')",
+        )
+        assertFalse(insertRes.message, insertRes.isError)
+
+        val (updated, updateRes) = OdbSqlEngine.execute(
+            inserted,
+            "UPDATE 재고_목록 SET 수량 = '22' WHERE 상품명 = '노트북'",
+        )
+        assertFalse(updateRes.message, updateRes.isError)
+        assertEquals(1, updateRes.affectedRows)
+
+        val (_, selectRes) = OdbSqlEngine.execute(
+            updated,
+            "SELECT 상품명, 수량 FROM 재고_목록 WHERE 수량 >= 20 ORDER BY 수량 DESC",
+        )
+        assertFalse(selectRes.message, selectRes.isError)
+        assertEquals(listOf(listOf("노트북", "22")), selectRes.rows)
+
+        val (afterDelete, deleteRes) = OdbSqlEngine.execute(
+            updated,
+            "DELETE FROM 재고_목록 WHERE 번호 = 1",
+        )
+        assertFalse(deleteRes.message, deleteRes.isError)
+        assertTrue(afterDelete.single().rows.isEmpty())
+    }
 }

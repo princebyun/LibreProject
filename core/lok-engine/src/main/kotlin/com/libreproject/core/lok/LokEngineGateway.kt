@@ -1,5 +1,6 @@
 package com.libreproject.core.lok
 
+import android.graphics.Bitmap
 import android.hardware.HardwareBuffer
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
@@ -137,6 +138,17 @@ interface LokEngineGateway {
         buffer: HardwareBuffer,
         isSpeculativePrefetch: Boolean = false,
     ): Result<Unit>
+
+    /**
+     * Renders a tile directly into an `ARGB_8888` software [Bitmap]. Used on Android API 26-28
+     * where [Bitmap.wrapHardwareBuffer] (API 29+) is unavailable.
+     */
+    suspend fun renderTileToBitmap(
+        sessionId: SessionId,
+        key: TileKey,
+        bitmap: Bitmap,
+        isSpeculativePrefetch: Boolean = false,
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Software bitmap tile rendering not supported"))
 
     fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect)
 

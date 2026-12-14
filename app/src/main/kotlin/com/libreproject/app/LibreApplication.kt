@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.libreproject.core.common.DefaultDispatcher
+import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,10 +24,26 @@ class LibreApplication : Application(), Configuration.Provider {
     lateinit var workerFactory: HiltWorkerFactory
 
     @Inject
+    lateinit var workingCopyCoordinator: WorkingCopyCoordinator
+
+    @Inject
     @DefaultDispatcher
     lateinit var defaultDispatcher: CoroutineDispatcher
 
+    @Inject
+    @IoDispatcher
+    lateinit var ioDispatcher: CoroutineDispatcher
+
     private val appScope by lazy { CoroutineScope(SupervisorJob() + defaultDispatcher) }
+
+    override fun onCreate() {
+        super.onCreate()
+        if (::workingCopyCoordinator.isInitialized && ::ioDispatcher.isInitialized) {
+            CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+                workingCopyCoordinator.cleanupStaleTempArtifacts()
+            }
+        }
+    }
 
     /** Lets WorkManager build @HiltWorker workers (e.g. WebDAV sync) with their injected dependencies. */
     override val workManagerConfiguration: Configuration

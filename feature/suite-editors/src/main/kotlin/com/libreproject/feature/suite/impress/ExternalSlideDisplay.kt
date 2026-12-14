@@ -8,11 +8,7 @@ import android.graphics.Path as AndroidPath
 import android.os.Bundle
 import android.view.Display
 import android.view.View
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.getValue
 import com.libreproject.core.designsystem.SlideshowColorTokens
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
@@ -26,7 +22,61 @@ internal data class ExternalSlideFrame(
     val laserPoint: PresentationLaserPoint?,
     val strokes: List<PresentationInkStroke>,
     val slideBitmap: android.graphics.Bitmap? = null,
+    val slideAspectRatio: Float = 16f / 9f,
 )
+
+/** Pixel rectangle of the letterboxed slide inside an external monitor canvas. */
+internal data class SlideDisplayBounds(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(1f)
+    val height: Float get() = (bottom - top).coerceAtLeast(1f)
+}
+
+/**
+ * Computes the centered letterbox rectangle for a slide with [slideAspectRatio] inside a display
+ * of size [displayWidth] x [displayHeight]. Both the slide bitmap and normalized laser/ink
+ * coordinates (`0f..1f`) share this exact rectangle so annotations never drift into letterbox bars.
+ */
+internal fun computeLetterboxedSlideBounds(
+    displayWidth: Float,
+    displayHeight: Float,
+    slideAspectRatio: Float,
+): SlideDisplayBounds {
+    val safeW = displayWidth.coerceAtLeast(1f)
+    val safeH = displayHeight.coerceAtLeast(1f)
+    val safeAspect = slideAspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
+    val displayAspect = safeW / safeH
+    val drawnWidth: Float
+    val drawnHeight: Float
+    if (displayAspect >= safeAspect) {
+        drawnHeight = safeH
+        drawnWidth = safeH * safeAspect
+    } else {
+        drawnWidth = safeW
+        drawnHeight = safeW / safeAspect
+    }
+    val left = (safeW - drawnWidth) * 0.5f
+    val top = (safeH - drawnHeight) * 0.5f
+    return SlideDisplayBounds(
+        left = left,
+        top = top,
+        right = left + drawnWidth,
+        bottom = top + drawnHeight,
+    )
+}
+
+/** Maps a slide-normalized point `(0..1, 0..1)` into the letterboxed slide rectangle. */
+internal fun mapNormalizedPointToSlideBounds(
+    normX: Float,
+    normY: Float,
+    bounds: SlideDisplayBounds,
+): Pair<Float, Float> =
+    (bounds.left + normX.coerceIn(0f, 1f) * bounds.width) to
+        (bounds.top + normY.coerceIn(0f, 1f) * bounds.height)
 
 /**
  * Android [Presentation] window projected onto a secondary HDMI / Miracast / USB-C display,
@@ -95,17 +145,35 @@ private class ExternalSlideStageView(context: Context) : View(context) {
         val h = height.toFloat().coerceAtLeast(1f)
 
         val bitmap = f.slideBitmap?.takeUnless { it.isRecycled }
+        val effectiveAspect = if (bitmap != null && bitmap.width > 0 && bitmap.height > 0) {
+            bitmap.width.toFloat() / bitmap.height.toFloat()
+        } else {
+            f.slideAspectRatio
+        }
+        val bounds = computeLetterboxedSlideBounds(w, h, effectiveAspect)
+        slideRect.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
+
         if (bitmap != null) {
-            // Letterboxed to the display, like a projector.
-            val scale = minOf(w / bitmap.width, h / bitmap.height)
-            val dw = bitmap.width * scale
-            val dh = bitmap.height * scale
-            slideRect.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
             canvas.drawBitmap(bitmap, null, slideRect, bitmapPaint)
         } else {
-            canvas.drawText(f.slideName.ifBlank { context.getString(R.string.suite_impress_slide_fallback, f.slideNumber) }, w * 0.5f, h * 0.48f, titlePaint)
-            canvas.drawText("${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}", w * 0.5f, h * 0.58f, subtitlePaint)
+            val centerX = bounds.left + bounds.width * 0.5f
+            canvas.drawText(
+                f.slideName.ifBlank { context.getString(R.string.suite_impress_slide_fallback, f.slideNumber) },
+                centerX,
+                bounds.top + bounds.height * 0.48f,
+                titlePaint,
+            )
+            canvas.drawText(
+                "${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}",
+                centerX,
+                bounds.top + bounds.height * 0.58f,
+                subtitlePaint,
+            )
         }
+
+        // Clip annotations to the letterboxed slide area so strokes and laser stay aligned to content.
+        canvas.save()
+        canvas.clipRect(slideRect)
 
         for (stroke in f.strokes) {
             if (stroke.points.size < 2) continue
@@ -114,19 +182,22 @@ private class ExternalSlideStageView(context: Context) : View(context) {
             inkPaint.color = (0xFF000000L or (rgb and 0xFFFFFFL)).toInt()
             inkPaint.strokeWidth = stroke.strokeWidthDp * 2.5f
             val path = AndroidPath().apply {
-                moveTo(stroke.points[0].normX * w, stroke.points[0].normY * h)
+                val (sx, sy) = mapNormalizedPointToSlideBounds(stroke.points[0].normX, stroke.points[0].normY, bounds)
+                moveTo(sx, sy)
                 for (i in 1 until stroke.points.size) {
-                    lineTo(stroke.points[i].normX * w, stroke.points[i].normY * h)
+                    val (px, py) = mapNormalizedPointToSlideBounds(stroke.points[i].normX, stroke.points[i].normY, bounds)
+                    lineTo(px, py)
                 }
             }
             canvas.drawPath(path, inkPaint)
         }
 
         f.laserPoint?.let { lp ->
-            val lx = lp.normX * w
-            val ly = lp.normY * h
+            val (lx, ly) = mapNormalizedPointToSlideBounds(lp.normX, lp.normY, bounds)
             canvas.drawCircle(lx, ly, 26f, laserGlowPaint)
             canvas.drawCircle(lx, ly, 10f, laserCorePaint)
         }
+
+        canvas.restore()
     }
 }

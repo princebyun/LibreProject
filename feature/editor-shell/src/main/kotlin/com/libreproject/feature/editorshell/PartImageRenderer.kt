@@ -43,8 +43,37 @@ internal object PartImageRenderer {
         partIndex: Int,
         targetWidthPx: Int,
     ): ImageBitmap? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val plan = plan(session.documentSizeTwips, targetWidthPx) ?: return null
+        val key = TileKey(
+            viewId = session.primaryViewId,
+            partIndex = partIndex,
+            zoomMilli = 0,
+            tileTwipRect = TwipRect(Twip.ZERO, Twip.ZERO, Twip(plan.squareTwips), Twip(plan.squareTwips)),
+            pixelSize = plan.tilePixels,
+        )
+        val software = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            renderViaHardwareBuffer(gateway, session, key, plan)
+        } else {
+            renderViaSoftwareBitmap(gateway, session, key, plan)
+        } ?: return null
+
+        val cropped = if (plan.cropWidth == plan.tilePixels && plan.cropHeight == plan.tilePixels) {
+            software
+        } else {
+            Bitmap.createBitmap(software, 0, 0, plan.cropWidth, plan.cropHeight).also {
+                if (it !== software) software.recycle()
+            }
+        }
+        return cropped.asImageBitmap()
+    }
+
+    private suspend fun renderViaHardwareBuffer(
+        gateway: LokEngineGateway,
+        session: DocumentSession,
+        key: TileKey,
+        plan: Plan,
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val buffer = HardwareBuffer.create(
             plan.tilePixels,
             plan.tilePixels,
@@ -52,29 +81,30 @@ internal object PartImageRenderer {
             1,
             HardwareBuffer.USAGE_CPU_WRITE_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE,
         )
-        try {
-            val key = TileKey(
-                viewId = session.primaryViewId,
-                partIndex = partIndex,
-                zoomMilli = 0,
-                tileTwipRect = TwipRect(Twip.ZERO, Twip.ZERO, Twip(plan.squareTwips), Twip(plan.squareTwips)),
-                pixelSize = plan.tilePixels,
-            )
+        return try {
             gateway.renderTileToHardwareBuffer(session.sessionId, key, buffer).getOrNull() ?: return null
             val hardware = Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB)) ?: return null
             // A software copy outlives the buffer, which goes back right away.
-            val software = hardware.copy(Bitmap.Config.ARGB_8888, false)
+            val copy = hardware.copy(Bitmap.Config.ARGB_8888, false)
             hardware.recycle()
-            val cropped = if (plan.cropWidth == plan.tilePixels && plan.cropHeight == plan.tilePixels) {
-                software
-            } else {
-                Bitmap.createBitmap(software, 0, 0, plan.cropWidth, plan.cropHeight).also {
-                    if (it !== software) software.recycle()
-                }
-            }
-            return cropped.asImageBitmap()
+            copy
         } finally {
             buffer.close()
         }
+    }
+
+    private suspend fun renderViaSoftwareBitmap(
+        gateway: LokEngineGateway,
+        session: DocumentSession,
+        key: TileKey,
+        plan: Plan,
+    ): Bitmap? {
+        val software = Bitmap.createBitmap(plan.tilePixels, plan.tilePixels, Bitmap.Config.ARGB_8888)
+        val rendered = gateway.renderTileToBitmap(session.sessionId, key, software)
+        if (rendered.isFailure) {
+            software.recycle()
+            return null
+        }
+        return software
     }
 }

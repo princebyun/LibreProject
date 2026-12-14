@@ -3,21 +3,43 @@
 #
 # Modeled after HopAppProject's zero-bloat local APK workflow:
 #   1. Release APK only by default (Debug APK skipped unless --debug is explicitly passed)
-#   2. Auto-stages clean sources to native ext4 (/home/droid/libre-build) when run from /mnt/shared (virtiofs)
-#   3. Compiles liblok_bridge.so directly via NDK clang++ (-Wl,-z,max-page-size=16384), bypassing ndk-build's
-#      aarch64 Linux host failure and avoiding duplicate NDK downloads
-#   4. Quiet Gradle execution (redirects verbose task logs to temp file; dumps tail only on failure)
-#   5. Verifies 16KB ELF PT_LOAD alignment + APK v2 signature (when signed) and copies only the final artifact to dist-apk/
-#   6. Immediately stops Gradle daemons (--stop) and removes all build/cache/staged intermediates
+#   2. Bundles pinned LibreOfficeKit 26.2.7.3 (liblo-native-code.so + 12 NSS .so + runtime assets)
+#      from LIBRE_LOK_PREBUILT_DIR or ~/.libre-lok-prebuilt/26.2.7.3; blocks accidental
+#      preview-only Release APKs unless --preview-only is explicitly passed
+#   3. Auto-stages clean sources to native ext4 (/home/droid/libre-build) when run from /mnt/shared (virtiofs)
+#   4. Compiles liblok_bridge.so directly via NDK clang++ (-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384),
+#      bypassing ndk-build's aarch64 Linux host failure and avoiding duplicate NDK downloads
+#   5. Quiet Gradle execution (redirects verbose task logs to temp file; dumps tail only on failure)
+#   6. Verifies 16KB ELF PT_LOAD alignment + Full-LOK bundle presence + APK v2 signature and copies final artifact to dist-apk/
+#   7. Immediately stops Gradle daemons (--stop) and removes all build/cache/staged intermediates (preserving prebuilt cache)
 #
 # Usage:
-#   bash scripts/build-android-apk.sh [--release | --debug] [--aab] [--abi arm64-v8a,x86_64] [--keep-cache]
+#   bash scripts/build-android-apk.sh [--release | --debug] [--aab] [--abi arm64-v8a,x86_64] [--lok-prebuilt <dir>] [--preview-only] [--keep-cache]
 
 set -euo pipefail
+
+LOK_PINNED_VERSION="26.2.7.3"
+LOK_REQUIRED_SOS=(
+    liblo-native-code.so
+    libfreebl3.so
+    libnspr4.so
+    libnss3.so
+    libnssckbi.so
+    libnssdbm3.so
+    libnssutil3.so
+    libplc4.so
+    libplds4.so
+    libsmime3.so
+    libsoftokn3.so
+    libsqlite3.so
+    libssl3.so
+)
 
 MODE="release"
 BUILD_AAB=0
 ABI_LIST="arm64-v8a,x86_64"
+LOK_PREBUILT_ARG=""
+PREVIEW_ONLY=0
 KEEP_CACHE=0
 
 while [[ $# -gt 0 ]]; do
@@ -28,9 +50,13 @@ while [[ $# -gt 0 ]]; do
         --abi)
             [[ $# -ge 2 ]] || { echo "ERROR: --abi requires a comma-separated value (e.g. arm64-v8a)" >&2; exit 1; }
             ABI_LIST="$2"; shift 2 ;;
+        --lok-prebuilt)
+            [[ $# -ge 2 ]] || { echo "ERROR: --lok-prebuilt requires a directory path" >&2; exit 1; }
+            LOK_PREBUILT_ARG="$2"; shift 2 ;;
+        --preview-only) PREVIEW_ONLY=1; shift ;;
         --keep-cache) KEEP_CACHE=1; shift ;;
         -h|--help)
-            sed -n '2,15p' "${BASH_SOURCE[0]}"
+            sed -n '2,18p' "${BASH_SOURCE[0]}"
             exit 0 ;;
         *)
             echo "ERROR: Unknown argument: $1" >&2
@@ -97,8 +123,13 @@ remove_build_caches() {
     for attempt in 1 2 3 4 5; do
         local jni_root="$target_dir/core/lok-engine/src/main/jniLibs"
         if [[ -d "$jni_root" ]]; then
-            find "$jni_root" -type f \( -name 'liblok_bridge.so' -o -name 'libc++_shared.so' \) -delete 2>/dev/null || true
+            find "$jni_root" -type f -name '*.so' -delete 2>/dev/null || true
             find "$jni_root" -type d -empty -delete 2>/dev/null || true
+        fi
+        local staged_marker="$target_dir/core/lok-engine/.staged_lok_assets.marker"
+        local staged_assets="$target_dir/core/lok-engine/src/main/assets"
+        if [[ -f "$staged_marker" ]]; then
+            rm -rf "$staged_assets" "$staged_marker" 2>/dev/null || true
         fi
 
         if [[ "$IS_WIN_BASH" -eq 1 ]] && command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
@@ -263,7 +294,53 @@ write_local_properties_if_missing() {
     fi
 }
 
-echo "==> [1/5] Resolving toolchain and build workspace (mode=$MODE, abi=$ABI_LIST, aab=$BUILD_AAB)..."
+validate_lok_prebuilt() {
+    local cand="$1"
+    [[ -d "$cand" ]] || return 1
+    [[ -f "$cand/assets/program/fundamentalrc" && -f "$cand/assets/unpack/program/sofficerc" ]] || return 1
+    local raw_abi abi so
+    IFS=',' read -r -a _abis <<< "$ABI_LIST"
+    for raw_abi in "${_abis[@]}"; do
+        abi="${raw_abi//[[:space:]]/}"
+        [[ -n "$abi" ]] || continue
+        for so in "${LOK_REQUIRED_SOS[@]}"; do
+            [[ -f "$cand/jniLibs/$abi/$so" ]] || return 1
+        done
+    done
+    return 0
+}
+
+USE_FULL_LOK=0
+RESOLVED_PREBUILT=""
+if (( PREVIEW_ONLY == 0 )); then
+    declare -a PREBUILT_CANDIDATES=()
+    if [[ -n "$LOK_PREBUILT_ARG" ]]; then
+        PREBUILT_CANDIDATES+=("$LOK_PREBUILT_ARG")
+    else
+        [[ -n "${LIBRE_LOK_PREBUILT_DIR:-}" ]] && PREBUILT_CANDIDATES+=("$LIBRE_LOK_PREBUILT_DIR")
+        PREBUILT_CANDIDATES+=("$HOME/.libre-lok-prebuilt/$LOK_PINNED_VERSION")
+    fi
+    for cand in "${PREBUILT_CANDIDATES[@]}"; do
+        if validate_lok_prebuilt "$cand"; then
+            USE_FULL_LOK=1
+            RESOLVED_PREBUILT="$(cd "$cand" && pwd)"
+            break
+        fi
+    done
+
+    if (( USE_FULL_LOK == 0 )) && [[ "$MODE" == "release" || -n "$LOK_PREBUILT_ARG" ]]; then
+        echo "ERROR: Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$ABI_LIST] (checked: ${PREBUILT_CANDIDATES[*]})." >&2
+        echo "  To fetch the pinned 16KB-aligned LibreOfficeKit $LOK_PINNED_VERSION engine (outside Git):" >&2
+        echo "    bash scripts/fetch-lok-prebuilt.sh --abi $ABI_LIST" >&2
+        echo "  Or, if you intentionally want a read-only preview APK without editing support, pass: --preview-only" >&2
+        exit 1
+    elif (( USE_FULL_LOK == 0 )); then
+        echo "WARN: LibreOfficeKit prebuilt not found; Debug build will package read-only Embedded Preview mode." >&2
+    fi
+fi
+
+ENGINE_SUMMARY="$( (( USE_FULL_LOK == 1 )) && echo "FULL LibreOfficeKit $LOK_PINNED_VERSION (editable)" || echo "EMBEDDED PREVIEW ONLY (read-only)" )"
+echo "==> [1/5] Resolving toolchain and build workspace (mode=$MODE, abi=$ABI_LIST, aab=$BUILD_AAB, engine=$ENGINE_SUMMARY)..."
 JAVA_HOME="$(resolve_java_home)"
 ANDROID_HOME="$(resolve_android_sdk)"
 NDK_HOME="$(resolve_android_ndk "$ANDROID_HOME")"
@@ -300,6 +377,8 @@ if (( NEED_STAGING == 1 )); then
             --exclude='.kotlin' \
             --exclude='*/.kotlin' \
             --exclude='*/*/.kotlin' \
+            --exclude='core/lok-engine/src/main/jniLibs' \
+            --exclude='core/lok-engine/src/main/assets' \
             --exclude='*.keystore' \
             --exclude='*.jks' \
             --exclude='keystore.properties' \
@@ -317,6 +396,8 @@ if (( NEED_STAGING == 1 )); then
             --exclude='./.kotlin' \
             --exclude='./*/.kotlin' \
             --exclude='./*/*/.kotlin' \
+            --exclude='./core/lok-engine/src/main/jniLibs' \
+            --exclude='./core/lok-engine/src/main/assets' \
             --exclude='*.keystore' \
             --exclude='*.jks' \
             --exclude='./keystore.properties' \
@@ -348,7 +429,7 @@ if [[ ! -f "$WORK_DIR/keystore.properties" ]]; then
     fi
 fi
 
-echo "==> [2/5] Compiling native C++20 liblok_bridge.so (16KB ELF aligned) directly via NDK clang++..."
+echo "==> [2/5] Compiling liblok_bridge.so (16KB ELF aligned) and staging native engine..."
 NDK_BIN="$NDK_PREBUILT/bin"
 STRIP_BIN="$NDK_BIN/llvm-strip"
 [[ -x "$NDK_BIN/llvm-strip.exe" ]] && STRIP_BIN="$NDK_BIN/llvm-strip.exe"
@@ -392,6 +473,7 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
         -Wall -Wextra -Wno-unused-parameter \
         -Wl,-soname,liblok_bridge.so \
         -Wl,-z,max-page-size=16384 \
+        -Wl,-z,common-page-size=16384 \
         -Wl,--no-undefined \
         -I"$CPP_DIR" \
         "$CPP_DIR/lok_bridge_jni.cpp" \
@@ -399,8 +481,25 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
         -o "$abi_out/liblok_bridge.so"
     "$STRIP_BIN" --strip-unneeded "$abi_out/liblok_bridge.so"
     cp "$sysroot_cpp" "$abi_out/libc++_shared.so"
+
+    if (( USE_FULL_LOK == 1 )); then
+        for so in "${LOK_REQUIRED_SOS[@]}"; do
+            cp -f "$RESOLVED_PREBUILT/jniLibs/$abi/$so" "$abi_out/$so"
+        done
+    fi
 done
-echo "    Compiled & stripped liblok_bridge.so + libc++_shared.so for: $ABI_LIST"
+
+if (( USE_FULL_LOK == 1 )); then
+    STAGED_ASSETS="$WORK_DIR/core/lok-engine/src/main/assets"
+    STAGED_MARKER="$WORK_DIR/core/lok-engine/.staged_lok_assets.marker"
+    rm -rf "$STAGED_ASSETS"
+    mkdir -p "$STAGED_ASSETS"
+    cp -R "$RESOLVED_PREBUILT/assets/." "$STAGED_ASSETS/"
+    printf '%s' "$RESOLVED_PREBUILT" > "$STAGED_MARKER"
+    echo "    Staged Full LibreOfficeKit $LOK_PINNED_VERSION (.so x ${#LOK_REQUIRED_SOS[@]} per ABI + runtime assets) from: $RESOLVED_PREBUILT"
+else
+    echo "    Compiled & stripped liblok_bridge.so + libc++_shared.so for: $ABI_LIST (Preview-Only)"
+fi
 
 echo "==> [3/5] Running quiet Gradle packaging (log redirected to temp file)..."
 if [[ "$IS_WIN_BASH" -eq 0 ]]; then
@@ -479,6 +578,24 @@ fi
 
 LIBRE_ALLOWED_ABIS="$ABI_LIST" bash "$WORK_DIR/scripts/verify_16kb_elf_alignment.sh" "${VERIFY_TARGETS[@]}" | grep -E '^(PASS:|FAIL:)'
 
+if (( USE_FULL_LOK == 1 )); then
+    for vt in "${VERIFY_TARGETS[@]}"; do
+        for raw_abi in "${TARGET_ABIS[@]}"; do
+            abi="${raw_abi//[[:space:]]/}"
+            [[ -n "$abi" ]] || continue
+            if ! unzip -l "$vt" | grep -q "lib/$abi/liblo-native-code.so"; then
+                echo "FAIL: Missing lib/$abi/liblo-native-code.so in $vt" >&2
+                exit 1
+            fi
+        done
+        if ! unzip -l "$vt" | grep -q "assets/program/fundamentalrc" || ! unzip -l "$vt" | grep -q "assets/unpack/program/sofficerc"; then
+            echo "FAIL: Missing LibreOffice runtime assets in $vt" >&2
+            exit 1
+        fi
+    done
+    echo "    PASS: Verified Full LibreOfficeKit $LOK_PINNED_VERSION engine + runtime assets packaged"
+fi
+
 if (( APK_UNSIGNED == 0 )); then
     APKSIGNER_JAR="$(find "$ANDROID_HOME/build-tools" -name 'apksigner.jar' -type f 2>/dev/null | sort -V | tail -n 1 || true)"
     if [[ -n "$APKSIGNER_JAR" ]]; then
@@ -494,8 +611,11 @@ APP_VERSION="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"
 
 ABI_TAG=""
 [[ "$ABI_LIST" == "arm64-v8a" ]] && ABI_TAG="-arm64"
-SUFFIX="$MODE"
-(( APK_UNSIGNED == 1 )) && SUFFIX="release-unsigned"
+[[ "$ABI_LIST" == "x86_64" ]] && ABI_TAG="-x86_64"
+PREVIEW_TAG=""
+(( USE_FULL_LOK == 0 )) && PREVIEW_TAG="-preview"
+SUFFIX="${MODE}${PREVIEW_TAG}"
+(( APK_UNSIGNED == 1 )) && SUFFIX="release${PREVIEW_TAG}-unsigned"
 
 DIST_DIR="$REPO_ROOT/dist-apk"
 mkdir -p "$DIST_DIR"
@@ -504,7 +624,7 @@ cp -f "$BUILT_APK" "$FINAL_APK"
 
 FINAL_AAB=""
 if (( BUILD_AAB == 1 )); then
-    FINAL_AAB="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-release.aab"
+    FINAL_AAB="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-release${PREVIEW_TAG}.aab"
     cp -f "$BUILT_AAB" "$FINAL_AAB"
 fi
 
@@ -532,6 +652,7 @@ DISK_FREE="$(df -h "$WORK_DIR" 2>/dev/null | awk 'NR==2 {print $4 " free (" $5 "
 
 echo ""
 echo "=== Build Summary ==="
+echo "  Engine     : $ENGINE_SUMMARY"
 echo "  APK        : $FINAL_APK ($APK_MB MB / $APK_BYTES bytes)"
 [[ -n "$APK_SHA256" ]] && echo "  SHA-256    : $APK_SHA256"
 if [[ -n "$FINAL_AAB" ]]; then

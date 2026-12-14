@@ -1,6 +1,8 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.TwipConverter
+import com.libreproject.core.common.ZipReadLimits
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.Twip
@@ -9,7 +11,6 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.xml.parsers.DocumentBuilderFactory
@@ -391,46 +392,14 @@ class EmbeddedDocumentParser @Inject constructor() {
         return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
     }
 
-    private fun readZipEntries(file: File, wanted: Set<String>): Map<String, ByteArray> {
-        val result = mutableMapOf<String, ByteArray>()
-        ZipInputStream(file.inputStream().buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory && entry.name in wanted) {
-                    result[entry.name] = zip.readBytes()
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
-        }
-        return result
-    }
+    private fun readZipEntries(file: File, wanted: Set<String>): Map<String, ByteArray> =
+        BoundedZipReader.readFilteredEntries(file, ZipReadLimits.METADATA_LIMITS) { it in wanted }
 
-    private fun readZipEntriesByPrefix(file: File, prefixes: Set<String>): Map<String, ByteArray> {
-        val result = mutableMapOf<String, ByteArray>()
-        ZipInputStream(file.inputStream().buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory && prefixes.any { entry.name.startsWith(it) }) {
-                    result[entry.name] = zip.readBytes()
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
+    private fun readZipEntriesByPrefix(file: File, prefixes: Set<String>): Map<String, ByteArray> =
+        BoundedZipReader.readFilteredEntries(file, ZipReadLimits.METADATA_LIMITS) { name ->
+            prefixes.any { name.startsWith(it) }
         }
-        return result
-    }
 
-    private fun listZipEntryNames(file: File): List<String> {
-        val names = mutableListOf<String>()
-        ZipInputStream(file.inputStream().buffered()).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                names += entry.name
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
-        }
-        return names
-    }
+    private fun listZipEntryNames(file: File): List<String> =
+        BoundedZipReader.listEntryNames(file, ZipReadLimits.METADATA_LIMITS.maxEntries)
 }

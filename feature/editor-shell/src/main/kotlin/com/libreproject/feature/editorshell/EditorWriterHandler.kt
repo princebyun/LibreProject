@@ -127,7 +127,7 @@ internal class EditorWriterHandler(
         val session = uiState.value.session ?: return
         if (session.isReadOnly) return
         scope.launch {
-            workingCopyCoordinator.stageComparisonFile(compareUri)
+            workingCopyCoordinator.stageComparisonFile(compareUri, sessionId = session.sessionId)
                 .onSuccess { staged ->
                     gateway.postUnoCommand(
                         sessionId = session.sessionId,

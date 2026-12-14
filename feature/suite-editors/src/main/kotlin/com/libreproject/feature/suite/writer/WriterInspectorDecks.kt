@@ -1,39 +1,20 @@
 package com.libreproject.feature.suite.writer
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
@@ -43,7 +24,6 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
@@ -53,7 +33,24 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.QuickStylePreset
 import com.libreproject.feature.suite.R
+import com.libreproject.feature.suite.SharedCommentsDeck
+import com.libreproject.feature.suite.SharedStylesDeck
+import com.libreproject.feature.suite.SharedTrackChangesDeck
+import com.libreproject.feature.suite.SuiteInspectorScaffold
+import com.libreproject.feature.suite.TrackChangesDeckMode
+import com.libreproject.feature.suite.inspectorEngineModeItem
+import com.libreproject.feature.suite.inspectorPartsSection
+import com.libreproject.feature.suite.inspectorZoomSection
+
+private val WRITER_QUICK_STYLES = listOf(
+    QuickStylePreset(R.string.suite_style_body, "Text body"),
+    QuickStylePreset(R.string.suite_style_heading_1, "Heading 1"),
+    QuickStylePreset(R.string.suite_style_heading_2, "Heading 2"),
+    QuickStylePreset(R.string.suite_style_heading_3, "Heading 3"),
+    QuickStylePreset(R.string.suite_style_quote, "Quotations"),
+)
 
 /**
  * Multi-deck Writer Inspector Suite hosted inside the tablet docked side panel (Expanded)
@@ -61,7 +58,6 @@ import com.libreproject.feature.suite.R
  * Covers Navigator, Properties (with live JSDialog sidebar), Styles, threaded Comments,
  * Track Changes, and Compare Documents.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WriterInspectorDecks(
     activeDeck: InspectorDeckType,
@@ -84,68 +80,51 @@ fun WriterInspectorDecks(
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val decks = InspectorDeckType.entries
-    val selectedIdx = decks.indexOf(activeDeck).coerceAtLeast(0)
-
-    Surface(modifier = modifier) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            PrimaryScrollableTabRow(
-                selectedTabIndex = selectedIdx,
-                edgePadding = LibreSpacing.xs,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                decks.forEach { deck ->
-                    Tab(
-                        selected = deck == activeDeck,
-                        onClick = { onSelectDeck(deck) },
-                        text = {
-                            Text(
-                                text = stringResource(deck.titleResId()),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
-            }
-
-            when (activeDeck) {
-                InspectorDeckType.NAVIGATOR -> NavigatorDeck(
-                    session = session,
-                    zoomPercent = zoomPercent,
-                    showZoomControls = showZoomControls,
-                    onZoomStep = onZoomStep,
-                    onSelectPart = onSelectPart,
-                    onExecuteUno = onExecuteUno,
-                )
-                InspectorDeckType.PROPERTIES -> PropertiesDeck(
-                    isReadOnly = session.isReadOnly,
-                    activeSidebarJsDialog = activeSidebarJsDialog,
-                    onExecuteUno = onExecuteUno,
-                    onJsDialogAction = onJsDialogAction,
-                )
-                InspectorDeckType.STYLES -> StylesDeck(
-                    isReadOnly = session.isReadOnly,
-                    activeSidebarJsDialog = activeSidebarJsDialog,
-                    onExecuteUno = onExecuteUno,
-                    onJsDialogAction = onJsDialogAction,
-                )
-                InspectorDeckType.COMMENTS -> CommentsDeck(
-                    isReadOnly = session.isReadOnly,
-                    comments = comments,
-                    selectedCommentId = selectedCommentId,
-                    onAddComment = onAddComment,
-                    onReplyComment = onReplyComment,
-                    onResolveComment = onResolveComment,
-                    onDeleteComment = onDeleteComment,
-                )
-                InspectorDeckType.TRACK_CHANGES -> TrackChangesDeck(
-                    isReadOnly = session.isReadOnly,
-                    state = trackChangesState,
-                    onExecuteUno = onExecuteUno,
-                    onRequestCompareDocument = onRequestCompareDocument,
-                )
-            }
+    SuiteInspectorScaffold(
+        activeDeck = activeDeck,
+        onSelectDeck = onSelectDeck,
+        modifier = modifier,
+    ) { deck ->
+        when (deck) {
+            InspectorDeckType.NAVIGATOR -> NavigatorDeck(
+                session = session,
+                zoomPercent = zoomPercent,
+                showZoomControls = showZoomControls,
+                onZoomStep = onZoomStep,
+                onSelectPart = onSelectPart,
+                onExecuteUno = onExecuteUno,
+            )
+            InspectorDeckType.PROPERTIES -> PropertiesDeck(
+                isReadOnly = session.isReadOnly,
+                activeSidebarJsDialog = activeSidebarJsDialog,
+                onExecuteUno = onExecuteUno,
+                onJsDialogAction = onJsDialogAction,
+            )
+            InspectorDeckType.STYLES -> SharedStylesDeck(
+                isReadOnly = session.isReadOnly,
+                activeSidebarJsDialog = activeSidebarJsDialog,
+                onExecuteUno = onExecuteUno,
+                onJsDialogAction = onJsDialogAction,
+                quickStyles = WRITER_QUICK_STYLES,
+                quickStylesHeaderRes = R.string.suite_writer_quick_styles_header,
+                styleFamilyName = "ParagraphStyles",
+            )
+            InspectorDeckType.COMMENTS -> SharedCommentsDeck(
+                isReadOnly = session.isReadOnly,
+                comments = comments,
+                selectedCommentId = selectedCommentId,
+                onAddComment = onAddComment,
+                onReplyComment = onReplyComment,
+                onResolveComment = onResolveComment,
+                onDeleteComment = onDeleteComment,
+            )
+            InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
+                mode = TrackChangesDeckMode.FULL,
+                isReadOnly = session.isReadOnly,
+                state = trackChangesState,
+                onExecuteUno = onExecuteUno,
+                onRequestCompareDocument = onRequestCompareDocument,
+            )
         }
     }
 }
@@ -166,39 +145,8 @@ private fun NavigatorDeck(
             .padding(LibreSpacing.md),
         verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
     ) {
-        if (showZoomControls) {
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    IconButton(onClick = { onZoomStep(-200) }) {
-                        Icon(Icons.Outlined.ZoomOut, contentDescription = stringResource(R.string.suite_zoom_out))
-                    }
-                    Text(
-                        text = stringResource(R.string.suite_zoom_percent, zoomPercent),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    IconButton(onClick = { onZoomStep(200) }) {
-                        Icon(Icons.Outlined.ZoomIn, contentDescription = stringResource(R.string.suite_zoom_in))
-                    }
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xxs))
-            }
-        }
-
-        item {
-            val engineLabel = when (session.runtimeMode) {
-                EngineRuntimeMode.FULL_LIBREOFFICE_KIT -> stringResource(R.string.suite_engine_full)
-                EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE -> stringResource(R.string.suite_engine_embedded)
-            }
-            Text(
-                text = engineLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
-        }
+        inspectorZoomSection(showZoomControls, zoomPercent, onZoomStep)
+        inspectorEngineModeItem(session.runtimeMode, showDividerAfter = true)
 
         item {
             Text(
@@ -239,20 +187,7 @@ private fun NavigatorDeck(
             HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
         }
 
-        item {
-            Text(
-                text = stringResource(R.string.suite_parts_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        items(session.parts, key = { it.index }) { part ->
-            ListItem(
-                headlineContent = { Text(text = part.name) },
-                supportingContent = { Text(text = "#${part.index + 1}") },
-                modifier = Modifier.clickable { onSelectPart(part.index) },
-            )
-        }
+        inspectorPartsSection(session.parts, onSelectPart)
     }
 }
 
@@ -327,86 +262,6 @@ private fun PropertiesDeck(
             }
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun StylesDeck(
-    isReadOnly: Boolean,
-    activeSidebarJsDialog: JsDialogPayload?,
-    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (String, String, String, String?) -> Unit,
-) {
-    val quickStyles = listOf(
-        R.string.suite_style_body to "Text body",
-        R.string.suite_style_heading_1 to "Heading 1",
-        R.string.suite_style_heading_2 to "Heading 2",
-        R.string.suite_style_heading_3 to "Heading 3",
-        R.string.suite_style_quote to "Quotations",
-    )
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(LibreSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-    ) {
-        item {
-            Button(
-                onClick = { onExecuteUno(UnoCommand.DESIGNER_DIALOG, emptyMap()) },
-                enabled = !isReadOnly,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.suite_writer_tool_styles_manager))
-            }
-        }
-        item {
-            Text(
-                text = stringResource(R.string.suite_writer_quick_styles_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
-                modifier = Modifier.padding(top = LibreSpacing.xs),
-            ) {
-                quickStyles.forEach { (labelRes, styleName) ->
-                    AssistChip(
-                        onClick = {
-                            onExecuteUno(
-                                UnoCommand.STYLE_APPLY,
-                                mapOf(
-                                    "Style" to UnoArgValue.Str(styleName),
-                                    "FamilyName" to UnoArgValue.Str("ParagraphStyles"),
-                                ),
-                            )
-                        },
-                        enabled = !isReadOnly,
-                        label = { Text(stringResource(labelRes)) },
-                    )
-                }
-            }
-        }
-        if (activeSidebarJsDialog != null) {
-            item {
-                HorizontalDivider()
-                JsDialogSidebarHost(
-                    payload = activeSidebarJsDialog,
-                    onWidgetAction = onJsDialogAction,
-                    modifier = Modifier.padding(top = LibreSpacing.xs),
-                )
-            }
-        }
-    }
-}
-
-private fun InspectorDeckType.titleResId(): Int = when (this) {
-    InspectorDeckType.NAVIGATOR -> R.string.suite_deck_navigator
-    InspectorDeckType.PROPERTIES -> R.string.suite_deck_properties
-    InspectorDeckType.STYLES -> R.string.suite_deck_styles
-    InspectorDeckType.COMMENTS -> R.string.suite_deck_comments
-    InspectorDeckType.TRACK_CHANGES -> R.string.suite_deck_track_changes
 }
 
 @Preview(showBackground = true, widthDp = 340, heightDp = 520)

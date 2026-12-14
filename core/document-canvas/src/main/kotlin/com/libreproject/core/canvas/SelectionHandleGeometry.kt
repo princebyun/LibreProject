@@ -150,8 +150,75 @@ fun resolveCalcHandles(
 }
 
 /**
- * Hit-tests Calc's bottom-right AutoFill square knob (highest priority) and top-left
- * range-selection drag knob.
+ * Hit radius for Calc cell handles (AutoFill & top-left range knob), tightened from 28dp so
+ * nearby neighbour cells stay easy to tap and pan even at 100%/50% zoom.
+ */
+const val CALC_HANDLE_HIT_RADIUS_DP = 18f
+
+data class CalcHandleHit(
+    val kind: SelectionHandleKind,
+    val knobCenter: Offset,
+)
+
+/**
+ * Outcome while a finger down on a Calc cell handle is deciding between handle drag vs pass-through
+ * to the sheet underneath (tap, double-tap, long-press, or multi-touch pinch zoom).
+ */
+enum class CalcHandleTouchDecision {
+    /** Still inside touch slop and before the long-press timeout; wait for the next pointer event. */
+    PENDING,
+    /** Single finger moved past touch slop before long-press timeout: claim as a Calc handle drag. */
+    CLAIM_DRAG,
+    /** Lifted (tap), held past long-press timeout, multi-touch, or already consumed: pass through. */
+    PASS_THROUGH,
+}
+
+/**
+ * Hit-tests Calc's bottom-right AutoFill square knob and top-left range-selection drag knob,
+ * returning both the winning handle kind and its screen-space knob center. When both knobs fall
+ * within [hitRadiusPx] on a narrow/zoomed-out cell, the closer knob wins (AutoFill wins ties).
+ */
+fun hitTestCalcHandleTarget(
+    touchXPx: Float,
+    touchYPx: Float,
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+    hitRadiusPx: Float,
+    allowAutoFill: Boolean = true,
+): CalcHandleHit? {
+    val resolved = resolveCalcHandles(overlay, viewportController) ?: return null
+    val maxDistSq = hitRadiusPx * hitRadiusPx
+
+    val afDistSq = if (allowAutoFill) {
+        val dx = touchXPx - resolved.autoFillKnobCenter.x
+        val dy = touchYPx - resolved.autoFillKnobCenter.y
+        (dx * dx + dy * dy).takeIf { it <= maxDistSq }
+    } else {
+        null
+    }
+
+    val tlDistSq = run {
+        val dx = touchXPx - resolved.topLeftKnobCenter.x
+        val dy = touchYPx - resolved.topLeftKnobCenter.y
+        (dx * dx + dy * dy).takeIf { it <= maxDistSq }
+    }
+
+    return when {
+        afDistSq != null && tlDistSq != null -> {
+            if (afDistSq <= tlDistSq + 1e-3f) {
+                CalcHandleHit(SelectionHandleKind.CELL_AUTO_FILL, resolved.autoFillKnobCenter)
+            } else {
+                CalcHandleHit(SelectionHandleKind.CELL_RANGE_TOP_LEFT, resolved.topLeftKnobCenter)
+            }
+        }
+        afDistSq != null -> CalcHandleHit(SelectionHandleKind.CELL_AUTO_FILL, resolved.autoFillKnobCenter)
+        tlDistSq != null -> CalcHandleHit(SelectionHandleKind.CELL_RANGE_TOP_LEFT, resolved.topLeftKnobCenter)
+        else -> null
+    }
+}
+
+/**
+ * Hit-tests Calc's bottom-right AutoFill square knob and top-left range-selection drag knob.
  */
 fun hitTestCalcHandle(
     touchXPx: Float,
@@ -159,23 +226,56 @@ fun hitTestCalcHandle(
     overlay: SelectionOverlayState,
     viewportController: ViewportController,
     hitRadiusPx: Float,
-): SelectionHandleKind? {
-    val resolved = resolveCalcHandles(overlay, viewportController) ?: return null
-    val maxDistSq = hitRadiusPx * hitRadiusPx
+): SelectionHandleKind? = hitTestCalcHandleTarget(
+    touchXPx = touchXPx,
+    touchYPx = touchYPx,
+    overlay = overlay,
+    viewportController = viewportController,
+    hitRadiusPx = hitRadiusPx,
+)?.kind
 
-    val afDx = touchXPx - resolved.autoFillKnobCenter.x
-    val afDy = touchYPx - resolved.autoFillKnobCenter.y
-    if (afDx * afDx + afDy * afDy <= maxDistSq) {
-        return SelectionHandleKind.CELL_AUTO_FILL
+/**
+ * Pure decision rule for Calc cell handle touch disambiguation (Plan B):
+ * - Taps (`!pointerPressed`), multi-touch (`activePointerCount > 1`), already-consumed events, and
+ *   holds reaching `longPressTimeoutMillis` always pass through to the document underneath.
+ * - Only single-finger movement past `touchSlopPx` strictly before `longPressTimeoutMillis` claims
+ *   the gesture as a Calc handle drag.
+ */
+fun evaluateCalcHandleTouchDecision(
+    downPosition: Offset,
+    currentPosition: Offset,
+    touchSlopPx: Float,
+    elapsedMillis: Long,
+    longPressTimeoutMillis: Long,
+    pointerPressed: Boolean,
+    activePointerCount: Int,
+    eventConsumed: Boolean,
+): CalcHandleTouchDecision {
+    if (eventConsumed || activePointerCount > 1 || !pointerPressed) {
+        return CalcHandleTouchDecision.PASS_THROUGH
     }
-
-    val tlDx = touchXPx - resolved.topLeftKnobCenter.x
-    val tlDy = touchYPx - resolved.topLeftKnobCenter.y
-    if (tlDx * tlDx + tlDy * tlDy <= maxDistSq) {
-        return SelectionHandleKind.CELL_RANGE_TOP_LEFT
+    if (elapsedMillis >= longPressTimeoutMillis) {
+        return CalcHandleTouchDecision.PASS_THROUGH
     }
-    return null
+    return if ((currentPosition - downPosition).getDistance() > touchSlopPx) {
+        CalcHandleTouchDecision.CLAIM_DRAG
+    } else {
+        CalcHandleTouchDecision.PENDING
+    }
 }
+
+/**
+ * Translates a Calc handle drag finger position so the engine always receives `DOWN` on the exact
+ * [knobCenter] (needed for Calc AutoFill hit detection) and continuous 1:1 deltas from there.
+ */
+fun computeCalcHandleDragPoint(
+    knobCenter: Offset,
+    downPosition: Offset,
+    currentPosition: Offset,
+): Offset = Offset(
+    x = (knobCenter.x + (currentPosition.x - downPosition.x)).coerceAtLeast(0f),
+    y = (knobCenter.y + (currentPosition.y - downPosition.y)).coerceAtLeast(0f),
+)
 
 /**
  * Resolves screen-space coordinates for a selected graphic/shape/OLE bounding box's

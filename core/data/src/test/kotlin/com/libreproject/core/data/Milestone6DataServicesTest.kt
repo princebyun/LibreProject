@@ -6,7 +6,6 @@ import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,10 +92,11 @@ End Sub</script:module>""".toByteArray(),
         assertEquals("AutoFormatReport", macros[0].macroName)
         assertTrue(macros[0].scriptUri.contains("Standard.Module1.AutoFormatReport"))
 
-        // 2. X.509 digital signature embed + verify
+        // 2. Local self-issued X.509 summary embed + verify (tamper-evident digest, not CA-trusted)
         val signedState = inspector.signDocumentArchive(odtFile.absolutePath, "Alice Kim").getOrThrow()
-        assertEquals(SignatureState.VALID, signedState.signatureState)
+        assertEquals(SignatureState.UNTRUSTED_CERT, signedState.signatureState)
         assertEquals(1, signedState.signatures.size)
+        assertFalse(signedState.signatures[0].isTrusted)
         assertTrue(signedState.signatures[0].subjectDn.contains("Alice Kim"))
 
         // 3. AES-256-GCM password encryption round-trip (valid password vs wrong password)
@@ -223,48 +223,82 @@ End Sub</script:module>""".toByteArray(),
     }
 
     @Test
-    fun webDavSyncEngine_uploadsWhenUnchangedAndPreservesConflictCopyWhenRemoteEtagDiverges() = runTest(testDispatcher) {
-        val workDir = tempFolder.newFolder("webdav_root", "working_sessions")
-        val connector = createFileConnector(workDir)
+    fun webDavUploadWithConflictCheck_uploadsDirectlyWhenMatchingAndPreservesConflictCopyWhenEtagDiverges() = runTest(testDispatcher) {
         val localFile = tempFolder.newFile("Proposal.odt").apply { writeText("local-v2") }
-        val account = WebDavAccount(
-            id = "acc-1",
-            displayName = "Nextcloud",
-            serverBaseUrl = "https://cloud.example.com/dav",
-            username = "alice",
-            remoteRootPath = "/Documents",
+        val remoteUrl = WebDavSyncEngine.buildRemoteUrl(
+            baseUrl = "https://cloud.example.com/dav",
+            rootPath = "/Documents",
+            relativePath = "Proposal.odt",
         )
 
         // 1. Clean upload when ETag matches
         val cleanHttp = FakeWebDavClient(remoteEtag = "\"etag-v1\"")
-        val cleanEngine = WebDavSyncEngine(cleanHttp, connector, testDispatcher)
-        val cleanRes = cleanEngine.syncWorkingCopy(
-            account = account,
-            remoteRelativePath = "Proposal.odt",
-            localWorkingFile = localFile,
+        val cleanOutcome = WebDavSyncEngine.uploadWithConflictCheck(
+            httpClient = cleanHttp,
+            remoteUrl = remoteUrl,
+            username = "alice",
+            password = "pw",
+            localFile = localFile,
             expectedEtag = "\"etag-v1\"",
-            baselineOriginModifiedMillis = 1_000L,
-        )
-        assertTrue(cleanRes is WebDavSyncResult.Uploaded)
+            nowEpochMillis = 1_700_000_000L,
+        ).getOrThrow()
+        assertFalse(cleanOutcome.uploadedAsConflictCopy)
+        assertEquals("https://cloud.example.com/dav/Documents/Proposal.odt", cleanOutcome.targetUrl)
         assertEquals(listOf("https://cloud.example.com/dav/Documents/Proposal.odt"), cleanHttp.uploadedUrls)
 
-        // 2. Conflict detected when remote ETag changed while offline -> conflict copy preserved, original NOT overwritten!
+        // 2. Conflict detected when remote ETag changed while offline -> uploads conflict copy without clobbering original
         val conflictHttp = FakeWebDavClient(remoteEtag = "\"etag-remote-v2\"")
-        val conflictEngine = WebDavSyncEngine(conflictHttp, connector, testDispatcher)
-        val conflictRes = conflictEngine.syncWorkingCopy(
-            account = account,
-            remoteRelativePath = "Proposal.odt",
-            localWorkingFile = localFile,
+        val conflictOutcome = WebDavSyncEngine.uploadWithConflictCheck(
+            httpClient = conflictHttp,
+            remoteUrl = remoteUrl,
+            username = "alice",
+            password = "pw",
+            localFile = localFile,
             expectedEtag = "\"etag-v1\"",
-            baselineOriginModifiedMillis = 1_000L,
+            nowEpochMillis = 1_700_000_000L,
+        ).getOrThrow()
+        assertTrue(conflictOutcome.uploadedAsConflictCopy)
+        assertEquals(
+            "https://cloud.example.com/dav/Documents/Proposal_conflict_1700000000.odt",
+            conflictOutcome.targetUrl,
         )
-        assertTrue(conflictRes is WebDavSyncResult.ConflictDetected)
-        val conflict = (conflictRes as WebDavSyncResult.ConflictDetected).conflict
-        assertTrue(conflict.conflictCopyUri.raw.contains("Proposal_conflict_"))
-        assertTrue(File(URI(conflict.conflictCopyUri.raw)).exists())
-        // Remote upload went ONLY to the conflict copy URL, never clobbering Proposal.odt
-        assertEquals(1, conflictHttp.uploadedUrls.size)
-        assertTrue(conflictHttp.uploadedUrls[0].contains("Proposal_conflict_"))
+        assertEquals(listOf(conflictOutcome.targetUrl), conflictHttp.uploadedUrls)
+    }
+
+    @Test
+    fun webDavUrlEncodingAndFailureClassification_handleUnicodePathsAndPermanentHttpErrors() {
+        val url = WebDavSyncEngine.buildRemoteUrl(
+            baseUrl = "https://cloud.example.com/dav/",
+            rootPath = "/내 문서/2026 Q4/",
+            relativePath = "보고서 #1 (100%)?.odt",
+        )
+        assertEquals(
+            "https://cloud.example.com/dav/%EB%82%B4%20%EB%AC%B8%EC%84%9C/2026%20Q4/%EB%B3%B4%EA%B3%A0%EC%84%9C%20%231%20%28100%25%29%3F.odt",
+            url,
+        )
+
+        // Conflict URL derived from an already-encoded remote URL must NOT double-encode '%20' -> '%2520'
+        val conflictUrl = WebDavSyncEngine.buildConflictRemoteUrl(
+            "https://cloud.example.com/dav/Docs/Q4%20Budget%20%231.ods",
+            1700000000L,
+        )
+        assertEquals(
+            "https://cloud.example.com/dav/Docs/Q4%20Budget%20%231_conflict_1700000000.ods",
+            conflictUrl,
+        )
+
+        // Permanent 4xx HTTP errors and exhausted retries fail immediately instead of retrying forever
+        assertTrue(isPermanentWebDavFailure(WebDavHttpException(401, "Unauthorized"), runAttemptCount = 0))
+        assertTrue(isPermanentWebDavFailure(WebDavHttpException(403, "Forbidden"), runAttemptCount = 0))
+        assertTrue(isPermanentWebDavFailure(WebDavHttpException(404, "Not Found"), runAttemptCount = 0))
+        assertTrue(isPermanentWebDavFailure(WebDavHttpException(415, "Unsupported"), runAttemptCount = 0))
+        assertTrue(isPermanentWebDavFailure(java.io.IOException("timeout"), runAttemptCount = WebDavSyncWorker.MAX_RETRY_ATTEMPTS))
+
+        // Transient 408/429/5xx and network I/O errors below retry budget remain retryable
+        assertFalse(isPermanentWebDavFailure(WebDavHttpException(408, "Timeout"), runAttemptCount = 1))
+        assertFalse(isPermanentWebDavFailure(WebDavHttpException(429, "Rate limited"), runAttemptCount = 1))
+        assertFalse(isPermanentWebDavFailure(WebDavHttpException(503, "Service Unavailable"), runAttemptCount = 1))
+        assertFalse(isPermanentWebDavFailure(java.io.IOException("reset"), runAttemptCount = 2))
     }
 
     private fun createFileConnector(workDir: File): DocumentOriginConnector = object : DocumentOriginConnector {
@@ -308,11 +342,6 @@ End Sub</script:module>""".toByteArray(),
         ): Result<String?> {
             uploadedUrls += url
             return Result.success("\"etag-uploaded\"")
-        }
-
-        override suspend fun downloadFile(url: String, username: String, password: String, destinationFile: File): Result<Unit> {
-            destinationFile.writeText("remote-v2-bytes")
-            return Result.success(Unit)
         }
     }
 }

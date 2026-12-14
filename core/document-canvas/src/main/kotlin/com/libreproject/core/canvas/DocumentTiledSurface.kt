@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.libreproject.core.designsystem.DocumentCanvasColors
 import com.libreproject.core.lok.LokCallbackEvent
@@ -154,10 +155,20 @@ fun DocumentTiledSurface(
         onDispose { canvasInputBridge?.detach(inputSequencer) }
     }
 
+    val density = LocalDensity.current
+    val showCalcHeaders = session.family == DocumentFamily.CALC && calcState != null
+    val contentInsetLeftPx = if (showCalcHeaders) with(density) { CALC_ROW_HEADER_WIDTH_DP.dp.toPx() } else 0f
+    val contentInsetTopPx = if (showCalcHeaders) with(density) { CALC_COLUMN_HEADER_HEIGHT_DP.dp.toPx() } else 0f
+
+    LaunchedEffect(viewportController, contentInsetLeftPx, contentInsetTopPx) {
+        viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
+    }
+
     // The controller outlives sessions (it belongs to the editor route), so a session it has not shown
     // yet starts at the top-left; later size reports and read-only changes keep the scroll position.
     val configuredSessionId = remember { arrayOfNulls<SessionId>(1) }
     LaunchedEffect(session.sessionId, session.currentPartIndex, session.documentSizeTwips, session.isReadOnly) {
+        viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
         viewportController.configureDocument(
             documentSizeTwips = session.documentSizeTwips,
             partIndex = session.currentPartIndex,
@@ -380,6 +391,7 @@ fun DocumentTiledSurface(
             },
             onMagnifierUpdate = { xPx, yPx -> surfaceView.showMagnifier(xPx, yPx) },
             onMagnifierDismiss = { surfaceView.dismissMagnifier() },
+            isReadOnly = session.isReadOnly,
             modifier = Modifier.fillMaxSize(),
         )
         if (session.family == DocumentFamily.CALC && calcState != null) {

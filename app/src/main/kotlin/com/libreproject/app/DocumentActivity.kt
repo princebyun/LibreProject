@@ -30,8 +30,9 @@ class DocumentActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val uriString = intent?.data?.toString()
-        if (uriString.isNullOrBlank()) {
+        val incomingUri = intent?.data
+        val uriString = incomingUri?.toString()
+        if (incomingUri == null || uriString.isNullOrBlank() || !isAuthorizedDocumentIntent(intent)) {
             finish()
             return
         }
@@ -79,11 +80,15 @@ class DocumentActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val incoming = intent.data ?: return
+        if (!isAuthorizedDocumentIntent(intent)) return
         if (incoming.toString() == claimedUri) return
         val forward = Intent(this, DocumentActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             setDataAndType(incoming, intent.type)
             putExtra(EXTRA_DOCUMENT_FAMILY, inferFamily(intent).name)
+            intent.getStringExtra(EXTRA_INTERNAL_LAUNCH_TOKEN)?.let { token ->
+                putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, token)
+            }
             // Pass on only the URI grants we actually received.
             addFlags(
                 (intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) or
@@ -91,6 +96,18 @@ class DocumentActivity : ComponentActivity() {
             )
         }
         startActivity(forward)
+    }
+
+    private fun isAuthorizedDocumentIntent(source: Intent): Boolean {
+        val uri = source.data ?: return false
+        val launchedFromHistory = (source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        return DocumentIntentValidator.isAllowedDocumentUri(
+            scheme = uri.scheme,
+            rawPath = uri.path,
+            providedToken = source.getStringExtra(EXTRA_INTERNAL_LAUNCH_TOKEN),
+            isLaunchedFromHistory = launchedFromHistory,
+            allowedLocalRoots = DocumentIntentValidator.allowedLocalDocumentRoots(filesDir),
+        )
     }
 
     override fun onDestroy() {
@@ -137,6 +154,7 @@ class DocumentActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_DOCUMENT_FAMILY = "extra_document_family"
+        private const val EXTRA_INTERNAL_LAUNCH_TOKEN = "extra_internal_launch_token"
 
         fun createWindowIntent(
             context: Context,
@@ -147,6 +165,7 @@ class DocumentActivity : ComponentActivity() {
             action = Intent.ACTION_VIEW
             data = Uri.parse(uri.raw)
             family?.let { putExtra(EXTRA_DOCUMENT_FAMILY, it.name) }
+            putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, DocumentIntentValidator.internalLaunchToken)
             // NEW_DOCUMENT without MULTIPLE_TASK: a second launch of the same URI focuses its existing
             // window (documentLaunchMode="intoExisting") instead of opening a duplicate editing session.
             addFlags(

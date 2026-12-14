@@ -45,6 +45,7 @@ internal class EditorPersistence(
         editTracker.reset(workingCopyAheadOfOrigin = false)
         sessionReleased = false
         failedExitFlushSequence = null
+        uiState.update { it.copy(isClosing = false) }
     }
 
     /** A session was opened; a crash-recovered working copy starts ahead of its origin. */
@@ -211,10 +212,8 @@ internal class EditorPersistence(
                 val active = uiState.value.session ?: return@withLock
                 if (sessionReleased) return@withLock
                 uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                workingCopyCoordinator.enablePasswordSealing(active.sessionId, password)
-                // Turning protection on changes the file even without an edit: the origin is behind.
-                val snapshot = editTracker.recordEdit()
-                workingCopyCoordinator.saveToOrigin(active)
+                val snapshot = editTracker.snapshot()
+                workingCopyCoordinator.applyPasswordProtectionAndSave(active, password)
                     .onSuccess { savedModifiedMillis ->
                         originBaselineModifiedMillis = savedModifiedMillis
                         editTracker.markOriginSaved(snapshot)
@@ -312,7 +311,12 @@ internal class EditorPersistence(
      * leaves anyway, keeping the working copy as a recoverable journal instead of discarding it.
      */
     fun closeDocumentFromBack() {
+        if (uiState.value.isClosing) return
         idleCheckpointJob?.cancel()
+        val hasSession = uiState.value.session != null && !sessionReleased
+        if (hasSession) {
+            uiState.update { it.copy(isClosing = true) }
+        }
         scope.launch {
             val closeResult = persistenceMutex.withLock {
                 val session = uiState.value.session
@@ -321,6 +325,9 @@ internal class EditorPersistence(
                 // Read-only sessions only carry "unsaved" state when recovered; they keep it as a journal.
                 val unsaved = editTracker.hasUnsavedOriginChanges
                 val flush = unsaved && !session.isReadOnly && failedExitFlushSequence != snapshot
+                if (flush) {
+                    uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+                }
                 if (unsaved && !flush && !session.isReadOnly) {
                     // Leaving after a failed save: make sure in-memory edits reach the recoverable working copy.
                     workingCopyCoordinator.checkpointWorkingCopy(session)
@@ -340,7 +347,7 @@ internal class EditorPersistence(
             closeResult
                 .onSuccess { sideEffects.trySend(EditorSideEffect.FinishDocumentActivity) }
                 .onFailure { err ->
-                    uiState.update { it.copy(syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
+                    uiState.update { it.copy(isClosing = false, syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
                     sideEffects.trySend(
                         EditorSideEffect.ShowError(R.string.editor_error_close_save, err.message),
                     )

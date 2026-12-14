@@ -1,6 +1,12 @@
 package com.libreproject.feature.suite.impress
 
+import android.view.KeyEvent
+import com.libreproject.feature.suite.draw.shouldCommitTransitionDuration
+import com.libreproject.feature.suite.draw.snapTransitionDurationSec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SlideGestureMathTest {
@@ -38,5 +44,69 @@ class SlideGestureMathTest {
         assertEquals(0, SlideGestureMath.reorderTarget(2, -400f, spans))
         assertEquals(2, SlideGestureMath.reorderTarget(0, 2000f, spans))
         assertEquals(5, SlideGestureMath.reorderTarget(5, 10f, emptyList()))
+    }
+
+    @Test
+    fun externalDisplayLetterbox_mapsLaserAndInkInsideCenteredSlideRect() {
+        // 4:3 slide projected onto 16:9 display (1920x1080) -> pillarboxed to 1440x1080 centered at x=240..1680
+        val pillarboxed = computeLetterboxedSlideBounds(1920f, 1080f, 4f / 3f)
+        assertEquals(240f, pillarboxed.left, 0.5f)
+        assertEquals(0f, pillarboxed.top, 0.5f)
+        assertEquals(1680f, pillarboxed.right, 0.5f)
+        assertEquals(1080f, pillarboxed.bottom, 0.5f)
+
+        val (p0x, p0y) = mapNormalizedPointToSlideBounds(0f, 0f, pillarboxed)
+        assertEquals(240f, p0x, 0.5f)
+        assertEquals(0f, p0y, 0.5f)
+        val (pMidX, pMidY) = mapNormalizedPointToSlideBounds(0.5f, 0.5f, pillarboxed)
+        assertEquals(960f, pMidX, 0.5f)
+        assertEquals(540f, pMidY, 0.5f)
+        val (p1x, p1y) = mapNormalizedPointToSlideBounds(1f, 1f, pillarboxed)
+        assertEquals(1680f, p1x, 0.5f)
+        assertEquals(1080f, p1y, 0.5f)
+
+        // 16:9 slide projected onto 4:3 display (1600x1200) -> letterboxed to 1600x900 centered at y=150..1050
+        val letterboxed = computeLetterboxedSlideBounds(1600f, 1200f, 16f / 9f)
+        assertEquals(0f, letterboxed.left, 0.5f)
+        assertEquals(150f, letterboxed.top, 0.5f)
+        assertEquals(1600f, letterboxed.right, 0.5f)
+        assertEquals(1050f, letterboxed.bottom, 0.5f)
+        val (l0x, l0y) = mapNormalizedPointToSlideBounds(0f, 0f, letterboxed)
+        assertEquals(0f, l0x, 0.5f)
+        assertEquals(150f, l0y, 0.5f)
+    }
+
+    @Test
+    fun transitionDurationSlider_snapsToTenthSecondAndSkipsUnchangedCommit() {
+        assertEquals(0.2f, snapTransitionDurationSec(0.01f), 0.001f)
+        assertEquals(3.0f, snapTransitionDurationSec(9.5f), 0.001f)
+        assertEquals(1.2f, snapTransitionDurationSec(1.24f), 0.001f)
+        assertEquals(1.3f, snapTransitionDurationSec(1.26f), 0.001f)
+
+        assertFalse(shouldCommitTransitionDuration(1.0f, 1.02f))
+        assertTrue(shouldCommitTransitionDuration(1.0f, 1.3f))
+    }
+
+    @Test
+    fun remoteKeyAction_handlesBluetoothClickerKeysAndRespectsSpeakerNotesFocus() {
+        // Dedicated clicker & volume keys work even while speaker notes are focused
+        assertEquals(SlideshowRemoteAction.NEXT_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_PAGE_DOWN, true))
+        assertEquals(SlideshowRemoteAction.PREVIOUS_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_PAGE_UP, true))
+        assertEquals(SlideshowRemoteAction.NEXT_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_VOLUME_DOWN, true))
+        assertEquals(SlideshowRemoteAction.PREVIOUS_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_VOLUME_UP, true))
+        assertEquals(SlideshowRemoteAction.EXIT_SLIDESHOW, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_ESCAPE, true))
+
+        // Keyboard/D-pad keys navigate slides when notes are unfocused
+        assertEquals(SlideshowRemoteAction.NEXT_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DPAD_RIGHT, false))
+        assertEquals(SlideshowRemoteAction.NEXT_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_SPACE, false))
+        assertEquals(SlideshowRemoteAction.NEXT_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_ENTER, false))
+        assertEquals(SlideshowRemoteAction.PREVIOUS_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DPAD_LEFT, false))
+        assertEquals(SlideshowRemoteAction.PREVIOUS_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DEL, false))
+
+        // Typing keys are yielded back to the speaker notes field while focused
+        assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_SPACE, true))
+        assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_ENTER, true))
+        assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DPAD_RIGHT, true))
+        assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DEL, true))
     }
 }

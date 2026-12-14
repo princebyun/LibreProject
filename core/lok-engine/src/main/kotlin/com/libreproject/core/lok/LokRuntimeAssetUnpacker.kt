@@ -1,0 +1,238 @@
+package com.libreproject.core.lok
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.io.InputStream
+import java.net.URI
+import java.security.MessageDigest
+
+/**
+ * Extracts LibreOffice's `assets/unpack/` payload (`sofficerc`, UNO `.rdb` registries,
+ * bundled metric-compatible fonts, and `etc/fonts/fonts.conf`) into the app's data directory
+ * before `libreofficekit_initialize` runs.
+ *
+ * Files under `assets/program/` and `assets/share/` stay inside the APK and are read directly
+ * by `liblo-native-code.so` via `AAssetManager`.
+ */
+internal object LokRuntimeAssetUnpacker {
+    private const val TAG = "LokAssetUnpacker"
+    const val UNPACK_ASSET_ROOT = "unpack"
+    const val VERSION_ASSET_PATH = "program/versionrc"
+    const val FONTS_CONF_REL_PATH = "etc/fonts/fonts.conf"
+    const val STAMP_FILE_NAME = ".lok_assets_stamp"
+
+    private const val METRIC_ALIAS_MARKER = "<!-- LibreProject metric & CJK aliases -->"
+
+    private val REQUIRED_UNPACKED_FILES = listOf(
+        "program/sofficerc",
+        "program/udkapi.rdb",
+        "program/offapi.rdb",
+        FONTS_CONF_REL_PATH,
+    )
+
+    fun ensureUnpacked(context: Context): Boolean {
+        val assetManager = context.assets
+        val topEntries = runCatching { assetManager.list(UNPACK_ASSET_ROOT) }.getOrNull()
+        if (topEntries.isNullOrEmpty()) {
+            // Embedded preview build without bundled LibreOffice runtime assets.
+            return false
+        }
+
+        val dataDir = File(context.applicationInfo.dataDir)
+        val fontCacheDir = File(context.cacheDir, "fontconfig").apply { mkdirs() }
+        val userFontsDir = LokUserProfile.fontsDir(context.filesDir).apply { mkdirs() }
+        val versionStamp = readVersionStamp(context)
+
+        return unpackDirectoryTree(
+            listAssets = { path -> runCatching { assetManager.list(path) }.getOrNull() },
+            openAsset = { path -> assetManager.open(path) },
+            targetRoot = dataDir,
+            fontCacheDir = fontCacheDir,
+            userFontsDir = userFontsDir,
+            stampContent = versionStamp,
+        )
+    }
+
+    internal fun unpackDirectoryTree(
+        listAssets: (String) -> Array<String>?,
+        openAsset: (String) -> InputStream,
+        targetRoot: File,
+        fontCacheDir: File,
+        userFontsDir: File,
+        stampContent: String,
+    ): Boolean {
+        val topEntries = listAssets(UNPACK_ASSET_ROOT)
+        if (topEntries.isNullOrEmpty()) return false
+
+        fontCacheDir.mkdirs()
+        userFontsDir.mkdirs()
+
+        val stampFile = File(targetRoot, STAMP_FILE_NAME)
+        val alreadyCurrent = stampFile.isFile &&
+            runCatching { stampFile.readText(Charsets.UTF_8) }.getOrNull() == stampContent &&
+            REQUIRED_UNPACKED_FILES.all { File(targetRoot, it).isFile }
+        if (alreadyCurrent) {
+            return true
+        }
+
+        val bundledFontsDir = File(targetRoot, "user/fonts").apply { mkdirs() }
+
+        fun copyRecursive(assetPath: String, relPath: String): Boolean {
+            val children = listAssets(assetPath)
+            if (children != null && children.isNotEmpty()) {
+                val dir = if (relPath.isEmpty()) targetRoot else File(targetRoot, relPath)
+                if (!dir.exists() && !dir.mkdirs()) return false
+                for (child in children) {
+                    val childAssetPath = "$assetPath/$child"
+                    val childRelPath = if (relPath.isEmpty()) child else "$relPath/$child"
+                    if (!copyRecursive(childAssetPath, childRelPath)) return false
+                }
+                return true
+            }
+
+            if (relPath.isEmpty()) return true
+            val outFile = File(targetRoot, relPath)
+            outFile.parentFile?.mkdirs()
+
+            return runCatching {
+                if (relPath == FONTS_CONF_REL_PATH) {
+                    val rawConf = openAsset(assetPath).use { it.readBytes().toString(Charsets.UTF_8) }
+                    val rewritten = buildFontConfigXml(
+                        rawFontsConf = rawConf,
+                        fontCacheDir = fontCacheDir,
+                        bundledFontsDir = bundledFontsDir,
+                        userFontsDir = userFontsDir,
+                    )
+                    outFile.writeText(rewritten, Charsets.UTF_8)
+                } else {
+                    openAsset(assetPath).use { input ->
+                        outFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                }
+                true
+            }.getOrElse { err ->
+                runCatching { Log.e(TAG, "Failed to unpack asset $assetPath -> $outFile", err) }
+                false
+            }
+        }
+
+        val copied = copyRecursive(UNPACK_ASSET_ROOT, "")
+        if (!copied) return false
+
+        runCatching { stampFile.writeText(stampContent, Charsets.UTF_8) }
+        return true
+    }
+
+    /**
+     * Rewrites upstream LibreOffice Android's `fonts.conf` so:
+     * 1. `<cachedir>` points to this app's writable cache directory (instead of hardcoded
+     *    `/data/data/org.documentfoundation.libreoffice/fontconfig`).
+     * 2. Both bundled metric-compatible fonts (`<dataDir>/user/fonts`) and the user's Custom Font
+     *    Vault (`<filesDir>/lo_user_profile/user/fonts`) are registered as fontconfig `<dir>` roots.
+     * 3. Desktop Office & Korean font aliases resolve cleanly without layout drift (ARCHITECTURE.md 7.4).
+     */
+    internal fun buildFontConfigXml(
+        rawFontsConf: String,
+        fontCacheDir: File,
+        bundledFontsDir: File,
+        userFontsDir: File,
+    ): String {
+        val escapedCacheDir = escapeXml(fontCacheDir.absolutePath)
+        val escapedBundledDir = escapeXml(bundledFontsDir.absolutePath)
+        val escapedUserDir = escapeXml(userFontsDir.absolutePath)
+
+        var xml = rawFontsConf.replace("@@APPLICATION_ID@@", "libreproject")
+
+        val cacheTagRegex = Regex("<cachedir>[^<]*</cachedir>")
+        xml = if (cacheTagRegex.containsMatchIn(xml)) {
+            cacheTagRegex.replace(xml) { "<cachedir>$escapedCacheDir</cachedir>" }
+        } else {
+            xml.replace("</fontconfig>", "\t<cachedir>$escapedCacheDir</cachedir>\n</fontconfig>")
+        }
+
+        val extraDirs = buildString {
+            if (!xml.contains(escapedBundledDir)) {
+                append("\t<dir>$escapedBundledDir</dir>\n")
+            }
+            if (!xml.contains(escapedUserDir) && escapedUserDir != escapedBundledDir) {
+                append("\t<dir>$escapedUserDir</dir>\n")
+            }
+        }
+        if (extraDirs.isNotEmpty()) {
+            val systemDirTag = "<dir>/system/fonts</dir>"
+            xml = if (xml.contains(systemDirTag)) {
+                xml.replace(systemDirTag, "$systemDirTag\n$extraDirs".trimEnd('\n'))
+            } else {
+                xml.replace("<fontconfig>", "<fontconfig>\n$extraDirs".trimEnd('\n'))
+            }
+        }
+
+        if (!xml.contains(METRIC_ALIAS_MARKER)) {
+            val aliasBlock = """
+                |	$METRIC_ALIAS_MARKER
+                |	<alias><family>Calibri</family><prefer><family>Carlito</family></prefer></alias>
+                |	<alias><family>Cambria</family><prefer><family>Caladea</family></prefer></alias>
+                |	<alias><family>Arial</family><prefer><family>Liberation Sans</family></prefer></alias>
+                |	<alias><family>Times New Roman</family><prefer><family>Liberation Serif</family></prefer></alias>
+                |	<alias><family>Courier New</family><prefer><family>Liberation Mono</family></prefer></alias>
+                |	<alias><family>Malgun Gothic</family><prefer><family>Noto Sans CJK KR</family><family>Roboto</family></prefer></alias>
+                |	<alias><family>맑은 고딕</family><prefer><family>Noto Sans CJK KR</family><family>Roboto</family></prefer></alias>
+                |	<alias><family>NanumGothic</family><prefer><family>Noto Sans CJK KR</family><family>Roboto</family></prefer></alias>
+                |	<alias><family>나눔고딕</family><prefer><family>Noto Sans CJK KR</family><family>Roboto</family></prefer></alias>
+                |	<alias><family>Gulim</family><prefer><family>Noto Sans CJK KR</family><family>Roboto</family></prefer></alias>
+                |	<alias><family>Dotum</family><prefer><family>Noto Sans CJK KR</family><family>Roboto</family></prefer></alias>
+                |	<alias><family>Batang</family><prefer><family>Noto Serif CJK KR</family><family>Droid Serif</family></prefer></alias>
+                |	<alias><family>바탕</family><prefer><family>Noto Serif CJK KR</family><family>Droid Serif</family></prefer></alias>
+            """.trimMargin()
+            xml = if (xml.contains("</fontconfig>")) {
+                xml.replace("</fontconfig>", "$aliasBlock\n</fontconfig>")
+            } else {
+                "$xml\n$aliasBlock\n"
+            }
+        }
+
+        return xml
+    }
+
+    /**
+     * Converts a local filesystem path into an RFC-3986 percent-encoded `file://` URL so spaces,
+     * Hangul/Unicode characters, `#`, `%`, and `?` are preserved safely across LibreOffice's
+     * `getAbsoluteURL()` (`rtl::Uri::convertRelToAbs`) in `documentLoad` and `saveAs`.
+     */
+    internal fun toLokFileUrl(pathOrUrl: String): String {
+        val trimmed = pathOrUrl.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (trimmed.startsWith("file://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("vnd.", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val normalized = trimmed.replace('\\', '/')
+        val absolutePath = if (normalized.startsWith("/")) normalized else "/$normalized"
+        return URI("file", "", absolutePath, null).toASCIIString()
+    }
+
+    private fun readVersionStamp(context: Context): String {
+        val versionBytes = runCatching {
+            context.assets.open(VERSION_ASSET_PATH).use { it.readBytes() }
+        }.getOrDefault(ByteArray(0))
+        val digest = MessageDigest.getInstance("SHA-256").digest(versionBytes)
+            .joinToString("") { "%02x".format(it) }
+        val lastUpdate = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+        return "$digest|${context.packageName}|$lastUpdate|${context.applicationInfo.sourceDir}"
+    }
+
+    private fun escapeXml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+}

@@ -57,6 +57,9 @@ interface SessionJournalDao {
     @Query("SELECT originUriRaw FROM session_journals WHERE state != 'CLOSED_CLEAN' AND hasUnflushedChanges = 1")
     fun observePendingRecoveryUris(): Flow<List<String>>
 
+    @Query("SELECT sessionId FROM session_journals WHERE state != 'CLOSED_CLEAN' AND hasUnflushedChanges = 1")
+    suspend fun findRecoverableSessionIds(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: SessionJournalEntity)
 

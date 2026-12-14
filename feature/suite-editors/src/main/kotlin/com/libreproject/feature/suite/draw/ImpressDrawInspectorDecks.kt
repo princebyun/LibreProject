@@ -3,7 +3,6 @@ package com.libreproject.feature.suite.draw
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,20 +14,13 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material.icons.outlined.ZoomOut
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
@@ -48,7 +39,6 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
@@ -60,12 +50,19 @@ import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import com.libreproject.feature.suite.R
+import com.libreproject.feature.suite.SharedCommentsDeck
+import com.libreproject.feature.suite.SharedStylesDeck
+import com.libreproject.feature.suite.SharedTrackChangesDeck
+import com.libreproject.feature.suite.SuiteInspectorScaffold
+import com.libreproject.feature.suite.TrackChangesDeckMode
+import com.libreproject.feature.suite.inspectorEngineModeItem
+import com.libreproject.feature.suite.inspectorPartsSection
+import com.libreproject.feature.suite.inspectorZoomSection
 
 /**
  * Multi-deck Inspector for Impress & Draw hosting Layers/Master view, Slide Transitions,
  * Custom Animations, Transform/Align/Group, OLE insertion, Styles, Comments, and Track Changes.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImpressDrawInspectorDecks(
     activeDeck: InspectorDeckType,
@@ -95,76 +92,56 @@ fun ImpressDrawInspectorDecks(
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val decks = InspectorDeckType.entries
-    val selectedIdx = decks.indexOf(activeDeck).coerceAtLeast(0)
-
-    Surface(modifier = modifier) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            PrimaryScrollableTabRow(
-                selectedTabIndex = selectedIdx,
-                edgePadding = LibreSpacing.xs,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                decks.forEach { deck ->
-                    Tab(
-                        selected = deck == activeDeck,
-                        onClick = { onSelectDeck(deck) },
-                        text = {
-                            Text(
-                                text = stringResource(deck.impressDeckTitleRes()),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
-            }
-
-            when (activeDeck) {
-                InspectorDeckType.NAVIGATOR -> ImpressDrawNavigatorDeck(
-                    session = session,
-                    state = impressDrawState,
-                    zoomPercent = zoomPercent,
-                    showZoomControls = showZoomControls,
-                    onZoomStep = onZoomStep,
-                    onSelectPart = onSelectPart,
-                    onToggleMasterView = onToggleMasterView,
-                    onAddDrawLayer = onAddDrawLayer,
-                    onSelectDrawLayer = onSelectDrawLayer,
-                    onToggleDrawLayerVisibility = onToggleDrawLayerVisibility,
-                    onDeleteDrawLayer = onDeleteDrawLayer,
-                )
-                InspectorDeckType.PROPERTIES -> ImpressDrawPropertiesDeck(
-                    family = session.family,
-                    isReadOnly = session.isReadOnly,
-                    state = impressDrawState,
-                    activeSidebarJsDialog = activeSidebarJsDialog,
-                    onExecuteUno = onExecuteUno,
-                    onApplyTransition = onApplyTransition,
-                    onJsDialogAction = onJsDialogAction,
-                )
-                InspectorDeckType.STYLES -> ImpressDrawStylesDeck(
-                    isReadOnly = session.isReadOnly,
-                    activeSidebarJsDialog = activeSidebarJsDialog,
-                    onExecuteUno = onExecuteUno,
-                    onJsDialogAction = onJsDialogAction,
-                )
-                InspectorDeckType.COMMENTS -> ImpressDrawCommentsDeck(
-                    isReadOnly = session.isReadOnly,
-                    comments = comments,
-                    selectedCommentId = selectedCommentId,
-                    onAddComment = onAddComment,
-                    onReplyComment = onReplyComment,
-                    onResolveComment = onResolveComment,
-                    onDeleteComment = onDeleteComment,
-                )
-                InspectorDeckType.TRACK_CHANGES -> ImpressDrawCompareDeck(
-                    isReadOnly = session.isReadOnly,
-                    state = trackChangesState,
-                    onExecuteUno = onExecuteUno,
-                    onRequestCompareDocument = onRequestCompareDocument,
-                )
-            }
+    SuiteInspectorScaffold(
+        activeDeck = activeDeck,
+        onSelectDeck = onSelectDeck,
+        modifier = modifier,
+    ) { deck ->
+        when (deck) {
+            InspectorDeckType.NAVIGATOR -> ImpressDrawNavigatorDeck(
+                session = session,
+                state = impressDrawState,
+                zoomPercent = zoomPercent,
+                showZoomControls = showZoomControls,
+                onZoomStep = onZoomStep,
+                onSelectPart = onSelectPart,
+                onToggleMasterView = onToggleMasterView,
+                onAddDrawLayer = onAddDrawLayer,
+                onSelectDrawLayer = onSelectDrawLayer,
+                onToggleDrawLayerVisibility = onToggleDrawLayerVisibility,
+                onDeleteDrawLayer = onDeleteDrawLayer,
+            )
+            InspectorDeckType.PROPERTIES -> ImpressDrawPropertiesDeck(
+                family = session.family,
+                isReadOnly = session.isReadOnly,
+                state = impressDrawState,
+                activeSidebarJsDialog = activeSidebarJsDialog,
+                onExecuteUno = onExecuteUno,
+                onApplyTransition = onApplyTransition,
+                onJsDialogAction = onJsDialogAction,
+            )
+            InspectorDeckType.STYLES -> SharedStylesDeck(
+                isReadOnly = session.isReadOnly,
+                activeSidebarJsDialog = activeSidebarJsDialog,
+                onExecuteUno = onExecuteUno,
+                onJsDialogAction = onJsDialogAction,
+            )
+            InspectorDeckType.COMMENTS -> SharedCommentsDeck(
+                isReadOnly = session.isReadOnly,
+                comments = comments,
+                selectedCommentId = selectedCommentId,
+                onAddComment = onAddComment,
+                onReplyComment = onReplyComment,
+                onResolveComment = onResolveComment,
+                onDeleteComment = onDeleteComment,
+            )
+            InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
+                mode = TrackChangesDeckMode.COMPARE_ONLY,
+                isReadOnly = session.isReadOnly,
+                state = trackChangesState,
+                onExecuteUno = onExecuteUno,
+                onRequestCompareDocument = onRequestCompareDocument,
+            )
         }
     }
 }
@@ -191,23 +168,7 @@ private fun ImpressDrawNavigatorDeck(
             .padding(LibreSpacing.md),
         verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
     ) {
-        if (showZoomControls) {
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    IconButton(onClick = { onZoomStep(-200) }) {
-                        Icon(Icons.Outlined.ZoomOut, contentDescription = stringResource(R.string.suite_zoom_out))
-                    }
-                    Text(text = stringResource(R.string.suite_zoom_percent, zoomPercent), style = MaterialTheme.typography.labelMedium)
-                    IconButton(onClick = { onZoomStep(200) }) {
-                        Icon(Icons.Outlined.ZoomIn, contentDescription = stringResource(R.string.suite_zoom_in))
-                    }
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xxs))
-            }
-        }
+        inspectorZoomSection(showZoomControls, zoomPercent, onZoomStep)
 
         if (session.family == DocumentFamily.IMPRESS) {
             item {
@@ -300,35 +261,9 @@ private fun ImpressDrawNavigatorDeck(
             item { HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs)) }
         }
 
-        item {
-            val engineLabel = when (session.runtimeMode) {
-                EngineRuntimeMode.FULL_LIBREOFFICE_KIT -> stringResource(R.string.suite_engine_full)
-                EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE -> stringResource(R.string.suite_engine_embedded)
-            }
-            Text(text = engineLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                text = stringResource(R.string.suite_parts_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = LibreSpacing.xs),
-            )
-        }
-        items(session.parts, key = { "${it.index}_${it.hash}" }) { part ->
-            ListItem(
-                headlineContent = { Text(text = part.name) },
-                supportingContent = { Text(text = "#${part.index + 1}") },
-                modifier = Modifier.clickable { onSelectPart(part.index) },
-            )
-        }
+        inspectorEngineModeItem(session.runtimeMode)
+        inspectorPartsSection(session.parts, onSelectPart)
     }
-}
-
-private fun InspectorDeckType.impressDeckTitleRes(): Int = when (this) {
-    InspectorDeckType.NAVIGATOR -> R.string.suite_deck_navigator
-    InspectorDeckType.PROPERTIES -> R.string.suite_deck_properties
-    InspectorDeckType.STYLES -> R.string.suite_deck_styles
-    InspectorDeckType.COMMENTS -> R.string.suite_deck_comments
-    InspectorDeckType.TRACK_CHANGES -> R.string.suite_deck_track_changes
 }
 
 @Preview(showBackground = true, widthDp = 340, heightDp = 520)

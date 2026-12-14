@@ -29,6 +29,7 @@
     <string name="base_sql_save_dialog_title">SQL 쿼리 저장</string>
     <string name="base_sql_query_name_hint">쿼리 이름 (예: HighValueItems)</string>
     <string name="base_sql_saved_queries">저장된 쿼리</string>
+    <string name="base_sql_dml_loaded_notice">변경 쿼리를 편집기에 불러왔습니다. 내용을 확인한 뒤 \'SQL 실행\'을 눌러 실행하세요.</string>
     <string name="base_sql_result_header">실행 결과</string>
     <string name="base_form_record_indicator">레코드 %1$d / %2$d</string>
     <string name="base_form_prev">이전 레코드</string>

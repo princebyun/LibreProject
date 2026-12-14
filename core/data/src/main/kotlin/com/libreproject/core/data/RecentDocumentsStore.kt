@@ -21,6 +21,7 @@ import javax.inject.Singleton
 class RecentDocumentsStore @Inject constructor(
     private val recentDocumentDao: RecentDocumentDao,
     private val sessionJournalDao: SessionJournalDao,
+    private val originConnector: DocumentOriginConnector,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     fun observeRecentDocuments(): Flow<List<RecentDocument>> {
@@ -51,5 +52,6 @@ class RecentDocumentsStore @Inject constructor(
 
     suspend fun remove(uri: DocumentUri) = withContext(ioDispatcher) {
         recentDocumentDao.deleteByUri(uri.raw)
+        originConnector.releasePersistableUriPermission(uri)
     }
 }

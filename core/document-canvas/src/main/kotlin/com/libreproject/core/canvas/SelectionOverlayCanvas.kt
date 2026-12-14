@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
@@ -35,6 +36,7 @@ import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Stateless Compose transparent overlay rendered directly above [DocumentTiledSurface].
@@ -49,6 +51,7 @@ fun SelectionOverlayCanvas(
     onHandleDrag: (SelectionHandleKind, LokEngineGateway.TouchAction, Twip, Twip) -> Unit = { _, _, _, _ -> },
     onMagnifierUpdate: (Float, Float) -> Unit = { _, _ -> },
     onMagnifierDismiss: () -> Unit = {},
+    isReadOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -61,11 +64,13 @@ fun SelectionOverlayCanvas(
     val density = LocalDensity.current
     val handleRadiusPx = with(density) { 10.dp.toPx() }
     val handleHitPaddingPx = with(density) { 18.dp.toPx() }
+    val calcHandleHitRadiusPx = with(density) { CALC_HANDLE_HIT_RADIUS_DP.dp.toPx() }
     val graphicRotateStemPx = with(density) { 26.dp.toPx() }
     val caretStrokePx = with(density) { 2.dp.toPx() }
     val minCaretHeightPx = with(density) { 16.dp.toPx() }
 
     val latestOverlay by rememberUpdatedState(overlay)
+    val latestIsReadOnly by rememberUpdatedState(isReadOnly)
     val latestOnHandleDrag by rememberUpdatedState(onHandleDrag)
     val latestOnMagnifierUpdate by rememberUpdatedState(onMagnifierUpdate)
     val latestOnMagnifierDismiss by rememberUpdatedState(onMagnifierDismiss)
@@ -93,9 +98,30 @@ fun SelectionOverlayCanvas(
     Canvas(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(viewportController, handleRadiusPx, handleHitPaddingPx) {
+            .pointerInput(viewportController, handleRadiusPx, handleHitPaddingPx, calcHandleHitRadiusPx) {
+                fun dispatchDragPoint(
+                    kind: SelectionHandleKind,
+                    action: LokEngineGateway.TouchAction,
+                    pos: Offset,
+                    verticalLiftPx: Float,
+                ) {
+                    val targetX = pos.x.coerceAtLeast(0f)
+                    val targetY = (pos.y - verticalLiftPx).coerceAtLeast(0f)
+                    val (tx, ty) = viewportController.screenPointToDocumentTwips(targetX, targetY)
+                    latestOnHandleDrag(kind, action, tx, ty)
+                    if (action == LokEngineGateway.TouchAction.UP) {
+                        activeDragAnchorState.value = null
+                        latestOnMagnifierDismiss()
+                    } else {
+                        activeDragAnchorState.value = Offset(targetX, targetY)
+                        latestOnMagnifierUpdate(targetX, targetY)
+                    }
+                }
+
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed) return@awaitEachGesture
+
                     val graphicHit = hitTestGraphicHandle(
                         touchXPx = down.position.x,
                         touchYPx = down.position.y,
@@ -105,17 +131,18 @@ fun SelectionOverlayCanvas(
                         hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
                     )
                     val calcHit = if (graphicHit == null) {
-                        hitTestCalcHandle(
+                        hitTestCalcHandleTarget(
                             touchXPx = down.position.x,
                             touchYPx = down.position.y,
                             overlay = latestOverlay,
                             viewportController = viewportController,
-                            hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
+                            hitRadiusPx = calcHandleHitRadiusPx,
+                            allowAutoFill = !latestIsReadOnly,
                         )
                     } else {
                         null
                     }
-                    val hitKind = graphicHit ?: calcHit ?: hitTestWaterdropHandle(
+                    val hitKind = graphicHit ?: calcHit?.kind ?: hitTestWaterdropHandle(
                         touchXPx = down.position.x,
                         touchYPx = down.position.y,
                         overlay = latestOverlay,
@@ -124,36 +151,100 @@ fun SelectionOverlayCanvas(
                         hitPaddingPx = handleHitPaddingPx,
                     ) ?: return@awaitEachGesture
 
-                    down.consume()
-                    val verticalLiftPx = if (graphicHit != null || calcHit != null) 0f else handleRadiusPx * 1.4f
+                    if (calcHit != null) {
+                        // Calc cell handles (Plan B): leave down unconsumed so taps, double-taps,
+                        // long presses, and pinch zooms on nearby cells pass straight through to
+                        // DocumentTiledSurface. Claim only when one finger crosses touchSlop before
+                        // longPressTimeoutMillis, and anchor DOWN on the exact knob center.
+                        val startUptime = down.uptimeMillis
+                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                        val touchSlop = viewConfiguration.touchSlop
+                        val claimingChange = withTimeoutOrNull(longPressTimeout) {
+                            var claimed: PointerInputChange? = null
+                            while (claimed == null) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                val decision = evaluateCalcHandleTouchDecision(
+                                    downPosition = down.position,
+                                    currentPosition = change.position,
+                                    touchSlopPx = touchSlop,
+                                    elapsedMillis = (change.uptimeMillis - startUptime).coerceAtLeast(0L),
+                                    longPressTimeoutMillis = longPressTimeout,
+                                    pointerPressed = change.pressed,
+                                    activePointerCount = event.changes.count { it.pressed },
+                                    eventConsumed = change.isConsumed,
+                                )
+                                when (decision) {
+                                    CalcHandleTouchDecision.CLAIM_DRAG -> {
+                                        change.consume()
+                                        claimed = change
+                                    }
+                                    CalcHandleTouchDecision.PASS_THROUGH -> break
+                                    CalcHandleTouchDecision.PENDING -> Unit
+                                }
+                            }
+                            claimed
+                        } ?: return@awaitEachGesture
 
-                    fun dispatchDragPoint(action: LokEngineGateway.TouchAction, pos: Offset) {
-                        val targetX = pos.x
-                        val targetY = (pos.y - verticalLiftPx).coerceAtLeast(0f)
-                        val (tx, ty) = viewportController.screenPointToDocumentTwips(targetX, targetY)
-                        latestOnHandleDrag(hitKind, action, tx, ty)
-                        if (action == LokEngineGateway.TouchAction.UP) {
-                            activeDragAnchorState.value = null
-                            latestOnMagnifierDismiss()
-                        } else {
-                            activeDragAnchorState.value = Offset(targetX, targetY)
-                            latestOnMagnifierUpdate(targetX, targetY)
+                        val knobAnchor = Offset(
+                            x = calcHit.knobCenter.x.coerceAtLeast(0f),
+                            y = calcHit.knobCenter.y.coerceAtLeast(0f),
+                        )
+                        var lastEnginePos = computeCalcHandleDragPoint(
+                            knobCenter = knobAnchor,
+                            downPosition = down.position,
+                            currentPosition = claimingChange.position,
+                        )
+                        dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.DOWN, knobAnchor, verticalLiftPx = 0f)
+                        try {
+                            dispatchDragPoint(
+                                hitKind,
+                                LokEngineGateway.TouchAction.MOVE,
+                                lastEnginePos,
+                                verticalLiftPx = 0f,
+                            )
+                            drag(down.id) { change ->
+                                change.consume()
+                                lastEnginePos = computeCalcHandleDragPoint(
+                                    knobCenter = knobAnchor,
+                                    downPosition = down.position,
+                                    currentPosition = change.position,
+                                )
+                                dispatchDragPoint(
+                                    hitKind,
+                                    LokEngineGateway.TouchAction.MOVE,
+                                    lastEnginePos,
+                                    verticalLiftPx = 0f,
+                                )
+                            }
+                        } finally {
+                            dispatchDragPoint(
+                                hitKind,
+                                LokEngineGateway.TouchAction.UP,
+                                lastEnginePos,
+                                verticalLiftPx = 0f,
+                            )
                         }
+                        return@awaitEachGesture
                     }
 
+                    // Writer waterdrop handles & graphic/shape handles: immediate capture (unchanged).
+                    down.consume()
+                    val verticalLiftPx = if (graphicHit != null) 0f else handleRadiusPx * 1.4f
+
                     var lastPos = down.position
-                    dispatchDragPoint(LokEngineGateway.TouchAction.DOWN, lastPos)
+                    dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.DOWN, lastPos, verticalLiftPx)
                     try {
                         drag(down.id) { change ->
                             change.consume()
                             lastPos = change.position
-                            dispatchDragPoint(LokEngineGateway.TouchAction.MOVE, lastPos)
+                            dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.MOVE, lastPos, verticalLiftPx)
                         }
                     } finally {
                         // Lifted, cancelled by the system, or the gesture scope itself was cancelled
                         // (recomposition with new keys, canvas leaving): the engine must always see the
                         // UP, or it keeps the handle grabbed, and the magnifier must not stay on screen.
-                        dispatchDragPoint(LokEngineGateway.TouchAction.UP, lastPos)
+                        dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.UP, lastPos, verticalLiftPx)
                     }
                 }
             },

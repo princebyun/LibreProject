@@ -194,8 +194,8 @@ class EditorViewModelTest {
         advanceUntilIdle()
         assertEquals(activeOverlay, viewModel.uiState.value.selectionOverlay)
 
-        // Long press selects word (clickCount=2), handle drag sends SHIFT modifier, edit marks modified
-        viewModel.onIntent(EditorIntent.SendDocumentLongPress(Twip(1500), Twip(1500)))
+        // Long press selects word (clickCount=2), handle drag extends selection, edit marks modified
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(1500), Twip(1500)))
         viewModel.onIntent(
             EditorIntent.DragSelectionHandle(
                 handle = SelectionHandleKind.END,
@@ -864,11 +864,11 @@ class EditorViewModelTest {
             assertTrue(pdfFile.exists())
             assertTrue(pdfFile.readBytes().decodeToString().startsWith("%PDF-"))
 
-            // 2. X.509 digital signing
+            // 2. Local X.509 self-signed summary (tamper-evident digest, classified UNTRUSTED_CERT without CA chain)
             viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
             runCurrent()
             assertEquals(EditorSideEffect.ShowSignedToast, awaitItem())
-            assertEquals(SignatureState.VALID, viewModel.uiState.value.securityState.signatureState)
+            assertEquals(SignatureState.UNTRUSTED_CERT, viewModel.uiState.value.securityState.signatureState)
             assertEquals(1, viewModel.uiState.value.securityState.signatures.size)
 
             // 3. AES-256 encrypted save
@@ -889,6 +889,14 @@ class EditorViewModelTest {
             viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
             runCurrent()
             assertTrue(awaitItem() is EditorSideEffect.ShowError)
+            assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
+
+            // TRUSTED_ONLY blocks macros when the document only has an untrusted local signature
+            viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.TRUSTED_ONLY))
+            viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
+            runCurrent()
+            val trustedErr = awaitItem() as EditorSideEffect.ShowError
+            assertEquals(R.string.editor_error_macro_untrusted_signature, trustedErr.messageRes)
             assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
 
             viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.PROMPT_ALWAYS))
@@ -1059,6 +1067,7 @@ class EditorViewModelTest {
         val journalDao = object : SessionJournalDao {
             override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? = null
             override fun observePendingRecoveryUris(): Flow<List<String>> = MutableStateFlow(emptyList())
+            override suspend fun findRecoverableSessionIds(): List<String> = emptyList()
             override suspend fun upsert(entity: SessionJournalEntity) = Unit
             override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
                 journalUpdates += state to unflushed
@@ -1158,6 +1167,24 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun readOnlyCalcSession_ignoresAutoFillHandleDragWhileAllowingRangeHandle() = runTest(testDispatcher) {
+        val sheetFile = tempFolder.newFile("readonly_sheet.ods").apply { writeText("cells") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC, forceReadOnly = true)
+        val viewModel = EditorViewModel(createCoordinator(sheetFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sheetFile.toURI().toString())))
+        advanceUntilIdle()
+
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.CELL_AUTO_FILL, LokEngineGateway.TouchAction.DOWN, Twip(1280), Twip(256)))
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.CELL_AUTO_FILL, LokEngineGateway.TouchAction.MOVE, Twip(1280), Twip(768)))
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.CELL_AUTO_FILL, LokEngineGateway.TouchAction.UP, Twip(1280), Twip(768)))
+        viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.CELL_RANGE_TOP_LEFT, LokEngineGateway.TouchAction.MOVE, Twip(0), Twip(0)))
+        advanceUntilIdle()
+
+        assertEquals(listOf("SELECT_TEXT:START:0,0"), fakeLok.touchLog)
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+    }
+
+    @Test
     fun droppedImage_releasesTheDropGrantOnlyAfterTheImageWasCopied() = runTest {
         val docFile = tempFolder.newFile("host.odt").apply { writeText("content") }
         val image = tempFolder.newFile("photo.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
@@ -1186,6 +1213,64 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun closeDocumentFromBack_setsIsClosingBlocksInputWhileSavingAndResetsOnFailure() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("close_progress.odt").apply { writeText("content") }
+        val gate = CompletableDeferred<Unit>()
+        val fakeLok = TestLokGateway().apply { saveGate = gate }
+        var failOriginWrite = false
+        val coordinator = createCoordinator(
+            sampleFile,
+            fakeLok,
+            onOriginWritten = { if (failOriginWrite) throw java.io.IOException("disk full") },
+        )
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        runCurrent()
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+
+        // Start Back close while native save is suspended on gate
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertTrue("isClosing must be true while close-save is in progress", viewModel.uiState.value.isClosing)
+
+        // Edits and duplicate Back presses during close-save must be ignored
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertTrue(fakeLok.unoLog.isEmpty())
+
+        // Simulate write failure -> isClosing resets so user can retry or leave
+        failOriginWrite = true
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse("isClosing must reset when close-save fails", viewModel.uiState.value.isClosing)
+        assertEquals(0, fakeLok.closeSessionCount)
+
+        // Second Back without new edits leaves cleanly
+        viewModel.sideEffects.test {
+            // Drain ShowError from first failed close
+            assertTrue(awaitItem() is EditorSideEffect.ShowError)
+            viewModel.onIntent(EditorIntent.RequestNavigateBack)
+            runCurrent()
+            assertEquals(EditorSideEffect.FinishDocumentActivity, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(1, fakeLok.closeSessionCount)
+    }
+
+    @Test
+    fun macroExecutionPolicy_trustedOnlyRequiresValidSignature() {
+        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.BLOCK_ALL, SignatureState.VALID))
+        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.NONE))
+        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.UNTRUSTED_CERT))
+        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.PARTIAL))
+        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.INVALID))
+        assertTrue(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.VALID))
+        assertTrue(isMacroExecutionAllowed(MacroExecutionPolicy.PROMPT_ALWAYS, SignatureState.NONE))
+        assertTrue(isMacroExecutionAllowed(MacroExecutionPolicy.PROMPT_ALWAYS, SignatureState.UNTRUSTED_CERT))
+    }
+
+    @Test
     fun droppedImageWithoutAnOpenDocument_releasesTheGrantAtOnce() = runTest {
         val docFile = tempFolder.newFile("none.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
@@ -1198,9 +1283,54 @@ class EditorViewModelTest {
         assertEquals(1, releases)
     }
 
+    @Test
+    fun starMathCursorTracking_insertsSymbolAtCaretPositionInsteadOfAlwaysAppending() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("formula.odf").apply { writeText("math") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.MATH)
+        val viewModel = EditorViewModel(createCoordinator(docFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.UpdateStarMathMarkup("a b"))
+        viewModel.onIntent(EditorIntent.UpdateStarMathCursor(1))
+        assertEquals(1, viewModel.uiState.value.starMathState.cursorPosition)
+
+        viewModel.onIntent(EditorIntent.InsertStarMathSymbol("+-"))
+        assertEquals("a +- b", viewModel.uiState.value.starMathState.markupText)
+        assertEquals(4, viewModel.uiState.value.starMathState.cursorPosition)
+    }
+
+    @Test
+    fun nonOdfEncryptAndSaveFailure_keepsSubsequentPlainSaveWorking() = runTest(testDispatcher) {
+        val docxFile = tempFolder.newFile("notes.docx").apply { writeText("docx-v1") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(docxFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docxFile.toURI().toString())))
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.SaveEncryptedCopy("secret-pass"))
+            runCurrent()
+            val err = awaitItem()
+            assertTrue(err is EditorSideEffect.ShowError)
+            assertEquals(R.string.editor_error_encrypt_save, (err as EditorSideEffect.ShowError).messageRes)
+
+            // Subsequent regular save succeeds without being poisoned by the rejected password!
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private class TestLokGateway(
         private val failOpen: Boolean = false,
         private val family: DocumentFamily = DocumentFamily.WRITER,
+        private val forceReadOnly: Boolean = false,
     ) : LokEngineGateway {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
         val touchLog = mutableListOf<String>()
@@ -1237,7 +1367,7 @@ class EditorViewModelTest {
                     currentPartIndex = 0,
                     parts = listOf(DocumentPart(0, "Page 1", "h0"), DocumentPart(1, "Page 2", "h1")),
                     documentSizeTwips = TwipRect.A4_PAGE,
-                    isReadOnly = readOnly,
+                    isReadOnly = readOnly || forceReadOnly,
                     isModified = false,
                     signatureState = SignatureState.NONE,
                 ),

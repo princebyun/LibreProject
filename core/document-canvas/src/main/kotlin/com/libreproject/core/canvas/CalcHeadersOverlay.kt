@@ -5,13 +5,18 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -19,6 +24,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
@@ -228,6 +234,36 @@ private fun headerEndScreenPx(
     ).bottom
 }
 
+/** Height of the column header strip (`A, B, C...`) along the top of the sheet. */
+const val CALC_COLUMN_HEADER_HEIGHT_DP = 26f
+
+/** Width of the row header strip (`1, 2, 3...`) along the left of the sheet. */
+const val CALC_ROW_HEADER_WIDTH_DP = 44f
+
+/** The part of the header frame a touch starts in. */
+enum class CalcHeaderTouchRegion { SELECT_ALL_CORNER, COLUMN_HEADER, ROW_HEADER }
+
+/**
+ * Which header strip, if any, contains the point ([xPx], [yPx]) given in overlay coordinates.
+ * Anything outside the strips is the sheet body and returns null: the headers must leave those
+ * touches to the selection handles and the document gestures underneath.
+ */
+fun hitTestCalcHeaderRegion(
+    xPx: Float,
+    yPx: Float,
+    rowHeaderWidthPx: Float,
+    colHeaderHeightPx: Float,
+): CalcHeaderTouchRegion? {
+    val inLeftStrip = xPx <= rowHeaderWidthPx
+    val inTopStrip = yPx <= colHeaderHeightPx
+    return when {
+        inLeftStrip && inTopStrip -> CalcHeaderTouchRegion.SELECT_ALL_CORNER
+        inTopStrip -> CalcHeaderTouchRegion.COLUMN_HEADER
+        inLeftStrip -> CalcHeaderTouchRegion.ROW_HEADER
+        else -> null
+    }
+}
+
 private data class ActiveHeaderResizeGuide(
     val axis: CalcHeaderAxis,
     val entry: CalcHeaderEntry,
@@ -259,8 +295,8 @@ fun CalcHeadersOverlay(
     val activeHeaderTextColor = MaterialTheme.colorScheme.onPrimaryContainer
 
     val density = LocalDensity.current
-    val colHeaderHeightPx = with(density) { 26.dp.toPx() }
-    val rowHeaderWidthPx = with(density) { 44.dp.toPx() }
+    val colHeaderHeightPx = with(density) { CALC_COLUMN_HEADER_HEIGHT_DP.dp.toPx() }
+    val rowHeaderWidthPx = with(density) { CALC_ROW_HEADER_WIDTH_DP.dp.toPx() }
     val dividerHitSlopPx = with(density) { 12.dp.toPx() }
     val labelTextSizePx = with(density) { 11.dp.toPx() }
 
@@ -279,281 +315,298 @@ fun CalcHeadersOverlay(
         }
     }
 
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(viewportController, colHeaderHeightPx, rowHeaderWidthPx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val x = down.position.x
-                    val y = down.position.y
+    // Both strips sit at the overlay's origin, so their pointer coordinates are overlay coordinates
+    // and one handler serves both. They are the overlay's only touch targets: a full-size one would
+    // win the sibling hit test over SelectionOverlayCanvas below and starve the AutoFill, range and
+    // shape handles of every touch, even after giving a body touch up.
+    val headerGestures: suspend PointerInputScope.() -> Unit = {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val x = down.position.x
+            val y = down.position.y
 
-                    val inCorner = x <= rowHeaderWidthPx && y <= colHeaderHeightPx
-                    val inColHeader = y <= colHeaderHeightPx && x > rowHeaderWidthPx
-                    val inRowHeader = x <= rowHeaderWidthPx && y > colHeaderHeightPx
-                    if (!inCorner && !inColHeader && !inRowHeader) {
-                        return@awaitEachGesture
-                    }
+            val region = hitTestCalcHeaderRegion(x, y, rowHeaderWidthPx, colHeaderHeightPx)
+                ?: return@awaitEachGesture
 
-                    down.consume()
+            down.consume()
 
-                    if (inCorner) {
-                        latestOnSelectAll()
-                        return@awaitEachGesture
-                    }
-
-                    val axis = if (inColHeader) CalcHeaderAxis.COLUMN else CalcHeaderAxis.ROW
-                    val pointerCoord = if (axis == CalcHeaderAxis.COLUMN) x else y
-                    val visibleHeaders = computeVisibleCalcHeaders(axis, latestCalcState, viewportController)
-                    val dividerTarget = if (!latestIsReadOnly) {
-                        hitTestCalcHeaderDivider(
-                            pointerPx = pointerCoord,
-                            axis = axis,
-                            visibleHeaders = visibleHeaders,
-                            viewportController = viewportController,
-                            hitSlopPx = dividerHitSlopPx,
-                        )
-                    } else {
-                        null
-                    }
-
-                    fun selectHeaderUnderPointer() {
-                        val cellTarget = hitTestCalcHeaderCell(
-                            pointerPx = pointerCoord,
-                            axis = axis,
-                            visibleHeaders = visibleHeaders,
-                            viewportController = viewportController,
-                        )
-                        if (cellTarget != null) {
-                            latestOnHeaderTap(axis, cellTarget.index)
-                        }
-                    }
-
-                    if (dividerTarget != null) {
-                        // A divider only resizes once the finger really moved; a tap on it selects the
-                        // header underneath, and a cancelled gesture changes nothing.
-                        var lastCoord = pointerCoord
-                        var resizing = false
-                        val completed = try {
-                            drag(down.id) { change ->
-                                change.consume()
-                                val coord = if (axis == CalcHeaderAxis.COLUMN) change.position.x else change.position.y
-                                if (!resizing && kotlin.math.abs(coord - pointerCoord) > viewConfiguration.touchSlop) {
-                                    resizing = true
-                                }
-                                if (resizing) {
-                                    lastCoord = coord
-                                    activeResizeGuideState.value = ActiveHeaderResizeGuide(axis, dividerTarget, lastCoord)
-                                }
-                            }
-                        } finally {
-                            activeResizeGuideState.value = null
-                        }
-                        when {
-                            !completed -> Unit
-                            resizing -> {
-                                val (tx, ty) = viewportController.screenPointToDocumentTwips(
-                                    if (axis == CalcHeaderAxis.COLUMN) lastCoord else 0f,
-                                    if (axis == CalcHeaderAxis.ROW) lastCoord else 0f,
-                                )
-                                val resizedTwips = computeResizedHeaderTwips(
-                                    axis = axis,
-                                    entry = dividerTarget,
-                                    draggedEndTwip = if (axis == CalcHeaderAxis.COLUMN) tx else ty,
-                                )
-                                latestOnResize(axis, dividerTarget.index, resizedTwips)
-                            }
-                            else -> selectHeaderUnderPointer()
-                        }
-                    } else {
-                        selectHeaderUnderPointer()
-                    }
-                }
-            },
-    ) {
-        // Subscribe strictly in draw phase for 60/120fps pan/zoom without recomposition.
-        viewportRevisionProvider()
-
-        val activeCol = selectionOverlay.cellCursor?.column
-        val activeRow = selectionOverlay.cellCursor?.row
-        val selectionArea = selectionOverlay.cellSelectionArea
-
-        // 1. Freeze Panes grid lines (drawn underneath headers, over sheet tiles)
-        if (calcState.isFrozenPanes) {
-            if (calcState.frozenColumnCount > 0) {
-                val freezeXTwip = computeCalcHeaderStartTwip(
-                    index = calcState.frozenColumnCount,
-                    defaultSizeTwips = CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS,
-                    customSizesTwips = calcState.columnWidthsTwips,
-                )
-                val freezeXPx = viewportController.documentTwipRectToScreenRect(
-                    TwipRect(Twip(freezeXTwip), Twip.ZERO, Twip(10L), Twip(10L)),
-                ).left
-                if (freezeXPx > rowHeaderWidthPx && freezeXPx < size.width) {
-                    drawLine(
-                        color = freezeLineColor,
-                        start = Offset(freezeXPx, colHeaderHeightPx),
-                        end = Offset(freezeXPx, size.height),
-                        strokeWidth = 2.5.dp.toPx(),
-                    )
-                }
+            if (region == CalcHeaderTouchRegion.SELECT_ALL_CORNER) {
+                latestOnSelectAll()
+                return@awaitEachGesture
             }
-            if (calcState.frozenRowCount > 0) {
-                val freezeYTwip = computeCalcHeaderStartTwip(
-                    index = calcState.frozenRowCount,
-                    defaultSizeTwips = CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS,
-                    customSizesTwips = calcState.rowHeightsTwips,
-                )
-                val freezeYPx = viewportController.documentTwipRectToScreenRect(
-                    TwipRect(Twip.ZERO, Twip(freezeYTwip), Twip(10L), Twip(10L)),
-                ).top
-                if (freezeYPx > colHeaderHeightPx && freezeYPx < size.height) {
-                    drawLine(
-                        color = freezeLineColor,
-                        start = Offset(rowHeaderWidthPx, freezeYPx),
-                        end = Offset(size.width, freezeYPx),
-                        strokeWidth = 2.5.dp.toPx(),
-                    )
-                }
-            }
-        }
 
-        // 2. Column header strip (A, B, C...)
-        drawRect(
-            color = headerBgColor,
-            topLeft = Offset(rowHeaderWidthPx, 0f),
-            size = Size((size.width - rowHeaderWidthPx).coerceAtLeast(0f), colHeaderHeightPx),
-        )
-        val visibleCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, viewportController)
-        for (col in visibleCols) {
-            val leftPx = headerStartScreenPx(CalcHeaderAxis.COLUMN, col, viewportController)
-            val rightPx = headerEndScreenPx(CalcHeaderAxis.COLUMN, col, viewportController)
-            if (rightPx <= rowHeaderWidthPx || leftPx >= size.width) continue
-            val clippedLeft = leftPx.coerceAtLeast(rowHeaderWidthPx)
-            val clippedRight = rightPx.coerceAtMost(size.width)
-            val isHighlighted = col.index == activeCol || (
-                selectionArea != null &&
-                    col.endTwip.value > selectionArea.x.value &&
-                    col.startTwip.value < selectionArea.right.value
-                )
-            if (isHighlighted) {
-                drawRect(
-                    color = activeHeaderBgColor,
-                    topLeft = Offset(clippedLeft, 0f),
-                    size = Size((clippedRight - clippedLeft).coerceAtLeast(0f), colHeaderHeightPx),
-                )
-            }
-            drawLine(
-                color = borderColor,
-                start = Offset(rightPx, 0f),
-                end = Offset(rightPx, colHeaderHeightPx),
-                strokeWidth = 1.dp.toPx(),
-            )
-            if (clippedRight - clippedLeft >= 16f) {
-                drawCenteredHeaderLabel(
-                    paint = labelPaint,
-                    text = col.label,
-                    centerX = (clippedLeft + clippedRight) * 0.5f,
-                    centerY = colHeaderHeightPx * 0.5f,
-                    colorArgb = (if (isHighlighted) activeHeaderTextColor else headerTextColor).toArgb(),
-                )
-            }
-        }
-        drawLine(
-            color = borderColor,
-            start = Offset(rowHeaderWidthPx, colHeaderHeightPx),
-            end = Offset(size.width, colHeaderHeightPx),
-            strokeWidth = 1.dp.toPx(),
-        )
-
-        // 3. Row header strip (1, 2, 3...)
-        drawRect(
-            color = headerBgColor,
-            topLeft = Offset(0f, colHeaderHeightPx),
-            size = Size(rowHeaderWidthPx, (size.height - colHeaderHeightPx).coerceAtLeast(0f)),
-        )
-        val visibleRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, calcState, viewportController)
-        for (row in visibleRows) {
-            val topPx = headerStartScreenPx(CalcHeaderAxis.ROW, row, viewportController)
-            val bottomPx = headerEndScreenPx(CalcHeaderAxis.ROW, row, viewportController)
-            if (bottomPx <= colHeaderHeightPx || topPx >= size.height) continue
-            val clippedTop = topPx.coerceAtLeast(colHeaderHeightPx)
-            val clippedBottom = bottomPx.coerceAtMost(size.height)
-            val isHighlighted = row.index == activeRow || (
-                selectionArea != null &&
-                    row.endTwip.value > selectionArea.y.value &&
-                    row.startTwip.value < selectionArea.bottom.value
-                )
-            if (isHighlighted) {
-                drawRect(
-                    color = activeHeaderBgColor,
-                    topLeft = Offset(0f, clippedTop),
-                    size = Size(rowHeaderWidthPx, (clippedBottom - clippedTop).coerceAtLeast(0f)),
-                )
-            }
-            drawLine(
-                color = borderColor,
-                start = Offset(0f, bottomPx),
-                end = Offset(rowHeaderWidthPx, bottomPx),
-                strokeWidth = 1.dp.toPx(),
-            )
-            if (clippedBottom - clippedTop >= 12f) {
-                drawCenteredHeaderLabel(
-                    paint = labelPaint,
-                    text = row.label,
-                    centerX = rowHeaderWidthPx * 0.5f,
-                    centerY = (clippedTop + clippedBottom) * 0.5f,
-                    colorArgb = (if (isHighlighted) activeHeaderTextColor else headerTextColor).toArgb(),
-                )
-            }
-        }
-        drawLine(
-            color = borderColor,
-            start = Offset(rowHeaderWidthPx, colHeaderHeightPx),
-            end = Offset(rowHeaderWidthPx, size.height),
-            strokeWidth = 1.dp.toPx(),
-        )
-
-        // 4. Top-left Select-All corner cell
-        drawRect(
-            color = headerBgColor,
-            topLeft = Offset.Zero,
-            size = Size(rowHeaderWidthPx, colHeaderHeightPx),
-        )
-        drawLine(
-            color = borderColor,
-            start = Offset(rowHeaderWidthPx, 0f),
-            end = Offset(rowHeaderWidthPx, colHeaderHeightPx),
-            strokeWidth = 1.dp.toPx(),
-        )
-        drawLine(
-            color = borderColor,
-            start = Offset(0f, colHeaderHeightPx),
-            end = Offset(rowHeaderWidthPx, colHeaderHeightPx),
-            strokeWidth = 1.dp.toPx(),
-        )
-
-        // 5. Live touch-resize dashed guide line
-        activeResizeGuideState.value?.let { guide ->
-            val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
-            if (guide.axis == CalcHeaderAxis.COLUMN) {
-                drawLine(
-                    color = resizeGuideColor,
-                    start = Offset(guide.guideScreenPx, 0f),
-                    end = Offset(guide.guideScreenPx, size.height),
-                    strokeWidth = 2.dp.toPx(),
-                    pathEffect = dash,
+            val axis = if (region == CalcHeaderTouchRegion.COLUMN_HEADER) CalcHeaderAxis.COLUMN else CalcHeaderAxis.ROW
+            val pointerCoord = if (axis == CalcHeaderAxis.COLUMN) x else y
+            val visibleHeaders = computeVisibleCalcHeaders(axis, latestCalcState, viewportController)
+            val dividerTarget = if (!latestIsReadOnly) {
+                hitTestCalcHeaderDivider(
+                    pointerPx = pointerCoord,
+                    axis = axis,
+                    visibleHeaders = visibleHeaders,
+                    viewportController = viewportController,
+                    hitSlopPx = dividerHitSlopPx,
                 )
             } else {
-                drawLine(
-                    color = resizeGuideColor,
-                    start = Offset(0f, guide.guideScreenPx),
-                    end = Offset(size.width, guide.guideScreenPx),
-                    strokeWidth = 2.dp.toPx(),
-                    pathEffect = dash,
+                null
+            }
+
+            fun selectHeaderUnderPointer() {
+                val cellTarget = hitTestCalcHeaderCell(
+                    pointerPx = pointerCoord,
+                    axis = axis,
+                    visibleHeaders = visibleHeaders,
+                    viewportController = viewportController,
                 )
+                if (cellTarget != null) {
+                    latestOnHeaderTap(axis, cellTarget.index)
+                }
+            }
+
+            if (dividerTarget != null) {
+                // A divider only resizes once the finger really moved; a tap on it selects the
+                // header underneath, and a cancelled gesture changes nothing.
+                var lastCoord = pointerCoord
+                var resizing = false
+                val completed = try {
+                    drag(down.id) { change ->
+                        change.consume()
+                        val coord = if (axis == CalcHeaderAxis.COLUMN) change.position.x else change.position.y
+                        if (!resizing && kotlin.math.abs(coord - pointerCoord) > viewConfiguration.touchSlop) {
+                            resizing = true
+                        }
+                        if (resizing) {
+                            lastCoord = coord
+                            activeResizeGuideState.value = ActiveHeaderResizeGuide(axis, dividerTarget, lastCoord)
+                        }
+                    }
+                } finally {
+                    activeResizeGuideState.value = null
+                }
+                when {
+                    !completed -> Unit
+                    resizing -> {
+                        val (tx, ty) = viewportController.screenPointToDocumentTwips(
+                            if (axis == CalcHeaderAxis.COLUMN) lastCoord else 0f,
+                            if (axis == CalcHeaderAxis.ROW) lastCoord else 0f,
+                        )
+                        val resizedTwips = computeResizedHeaderTwips(
+                            axis = axis,
+                            entry = dividerTarget,
+                            draggedEndTwip = if (axis == CalcHeaderAxis.COLUMN) tx else ty,
+                        )
+                        latestOnResize(axis, dividerTarget.index, resizedTwips)
+                    }
+                    else -> selectHeaderUnderPointer()
+                }
+            } else {
+                selectHeaderUnderPointer()
             }
         }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            // Subscribe strictly in draw phase for 60/120fps pan/zoom without recomposition.
+            viewportRevisionProvider()
+
+            val activeCol = selectionOverlay.cellCursor?.column
+            val activeRow = selectionOverlay.cellCursor?.row
+            val selectionArea = selectionOverlay.cellSelectionArea
+
+            // 1. Freeze Panes grid lines (drawn underneath headers, over sheet tiles)
+            if (calcState.isFrozenPanes) {
+                if (calcState.frozenColumnCount > 0) {
+                    val freezeXTwip = computeCalcHeaderStartTwip(
+                        index = calcState.frozenColumnCount,
+                        defaultSizeTwips = CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS,
+                        customSizesTwips = calcState.columnWidthsTwips,
+                    )
+                    val freezeXPx = viewportController.documentTwipRectToScreenRect(
+                        TwipRect(Twip(freezeXTwip), Twip.ZERO, Twip(10L), Twip(10L)),
+                    ).left
+                    if (freezeXPx > rowHeaderWidthPx && freezeXPx < size.width) {
+                        drawLine(
+                            color = freezeLineColor,
+                            start = Offset(freezeXPx, colHeaderHeightPx),
+                            end = Offset(freezeXPx, size.height),
+                            strokeWidth = 2.5.dp.toPx(),
+                        )
+                    }
+                }
+                if (calcState.frozenRowCount > 0) {
+                    val freezeYTwip = computeCalcHeaderStartTwip(
+                        index = calcState.frozenRowCount,
+                        defaultSizeTwips = CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS,
+                        customSizesTwips = calcState.rowHeightsTwips,
+                    )
+                    val freezeYPx = viewportController.documentTwipRectToScreenRect(
+                        TwipRect(Twip.ZERO, Twip(freezeYTwip), Twip(10L), Twip(10L)),
+                    ).top
+                    if (freezeYPx > colHeaderHeightPx && freezeYPx < size.height) {
+                        drawLine(
+                            color = freezeLineColor,
+                            start = Offset(rowHeaderWidthPx, freezeYPx),
+                            end = Offset(size.width, freezeYPx),
+                            strokeWidth = 2.5.dp.toPx(),
+                        )
+                    }
+                }
+            }
+
+            // 2. Column header strip (A, B, C...)
+            drawRect(
+                color = headerBgColor,
+                topLeft = Offset(rowHeaderWidthPx, 0f),
+                size = Size((size.width - rowHeaderWidthPx).coerceAtLeast(0f), colHeaderHeightPx),
+            )
+            val visibleCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, viewportController)
+            for (col in visibleCols) {
+                val leftPx = headerStartScreenPx(CalcHeaderAxis.COLUMN, col, viewportController)
+                val rightPx = headerEndScreenPx(CalcHeaderAxis.COLUMN, col, viewportController)
+                if (rightPx <= rowHeaderWidthPx || leftPx >= size.width) continue
+                val clippedLeft = leftPx.coerceAtLeast(rowHeaderWidthPx)
+                val clippedRight = rightPx.coerceAtMost(size.width)
+                val isHighlighted = col.index == activeCol || (
+                    selectionArea != null &&
+                        col.endTwip.value > selectionArea.x.value &&
+                        col.startTwip.value < selectionArea.right.value
+                    )
+                if (isHighlighted) {
+                    drawRect(
+                        color = activeHeaderBgColor,
+                        topLeft = Offset(clippedLeft, 0f),
+                        size = Size((clippedRight - clippedLeft).coerceAtLeast(0f), colHeaderHeightPx),
+                    )
+                }
+                drawLine(
+                    color = borderColor,
+                    start = Offset(rightPx, 0f),
+                    end = Offset(rightPx, colHeaderHeightPx),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                if (clippedRight - clippedLeft >= 16f) {
+                    drawCenteredHeaderLabel(
+                        paint = labelPaint,
+                        text = col.label,
+                        centerX = (clippedLeft + clippedRight) * 0.5f,
+                        centerY = colHeaderHeightPx * 0.5f,
+                        colorArgb = (if (isHighlighted) activeHeaderTextColor else headerTextColor).toArgb(),
+                    )
+                }
+            }
+            drawLine(
+                color = borderColor,
+                start = Offset(rowHeaderWidthPx, colHeaderHeightPx),
+                end = Offset(size.width, colHeaderHeightPx),
+                strokeWidth = 1.dp.toPx(),
+            )
+
+            // 3. Row header strip (1, 2, 3...)
+            drawRect(
+                color = headerBgColor,
+                topLeft = Offset(0f, colHeaderHeightPx),
+                size = Size(rowHeaderWidthPx, (size.height - colHeaderHeightPx).coerceAtLeast(0f)),
+            )
+            val visibleRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, calcState, viewportController)
+            for (row in visibleRows) {
+                val topPx = headerStartScreenPx(CalcHeaderAxis.ROW, row, viewportController)
+                val bottomPx = headerEndScreenPx(CalcHeaderAxis.ROW, row, viewportController)
+                if (bottomPx <= colHeaderHeightPx || topPx >= size.height) continue
+                val clippedTop = topPx.coerceAtLeast(colHeaderHeightPx)
+                val clippedBottom = bottomPx.coerceAtMost(size.height)
+                val isHighlighted = row.index == activeRow || (
+                    selectionArea != null &&
+                        row.endTwip.value > selectionArea.y.value &&
+                        row.startTwip.value < selectionArea.bottom.value
+                    )
+                if (isHighlighted) {
+                    drawRect(
+                        color = activeHeaderBgColor,
+                        topLeft = Offset(0f, clippedTop),
+                        size = Size(rowHeaderWidthPx, (clippedBottom - clippedTop).coerceAtLeast(0f)),
+                    )
+                }
+                drawLine(
+                    color = borderColor,
+                    start = Offset(0f, bottomPx),
+                    end = Offset(rowHeaderWidthPx, bottomPx),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                if (clippedBottom - clippedTop >= 12f) {
+                    drawCenteredHeaderLabel(
+                        paint = labelPaint,
+                        text = row.label,
+                        centerX = rowHeaderWidthPx * 0.5f,
+                        centerY = (clippedTop + clippedBottom) * 0.5f,
+                        colorArgb = (if (isHighlighted) activeHeaderTextColor else headerTextColor).toArgb(),
+                    )
+                }
+            }
+            drawLine(
+                color = borderColor,
+                start = Offset(rowHeaderWidthPx, colHeaderHeightPx),
+                end = Offset(rowHeaderWidthPx, size.height),
+                strokeWidth = 1.dp.toPx(),
+            )
+
+            // 4. Top-left Select-All corner cell
+            drawRect(
+                color = headerBgColor,
+                topLeft = Offset.Zero,
+                size = Size(rowHeaderWidthPx, colHeaderHeightPx),
+            )
+            drawLine(
+                color = borderColor,
+                start = Offset(rowHeaderWidthPx, 0f),
+                end = Offset(rowHeaderWidthPx, colHeaderHeightPx),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawLine(
+                color = borderColor,
+                start = Offset(0f, colHeaderHeightPx),
+                end = Offset(rowHeaderWidthPx, colHeaderHeightPx),
+                strokeWidth = 1.dp.toPx(),
+            )
+
+            // 5. Live touch-resize dashed guide line
+            activeResizeGuideState.value?.let { guide ->
+                val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                if (guide.axis == CalcHeaderAxis.COLUMN) {
+                    drawLine(
+                        color = resizeGuideColor,
+                        start = Offset(guide.guideScreenPx, 0f),
+                        end = Offset(guide.guideScreenPx, size.height),
+                        strokeWidth = 2.dp.toPx(),
+                        pathEffect = dash,
+                    )
+                } else {
+                    drawLine(
+                        color = resizeGuideColor,
+                        start = Offset(0f, guide.guideScreenPx),
+                        end = Offset(size.width, guide.guideScreenPx),
+                        strokeWidth = 2.dp.toPx(),
+                        pathEffect = dash,
+                    )
+                }
+            }
+        }
+        // Column strip (corner included) and row strip: the only areas that take touches. Pinned to the
+        // absolute top-left like the drawing above (a Canvas is not mirrored): Box's default TopStart
+        // would put the row strip on the right edge in a right-to-left locale.
+        Box(
+            modifier = Modifier
+                .align(AbsoluteAlignment.TopLeft)
+                .fillMaxWidth()
+                .height(CALC_COLUMN_HEADER_HEIGHT_DP.dp)
+                .pointerInput(viewportController, colHeaderHeightPx, rowHeaderWidthPx, block = headerGestures),
+        )
+        Box(
+            modifier = Modifier
+                .align(AbsoluteAlignment.TopLeft)
+                .fillMaxHeight()
+                .width(CALC_ROW_HEADER_WIDTH_DP.dp)
+                .pointerInput(viewportController, colHeaderHeightPx, rowHeaderWidthPx, block = headerGestures),
+        )
     }
 }
 

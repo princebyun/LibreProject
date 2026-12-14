@@ -2,14 +2,17 @@
 #
 # Modeled after HopAppProject's zero-bloat local APK workflow:
 #   1. Release APK only by default (Debug APK skipped unless -DebugBuild is explicitly passed)
-#   2. Compiles liblok_bridge.so directly via NDK clang++ (-Wl,-z,max-page-size=16384)
-#   3. Quiet Gradle execution (redirects verbose task logs to temp file; dumps tail only on failure)
-#   4. Verifies 16KB ELF PT_LOAD alignment, STORED uncompressed jniLibs, and v2 signature (when signed)
-#   5. Copies only the final artifact to dist-apk/
-#   6. Immediately stops Gradle daemons (--stop) and removes all build/cache/staged intermediates
+#   2. Bundles pinned LibreOfficeKit 26.2.7.3 (liblo-native-code.so + 12 NSS .so + runtime assets)
+#      from LIBRE_LOK_PREBUILT_DIR or ~/.libre-lok-prebuilt/26.2.7.3; blocks accidental
+#      preview-only Release APKs unless -PreviewOnly is explicitly passed
+#   3. Compiles liblok_bridge.so directly via NDK clang++ (-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
+#   4. Quiet Gradle execution (redirects verbose task logs to temp file; dumps tail only on failure)
+#   5. Verifies 16KB ELF PT_LOAD alignment, STORED uncompressed jniLibs, Full-LOK bundle presence, and v2 signature
+#   6. Copies only the final artifact to dist-apk/
+#   7. Immediately stops Gradle daemons (--stop) and removes all build/cache/staged intermediates (preserving prebuilt cache)
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 [-Release] [-DebugBuild] [-Aab] [-AbiList "arm64-v8a,x86_64"] [-KeepCache]
+#   powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 [-Release] [-DebugBuild] [-Aab] [-AbiList "arm64-v8a,x86_64"] [-LokPrebuiltDir "..."] [-PreviewOnly] [-KeepCache]
 
 [CmdletBinding()]
 param(
@@ -17,10 +20,29 @@ param(
     [switch]$DebugBuild,
     [switch]$Aab,
     [string]$AbiList = "arm64-v8a,x86_64",
+    [string]$LokPrebuiltDir = "",
+    [switch]$PreviewOnly,
     [switch]$KeepCache
 )
 
 $ErrorActionPreference = "Stop"
+
+$LOK_PINNED_VERSION = "26.2.7.3"
+$LOK_REQUIRED_SOS = @(
+    "liblo-native-code.so",
+    "libfreebl3.so",
+    "libnspr4.so",
+    "libnss3.so",
+    "libnssckbi.so",
+    "libnssdbm3.so",
+    "libnssutil3.so",
+    "libplc4.so",
+    "libplds4.so",
+    "libsmime3.so",
+    "libsoftokn3.so",
+    "libsqlite3.so",
+    "libssl3.so"
+)
 
 $mode = if ($DebugBuild) { "debug" } else { "release" }
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -63,10 +85,10 @@ function Remove-BuildCaches([string]$TargetRoot) {
             Remove-Item -Path $t -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    # Remove all script-staged .so libraries (liblok_bridge.so, libc++_shared.so, liblo-native-code.so, NSS libs).
     $jniRoot = Join-Path $TargetRoot "core\lok-engine\src\main\jniLibs"
     if (Test-Path $jniRoot) {
-        Get-ChildItem -Path $jniRoot -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -eq "liblok_bridge.so" -or $_.Name -eq "libc++_shared.so" } |
+        Get-ChildItem -Path $jniRoot -Recurse -File -Filter "*.so" -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
         Get-ChildItem -Path $jniRoot -Recurse -Directory -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending |
@@ -78,6 +100,15 @@ function Remove-BuildCaches([string]$TargetRoot) {
         if ((Get-ChildItem -Path $jniRoot -Force -ErrorAction SilentlyContinue).Count -eq 0) {
             Remove-Item -Path $jniRoot -Force -ErrorAction SilentlyContinue
         }
+    }
+    # Remove script-staged LibreOffice runtime assets (prebuilt cache itself is untouched).
+    $stagedMarker = Join-Path $TargetRoot "core\lok-engine\.staged_lok_assets.marker"
+    $stagedAssets = Join-Path $TargetRoot "core\lok-engine\src\main\assets"
+    if (Test-Path $stagedMarker) {
+        if (Test-Path $stagedAssets) {
+            Remove-Item -Path $stagedAssets -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Remove-Item -Path $stagedMarker -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -115,7 +146,39 @@ function Resolve-AndroidNdk([string]$SdkDir) {
     throw "Android NDK not found under $ndkParent."
 }
 
-function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]]$AllowedAbis) {
+function Resolve-LokPrebuilt([string]$ExplicitDir, [string[]]$RequiredAbis) {
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
+        $candidates += $ExplicitDir
+    } else {
+        if (-not [string]::IsNullOrWhiteSpace($env:LIBRE_LOK_PREBUILT_DIR)) {
+            $candidates += $env:LIBRE_LOK_PREBUILT_DIR
+        }
+        $candidates += (Join-Path $env:USERPROFILE ".libre-lok-prebuilt\$LOK_PINNED_VERSION")
+    }
+
+    foreach ($cand in $candidates) {
+        if (-not (Test-Path $cand)) { continue }
+        $missing = @()
+        if (-not (Test-Path (Join-Path $cand "assets\program\fundamentalrc"))) { $missing += "assets/program/fundamentalrc" }
+        if (-not (Test-Path (Join-Path $cand "assets\unpack\program\sofficerc"))) { $missing += "assets/unpack/program/sofficerc" }
+        foreach ($abi in $RequiredAbis) {
+            foreach ($so in $LOK_REQUIRED_SOS) {
+                if (-not (Test-Path (Join-Path $cand "jniLibs\$abi\$so"))) {
+                    $missing += "jniLibs/$abi/$so"
+                }
+            }
+        }
+        if ($missing.Count -eq 0) {
+            return @{ Found = $true; Path = (Resolve-Path $cand).Path; Missing = @() }
+        }
+        return @{ Found = $false; Path = $cand; Missing = $missing }
+    }
+
+    return @{ Found = $false; Path = $candidates[0]; Missing = @("prebuilt directory not found") }
+}
+
+function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]]$AllowedAbis, [bool]$ExpectFullLok) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $isApk = $ArchivePath.EndsWith(".apk", [System.StringComparison]::OrdinalIgnoreCase)
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
@@ -127,6 +190,7 @@ function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]
             throw "No .so libraries found inside $ArchivePath"
         }
         $lokBridgeAbis = New-Object System.Collections.Generic.HashSet[string]
+        $lokCoreAbis = New-Object System.Collections.Generic.HashSet[string]
         foreach ($entry in $soEntries) {
             if ($entry.FullName -notmatch "(?:^|/)lib/([^/]+)/([^/]+\.so)$") {
                 throw "Unexpected .so layout in ${ArchivePath}: $($entry.FullName)"
@@ -138,6 +202,9 @@ function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]
             }
             if ($soName -eq "liblok_bridge.so") {
                 [void]$lokBridgeAbis.Add($abi)
+            }
+            if ($soName -eq "liblo-native-code.so") {
+                [void]$lokCoreAbis.Add($abi)
             }
             if ($isApk -and $entry.Length -ne $entry.CompressedLength) {
                 throw "Compressed .so inside APK (must be STORED): ${ArchivePath}!$($entry.FullName)"
@@ -161,8 +228,19 @@ function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]
             if (-not $lokBridgeAbis.Contains($reqAbi)) {
                 throw "Missing liblok_bridge.so for ABI $reqAbi in $ArchivePath"
             }
+            if ($ExpectFullLok -and -not $lokCoreAbis.Contains($reqAbi)) {
+                throw "Missing liblo-native-code.so for ABI $reqAbi in $ArchivePath"
+            }
         }
-        Write-Output "    PASS: Verified $($soEntries.Count) .so binary(ies) in $(Split-Path -Leaf $ArchivePath) (16KB PT_LOAD + 64-bit ABIs$(if ($isApk) { ' + STORED' }))"
+        if ($ExpectFullLok) {
+            $hasFundamental = ($zip.Entries | Where-Object { $_.FullName -match "(?:^|/)assets/program/fundamentalrc$" }).Count -gt 0
+            $hasSofficeRc = ($zip.Entries | Where-Object { $_.FullName -match "(?:^|/)assets/unpack/program/sofficerc$" }).Count -gt 0
+            if (-not $hasFundamental -or -not $hasSofficeRc) {
+                throw "Missing LibreOffice runtime assets (fundamentalrc / sofficerc) inside $ArchivePath"
+            }
+        }
+        $engineTag = if ($ExpectFullLok) { " + Full LOK $LOK_PINNED_VERSION" } else { " + Preview-Only" }
+        Write-Output "    PASS: Verified $($soEntries.Count) .so binary(ies) in $(Split-Path -Leaf $ArchivePath) (16KB PT_LOAD + 64-bit ABIs$(if ($isApk) { ' + STORED' })$engineTag)"
     } finally {
         $zip.Dispose()
         if (Test-Path $tempDir) { Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -171,7 +249,31 @@ function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]
 
 $cleanupDone = $false
 try {
-    Write-Output "==> [1/5] Resolving toolchain (mode=$mode, abi=$AbiList, aab=$($Aab.IsPresent))..."
+    $targetAbis = @($AbiList -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+    $useFullLok = $false
+    $resolvedPrebuiltPath = $null
+
+    if (-not $PreviewOnly) {
+        $prebuiltCheck = Resolve-LokPrebuilt -ExplicitDir $LokPrebuiltDir -RequiredAbis $targetAbis
+        if ($prebuiltCheck.Found) {
+            $useFullLok = $true
+            $resolvedPrebuiltPath = $prebuiltCheck.Path
+        } elseif ($mode -eq "release" -or -not [string]::IsNullOrWhiteSpace($LokPrebuiltDir)) {
+            $missingPreview = ($prebuiltCheck.Missing | Select-Object -First 6) -join ", "
+            throw @"
+Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAbis -join ',')] at: $($prebuiltCheck.Path)
+  Missing: $missingPreview
+  To fetch the pinned 16KB-aligned LibreOfficeKit $LOK_PINNED_VERSION engine (outside Git):
+    powershell -ExecutionPolicy Bypass -File scripts/fetch-lok-prebuilt.ps1 -AbiList $($targetAbis -join ',')
+  Or, if you intentionally want a read-only preview APK without editing support, pass: -PreviewOnly
+"@
+        } else {
+            Write-Warning "LibreOfficeKit prebuilt not found; Debug build will package read-only Embedded Preview mode."
+        }
+    }
+
+    $engineSummary = if ($useFullLok) { "FULL LibreOfficeKit $LOK_PINNED_VERSION (editable)" } else { "EMBEDDED PREVIEW ONLY (read-only)" }
+    Write-Output "==> [1/5] Resolving toolchain (mode=$mode, abi=$($targetAbis -join ','), aab=$($Aab.IsPresent), engine=$engineSummary)..."
     $javaHome = Resolve-JavaHome
     $sdkDir = Resolve-AndroidSdk $repoRoot
     $ndkDir = Resolve-AndroidNdk $sdkDir
@@ -186,10 +288,9 @@ try {
     $env:NDK_HOME = $ndkDir
     $env:ANDROID_NDK_HOME = $ndkDir
 
-    Write-Output "==> [2/5] Compiling native C++20 liblok_bridge.so (16KB ELF aligned) directly via NDK clang++..."
+    Write-Output "==> [2/5] Compiling liblok_bridge.so (16KB ELF aligned) and staging native engine..."
     $cppDir = Join-Path $repoRoot "core\lok-engine\src\main\cpp"
     $jniLibsDir = Join-Path $repoRoot "core\lok-engine\src\main\jniLibs"
-    $targetAbis = @($AbiList -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
 
     foreach ($abi in $targetAbis) {
         switch ($abi) {
@@ -218,6 +319,7 @@ try {
             "-Wall", "-Wextra", "-Wno-unused-parameter",
             "-Wl,-soname,liblok_bridge.so",
             "-Wl,-z,max-page-size=16384",
+            "-Wl,-z,common-page-size=16384",
             "-Wl,--no-undefined",
             "-I$cppDir",
             (Join-Path $cppDir "lok_bridge_jni.cpp"),
@@ -229,8 +331,25 @@ try {
         & $stripExe --strip-unneeded $outSo
         if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed for $abi (exit $LASTEXITCODE)" }
         Copy-Item -Path $sysrootCpp -Destination (Join-Path $abiOut "libc++_shared.so") -Force
+
+        if ($useFullLok) {
+            foreach ($so in $LOK_REQUIRED_SOS) {
+                Copy-Item -Path (Join-Path $resolvedPrebuiltPath "jniLibs\$abi\$so") -Destination (Join-Path $abiOut $so) -Force
+            }
+        }
     }
-    Write-Output "    Compiled & stripped liblok_bridge.so + libc++_shared.so for: $($targetAbis -join ',')"
+
+    if ($useFullLok) {
+        $stagedAssets = Join-Path $repoRoot "core\lok-engine\src\main\assets"
+        $stagedMarker = Join-Path $repoRoot "core\lok-engine\.staged_lok_assets.marker"
+        if (Test-Path $stagedAssets) { Remove-Item -Path $stagedAssets -Recurse -Force }
+        New-Item -ItemType Directory -Path $stagedAssets -Force | Out-Null
+        Copy-Item -Path (Join-Path $resolvedPrebuiltPath "assets\*") -Destination $stagedAssets -Recurse -Force
+        Set-Content -Path $stagedMarker -Value $resolvedPrebuiltPath -NoNewline
+        Write-Output "    Staged Full LibreOfficeKit $LOK_PINNED_VERSION (.so x $($LOK_REQUIRED_SOS.Count) per ABI + runtime assets) from: $resolvedPrebuiltPath"
+    } else {
+        Write-Output "    Compiled & stripped liblok_bridge.so + libc++_shared.so for: $($targetAbis -join ',') (Preview-Only)"
+    }
 
     Write-Output "==> [3/5] Running quiet Gradle packaging (log redirected to temp file)..."
     $tasks = @($(if ($mode -eq "release") { ":app:assembleRelease" } else { ":app:assembleDebug" }))
@@ -271,12 +390,12 @@ try {
     }
     if (-not $builtApk) { throw "Expected APK not found under $apkOutDir" }
 
-    Verify-Archive16Kb -ArchivePath $builtApk -ReadelfExe $readelfExe -AllowedAbis $targetAbis
+    Verify-Archive16Kb -ArchivePath $builtApk -ReadelfExe $readelfExe -AllowedAbis $targetAbis -ExpectFullLok $useFullLok
 
     $builtAab = Join-Path $repoRoot "app\build\outputs\bundle\release\app-release.aab"
     if ($Aab) {
         if (-not (Test-Path $builtAab)) { throw "Expected AAB not found: $builtAab" }
-        Verify-Archive16Kb -ArchivePath $builtAab -ReadelfExe $readelfExe -AllowedAbis $targetAbis
+        Verify-Archive16Kb -ArchivePath $builtAab -ReadelfExe $readelfExe -AllowedAbis $targetAbis -ExpectFullLok $useFullLok
     }
 
     if (-not $isUnsigned) {
@@ -293,8 +412,9 @@ try {
 
     $appGradle = Get-Content (Join-Path $repoRoot "app\build.gradle.kts") -Raw
     $appVersion = if ($appGradle -match 'versionName\s*=\s*"([^"]+)"') { $Matches[1] } else { "1.0.0" }
-    $abiTag = if ($targetAbis.Count -eq 1 -and $targetAbis[0] -eq "arm64-v8a") { "-arm64" } else { "" }
-    $suffix = if ($isUnsigned) { "release-unsigned" } else { $mode }
+    $abiTag = if ($targetAbis.Count -eq 1 -and $targetAbis[0] -eq "arm64-v8a") { "-arm64" } elseif ($targetAbis.Count -eq 1 -and $targetAbis[0] -eq "x86_64") { "-x86_64" } else { "" }
+    $previewTag = if (-not $useFullLok) { "-preview" } else { "" }
+    $suffix = if ($isUnsigned) { "release$previewTag-unsigned" } else { "$mode$previewTag" }
 
     $distDir = Join-Path $repoRoot "dist-apk"
     New-Item -ItemType Directory -Path $distDir -Force | Out-Null
@@ -303,7 +423,7 @@ try {
 
     $finalAab = $null
     if ($Aab) {
-        $finalAab = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-release.aab"
+        $finalAab = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-release$previewTag.aab"
         Copy-Item -Path $builtAab -Destination $finalAab -Force
     }
 
@@ -333,6 +453,7 @@ try {
 
     Write-Output ""
     Write-Output "=== Build Summary ==="
+    Write-Output "  Engine     : $engineSummary"
     Write-Output "  APK        : $finalApk ($apkMb MB / $($apkItem.Length) bytes)"
     Write-Output "  SHA-256    : $apkHash"
     if ($finalAab) {

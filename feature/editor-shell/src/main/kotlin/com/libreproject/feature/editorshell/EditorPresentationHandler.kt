@@ -140,6 +140,16 @@ internal class EditorPresentationHandler(
                     )
                 }
             }
+            is EditorIntent.UpdateStarMathCursor -> {
+                uiState.update { current ->
+                    val maxLen = current.starMathState.markupText.length
+                    current.copy(
+                        starMathState = current.starMathState.copy(
+                            cursorPosition = intent.cursorPosition.coerceIn(0, maxLen),
+                        ),
+                    )
+                }
+            }
             is EditorIntent.InsertStarMathSymbol -> {
                 uiState.update { current ->
                     val cur = current.starMathState

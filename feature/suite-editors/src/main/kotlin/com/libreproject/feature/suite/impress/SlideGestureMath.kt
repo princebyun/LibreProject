@@ -1,9 +1,46 @@
 package com.libreproject.feature.suite.impress
 
+import android.view.KeyEvent
 import kotlin.math.abs
 
-/** Pure gesture decisions of the slideshow stage and the slide sorter, kept testable off-device. */
+enum class SlideshowRemoteAction {
+    NEXT_SLIDE,
+    PREVIOUS_SLIDE,
+    EXIT_SLIDESHOW,
+}
+
+/** Pure gesture & remote-key decisions of the slideshow stage and slide sorter, kept testable off-device. */
 object SlideGestureMath {
+
+    /**
+     * Maps hardware keyboard / Bluetooth presentation clicker [nativeKeyCode] events into
+     * slideshow navigation actions. Dedicated clicker/media keys (`PAGE_DOWN`/`PAGE_UP`,
+     * `VOLUME_DOWN`/`VOLUME_UP`, `ESCAPE`) work regardless of speaker-notes focus; typing keys
+     * (`SPACE`, `ENTER`, `DPAD_*`, `DEL`) are passed through to the speaker notes field while focused.
+     */
+    fun remoteKeyAction(nativeKeyCode: Int, isTextFieldFocused: Boolean): SlideshowRemoteAction? {
+        when (nativeKeyCode) {
+            KeyEvent.KEYCODE_PAGE_DOWN,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            KeyEvent.KEYCODE_MEDIA_NEXT -> return SlideshowRemoteAction.NEXT_SLIDE
+            KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> return SlideshowRemoteAction.PREVIOUS_SLIDE
+            KeyEvent.KEYCODE_ESCAPE -> return SlideshowRemoteAction.EXIT_SLIDESHOW
+        }
+        if (isTextFieldFocused) return null
+        return when (nativeKeyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER -> SlideshowRemoteAction.NEXT_SLIDE
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DEL -> SlideshowRemoteAction.PREVIOUS_SLIDE
+            else -> null
+        }
+    }
 
     /**
      * Slide step for a finished stage gesture: a horizontal swipe of at least [swipeThresholdPx]

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -26,12 +27,14 @@ namespace {
 
 JavaVM* gJvm = nullptr;
 jobject gBridgeGlobalRef = nullptr;
+jobject gAssetManagerGlobalRef = nullptr;
 jmethodID gOnNativeCallbackMethod = nullptr;
 
 std::mutex gRuntimeMutex;
 void* gLoDlHandle = nullptr;
 LibreOfficeKit* gLokOffice = nullptr;
 bool gUsingFullLok = false;
+bool gAndroidBootstrapDone = false;
 std::atomic<int64_t> gNextDocHandle{1};
 
 // nativeOpenDocument results other than a handle (> 0). Mirrored in NativeLokBridge.kt.
@@ -40,6 +43,37 @@ constexpr jlong kOpenPasswordRequired = -2;
 constexpr jlong kOpenPasswordToModifyRequired = -3;
 constexpr jlong kOpenWrongPassword = -4;
 constexpr jlong kOpenWrongPasswordToModify = -5;
+
+/**
+ * RAII owner for AHardwareBuffer acquired from a Java HardwareBuffer.
+ * AHardwareBuffer_fromHardwareBuffer returns a non-owning pointer, so acquiring a native reference
+ * guarantees the buffer cannot be destroyed underneath us if Kotlin closes it on tile cancellation.
+ */
+class ScopedHardwareBuffer {
+public:
+    ScopedHardwareBuffer(JNIEnv* env, jobject jBuffer) {
+        if (jBuffer) {
+            buffer_ = AHardwareBuffer_fromHardwareBuffer(env, jBuffer);
+            if (buffer_) {
+                AHardwareBuffer_acquire(buffer_);
+            }
+        }
+    }
+
+    ~ScopedHardwareBuffer() {
+        if (buffer_) {
+            AHardwareBuffer_release(buffer_);
+        }
+    }
+
+    ScopedHardwareBuffer(const ScopedHardwareBuffer&) = delete;
+    ScopedHardwareBuffer& operator=(const ScopedHardwareBuffer&) = delete;
+
+    AHardwareBuffer* get() const { return buffer_; }
+
+private:
+    AHardwareBuffer* buffer_ = nullptr;
+};
 
 /**
  * One native document. In the embedded preview runtime (no liblo-native-code.so) [lokDoc] stays
@@ -61,6 +95,15 @@ struct PasswordRequest {
     bool toModify = false;
 };
 PasswordRequest* gActivePasswordRequest = nullptr;
+
+void freeLokString(char* ptr) {
+    if (!ptr) return;
+    if (LIBREOFFICEKIT_HAS(gLokOffice, freeError)) {
+        gLokOffice->pClass->freeError(ptr);
+    } else {
+        std::free(ptr);
+    }
+}
 
 void appendUtf8(std::string& out, uint32_t cp) {
     if (cp < 0x80) {
@@ -212,7 +255,7 @@ void lokDocumentCallbackTrampoline(int nType, const char* pPayload, void* pData)
  */
 void lokOfficeCallbackTrampoline(int nType, const char* pPayload, void* /*pData*/) {
     if (nType != LOK_CALLBACK_DOCUMENT_PASSWORD && nType != LOK_CALLBACK_DOCUMENT_PASSWORD_TO_MODIFY) return;
-    if (!gLokOffice || !gLokOffice->pClass || !gLokOffice->pClass->setDocumentPassword) return;
+    if (!LIBREOFFICEKIT_HAS(gLokOffice, setDocumentPassword)) return;
     PasswordRequest* request = gActivePasswordRequest;
     const char* answer = nullptr;
     if (request) {
@@ -237,6 +280,10 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
     JNIEnv* env,
     jobject thiz,
     jstring jNativeLibDir,
+    jstring jDataDir,
+    jstring jCacheDir,
+    jstring jApkFile,
+    jobject jAssetManager,
     jstring jUserProfileDir) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
 
@@ -255,44 +302,101 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
     }
 
     const std::string libDir = jstringToStdString(env, jNativeLibDir);
+    const std::string dataDir = jstringToStdString(env, jDataDir);
+    const std::string apkFile = jstringToStdString(env, jApkFile);
     const std::string profileDir = jstringToStdString(env, jUserProfileDir);
     const std::string candidatePath = libDir.empty()
         ? "liblo-native-code.so"
         : (libDir + "/liblo-native-code.so");
 
-    gLoDlHandle = dlopen(candidatePath.c_str(), RTLD_LAZY);
+    // If NativeLokBridge already loaded liblo-native-code.so via System.loadLibrary, reuse that
+    // handle so its JNI_OnLoad and DT_NEEDED NSS libraries stay in the app linker namespace.
+    if (!gLoDlHandle) {
+        gLoDlHandle = dlopen("liblo-native-code.so", RTLD_NOLOAD | RTLD_LAZY);
+    }
     if (!gLoDlHandle) {
         gLoDlHandle = dlopen("liblo-native-code.so", RTLD_LAZY);
     }
+    if (!gLoDlHandle && !libDir.empty()) {
+        gLoDlHandle = dlopen(candidatePath.c_str(), RTLD_LAZY);
+    }
 
     if (gLoDlHandle) {
-        auto init2 = reinterpret_cast<LokInit2Fn>(dlsym(gLoDlHandle, "libreofficekit_hook_2"));
-        if (init2) {
-            gLokOffice = init2(libDir.c_str(), profileDir.c_str());
-        } else {
-            auto init1 = reinterpret_cast<LokInitFn>(dlsym(gLoDlHandle, "libreofficekit_hook"));
-            if (init1) {
-                gLokOffice = init1(libDir.c_str());
+        if (gJvm) {
+            auto setJavaVm = reinterpret_cast<LokSetJavaVmFn>(dlsym(gLoDlHandle, "libreofficekit_set_javavm"));
+            if (setJavaVm) {
+                setJavaVm(gJvm);
             }
         }
+
+        auto androidInit = reinterpret_cast<LokAndroidInitFn>(dlsym(gLoDlHandle, "libreofficekit_initialize"));
+        auto init1 = reinterpret_cast<LokInitFn>(dlsym(gLoDlHandle, "libreofficekit_hook"));
+        auto init2 = reinterpret_cast<LokInit2Fn>(dlsym(gLoDlHandle, "libreofficekit_hook_2"));
+
+        if (androidInit && jDataDir && jCacheDir && jApkFile && jAssetManager && !dataDir.empty() && !apkFile.empty()) {
+            if (!gAndroidBootstrapDone) {
+                if (!gAssetManagerGlobalRef) {
+                    // Keep the Java AssetManager pinned while native_asset_manager holds its AAssetManager*.
+                    gAssetManagerGlobalRef = env->NewGlobalRef(jAssetManager);
+                }
+                setenv("SAL_LOK_OPTIONS", "compact_fonts", 0);
+                jboolean ok = androidInit(env, jDataDir, jCacheDir, jApkFile, gAssetManagerGlobalRef);
+                if (ok != JNI_TRUE) {
+                    LOGE("libreofficekit_initialize failed (dataDir=%s, apk=%s)", dataDir.c_str(), apkFile.c_str());
+                } else {
+                    gAndroidBootstrapDone = true;
+                }
+            }
+            if (gAndroidBootstrapDone) {
+                // On Android LibreOffice 26.2.x, passing a non-null userProfileUrl to libreofficekit_hook_2
+                // overwrites BRAND_BASE_DIR to <dataDir>, breaking file:///assets/share/registry.
+                // Passing <dataDir>/program to libreofficekit_hook (null profile) preserves fundamentalrc's
+                // BRAND_BASE_DIR=file:///assets while bootstraprc sets UserInstallation=file://$APP_DATA_DIR.
+                const std::string programDir = dataDir + "/program";
+                if (init1) {
+                    gLokOffice = init1(programDir.c_str());
+                } else if (init2) {
+                    gLokOffice = init2(programDir.c_str(), nullptr);
+                }
+                if (!gLokOffice) {
+                    LOGE("libreofficekit_hook(%s) returned null after Android bootstrap", programDir.c_str());
+                }
+            }
+        } else if (init2) {
+            gLokOffice = init2(libDir.c_str(), profileDir.empty() ? nullptr : profileDir.c_str());
+        } else if (init1) {
+            gLokOffice = init1(libDir.c_str());
+        }
+    } else {
+        LOGI("dlopen(liblo-native-code.so) unavailable: %s", dlerror());
     }
 
     if (gLokOffice != nullptr) {
         gUsingFullLok = true;
-        if (gLokOffice->pClass && gLokOffice->pClass->registerCallback) {
+        if (LIBREOFFICEKIT_HAS(gLokOffice, registerCallback)) {
             gLokOffice->pClass->registerCallback(gLokOffice, lokOfficeCallbackTrampoline, nullptr);
         }
-        if (gLokOffice->pClass && gLokOffice->pClass->setOptionalFeatures) {
+        if (LIBREOFFICEKIT_HAS(gLokOffice, setOptionalFeatures)) {
             gLokOffice->pClass->setOptionalFeatures(
                 gLokOffice,
                 LOK_FEATURE_DOCUMENT_PASSWORD | LOK_FEATURE_DOCUMENT_PASSWORD_TO_MODIFY);
         }
-        LOGI("Initialized full LibreOfficeKit runtime from %s", candidatePath.c_str());
+        if (LIBREOFFICEKIT_HAS(gLokOffice, getVersionInfo)) {
+            char* versionInfo = gLokOffice->pClass->getVersionInfo(gLokOffice);
+            if (versionInfo) {
+                LOGI("Initialized full LibreOfficeKit runtime: %s", versionInfo);
+                freeLokString(versionInfo);
+            } else {
+                LOGI("Initialized full LibreOfficeKit runtime from %s", candidatePath.c_str());
+            }
+        } else {
+            LOGI("Initialized full LibreOfficeKit runtime from %s", candidatePath.c_str());
+        }
         return 0;  // FULL_LIBREOFFICE_KIT
     }
 
     gUsingFullLok = false;
-    LOGI("liblo-native-code.so not bundled; active runtime is the embedded read-only preview");
+    LOGI("liblo-native-code.so not active; fallback runtime is the embedded read-only preview");
     return 1;  // EMBEDDED_PREVIEW_ENGINE
 }
 
@@ -309,7 +413,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
     holder->sessionId = jstringToStdString(env, jSessionId);
     holder->primaryViewId = 0;
 
-    if (gUsingFullLok && gLokOffice && gLokOffice->pClass && gLokOffice->pClass->documentLoad) {
+    if (gUsingFullLok && LIBREOFFICEKIT_HAS(gLokOffice, documentLoad)) {
         const std::string filePath = jstringToStdString(env, jFilePath);
         PasswordRequest request;
         if (jPassword) {
@@ -326,13 +430,19 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
                 if (wrong) return request.toModify ? kOpenWrongPasswordToModify : kOpenWrongPassword;
                 return request.toModify ? kOpenPasswordToModifyRequired : kOpenPasswordRequired;
             }
-            LOGE("LOK documentLoad failed for %s", filePath.c_str());
+            if (LIBREOFFICEKIT_HAS(gLokOffice, getError)) {
+                char* err = gLokOffice->pClass->getError(gLokOffice);
+                LOGE("LOK documentLoad failed for %s: %s", filePath.c_str(), err ? err : "(null)");
+                freeLokString(err);
+            } else {
+                LOGE("LOK documentLoad failed for %s", filePath.c_str());
+            }
             return kOpenFailed;
         }
-        if (holder->lokDoc->pClass->initializeForRendering) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, initializeForRendering)) {
             holder->lokDoc->pClass->initializeForRendering(holder->lokDoc, nullptr);
         }
-        if (holder->lokDoc->pClass->registerCallback) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, registerCallback)) {
             holder->lokDoc->pClass->registerCallback(
                 holder->lokDoc,
                 lokDocumentCallbackTrampoline,
@@ -345,6 +455,86 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
     return static_cast<jlong>(handle);
 }
 
+/** Returns upstream LibreOfficeKitDocumentType (0..4), or -1 in embedded preview / unknown handle. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetDocumentType(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle) {
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it == gSessions.end()) return -1;
+    LibreOfficeKitDocument* doc = it->second->lokDoc;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getDocumentType)) return -1;
+    return static_cast<jint>(doc->pClass->getDocumentType(doc));
+}
+
+/** Returns LOK part count (> 0), or -1 in embedded preview / unknown handle. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetPartsCount(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle) {
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it == gSessions.end()) return -1;
+    LibreOfficeKitDocument* doc = it->second->lokDoc;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getParts)) return -1;
+    return static_cast<jint>(doc->pClass->getParts(doc));
+}
+
+/** Returns active 0-based part index, or -1 in embedded preview / unknown handle. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetCurrentPart(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle) {
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it == gSessions.end()) return -1;
+    LibreOfficeKitDocument* doc = it->second->lokDoc;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getPart)) return -1;
+    return static_cast<jint>(doc->pClass->getPart(doc));
+}
+
+/** Returns part name from LOK, or null in embedded preview / unknown handle. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetPartName(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint partIndex) {
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it == gSessions.end()) return nullptr;
+    LibreOfficeKitDocument* doc = it->second->lokDoc;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getPartName)) return nullptr;
+    char* raw = doc->pClass->getPartName(doc, static_cast<int>(partIndex));
+    if (!raw) return nullptr;
+    jstring result = newJavaString(env, raw);
+    freeLokString(raw);
+    return result;
+}
+
+/** Returns part hash from LOK, or null in embedded preview / unknown handle. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetPartHash(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint partIndex) {
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it == gSessions.end()) return nullptr;
+    LibreOfficeKitDocument* doc = it->second->lokDoc;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getPartHash)) return nullptr;
+    char* raw = doc->pClass->getPartHash(doc, static_cast<int>(partIndex));
+    if (!raw) return nullptr;
+    jstring result = newJavaString(env, raw);
+    freeLokString(raw);
+    return result;
+}
+
 /** `[widthTwips, heightTwips]` from the full LOK runtime, or null (embedded preview, unknown handle). */
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeGetDocumentSize(
@@ -355,7 +545,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeGetDocumentSize(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return nullptr;
     NativeSessionHolder* holder = it->second.get();
-    if (!holder->lokDoc || !holder->lokDoc->pClass || !holder->lokDoc->pClass->getDocumentSize) return nullptr;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, getDocumentSize)) return nullptr;
     long width = 0;
     long height = 0;
     holder->lokDoc->pClass->getDocumentSize(holder->lokDoc, &width, &height);
@@ -366,6 +556,60 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeGetDocumentSize(
     env->SetLongArrayRegion(result, 0, 2, values);
     return result;
 }
+
+namespace {
+
+void paintLokTileIntoRgba(
+    LibreOfficeKitDocument* doc,
+    int partIndex,
+    int tilePosXTwips,
+    int tilePosYTwips,
+    int tileWidthTwips,
+    int tileHeightTwips,
+    int width,
+    int height,
+    size_t dstRowBytes,
+    unsigned char* dstPixels) {
+    const size_t tightRowBytes = static_cast<size_t>(width) * 4;
+    const bool packed = dstRowBytes == tightRowBytes;
+    std::vector<unsigned char> scratch;
+    unsigned char* canvas = dstPixels;
+    if (!packed) {
+        scratch.resize(tightRowBytes * static_cast<size_t>(height));
+        canvas = scratch.data();
+    }
+
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile)) {
+        // Upstream libreoffice-26.2.7.3 takes nMode (0 = default slide/page rendering) as 4th arg.
+        doc->pClass->paintPartTile(
+            doc, canvas, partIndex, 0, width, height,
+            tilePosXTwips, tilePosYTwips, tileWidthTwips, tileHeightTwips);
+    } else {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, setPart)) {
+            doc->pClass->setPart(doc, partIndex);
+        }
+        doc->pClass->paintTile(
+            doc, canvas, width, height,
+            tilePosXTwips, tilePosYTwips, tileWidthTwips, tileHeightTwips);
+    }
+
+    // Destination is RGBA_8888; LOK may paint BGRA (its default on most builds).
+    const bool swapRedBlue = LIBREOFFICEKIT_DOCUMENT_HAS(doc, getTileMode) &&
+        doc->pClass->getTileMode(doc) == LOK_TILEMODE_BGRA;
+    for (int y = 0; y < height; ++y) {
+        unsigned char* dst = dstPixels + static_cast<size_t>(y) * dstRowBytes;
+        if (!packed) {
+            std::memcpy(dst, canvas + static_cast<size_t>(y) * tightRowBytes, tightRowBytes);
+        }
+        if (swapRedBlue) {
+            for (int x = 0; x < width; ++x) {
+                std::swap(dst[x * 4], dst[x * 4 + 2]);
+            }
+        }
+    }
+}
+
+}  // namespace
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToHardwareBuffer(
@@ -386,9 +630,12 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToHardwareBuffer(
     NativeSessionHolder* holder = it->second.get();
     LibreOfficeKitDocument* doc = holder->lokDoc;
     // Embedded preview documents are rendered on the Kotlin side (nativeBlitBitmapToHardwareBuffer).
-    if (!doc || !doc->pClass || (!doc->pClass->paintPartTile && !doc->pClass->paintTile)) return JNI_FALSE;
+    const bool hasPaintPartTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile);
+    const bool hasPaintTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintTile);
+    if (!hasPaintPartTile && !hasPaintTile) return JNI_FALSE;
 
-    AHardwareBuffer* ahb = AHardwareBuffer_fromHardwareBuffer(env, jHardwareBuffer);
+    ScopedHardwareBuffer scopedAhb(env, jHardwareBuffer);
+    AHardwareBuffer* ahb = scopedAhb.get();
     if (!ahb) return JNI_FALSE;
 
     AHardwareBuffer_Desc desc{};
@@ -407,52 +654,74 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToHardwareBuffer(
         return JNI_FALSE;
     }
 
-    const int width = static_cast<int>(desc.width);
-    const int height = static_cast<int>(desc.height);
-    const size_t tightRowBytes = static_cast<size_t>(width) * 4;
-    const size_t bufferRowBytes = static_cast<size_t>(desc.stride) * 4;
-    auto* bufferBytes = static_cast<unsigned char*>(lockedPixels);
-
-    // LOK paints a tightly packed width*4 canvas. GPUs that pad rows (stride > width) need a
-    // scratch canvas that is then copied row by row, or every row after the first is sheared.
-    const bool packed = desc.stride == desc.width;
-    std::vector<unsigned char> scratch;
-    unsigned char* canvas = bufferBytes;
-    if (!packed) {
-        scratch.resize(tightRowBytes * static_cast<size_t>(height));
-        canvas = scratch.data();
-    }
-
-    if (doc->pClass->paintPartTile) {
-        doc->pClass->paintPartTile(
-            doc, canvas, static_cast<int>(partIndex), width, height,
-            static_cast<int>(tilePosXTwips), static_cast<int>(tilePosYTwips),
-            static_cast<int>(tileWidthTwips), static_cast<int>(tileHeightTwips));
-    } else {
-        if (doc->pClass->setPart) {
-            doc->pClass->setPart(doc, static_cast<int>(partIndex));
-        }
-        doc->pClass->paintTile(
-            doc, canvas, width, height,
-            static_cast<int>(tilePosXTwips), static_cast<int>(tilePosYTwips),
-            static_cast<int>(tileWidthTwips), static_cast<int>(tileHeightTwips));
-    }
-
-    // The buffer is RGBA_8888; LOK may paint BGRA (its default on most builds).
-    const bool swapRedBlue = doc->pClass->getTileMode && doc->pClass->getTileMode(doc) == LOK_TILEMODE_BGRA;
-    for (int y = 0; y < height; ++y) {
-        unsigned char* dst = bufferBytes + static_cast<size_t>(y) * bufferRowBytes;
-        if (!packed) {
-            std::memcpy(dst, canvas + static_cast<size_t>(y) * tightRowBytes, tightRowBytes);
-        }
-        if (swapRedBlue) {
-            for (int x = 0; x < width; ++x) {
-                std::swap(dst[x * 4], dst[x * 4 + 2]);
-            }
-        }
-    }
+    paintLokTileIntoRgba(
+        doc,
+        static_cast<int>(partIndex),
+        static_cast<int>(tilePosXTwips),
+        static_cast<int>(tilePosYTwips),
+        static_cast<int>(tileWidthTwips),
+        static_cast<int>(tileHeightTwips),
+        static_cast<int>(desc.width),
+        static_cast<int>(desc.height),
+        static_cast<size_t>(desc.stride) * 4,
+        static_cast<unsigned char*>(lockedPixels));
 
     AHardwareBuffer_unlock(ahb, nullptr);
+    return JNI_TRUE;
+}
+
+/**
+ * Software ARGB_8888 Bitmap tile raster path for Android API 26-28 where
+ * Bitmap.wrapHardwareBuffer (API 29+) is unavailable.
+ */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToBitmap(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint partIndex,
+    jlong tilePosXTwips,
+    jlong tilePosYTwips,
+    jlong tileWidthTwips,
+    jlong tileHeightTwips,
+    jobject jBitmap) {
+    if (!jBitmap) return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it == gSessions.end()) return JNI_FALSE;
+    LibreOfficeKitDocument* doc = it->second->lokDoc;
+    const bool hasPaintPartTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile);
+    const bool hasPaintTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintTile);
+    if (!hasPaintPartTile && !hasPaintTile) return JNI_FALSE;
+
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, jBitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        info.width == 0 || info.height == 0 ||
+        info.stride < info.width * 4) {
+        return JNI_FALSE;
+    }
+
+    void* lockedPixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, jBitmap, &lockedPixels) != ANDROID_BITMAP_RESULT_SUCCESS || !lockedPixels) {
+        LOGE("AndroidBitmap_lockPixels failed");
+        return JNI_FALSE;
+    }
+
+    paintLokTileIntoRgba(
+        doc,
+        static_cast<int>(partIndex),
+        static_cast<int>(tilePosXTwips),
+        static_cast<int>(tilePosYTwips),
+        static_cast<int>(tileWidthTwips),
+        static_cast<int>(tileHeightTwips),
+        static_cast<int>(info.width),
+        static_cast<int>(info.height),
+        static_cast<size_t>(info.stride),
+        static_cast<unsigned char*>(lockedPixels));
+
+    AndroidBitmap_unlockPixels(env, jBitmap);
     return JNI_TRUE;
 }
 
@@ -472,7 +741,8 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeBlitBitmapToHardwareBuffer(
         info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
         return JNI_FALSE;
     }
-    AHardwareBuffer* ahb = AHardwareBuffer_fromHardwareBuffer(env, jHardwareBuffer);
+    ScopedHardwareBuffer scopedAhb(env, jHardwareBuffer);
+    AHardwareBuffer* ahb = scopedAhb.get();
     if (!ahb) return JNI_FALSE;
     AHardwareBuffer_Desc desc{};
     AHardwareBuffer_describe(ahb, &desc);
@@ -511,7 +781,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSetPart(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->setPart) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, setPart)) {
         holder->lokDoc->pClass->setPart(holder->lokDoc, static_cast<int>(partIndex));
     }
 }
@@ -530,7 +800,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePostUnoCommand(
     NativeSessionHolder* holder = it->second.get();
     std::string cmd = jstringToStdString(env, jCommand);
     std::string args = jstringToStdString(env, jArgsJson);
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->postUnoCommand) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, postUnoCommand)) {
         holder->lokDoc->pClass->postUnoCommand(
             holder->lokDoc,
             cmd.c_str(),
@@ -554,7 +824,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePostMouseEvent(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->postMouseEvent) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, postMouseEvent)) {
         holder->lokDoc->pClass->postMouseEvent(
             holder->lokDoc, type, xTwip, yTwip, count, buttons, modifier);
     }
@@ -572,7 +842,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSetTextSelection(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->setTextSelection) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, setTextSelection)) {
         holder->lokDoc->pClass->setTextSelection(holder->lokDoc, type, xTwip, yTwip);
     }
 }
@@ -589,7 +859,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSetGraphicSelection(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->setGraphicSelection) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, setGraphicSelection)) {
         holder->lokDoc->pClass->setGraphicSelection(holder->lokDoc, type, xTwip, yTwip);
     }
 }
@@ -606,7 +876,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePostKeyEvent(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->postKeyEvent) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, postKeyEvent)) {
         holder->lokDoc->pClass->postKeyEvent(holder->lokDoc, type, charCode, keyCode);
     }
 }
@@ -623,7 +893,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePostExtTextInput(
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
     std::string text = jstringToStdString(env, jText);
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->postWindowExtTextInputEvent) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, postWindowExtTextInputEvent)) {
         holder->lokDoc->pClass->postWindowExtTextInputEvent(
             holder->lokDoc,
             0U,
@@ -636,14 +906,27 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeSendDialogEvent(
     JNIEnv* env,
     jobject /*thiz*/,
+    jlong docHandle,
     jlong windowId,
     jstring jArgsJson) {
-    // Upstream LibreOfficeKit (master) exposes no sendDialogEvent entry point in either vtable; the
-    // earlier declaration sat in the office vtable and shifted every later slot. Until the bundled
-    // LibreOffice version is pinned and its entry point verified, dialog events are not forwarded.
-    (void)env;
-    (void)jArgsJson;
-    LOGW("JSDialog event for window %lld not forwarded: no verified LOK entry point", static_cast<long long>(windowId));
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    std::string args = jstringToStdString(env, jArgsJson);
+    auto it = gSessions.find(static_cast<int64_t>(docHandle));
+    if (it != gSessions.end() && LIBREOFFICEKIT_DOCUMENT_HAS(it->second->lokDoc, sendDialogEvent)) {
+        it->second->lokDoc->pClass->sendDialogEvent(
+            it->second->lokDoc,
+            static_cast<unsigned long long>(windowId),
+            args.c_str());
+        return;
+    }
+    if (LIBREOFFICEKIT_HAS(gLokOffice, sendDialogEvent)) {
+        gLokOffice->pClass->sendDialogEvent(
+            gLokOffice,
+            static_cast<unsigned long long>(windowId),
+            args.c_str());
+        return;
+    }
+    LOGW("JSDialog event for window %lld not forwarded: engine has no sendDialogEvent slot", static_cast<long long>(windowId));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -659,12 +942,17 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSaveAs(
     NativeSessionHolder* holder = it->second.get();
     std::string target = jstringToStdString(env, jTargetPath);
     std::string fmt = jstringToStdString(env, jFormatFilter);
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->saveAs) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, saveAs)) {
         int ok = holder->lokDoc->pClass->saveAs(
             holder->lokDoc,
             target.c_str(),
             fmt.empty() ? nullptr : fmt.c_str(),
             nullptr);
+        if (ok == 0 && LIBREOFFICEKIT_HAS(gLokOffice, getError)) {
+            char* err = gLokOffice->pClass->getError(gLokOffice);
+            LOGE("LOK saveAs failed for %s (fmt=%s): %s", target.c_str(), fmt.c_str(), err ? err : "(null)");
+            freeLokString(err);
+        }
         return ok != 0 ? JNI_TRUE : JNI_FALSE;
     }
     // Embedded preview documents are saved (copied) on the Kotlin side; nothing was written here.
@@ -677,7 +965,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeTrimMemory(
     jobject /*thiz*/,
     jint level) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
-    if (gLokOffice && gLokOffice->pClass && gLokOffice->pClass->trimMemory) {
+    if (LIBREOFFICEKIT_HAS(gLokOffice, trimMemory)) {
         gLokOffice->pClass->trimMemory(gLokOffice, static_cast<int>(level));
     }
 }
@@ -691,7 +979,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeCloseDocument(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return;
     NativeSessionHolder* holder = it->second.get();
-    if (holder->lokDoc && holder->lokDoc->pClass && holder->lokDoc->pClass->destroy) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, destroy)) {
         holder->lokDoc->pClass->destroy(holder->lokDoc);
     }
     gSessions.erase(it);

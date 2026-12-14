@@ -96,16 +96,16 @@ class WorkingCopyCoordinatorTest {
         val sessionsDir = tempFolder.newFolder("sample_root", "working_sessions")
         val connector = FakeOriginConnector(sessionsDir, null)
         val creator = SampleDocumentCreator(connector, dispatcher)
-        val odbInspector = OdbArchiveInspector(connector, dispatcher)
+        val odbRepo = OdbDatabaseRepository(connector, dispatcher)
 
         for (family in DocumentFamily.entries) {
             val uri = creator.createNewDocument(family).getOrThrow()
             val file = File(java.net.URI(uri.raw))
             assertTrue("Expected file to exist for $family", file.exists() && file.length() > 0L)
             if (family == DocumentFamily.BASE) {
-                val summary = odbInspector.inspect(uri).getOrThrow()
-                assertEquals("Embedded Firebird", summary.databaseEngine)
-                assertTrue(summary.queryEntries.contains("ActiveInventory"))
+                val doc = odbRepo.openDatabase(uri).getOrThrow()
+                assertEquals("Embedded Firebird", doc.summary.databaseEngine)
+                assertTrue(doc.summary.queryEntries.contains("ActiveInventory"))
             }
         }
     }
@@ -631,6 +631,175 @@ class WorkingCopyCoordinatorTest {
         assertTrue(inspector.savePasswordProtectedArchive(docx, docx, "pw").isFailure)
     }
 
+    @Test
+    fun flushAndCloseSession_cleansUpPlaintextTempFilesAndCleanSessionDirectory() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("cleanup_target.odt").apply { writeText("v1") }
+        val compareSrc = tempFolder.newFile("compare_src.odt").apply { writeText("compare") }
+        val sessionsDir = tempFolder.newFolder("sessions_cleanup")
+        val connector = FakeOriginConnector(sessionsDir, null)
+        val journalDao = InMemoryJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+
+        val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
+        val workingFile = File(session.workingFilePath)
+        val printPdf = coordinator.preparePrintablePdf(session).getOrThrow()
+        val stagedCompare = coordinator.stageComparisonFile(
+            DocumentUri(compareSrc.toURI().toString()),
+            sessionId = session.sessionId,
+        ).getOrThrow()
+        assertTrue(workingFile.exists())
+        assertTrue(printPdf.exists())
+        assertTrue(File(stagedCompare.localFilePath).exists())
+
+        coordinator.flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = false).getOrThrow()
+
+        assertFalse("Clean session working copy must be removed on close", workingFile.exists())
+        assertFalse("Print spool PDF must be removed on close", printPdf.exists())
+        assertFalse("Session compare cache file must be removed on close", File(stagedCompare.localFilePath).exists())
+    }
+
+    @Test
+    fun cleanupStaleTempArtifacts_purgesTempAndOrphansWhilePreservingRecoverableAndConflicts() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_startup_gc")
+        val printFile = File(sessionsDir, "print_spool/old_print.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF-1.4") }
+        val compareFile = File(sessionsDir, "compare_cache/old_compare.odt").apply { parentFile!!.mkdirs(); writeText("cmp") }
+        val backupFile = File(sessionsDir, ".origin_write_backups/old.bak").apply { parentFile!!.mkdirs(); writeText("bak") }
+        val conflictFile = File(sessionsDir, "conflicts/doc_conflict_1.odt").apply { parentFile!!.mkdirs(); writeText("keep") }
+        val orphanSessionDir = File(sessionsDir, "orphan-session-id").apply { mkdirs(); File(this, "document.odt").writeText("old") }
+        val recoverableSessionDir = File(sessionsDir, "recoverable-session-id").apply { mkdirs(); File(this, "document.odt").writeText("unsaved") }
+
+        val journalDao = InMemoryJournalDao()
+        journalDao.upsert(
+            SessionJournalEntity(
+                sessionId = "recoverable-session-id",
+                originUriRaw = "content://doc/1",
+                workingFilePath = File(recoverableSessionDir, "document.odt").absolutePath,
+                displayName = "doc.odt",
+                mimeType = "application/vnd.oasis.opendocument.text",
+                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                originLastModifiedMillis = 10L,
+                lastCheckpointMillis = 20L,
+                hasUnflushedChanges = true,
+            ),
+        )
+        val connector = FakeOriginConnector(sessionsDir, null)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+
+        val removed = coordinator.cleanupStaleTempArtifacts()
+        assertTrue(removed >= 4)
+        assertFalse(printFile.exists())
+        assertFalse(compareFile.exists())
+        assertFalse(backupFile.exists())
+        assertFalse(orphanSessionDir.exists())
+        assertTrue("Conflict copies must be preserved", conflictFile.exists())
+        assertTrue("Recoverable session working copy must be preserved", File(recoverableSessionDir, "document.odt").exists())
+    }
+
+    @Test
+    fun applyPasswordProtectionAndSave_nonOdfFailsAndRollsBackSoLaterSavesStillSucceed() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("memo.docx").apply { writeText("plain-docx-v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_docx_enc"), origin, modifiedMillis = 100L)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+
+        val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/memo.docx"))
+            .getOrThrow().session
+        val encryptRes = coordinator.applyPasswordProtectionAndSave(session, "secret-123")
+        assertTrue(encryptRes.isFailure)
+        assertFalse("Failed non-ODF encryption must not leave sealing enabled", coordinator.isPasswordSealed(session.sessionId))
+
+        // Subsequent plain save must still succeed normally!
+        File(session.workingFilePath).writeText("plain-docx-v2")
+        connector.nextWriteStampMillis = 200L
+        assertTrue(coordinator.saveToOrigin(session).isSuccess)
+        assertEquals("plain-docx-v2", origin.readText())
+    }
+
+    @Test
+    fun acquireAndOpenSession_quarantinesCrashingStateOpeningRecoveryAndOpensFreshOrigin() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_crash_loop")
+        val origin = tempFolder.newFile("report.odt").apply { writeText("clean-origin") }
+        val originUri = DocumentUri("content://provider/document/report.odt")
+        val brokenDir = File(sessionsDir, "poisoned-session").apply { mkdirs() }
+        val brokenFile = File(brokenDir, "document.odt").apply { writeText("corrupt-sigsegv-bytes") }
+        val journalDao = InMemoryJournalDao().apply {
+            entries["poisoned-session"] = SessionJournalEntity(
+                sessionId = "poisoned-session",
+                originUriRaw = originUri.raw,
+                workingFilePath = brokenFile.absolutePath,
+                displayName = origin.name,
+                mimeType = "application/vnd.oasis.opendocument.text",
+                state = WorkingCopyCoordinator.STATE_OPENING,
+                originLastModifiedMillis = 1_000L,
+                lastCheckpointMillis = 2_000L,
+                hasUnflushedChanges = true,
+            )
+        }
+        val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 3_000L)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+
+        val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
+
+        assertFalse("STATE_OPENING crash loop must not be re-recovered", acquired.recoveredFromCrash)
+        assertEquals("clean-origin", File(acquired.session.workingFilePath).readText())
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN, journalDao.entries.getValue("poisoned-session").state)
+        assertFalse(journalDao.entries.getValue("poisoned-session").hasUnflushedChanges)
+        assertFalse("Poisoned working directory should be deleted", brokenDir.exists())
+    }
+
+    @Test
+    fun acquireAndOpenSession_fallsBackToFreshOriginWhenRecoveredCopyFailsToLoad() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_bad_recovery")
+        val origin = tempFolder.newFile("slides.odp").apply { writeText("healthy-origin") }
+        val originUri = DocumentUri("content://provider/document/slides.odp")
+        val brokenDir = File(sessionsDir, "bad-recovered").apply { mkdirs() }
+        val brokenFile = File(brokenDir, "document.odp").apply { writeText("truncated-zip") }
+        val journalDao = InMemoryJournalDao().apply {
+            entries["bad-recovered"] = SessionJournalEntity(
+                sessionId = "bad-recovered",
+                originUriRaw = originUri.raw,
+                workingFilePath = brokenFile.absolutePath,
+                displayName = origin.name,
+                mimeType = "application/vnd.oasis.opendocument.presentation",
+                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                originLastModifiedMillis = 1_000L,
+                lastCheckpointMillis = 2_000L,
+                hasUnflushedChanges = true,
+            )
+        }
+        val lok = object : LokEngineGateway by FakeLokGateway() {
+            override suspend fun openSession(
+                sessionId: SessionId,
+                workingFilePath: String,
+                displayName: String,
+                mimeType: String,
+                originUriRaw: String,
+                password: String?,
+                readOnly: Boolean,
+            ): Result<DocumentSession> {
+                if (sessionId.value == "bad-recovered") {
+                    return Result.failure(IllegalStateException("Corrupt recovered archive"))
+                }
+                return FakeLokGateway().openSession(
+                    sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly,
+                )
+            }
+        }
+        val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 4_000L)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+
+        val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
+
+        assertFalse(acquired.recoveredFromCrash)
+        assertEquals("healthy-origin", File(acquired.session.workingFilePath).readText())
+        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN, journalDao.entries.getValue("bad-recovered").state)
+        assertFalse(brokenDir.exists())
+    }
+
     private class InMemoryRecentDao : RecentDocumentDao {
         private val flow = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
         override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
@@ -653,6 +822,10 @@ class WorkingCopyCoordinatorTest {
             entries.values.lastOrNull { it.originUriRaw == originUriRaw && it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN }
 
         override fun observePendingRecoveryUris(): Flow<List<String>> = pendingFlow
+
+        override suspend fun findRecoverableSessionIds(): List<String> = entries.values
+            .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
+            .map { it.sessionId }
 
         override suspend fun upsert(entity: SessionJournalEntity) {
             entries[entity.sessionId] = entity

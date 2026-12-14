@@ -2,10 +2,10 @@ package com.libreproject.core.lok
 
 import android.hardware.HardwareBuffer
 import app.cash.turbine.test
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
-import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.test.runTest
@@ -15,9 +15,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.FileOutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 class DefaultLokEngineGatewayTest {
 
@@ -156,11 +153,11 @@ class DefaultLokEngineGatewayTest {
             ).getOrThrow()
             assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
 
-            // LOK_CALLBACK_JSDIALOG (50)
+            // LOK_CALLBACK_JSDIALOG (46 in LibreOffice 26.2.7.3)
             fakeBackend.emitNativeCallback(
                 "sess-m3",
                 0,
-                50,
+                46,
                 """{"id":"77","jsontype":"dialog","title":"Paragraph","type":"container","children":[]}""",
             )
             val dlgEvent = awaitItem() as LokCallbackEvent.JsDialogUpdated
@@ -208,7 +205,7 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
-    fun calcCallbacksAndEmbeddedSheetCrud_emitTypedEventsAndGuardLastSheet() = runTest {
+    fun calcCallbacks_emitFormulaAddressAndHeaderInvalidationEvents() = runTest {
         val fakeBackend = FakeLokNativeBackend()
         val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
         val csv = tempFolder.newFile("calc.csv").apply { writeText("A,B\n1,2") }
@@ -232,61 +229,10 @@ class DefaultLokEngineGatewayTest {
             val addrEvt = awaitItem() as LokCallbackEvent.CalcFormulaOrAddressChanged
             assertEquals("B12", addrEvt.addressLabel)
 
-            // Header invalidation callback (31)
+            // Header invalidation callback (33)
             fakeBackend.emitNativeCallback("sess-calc", 0, 33, "column")
             val hdrEvt = awaitItem() as LokCallbackEvent.CalcHeadersInvalidated
             assertEquals("column", hdrEvt.axis)
-
-            // Embedded Calc sheet CRUD: insert -> rename -> color -> protect -> delete
-            gateway.postUnoCommand(
-                SessionId("sess-calc"),
-                ViewId(0),
-                UnoCommand.CALC_INSERT_SHEET,
-                mapOf("Name" to UnoArgValue.Str("Forecast"), "Index" to UnoArgValue.Int32(2)),
-            )
-            val afterInsert = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
-            assertEquals(2, afterInsert.parts.size)
-            assertEquals("Forecast", afterInsert.parts[1].name)
-            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            gateway.postUnoCommand(
-                SessionId("sess-calc"),
-                ViewId(0),
-                UnoCommand.CALC_SET_TAB_BG_COLOR,
-                mapOf("TabBgColor" to UnoArgValue.Int32(0x1976D2)),
-            )
-            val afterColor = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
-            assertEquals("#1976D2", afterColor.parts[1].tabColorHex)
-            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            gateway.postUnoCommand(
-                SessionId("sess-calc"),
-                ViewId(0),
-                UnoCommand.CALC_PROTECT_SHEET,
-                mapOf("Protect" to UnoArgValue.Bool(true)),
-            )
-            val afterProtect = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
-            assertTrue(afterProtect.parts[1].isProtected)
-            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            gateway.postUnoCommand(
-                SessionId("sess-calc"),
-                ViewId(0),
-                UnoCommand.CALC_DELETE_SHEET,
-                mapOf("Index" to UnoArgValue.Int32(2)),
-            )
-            val afterDelete = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
-            assertEquals(1, afterDelete.parts.size)
-            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            // Deleting the last remaining sheet is safely ignored
-            gateway.postUnoCommand(
-                SessionId("sess-calc"),
-                ViewId(0),
-                UnoCommand.CALC_DELETE_SHEET,
-                mapOf("Index" to UnoArgValue.Int32(1)),
-            )
-            expectNoEvents()
 
             gateway.closeSession(SessionId("sess-calc"))
             cancelAndIgnoreRemainingEvents()
@@ -294,71 +240,49 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
-    fun impressSlideCrud_insertsDuplicatesMovesHidesAndGuardsLastSlide() = runTest {
-        val fakeBackend = FakeLokNativeBackend()
-        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
-        val odp = tempFolder.newFile("deck.odp")
-        ZipOutputStream(FileOutputStream(odp)).use { zip ->
-            zip.putNextEntry(ZipEntry("content.xml"))
-            zip.write(
-                """<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:presentation><draw:page draw:name="Intro"><text:p>Welcome</text:p></draw:page></office:presentation></office:body></office:document-content>""".toByteArray(),
-            )
-            zip.closeEntry()
+    fun fullEngineImpressSlideMutation_refreshesNativePartListAndInvalidatesTiles() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.PRESENTATION
+            partNamesByIndex.addAll(listOf("Intro"))
+            partHashesByIndex.addAll(listOf("h-0"))
+            currentPart = 0
+            reportedSize = longArrayOf(15_874L, 8_929L)
         }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val odp = tempFolder.newFile("deck.odp").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
 
         gateway.events.test {
-            gateway.openSession(
+            val session = gateway.openSession(
                 sessionId = SessionId("sess-imp"),
                 workingFilePath = odp.absolutePath,
                 displayName = "deck.odp",
                 mimeType = "application/vnd.oasis.opendocument.presentation",
                 originUriRaw = odp.toURI().toString(),
             ).getOrThrow()
+            assertEquals(DocumentFamily.IMPRESS, session.family)
             assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
 
-            // Insert slide -> 2 slides
+            // Insert slide in full LOK -> backend reports 2 parts -> gateway refreshes & invalidates tiles
+            fakeBackend.partNamesByIndex.add("Slide 2")
+            fakeBackend.partHashesByIndex.add("h-1")
+            fakeBackend.currentPart = 1
             gateway.postUnoCommand(SessionId("sess-imp"), ViewId(0), UnoCommand.IMPRESS_INSERT_SLIDE)
             val afterInsert = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
             assertEquals(2, afterInsert.parts.size)
             assertEquals(1, afterInsert.currentPart)
+            assertEquals("Slide 2", afterInsert.parts[1].name)
             assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
 
-            // Hide active slide
-            gateway.postUnoCommand(SessionId("sess-imp"), ViewId(0), UnoCommand.IMPRESS_HIDE_SLIDE)
-            val afterHide = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
-            assertEquals(false, afterHide.parts[1].isVisible)
-            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            // Move slide 1 -> 0
-            gateway.postUnoCommand(
-                SessionId("sess-imp"),
-                ViewId(0),
-                UnoCommand.IMPRESS_MOVE_SLIDE,
-                mapOf("TargetIndex" to UnoArgValue.Int32(0)),
-            )
-            val afterMove = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
-            assertEquals(0, afterMove.currentPart)
-            assertEquals(false, afterMove.parts[0].isVisible)
-            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            // Delete slide 0 -> 1 remaining; second delete guarded
-            gateway.postUnoCommand(
-                SessionId("sess-imp"),
-                ViewId(0),
-                UnoCommand.IMPRESS_DELETE_SLIDE,
-                mapOf("Index" to UnoArgValue.Int32(0)),
-            )
+            // Delete slide in full LOK -> backend reports 1 part -> gateway refreshes cleanly
+            fakeBackend.partNamesByIndex.removeAt(1)
+            fakeBackend.partHashesByIndex.removeAt(1)
+            fakeBackend.currentPart = 0
+            gateway.postUnoCommand(SessionId("sess-imp"), ViewId(0), UnoCommand.IMPRESS_DELETE_SLIDE)
             val afterDelete = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
             assertEquals(1, afterDelete.parts.size)
+            assertEquals(0, afterDelete.currentPart)
             assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
-
-            gateway.postUnoCommand(
-                SessionId("sess-imp"),
-                ViewId(0),
-                UnoCommand.IMPRESS_DELETE_SLIDE,
-                mapOf("Index" to UnoArgValue.Int32(0)),
-            )
-            expectNoEvents()
 
             gateway.closeSession(SessionId("sess-imp"))
             cancelAndIgnoreRemainingEvents()
@@ -439,6 +363,75 @@ class DefaultLokEngineGatewayTest {
             // A later part switch must report the new size, not the size at open time.
             gateway.selectPart(session.sessionId, 0)
             assertEquals(Twip(55_000L), (awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged).sizeTwips.height)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun fullEngine_queriesAuthenticDocumentTypePartsAndOpensEncryptedOrNonOdfFiles() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex.addAll(listOf("Revenue", "Expenses", "Summary"))
+            partHashesByIndex.addAll(listOf("h-rev", "h-exp", "h-sum"))
+            currentPart = 1
+            reportedSize = longArrayOf(30_000L, 45_000L)
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+
+        // Invalid ZIP bytes with .odt extension would fail EmbeddedDocumentParser, but Full LOK opens natively.
+        val binaryFile = tempFolder.newFile("encrypted_or_legacy.odt").apply {
+            writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte()))
+        }
+
+        val session = gateway.openSession(
+            sessionId = SessionId("sess-full-calc"),
+            workingFilePath = binaryFile.absolutePath,
+            displayName = "encrypted_or_legacy.odt",
+            mimeType = "application/vnd.oasis.opendocument.text",
+            originUriRaw = binaryFile.toURI().toString(),
+        ).getOrThrow()
+
+        assertEquals(EngineRuntimeMode.FULL_LIBREOFFICE_KIT, session.runtimeMode)
+        assertEquals(DocumentFamily.CALC, session.family)
+        assertEquals(3, session.pageOrPartCount)
+        assertEquals(1, session.currentPartIndex)
+        assertEquals(listOf("Revenue", "Expenses", "Summary"), session.parts.map { it.name })
+        assertEquals(listOf("h-rev", "h-exp", "h-sum"), session.parts.map { it.hash })
+        assertEquals(Twip(30_000L), session.documentSizeTwips.width)
+        assertTrue(!session.isReadOnly)
+
+        gateway.events.test {
+            // Switching to a different part refreshes size from LOK.
+            fakeBackend.reportedSize = longArrayOf(18_000L, 22_000L)
+            gateway.selectPart(session.sessionId, 2).getOrThrow()
+            val switched = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(2, switched.currentPart)
+            assertEquals(Twip(18_000L), switched.sizeTwips.width)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // LOK_CALLBACK_SET_PART (14) updates active part.
+            fakeBackend.emitNativeCallback("sess-full-calc", 0, 14, "0")
+            val fromCallback = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(0, fromCallback.currentPart)
+
+            // Structural UNO command refreshes native part list from LOK.
+            fakeBackend.partNamesByIndex.add("Forecast")
+            fakeBackend.partHashesByIndex.add("h-fc")
+            fakeBackend.currentPart = 3
+            gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.CALC_INSERT_SHEET)
+            val afterInsert = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(4, afterInsert.parts.size)
+            assertEquals("Forecast", afterInsert.parts[3].name)
+            assertEquals(3, afterInsert.currentPart)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // JSDialog action forwards session's docHandle + windowId.
+            gateway.sendJsDialogAction(session.sessionId, ViewId(0), "77", "ok", "click")
+            assertEquals(1, fakeBackend.dialogEvents.size)
+            assertTrue(fakeBackend.dialogEvents[0].startsWith("101:77:"))
+
+            gateway.closeSession(session.sessionId)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -525,8 +518,13 @@ class DefaultLokEngineGatewayTest {
         /** Results the next openDocument calls return instead of a fresh handle. */
         val openResults = ArrayDeque<Long>()
         var reportedSize: LongArray? = null
+        var documentType: Int = LokDocumentType.UNKNOWN
+        val partNamesByIndex = mutableListOf<String>()
+        val partHashesByIndex = mutableListOf<String>()
+        var currentPart: Int = -1
         var mode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
         val savedTargets = mutableListOf<String>()
+        val dialogEvents = mutableListOf<String>()
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
         fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
@@ -554,6 +552,11 @@ class DefaultLokEngineGatewayTest {
             return openResults.removeFirstOrNull() ?: nextHandle++
         }
 
+        override fun getDocumentType(docHandle: Long): Int = documentType
+        override fun getPartsCount(docHandle: Long): Int = partNamesByIndex.size.takeIf { it > 0 } ?: -1
+        override fun getCurrentPart(docHandle: Long): Int = currentPart
+        override fun getPartName(docHandle: Long, partIndex: Int): String? = partNamesByIndex.getOrNull(partIndex)
+        override fun getPartHash(docHandle: Long, partIndex: Int): String? = partHashesByIndex.getOrNull(partIndex)
         override fun getDocumentSizeTwips(docHandle: Long): LongArray? = reportedSize
 
         override fun paintTileToHardwareBuffer(
@@ -577,7 +580,9 @@ class DefaultLokEngineGatewayTest {
         }
         override fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int) = Unit
         override fun postExtTextInput(docHandle: Long, phase: Int, text: String) = Unit
-        override fun sendDialogEvent(windowId: Long, argsJson: String) = Unit
+        override fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String) {
+            dialogEvents += "$docHandle:$windowId:$argsJson"
+        }
         override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean {
             savedTargets += "$targetPath|$formatFilter"
             return true

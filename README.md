@@ -83,8 +83,8 @@ LibreProject/
 ```
 
 ### 네이티브 엔진 듀얼 런타임 동작 방식 (`:core:lok-engine`)
-- **Full LibreOfficeKit 모드**: `liblok_bridge.so`가 런타임 `dlopen("liblo-native-code.so")`에 성공하면 공식 `LibreOfficeKit` C ABI로 초기화합니다. **현재 저장소·APK에는 엔진 본체가 없어 이 모드는 아직 동작하지 않습니다.** `.so`만 배치해서는 부족하고, LibreOffice 런타임 에셋(`program/`·`share/`·`.rdb`·`.xcd` 등) 번들링과 초기화 경로 연동, `lok_abi.h`의 `paintPartTile` `nMode` 인자 수정 등이 먼저 필요합니다(`PROGRESS.md` "최우선 신규 과제" 참조).
-- **내장 미리보기(Embedded Preview) 모드**: `liblo-native-code.so`가 없는 개발·CI 환경에서도 앱을 실행·검증할 수 있도록, 문서에서 추출한 텍스트를 Android 텍스트 스택(`EmbeddedPreviewRenderer`)으로 그려 같은 `AHardwareBuffer` 타일 경로로 표시합니다. 한글·CJK 등 시스템 글꼴이 지원하는 모든 문자가 실제 글리프로 그려지며, 이 모드의 문서는 **읽기 전용**입니다(편집·저장은 Full LibreOfficeKit 모드에서만 가능).
+- **Full LibreOfficeKit 모드 (편집·저장 지원, LibreOffice `26.2.7.3` 고정)**: `scripts/fetch-lok-prebuilt.ps1` / `.sh`로 공식 오픈소스(MPL 2.0) LibreOffice `26.2.7.3` 16KB 정렬 바이너리(`liblo-native-code.so` + 12개 NSS `.so`)와 런타임 에셋(`program/`·`share/`·`unpack/`)을 Git 외부 캐시(`~/.libre-lok-prebuilt/26.2.7.3`)에 수집한 뒤 Release APK를 빌드하면 자동 번들링됩니다. 앱 최초 실행 시 `LokRuntimeAssetUnpacker`가 `assets/unpack/`을 내부 저장소로 전개하고 `fonts.conf` 경로·호환 폰트 별칭을 재작성하며, `NativeLokBridge` + `liblok_bridge.so`가 `libreofficekit_initialize` → `libreofficekit_hook`으로 Full LOK 런타임을 초기화합니다.
+- **내장 미리보기(Embedded Preview) 모드**: `--preview-only` / `-PreviewOnly`로 빌드하거나 엔진 바이너리가 없는 개발·CI 환경에서는 문서에서 추출한 텍스트를 Android 텍스트 스택(`EmbeddedPreviewRenderer`)으로 그려 같은 `AHardwareBuffer` 타일 경로로 표시합니다. 한글·CJK 등 시스템 글꼴이 지원하는 모든 문자가 실제 글리프로 그려지며, 이 모드의 문서는 **읽기 전용**입니다(편집·저장은 Full LibreOfficeKit 모드에서만 가능).
 
 ---
 
@@ -119,24 +119,32 @@ LibreProject/
 # 아키텍처 모듈 의존성 경계 및 전체 단위 테스트
 .\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest
 
-# 무점유 Release APK 빌드 (dist-apk/ 출력 + 완료 즉시 데몬·캐시 자동 정리)
-powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release
+# [최초 1회] LibreOfficeKit 26.2.7.3 16KB 정렬 프리빌트 수집 (Git 외부 캐시, SHA-256·16KB 자동 검증)
+powershell -ExecutionPolicy Bypass -File scripts/fetch-lok-prebuilt.ps1 -AbiList arm64-v8a
 
-# (선택) Play Store용 Release AAB 동시 생성 또는 단일 arm64-v8a 기기용 빌드
-powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -Aab
+# Full-LOK 무점유 Release APK 빌드 (dist-apk/ 출력 + 완료 즉시 데몬·캐시 자동 정리, 프리빌트 원본 보존)
 powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -AbiList arm64-v8a
+
+# (선택) Play Store용 듀얼 ABI Release AAB 또는 읽기 전용 미리보기 전용 APK
+powershell -ExecutionPolicy Bypass -File scripts/fetch-lok-prebuilt.ps1 -AbiList arm64-v8a,x86_64
+powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -Aab
+powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -PreviewOnly
 ```
 
 **2) Linux 서버 / ARM64 Linux 터미널 (Android AVF VM 포함)**
 > ARM64 Linux(`aarch64`)에서는 `qemu-user-static` + `amd64` 런타임(`libc6:amd64`, `libstdc++6:amd64`, `zlib1g:amd64`, `libtinfo6:amd64`) 위에 공식 Android SDK 36·NDK `27.x`를 배치하면, `scripts/build-android-apk.sh`가 `/mnt/shared`(`virtiofs`) 감지 시 네이티브 `ext4`(`/home/droid/libre-build`)로 자동 스테이징하고 `ndk-build`의 `aarch64` 차단을 우회해 NDK `clang++`로 직접 빌드한 뒤 캐시와 데몬을 즉시 정리합니다.
 
 ```bash
-# 무점유 Release APK 빌드 (dist-apk/ 출력 + 완료 즉시 데몬·캐시 자동 정리)
-bash scripts/build-android-apk.sh --release
+# [최초 1회] LibreOfficeKit 26.2.7.3 16KB 정렬 프리빌트 수집 (Git 외부 ~/.libre-lok-prebuilt/26.2.7.3)
+bash scripts/fetch-lok-prebuilt.sh --abi arm64-v8a
 
-# (선택) 단일 arm64-v8a 기기용 슬림 Release APK 또는 Release AAB 동시 생성
+# Full-LOK 무점유 Release APK 빌드 (dist-apk/ 출력 + 완료 즉시 데몬·캐시 자동 정리)
 bash scripts/build-android-apk.sh --release --abi arm64-v8a
+
+# (선택) 듀얼 ABI Release AAB 또는 읽기 전용 미리보기 전용 APK
+bash scripts/fetch-lok-prebuilt.sh --abi arm64-v8a,x86_64
 bash scripts/build-android-apk.sh --release --aab
+bash scripts/build-android-apk.sh --release --preview-only
 ```
 
 **3) 선택적 Release v2 서명 설정 (Git 비추적)**

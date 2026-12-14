@@ -67,7 +67,7 @@ class BaseStudioViewModelTest {
         val repo = OdbDatabaseRepository(connector, testDispatcher)
         val odbUri = creator.createNewDocument(DocumentFamily.BASE, "Warehouse").getOrThrow()
 
-        val vm = BaseStudioViewModel(repo)
+        val vm = BaseStudioViewModel(repo, testDispatcher)
         vm.onIntent(BaseStudioIntent.Load(odbUri))
         advanceUntilIdle()
 
@@ -80,6 +80,7 @@ class BaseStudioViewModelTest {
         // 1. SQL SELECT with WHERE & ORDER BY
         vm.onIntent(BaseStudioIntent.UpdateSqlDraft("SELECT NAME, QTY FROM ITEMS WHERE QTY > 10 ORDER BY QTY DESC"))
         vm.onIntent(BaseStudioIntent.RunSqlQuery)
+        advanceUntilIdle()
         val afterSelect = vm.uiState.value as BaseStudioUiState.Loaded
         assertFalse(afterSelect.lastQueryResult!!.isError)
         assertEquals(2, afterSelect.lastQueryResult!!.rows.size)
@@ -167,6 +168,105 @@ class BaseStudioViewModelTest {
         assertTrue("the second record is not in the saved file", state.isDirty)
     }
 
+    @Test
+    fun formFieldDraft_marksUnsavedChangesGuardsBackAndAutoCommitsOnSaveAndClose() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("FormDraft")
+        val initial = vm.uiState.value as BaseStudioUiState.Loaded
+        assertFalse(initial.hasUnsavedChanges)
+        val originalName = initial.activeTable!!.rows[0][1]
+
+        // Typing into a form field (without tapping Save Record) must mark unsaved changes
+        vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 0, columnIndex = 1, value = "Edited Tablet"))
+        val edited = vm.uiState.value as BaseStudioUiState.Loaded
+        assertTrue(edited.hasUnsavedFormDraft)
+        assertTrue(edited.hasUnsavedChanges)
+
+        // Reverting back to the original value clears the draft dirty flag
+        vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 0, columnIndex = 1, value = originalName))
+        assertFalse((vm.uiState.value as BaseStudioUiState.Loaded).hasUnsavedChanges)
+
+        // Re-edit and press Back -> unsaved dialog appears instead of losing input
+        vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 0, columnIndex = 1, value = "Tablet Ultra"))
+        vm.sideEffects.test {
+            vm.onIntent(BaseStudioIntent.RequestClose)
+            assertTrue((vm.uiState.value as BaseStudioUiState.Loaded).showUnsavedChangesDialog)
+            expectNoEvents()
+
+            // Save & Close auto-commits the form draft into the .odb archive
+            vm.onIntent(BaseStudioIntent.SaveAndClose)
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowSavedNotice, awaitItem())
+            assertEquals(BaseStudioSideEffect.CloseStudio, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        val persisted = repoFor.openDatabase(odbUri).getOrThrow()
+        assertEquals("Tablet Ultra", persisted.tables.first { it.name == "ITEMS" }.rows[0][1])
+    }
+
+    @Test
+    fun loadSavedQuery_runsSelectReadOnlyButNeverAutoExecutesDmlOrMultiStatement() = runTest(testDispatcher) {
+        assertTrue(isReadOnlySelectSql("SELECT * FROM ITEMS"))
+        assertTrue(isReadOnlySelectSql("  -- header\n  select NAME from ITEMS;  "))
+        assertTrue(isReadOnlySelectSql("/* block */ SELECT * FROM ITEMS WHERE NAME = 'a;b'"))
+        assertFalse(isReadOnlySelectSql("DELETE FROM ITEMS"))
+        assertFalse(isReadOnlySelectSql("UPDATE ITEMS SET QTY = '0'"))
+        assertFalse(isReadOnlySelectSql("INSERT INTO ITEMS VALUES ('9','X','Y','1','1')"))
+        assertFalse(isReadOnlySelectSql("CREATE TABLE T (ID INT)"))
+        assertFalse(isReadOnlySelectSql("SELECT * FROM ITEMS; DELETE FROM ITEMS"))
+
+        val (vm, _) = loadedStudio("DmlGuard")
+        val dmlQuery = com.libreproject.core.model.OdbSavedQuery("WipeAll", "DELETE FROM ITEMS WHERE ID = '1'")
+        val selectQuery = com.libreproject.core.model.OdbSavedQuery("AllItems", "SELECT * FROM ITEMS")
+
+        vm.sideEffects.test {
+            // Tapping a saved DML chip must NOT execute it or mutate the table
+            vm.onIntent(BaseStudioIntent.LoadSavedQuery(dmlQuery))
+            val afterDmlLoad = vm.uiState.value as BaseStudioUiState.Loaded
+            assertEquals(dmlQuery.sql, afterDmlLoad.sqlDraft)
+            assertEquals(3, afterDmlLoad.activeTable!!.rows.size)
+            assertEquals(null, afterDmlLoad.lastQueryResult)
+            assertFalse(afterDmlLoad.isDirty)
+            assertEquals(
+                BaseStudioSideEffect.ShowMessage(R.string.base_sql_dml_loaded_notice),
+                awaitItem(),
+            )
+
+            // Tapping a read-only SELECT chip executes preview safely without marking dirty
+            vm.onIntent(BaseStudioIntent.LoadSavedQuery(selectQuery))
+            advanceUntilIdle()
+            val afterSelectLoad = vm.uiState.value as BaseStudioUiState.Loaded
+            assertEquals(3, afterSelectLoad.lastQueryResult!!.rows.size)
+            assertFalse(afterSelectLoad.isDirty)
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun createTable_preservesHangulIdentifiersAndRunsSqlOnDefaultDispatcher() = runTest(testDispatcher) {
+        assertEquals("재고_목록", sanitizeSqlIdentifier("재고 목록"))
+        assertEquals("상품명", sanitizeSqlIdentifier("상품명"))
+        assertEquals("_2026매출", sanitizeSqlIdentifier("2026매출"))
+        assertEquals("", sanitizeSqlIdentifier("   !!!   "))
+
+        val (vm, _) = loadedStudio("HangulBase")
+        vm.onIntent(BaseStudioIntent.CreateTable("재고 목록", listOf("상품명", "수량", "   ")))
+        val afterCreate = vm.uiState.value as BaseStudioUiState.Loaded
+        assertEquals("재고_목록", afterCreate.selectedTableName)
+        assertEquals(listOf("상품명", "수량"), afterCreate.activeTable!!.columns.map { it.name })
+
+        vm.onIntent(BaseStudioIntent.AddTableRow("재고_목록", listOf("태블릿", "8")))
+        vm.onIntent(BaseStudioIntent.UpdateSqlDraft("SELECT 상품명 FROM 재고_목록 WHERE 수량 > 5"))
+        vm.onIntent(BaseStudioIntent.RunSqlQuery)
+        // Before advancing the injected DefaultDispatcher, SQL has not blocked the caller thread
+        assertEquals(null, (vm.uiState.value as BaseStudioUiState.Loaded).lastQueryResult)
+        advanceUntilIdle()
+
+        val afterQuery = vm.uiState.value as BaseStudioUiState.Loaded
+        assertFalse(afterQuery.lastQueryResult!!.isError)
+        assertEquals(listOf(listOf("태블릿")), afterQuery.lastQueryResult!!.rows)
+    }
+
     private lateinit var repoFor: OdbDatabaseRepository
 
     private suspend fun kotlinx.coroutines.test.TestScope.loadedStudio(title: String): Pair<BaseStudioViewModel, DocumentUri> {
@@ -188,7 +288,7 @@ class BaseStudioViewModelTest {
         }
         val odbUri = SampleDocumentCreator(connector, testDispatcher).createNewDocument(DocumentFamily.BASE, title).getOrThrow()
         repoFor = OdbDatabaseRepository(connector, testDispatcher)
-        val vm = BaseStudioViewModel(repoFor)
+        val vm = BaseStudioViewModel(repoFor, testDispatcher)
         vm.onIntent(BaseStudioIntent.Load(odbUri))
         advanceUntilIdle()
         return vm to odbUri

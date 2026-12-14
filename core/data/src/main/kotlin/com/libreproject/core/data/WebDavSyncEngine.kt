@@ -1,23 +1,34 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
-import com.libreproject.core.model.CloudSyncConflict
-import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** HTTP status failure returned by a WebDAV endpoint so callers can distinguish permanent 4xx from transient 5xx. */
+class WebDavHttpException(
+    val statusCode: Int,
+    message: String,
+) : IOException(message)
 
 data class RemoteWebDavMetadata(
     val exists: Boolean,
     val etag: String?,
     val lastModifiedMillis: Long,
     val contentLength: Long,
+)
+
+data class WebDavUploadOutcome(
+    val targetUrl: String,
+    val uploadedAsConflictCopy: Boolean,
+    val newEtag: String?,
 )
 
 /**
@@ -33,7 +44,6 @@ interface WebDavHttpClient {
         sourceFile: File,
         ifMatchEtag: String? = null,
     ): Result<String?>
-    suspend fun downloadFile(url: String, username: String, password: String, destinationFile: File): Result<Unit>
 }
 
 @Singleton
@@ -67,7 +77,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                             contentLength = conn.contentLengthLong.coerceAtLeast(0L),
                         )
                     }
-                    else -> error("WebDAV HEAD failed with HTTP $code")
+                    else -> throw WebDavHttpException(code, "WebDAV HEAD failed with HTTP $code")
                 }
             } finally {
                 conn.disconnect()
@@ -99,35 +109,10 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                     conn.outputStream.buffered().use { output -> input.copyTo(output) }
                 }
                 val code = conn.responseCode
-                check(code in 200..299) { "WebDAV PUT failed with HTTP $code" }
-                conn.getHeaderField("ETag")?.trim()
-            } finally {
-                conn.disconnect()
-            }
-        }
-    }
-
-    override suspend fun downloadFile(
-        url: String,
-        username: String,
-        password: String,
-        destinationFile: File,
-    ): Result<Unit> = withContext(ioDispatcher) {
-        runCatching {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                applyBasicAuth(username, password)
-            }
-            try {
-                val code = conn.responseCode
-                check(code in 200..299) { "WebDAV GET failed with HTTP $code" }
-                destinationFile.parentFile?.mkdirs()
-                conn.inputStream.buffered().use { input ->
-                    destinationFile.outputStream().buffered().use { output -> input.copyTo(output) }
+                if (code !in 200..299) {
+                    throw WebDavHttpException(code, "WebDAV PUT failed with HTTP $code")
                 }
-                Unit
+                conn.getHeaderField("ETag")?.trim()
             } finally {
                 conn.disconnect()
             }
@@ -142,119 +127,126 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
     }
 }
 
-sealed interface WebDavSyncResult {
-    data class Uploaded(val newEtag: String?, val syncedAtEpochMillis: Long) : WebDavSyncResult
-    data class ConflictDetected(val conflict: CloudSyncConflict) : WebDavSyncResult
-    data class Failed(val reason: String) : WebDavSyncResult
-}
-
 /**
- * Coordinates WebDAV / Nextcloud ETag conflict detection and safe Conflict Copy preservation
- * (`ARCHITECTURE.md` Section 5.3). Remote files modified externally while offline are never
- * overwritten — local edits are preserved in a timestamped conflict copy for `.uno:CompareDocuments`.
+ * WebDAV / Nextcloud URL formatting, ETag conflict check, and conflict-safe upload helpers
+ * (`ARCHITECTURE.md` Section 5.3) shared by [WebDavSyncWorker], [WebDavSyncScheduler], and [WorkingCopyCoordinator].
  */
-@Singleton
-class WebDavSyncEngine @Inject constructor(
-    private val httpClient: WebDavHttpClient,
-    private val originConnector: DocumentOriginConnector,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) {
+object WebDavSyncEngine {
 
-    suspend fun syncWorkingCopy(
-        account: WebDavAccount,
-        remoteRelativePath: String,
-        localWorkingFile: File,
+    /**
+     * Checks remote ETag before uploading [localFile] to [remoteUrl]. If the remote ETag diverged
+     * from [expectedEtag], uploads under a timestamped conflict copy URL instead of clobbering the remote original.
+     */
+    suspend fun uploadWithConflictCheck(
+        httpClient: WebDavHttpClient,
+        remoteUrl: String,
+        username: String,
+        password: String,
+        localFile: File,
         expectedEtag: String?,
-        baselineOriginModifiedMillis: Long,
-        password: String = "",
-    ): WebDavSyncResult = withContext(ioDispatcher) {
-        val remoteUrl = buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, remoteRelativePath)
-        val displayName = remoteRelativePath.substringAfterLast('/').ifBlank { localWorkingFile.name }
-
-        val headRes = httpClient.headMetadata(remoteUrl, account.username, password)
-        if (headRes.isFailure) {
-            return@withContext WebDavSyncResult.Failed(headRes.exceptionOrNull()?.message ?: "WebDAV unreachable")
+        nowEpochMillis: Long = System.currentTimeMillis(),
+    ): Result<WebDavUploadOutcome> {
+        val head = httpClient.headMetadata(remoteUrl, username, password).getOrElse { err ->
+            return Result.failure(err)
         }
-        val remoteMeta = headRes.getOrThrow()
-
         val etagChanged = !expectedEtag.isNullOrBlank() &&
-            !remoteMeta.etag.isNullOrBlank() &&
-            remoteMeta.etag != expectedEtag
-        val timestampAdvanced = remoteMeta.exists &&
-            baselineOriginModifiedMillis > 0L &&
-            remoteMeta.lastModifiedMillis > baselineOriginModifiedMillis
+            !head.etag.isNullOrBlank() &&
+            head.etag != expectedEtag
 
-        if (etagChanged || timestampAdvanced) {
-            val now = System.currentTimeMillis()
-            val conflictName = buildConflictCopyName(displayName, now)
-            val conflictsDir = File(originConnector.workingSessionsRootDir(), "conflicts").apply { mkdirs() }
-            val localConflictFile = File(conflictsDir, conflictName)
-            localWorkingFile.copyTo(localConflictFile, overwrite = true)
+        val targetUrl = if (etagChanged) {
+            buildConflictRemoteUrl(remoteUrl, nowEpochMillis)
+        } else {
+            remoteUrl
+        }
 
-            // Also stage the remote copy locally so `.uno:CompareDocuments` can diff offline
-            val remoteStagedFile = File(conflictsDir, "remote_${now}_$displayName")
-            httpClient.downloadFile(remoteUrl, account.username, password, remoteStagedFile)
-
-            // Upload local conflict copy under distinct conflict filename (never overwriting remote original)
-            val conflictParent = remoteRelativePath.substringBeforeLast('/', "")
-            val conflictRemoteRel = if (conflictParent.isBlank()) conflictName else "$conflictParent/$conflictName"
-            val conflictRemoteUrl = buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, conflictRemoteRel)
-            httpClient.uploadFile(conflictRemoteUrl, account.username, password, localConflictFile, ifMatchEtag = null)
-
-            val originForCompare = if (remoteStagedFile.exists() && remoteStagedFile.length() > 0L) {
-                DocumentUri(remoteStagedFile.toURI().toString())
-            } else {
-                DocumentUri(remoteUrl)
-            }
-            return@withContext WebDavSyncResult.ConflictDetected(
-                CloudSyncConflict(
-                    originUri = originForCompare,
-                    conflictCopyUri = DocumentUri(localConflictFile.toURI().toString()),
-                    remoteDisplayName = displayName,
-                    detectedAtEpochMillis = now,
-                ),
+        return httpClient.uploadFile(
+            url = targetUrl,
+            username = username,
+            password = password,
+            sourceFile = localFile,
+            ifMatchEtag = if (etagChanged) null else expectedEtag,
+        ).map { newEtag ->
+            WebDavUploadOutcome(
+                targetUrl = targetUrl,
+                uploadedAsConflictCopy = etagChanged,
+                newEtag = newEtag,
             )
         }
-
-        val uploadRes = httpClient.uploadFile(
-            url = remoteUrl,
-            username = account.username,
-            password = password,
-            sourceFile = localWorkingFile,
-            ifMatchEtag = expectedEtag,
-        )
-        uploadRes.fold(
-            onSuccess = { newEtag -> WebDavSyncResult.Uploaded(newEtag, System.currentTimeMillis()) },
-            onFailure = { err -> WebDavSyncResult.Failed(err.message ?: "WebDAV upload failed") },
-        )
     }
 
-    companion object {
-        fun buildRemoteUrl(baseUrl: String, rootPath: String, relativePath: String): String {
-            val cleanBase = baseUrl.trim().trimEnd('/')
-            val cleanRoot = rootPath.trim().trim('/')
-            val cleanRel = relativePath.trim().trimStart('/')
-            return buildString {
-                append(cleanBase)
-                if (cleanRoot.isNotEmpty()) {
-                    append('/')
-                    append(cleanRoot)
-                }
-                if (cleanRel.isNotEmpty()) {
-                    append('/')
-                    append(cleanRel)
-                }
+    fun buildRemoteUrl(baseUrl: String, rootPath: String, relativePath: String): String {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val encodedRoot = encodePathSegments(rootPath)
+        val encodedRel = encodePathSegments(relativePath)
+        return buildString {
+            append(cleanBase)
+            if (encodedRoot.isNotEmpty()) {
+                append('/')
+                append(encodedRoot)
+            }
+            if (encodedRel.isNotEmpty()) {
+                append('/')
+                append(encodedRel)
             }
         }
+    }
 
-        fun buildConflictCopyName(displayName: String, timestampMillis: Long): String {
-            val base = displayName.substringBeforeLast('.', displayName).ifBlank { "document" }
-            val ext = displayName.substringAfterLast('.', "")
-            return if (ext.isNotEmpty() && displayName.contains('.')) {
-                "${base}_conflict_$timestampMillis.$ext"
+    /**
+     * Derives a conflict-copy WebDAV URL in the same parent collection as [remoteUrl],
+     * decoding and re-encoding the leaf segment once so UTF-8/space names never double-encode.
+     */
+    fun buildConflictRemoteUrl(remoteUrl: String, timestampMillis: Long): String {
+        val parent = remoteUrl.substringBeforeLast('/', "")
+        val rawLeaf = remoteUrl.substringAfterLast('/')
+        val decodedLeaf = decodePathSegment(rawLeaf)
+        val conflictLeaf = encodePathSegment(buildConflictCopyName(decodedLeaf, timestampMillis))
+        return if (parent.isEmpty()) conflictLeaf else "$parent/$conflictLeaf"
+    }
+
+    fun buildConflictCopyName(displayName: String, timestampMillis: Long): String {
+        val base = displayName.substringBeforeLast('.', displayName).ifBlank { "document" }
+        val ext = displayName.substringAfterLast('.', "")
+        return if (ext.isNotEmpty() && displayName.contains('.')) {
+            "${base}_conflict_$timestampMillis.$ext"
+        } else {
+            "${base}_conflict_$timestampMillis"
+        }
+    }
+
+    private fun encodePathSegments(rawPath: String): String {
+        return rawPath.trim()
+            .split('/')
+            .filter { it.isNotEmpty() }
+            .joinToString("/") { encodePathSegment(it) }
+    }
+
+    /** RFC-3986 path-segment UTF-8 percent-encoding (spaces -> `%20`, `#` -> `%23`, Hangul -> UTF-8 hex). */
+    internal fun encodePathSegment(segment: String): String {
+        val bytes = segment.toByteArray(Charsets.UTF_8)
+        val out = StringBuilder(bytes.size)
+        for (b in bytes) {
+            val u = b.toInt() and 0xFF
+            val unreserved = (u in 'A'.code..'Z'.code) ||
+                (u in 'a'.code..'z'.code) ||
+                (u in '0'.code..'9'.code) ||
+                u == '-'.code || u == '.'.code || u == '_'.code || u == '~'.code
+            if (unreserved) {
+                out.append(u.toChar())
             } else {
-                "${base}_conflict_$timestampMillis"
+                out.append('%')
+                out.append(HEX_DIGITS[u ushr 4])
+                out.append(HEX_DIGITS[u and 0x0F])
             }
         }
+        return out.toString()
     }
+
+    private fun decodePathSegment(segment: String): String {
+        // URLDecoder turns '+' into space; preserve literal '+' before decoding percent triplets.
+        return runCatching {
+            URLDecoder.decode(segment.replace("+", "%2B"), Charsets.UTF_8.name())
+        }.getOrDefault(segment)
+    }
+
+    private val HEX_DIGITS = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
 }

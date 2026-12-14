@@ -78,6 +78,9 @@ class WorkingCopyCoordinator @Inject constructor(
      */
     private val sealingPasswords = ConcurrentHashMap<String, String>()
 
+    /** Auxiliary staged files (compare docs, dropped images) per session, deleted when the session closes. */
+    private val stagedCompareFiles = ConcurrentHashMap<String, MutableSet<File>>()
+
     /** From now on, every save of [sessionId] is encrypted with [password] (AES-256-GCM package). */
     fun enablePasswordSealing(sessionId: SessionId, password: String) {
         require(password.isNotEmpty()) { "Encryption password must not be empty" }
@@ -85,6 +88,45 @@ class WorkingCopyCoordinator @Inject constructor(
     }
 
     fun isPasswordSealed(sessionId: SessionId): Boolean = sealingPasswords.containsKey(sessionId.value)
+
+    /**
+     * Atomically enables AES-256-GCM password sealing for [session] and saves to origin.
+     * Pre-validates that the working copy uses an OpenDocument container and restores the prior
+     * sealing state on any failure so non-ODF documents never get stuck failing subsequent saves.
+     */
+    suspend fun applyPasswordProtectionAndSave(
+        session: DocumentSession,
+        password: String,
+    ): Result<Long> = withContext(ioDispatcher) {
+        runCatching {
+            check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
+            require(password.isNotEmpty()) { "Encryption password must not be empty" }
+            val workingExt = File(session.workingFilePath).extension.lowercase()
+            require(workingExt in OPEN_DOCUMENT_EXTENSIONS) {
+                "Password protection requires an OpenDocument format (.$workingExt is not supported)"
+            }
+            val previousPassword = sealingPasswords[session.sessionId.value]
+            sealingPasswords[session.sessionId.value] = password
+            try {
+                saveEngineCopyAndSeal(session).getOrThrow()
+                originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+                sessionJournalDao.updateState(
+                    sessionId = session.sessionId.value,
+                    state = STATE_ACTIVE,
+                    timestamp = System.currentTimeMillis(),
+                    unflushed = false,
+                )
+                recordOriginBaseline(session)
+            } catch (t: Throwable) {
+                if (previousPassword != null) {
+                    sealingPasswords[session.sessionId.value] = previousPassword
+                } else {
+                    sealingPasswords.remove(session.sessionId.value)
+                }
+                throw t
+            }
+        }
+    }
 
     /** Lets the engine write the working copy, then re-encrypts it if the session is password-protected. */
     private suspend fun saveEngineCopyAndSeal(session: DocumentSession): Result<Unit> = runCatching {
@@ -123,6 +165,7 @@ class WorkingCopyCoordinator @Inject constructor(
 
     suspend fun removeRecent(uri: DocumentUri) = withContext(ioDispatcher) {
         recentDocumentDao.deleteByUri(uri.raw)
+        originConnector.releasePersistableUriPermission(uri)
     }
 
     suspend fun acquireAndOpenSession(
@@ -134,100 +177,148 @@ class WorkingCopyCoordinator @Inject constructor(
             // A previous window may still be checkpointing/closing this document in the background.
             pendingReleases[originUri.raw]?.join()
             val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
-            val recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
+            var recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
+            // If the previous attempt crashed while still in STATE_OPENING (before reaching STATE_ACTIVE),
+            // quarantine that poisoned working copy so the user is never trapped in an infinite crash loop.
+            if (recoverable != null && recoverable.state == STATE_OPENING) {
+                quarantineBrokenRecovery(recoverable)
+                recoverable = null
+            }
             val recoverableFile = recoverable?.workingFilePath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
 
-            val sessionId: SessionId
-            val workingFile: File
-            val recovered: Boolean
-
             if (recoverable != null && recoverableFile != null && recoverable.hasUnflushedChanges) {
-                sessionId = SessionId(recoverable.sessionId)
-                workingFile = recoverableFile
-                recovered = true
-            } else {
-                sessionId = SessionId(UUID.randomUUID().toString())
-                val safeExt = metadata.displayName.substringAfterLast('.', "odt").lowercase()
-                val sessionDir = File(originConnector.workingSessionsRootDir(), sessionId.value).apply { mkdirs() }
-                workingFile = File(sessionDir, "document.$safeExt")
-                originConnector.copyToWorkingFile(originUri, workingFile).getOrThrow()
-                recovered = false
+                val recoveredResult = runCatching {
+                    openPreparedSession(
+                        originUri = originUri,
+                        metadata = metadata,
+                        sessionId = SessionId(recoverable.sessionId),
+                        workingFile = recoverableFile,
+                        recovered = true,
+                        originBaseline = recoverable.originLastModifiedMillis,
+                        password = password,
+                        readOnly = readOnly,
+                    )
+                }
+                val failure = recoveredResult.exceptionOrNull()
+                if (failure == null) {
+                    return@runCatching recoveredResult.getOrThrow()
+                }
+                // Password prompts must preserve the recovered copy so the user can enter their password.
+                if (failure is DocumentPasswordRequiredException) {
+                    throw failure
+                }
+                // Any non-password failure on a recovered copy falls back cleanly to a fresh copy from origin.
+                quarantineBrokenRecovery(recoverable)
             }
 
-            // A package this app sealed with a password: the engine cannot read it, so it is
-            // decrypted for the engine to load and sealed again as soon as it has been loaded.
-            val sealingPassword = if (securityInspector.isPasswordSealedArchive(workingFile)) {
-                unsealForOpening(workingFile, password, discardOnFailure = !recovered)
-                password
-            } else {
-                null
-            }
-
-            // A recovered copy is based on the origin version it was last saved against, not on whatever
-            // the origin holds now: an origin edited since then must surface as a conflict on save.
-            val originBaseline = recoverable?.takeIf { recovered }?.originLastModifiedMillis ?: metadata.lastModifiedMillis
-
-            val now = System.currentTimeMillis()
-            // Write OPENING_IN_PROGRESS before entering native C++ parser to isolate SIGSEGV crashes.
-            sessionJournalDao.upsert(
-                SessionJournalEntity(
-                    sessionId = sessionId.value,
-                    originUriRaw = originUri.raw,
-                    workingFilePath = workingFile.absolutePath,
-                    displayName = metadata.displayName,
-                    mimeType = metadata.mimeType,
-                    state = STATE_OPENING,
-                    originLastModifiedMillis = originBaseline,
-                    lastCheckpointMillis = now,
-                    hasUnflushedChanges = recovered,
-                ),
+            val freshSessionId = SessionId(UUID.randomUUID().toString())
+            val safeExt = metadata.displayName.substringAfterLast('.', "odt").lowercase()
+            val sessionDir = File(originConnector.workingSessionsRootDir(), freshSessionId.value).apply { mkdirs() }
+            val freshWorkingFile = File(sessionDir, "document.$safeExt")
+            originConnector.copyToWorkingFile(originUri, freshWorkingFile).getOrThrow()
+            openPreparedSession(
+                originUri = originUri,
+                metadata = metadata,
+                sessionId = freshSessionId,
+                workingFile = freshWorkingFile,
+                recovered = false,
+                originBaseline = metadata.lastModifiedMillis,
+                password = password,
+                readOnly = readOnly,
             )
+        }
+    }
 
-            val opened = lokEngineGateway.openSession(
-                sessionId = sessionId,
+    private suspend fun openPreparedSession(
+        originUri: DocumentUri,
+        metadata: OriginFileMetadata,
+        sessionId: SessionId,
+        workingFile: File,
+        recovered: Boolean,
+        originBaseline: Long,
+        password: String?,
+        readOnly: Boolean,
+    ): AcquiredDocumentSession {
+        // A package this app sealed with a password: the engine cannot read it, so it is
+        // decrypted for the engine to load and sealed again as soon as it has been loaded.
+        val sealingPassword = if (securityInspector.isPasswordSealedArchive(workingFile)) {
+            unsealForOpening(workingFile, password, discardOnFailure = !recovered)
+            password
+        } else {
+            null
+        }
+
+        val now = System.currentTimeMillis()
+        // Write OPENING_IN_PROGRESS before entering native C++ parser to isolate SIGSEGV crashes.
+        sessionJournalDao.upsert(
+            SessionJournalEntity(
+                sessionId = sessionId.value,
+                originUriRaw = originUri.raw,
                 workingFilePath = workingFile.absolutePath,
                 displayName = metadata.displayName,
                 mimeType = metadata.mimeType,
-                originUriRaw = originUri.raw,
-                password = password.takeIf { sealingPassword == null },
-                // An origin that rejects writes (SAF doc without FLAG_SUPPORTS_WRITE) opens read-only
-                // instead of letting the user edit and only fail at save time.
-                readOnly = readOnly || !metadata.isWritable,
-            )
-            if (sealingPassword != null) {
-                val resealed = securityInspector.savePasswordProtectedArchive(workingFile, workingFile, sealingPassword)
-                if (resealed.isFailure) {
-                    if (opened.isSuccess) lokEngineGateway.closeSession(sessionId)
-                    resealed.getOrThrow()
-                }
+                state = STATE_OPENING,
+                originLastModifiedMillis = originBaseline,
+                lastCheckpointMillis = now,
+                hasUnflushedChanges = recovered,
+            ),
+        )
+
+        val opened = lokEngineGateway.openSession(
+            sessionId = sessionId,
+            workingFilePath = workingFile.absolutePath,
+            displayName = metadata.displayName,
+            mimeType = metadata.mimeType,
+            originUriRaw = originUri.raw,
+            password = password.takeIf { sealingPassword == null },
+            // An origin that rejects writes (SAF doc without FLAG_SUPPORTS_WRITE) opens read-only
+            // instead of letting the user edit and only fail at save time.
+            readOnly = readOnly || !metadata.isWritable,
+        )
+        if (sealingPassword != null) {
+            val resealed = securityInspector.savePasswordProtectedArchive(workingFile, workingFile, sealingPassword)
+            if (resealed.isFailure) {
+                if (opened.isSuccess) lokEngineGateway.closeSession(sessionId)
+                resealed.getOrThrow()
             }
-            val session = opened.getOrThrow()
-            sealingPassword?.let { sealingPasswords[sessionId.value] = it }
-
-            sessionJournalDao.updateState(
-                sessionId = sessionId.value,
-                state = STATE_ACTIVE,
-                timestamp = System.currentTimeMillis(),
-                unflushed = recovered,
-            )
-
-            recentDocumentDao.upsert(
-                RecentDocumentEntity(
-                    uriRaw = originUri.raw,
-                    displayName = metadata.displayName,
-                    mimeType = metadata.mimeType,
-                    familyName = session.family.name,
-                    lastOpenedEpochMillis = now,
-                    fileSizeBytes = metadata.sizeBytes.takeIf { it > 0L } ?: workingFile.length(),
-                ),
-            )
-
-            AcquiredDocumentSession(
-                session = session,
-                recoveredFromCrash = recovered,
-                originBaselineModifiedMillis = originBaseline,
-            )
         }
+        val session = opened.getOrThrow()
+        sealingPassword?.let { sealingPasswords[sessionId.value] = it }
+
+        sessionJournalDao.updateState(
+            sessionId = sessionId.value,
+            state = STATE_ACTIVE,
+            timestamp = System.currentTimeMillis(),
+            unflushed = recovered,
+        )
+
+        recentDocumentDao.upsert(
+            RecentDocumentEntity(
+                uriRaw = originUri.raw,
+                displayName = metadata.displayName,
+                mimeType = metadata.mimeType,
+                familyName = session.family.name,
+                lastOpenedEpochMillis = now,
+                fileSizeBytes = metadata.sizeBytes.takeIf { it > 0L } ?: workingFile.length(),
+            ),
+        )
+
+        return AcquiredDocumentSession(
+            session = session,
+            recoveredFromCrash = recovered,
+            originBaselineModifiedMillis = originBaseline,
+        )
+    }
+
+    private suspend fun quarantineBrokenRecovery(entry: SessionJournalEntity) {
+        sealingPasswords.remove(entry.sessionId)
+        sessionJournalDao.updateState(
+            sessionId = entry.sessionId,
+            state = STATE_CLOSED_CLEAN,
+            timestamp = System.currentTimeMillis(),
+            unflushed = false,
+        )
+        deleteSessionDirectoryIfOwned(entry.sessionId, entry.workingFilePath)
     }
 
     /**
@@ -457,6 +548,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 }
                 lokEngineGateway.closeSession(session.sessionId)
                 sealingPasswords.remove(session.sessionId.value)
+                cleanupSessionAuxiliaryFiles(session.sessionId)
                 // Also for read-only sessions: a crash-recovered copy of a now read-only origin must survive.
                 val keepRecoverable = !flushed && hasUnsavedChanges
                 sessionJournalDao.updateState(
@@ -465,6 +557,9 @@ class WorkingCopyCoordinator @Inject constructor(
                     timestamp = System.currentTimeMillis(),
                     unflushed = keepRecoverable,
                 )
+                if (!keepRecoverable) {
+                    deleteCleanSessionDirectory(session)
+                }
             }
         }
 
@@ -531,21 +626,88 @@ class WorkingCopyCoordinator @Inject constructor(
     /**
      * Copies a secondary SAF/local document (e.g., for `.uno:CompareDocuments`) into the
      * app's local sandbox so native LibreOfficeKit receives a standard POSIX file path.
+     * When [sessionId] is supplied, the staged file is automatically deleted when that session closes.
      */
-    suspend fun stageComparisonFile(originUri: DocumentUri): Result<StagedAuxiliaryFile> =
+    suspend fun stageComparisonFile(
+        originUri: DocumentUri,
+        sessionId: SessionId? = null,
+    ): Result<StagedAuxiliaryFile> =
         withContext(ioDispatcher) {
             runCatching {
                 val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
                 val safeExt = metadata.displayName.substringAfterLast('.', "odt").lowercase()
-                val compareDir = File(originConnector.workingSessionsRootDir(), "compare_cache").apply { mkdirs() }
+                val compareDir = File(originConnector.workingSessionsRootDir(), COMPARE_CACHE_DIR).apply { mkdirs() }
                 val dest = File(compareDir, "compare_${UUID.randomUUID()}.$safeExt")
                 originConnector.copyToWorkingFile(originUri, dest).getOrThrow()
+                if (sessionId != null) {
+                    stagedCompareFiles.computeIfAbsent(sessionId.value) {
+                        java.util.Collections.newSetFromMap(ConcurrentHashMap())
+                    }.add(dest)
+                }
                 StagedAuxiliaryFile(
                     displayName = metadata.displayName,
                     localFilePath = dest.absolutePath,
                 )
             }
         }
+
+    /**
+     * Purges leftover plaintext temporary artifacts (`print_spool/`, `compare_cache/`,
+     * `.origin_write_backups/`) and any clean/orphaned session sandbox directories not referenced
+     * by a crash-recoverable journal entry. Preserves `conflicts/` and active recoverable sessions.
+     */
+    suspend fun cleanupStaleTempArtifacts(): Int = withContext(ioDispatcher) {
+        val rootDir = originConnector.workingSessionsRootDir()
+        if (!rootDir.isDirectory) return@withContext 0
+        var removed = 0
+
+        for (tempDirName in listOf(PRINT_SPOOL_DIR, COMPARE_CACHE_DIR, ORIGIN_BACKUP_DIR)) {
+            val dir = File(rootDir, tempDirName)
+            if (dir.isDirectory) {
+                dir.listFiles().orEmpty().forEach { child ->
+                    if (child.deleteRecursively()) removed += 1
+                }
+            }
+        }
+
+        val recoverableIds = runCatching { sessionJournalDao.findRecoverableSessionIds().toSet() }
+            .getOrDefault(emptySet())
+        val reservedDirs = setOf(PRINT_SPOOL_DIR, COMPARE_CACHE_DIR, ORIGIN_BACKUP_DIR, CONFLICTS_DIR)
+        rootDir.listFiles().orEmpty().forEach { entry ->
+            if (!entry.isDirectory) return@forEach
+            if (entry.name in reservedDirs) return@forEach
+            if (entry.name in recoverableIds || entry.name in sealingPasswords.keys) return@forEach
+            if (entry.deleteRecursively()) removed += 1
+        }
+        removed
+    }
+
+    private fun cleanupSessionAuxiliaryFiles(sessionId: SessionId) {
+        stagedCompareFiles.remove(sessionId.value)?.forEach { staged ->
+            runCatching { staged.delete() }
+        }
+        val printDir = File(originConnector.workingSessionsRootDir(), PRINT_SPOOL_DIR)
+        if (printDir.isDirectory) {
+            val prefix = "print_${sessionId.value}_"
+            printDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith(prefix) }
+                .forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private fun deleteCleanSessionDirectory(session: DocumentSession) {
+        deleteSessionDirectoryIfOwned(session.sessionId.value, session.workingFilePath)
+    }
+
+    private fun deleteSessionDirectoryIfOwned(sessionId: String, workingFilePath: String) {
+        val workingFile = File(workingFilePath)
+        val sessionDir = workingFile.parentFile ?: return
+        val rootCanonical = runCatching { originConnector.workingSessionsRootDir().canonicalFile }.getOrNull() ?: return
+        val dirCanonical = runCatching { sessionDir.canonicalFile }.getOrNull() ?: return
+        if (dirCanonical.parentFile == rootCanonical && dirCanonical.name == sessionId) {
+            runCatching { dirCanonical.deleteRecursively() }
+        }
+    }
 
     companion object {
         const val STATE_OPENING = "OPENING_IN_PROGRESS"
@@ -555,6 +717,10 @@ class WorkingCopyCoordinator @Inject constructor(
         /** Closed while the working copy still had edits missing from the origin: recoverable. */
         const val STATE_CLOSED_UNFLUSHED = "CLOSED_UNFLUSHED"
 
+        private const val PRINT_SPOOL_DIR = "print_spool"
+        private const val COMPARE_CACHE_DIR = "compare_cache"
+        private const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
+        private const val CONFLICTS_DIR = "conflicts"
         private val OPEN_DOCUMENT_EXTENSIONS = setOf("odt", "ods", "odp", "odg", "odf", "odm", "ott", "ots", "otp", "otg")
     }
 }

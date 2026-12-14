@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude all document working copies, local docs, print/compare caches, Room DB, and credentials. -->
+    <exclude domain="file" path="working_sessions" />
+    <exclude domain="file" path="local_documents" />
+    <exclude domain="file" path="lo_user_profile" />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

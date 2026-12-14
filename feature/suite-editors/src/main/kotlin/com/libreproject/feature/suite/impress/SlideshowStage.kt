@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -226,6 +227,7 @@ internal fun PresenterConsoleSideColumn(
     aspectRatio: Float,
     speakerNotes: String,
     onUpdateSpeakerNotes: (String) -> Unit,
+    onNotesFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -289,7 +291,9 @@ internal fun PresenterConsoleSideColumn(
                     placeholder = { Text(stringResource(R.string.suite_slideshow_speaker_notes_hint)) },
                     minLines = 3,
                     maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { onNotesFocusChanged(it.isFocused) },
                 )
             }
         }

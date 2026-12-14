@@ -7,7 +7,9 @@ import com.libreproject.core.common.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -38,13 +40,24 @@ class KeystoreWebDavCredentialStore @Inject constructor(
     private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     override suspend fun save(accountId: String, secret: String) = withContext(ioDispatcher) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        cipher.updateAAD(accountId.toByteArray(Charsets.UTF_8))
-        val ciphertext = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
-        val encoded = Base64.getEncoder().encodeToString(cipher.iv) + ":" + Base64.getEncoder().encodeToString(ciphertext)
+        val encoded = try {
+            encryptSecret(accountId, secret, secretKey())
+        } catch (err: Exception) {
+            if (err !is GeneralSecurityException && err !is ProviderException) throw err
+            // Keystore keys can be invalidated across OS/lock-screen changes; recreate once cleanly.
+            resetSecretKey()
+            encryptSecret(accountId, secret, generateSecretKey())
+        }
         prefs.edit().putString(accountId, encoded).commit()
         Unit
+    }
+
+    private fun encryptSecret(accountId: String, secret: String, key: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(accountId.toByteArray(Charsets.UTF_8))
+        val ciphertext = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
+        return Base64.getEncoder().encodeToString(cipher.iv) + ":" + Base64.getEncoder().encodeToString(ciphertext)
     }
 
     override suspend fun load(accountId: String): String? = withContext(ioDispatcher) {
@@ -73,6 +86,19 @@ class KeystoreWebDavCredentialStore @Inject constructor(
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        return generateSecretKey()
+    }
+
+    private fun resetSecretKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+    }
+
+    private fun generateSecretKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

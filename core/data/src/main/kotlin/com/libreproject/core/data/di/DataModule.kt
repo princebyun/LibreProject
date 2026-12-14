@@ -62,7 +62,7 @@ object DataProvidesModule {
             context,
             LibreDatabase::class.java,
             "libre_project.db",
-        ).fallbackToDestructiveMigration(dropAllTables = true).build()
+        ).fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true).build()
     }
 
     @Provides
