@@ -172,21 +172,7 @@ internal class EditorPersistence(
                                 publishPersistenceState()
                                 sideEffects.trySend(EditorSideEffect.ShowSavedToast)
                             }
-                            is SaveOriginOutcome.ConflictPreserved -> {
-                                editTracker.markCheckpointed(snapshot)
-                                uiState.update { current ->
-                                    current.copy(
-                                        syncStatus = SyncBadgeState.CONFLICT,
-                                        activeConflict = outcome.conflict,
-                                    )
-                                }
-                                sideEffects.trySend(
-                                    EditorSideEffect.OpenConflictComparison(
-                                        originalUri = outcome.conflict.originUri,
-                                        conflictCopyUri = outcome.conflict.conflictCopyUri,
-                                    ),
-                                )
-                            }
+                            is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
                         }
                     }
                     .onFailure { err ->
@@ -213,14 +199,20 @@ internal class EditorPersistence(
                 if (sessionReleased) return@withLock
                 uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
                 val snapshot = editTracker.snapshot()
-                workingCopyCoordinator.applyPasswordProtectionAndSave(active, password)
-                    .onSuccess { savedModifiedMillis ->
-                        originBaselineModifiedMillis = savedModifiedMillis
-                        editTracker.markOriginSaved(snapshot)
+                workingCopyCoordinator.applyPasswordProtectionAndSave(active, password, originBaselineModifiedMillis)
+                    .onSuccess { outcome ->
+                        // Either way the working copy is now sealed with the password.
                         val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
                         uiState.update { current -> current.copy(securityState = refreshedSecurity) }
-                        publishPersistenceState()
-                        sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
+                        when (outcome) {
+                            is SaveOriginOutcome.Saved -> {
+                                originBaselineModifiedMillis = outcome.originModifiedMillis
+                                editTracker.markOriginSaved(snapshot)
+                                publishPersistenceState()
+                                sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
+                            }
+                            is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
+                        }
                     }
                     .onFailure { err ->
                         publishPersistenceState()
@@ -265,23 +257,51 @@ internal class EditorPersistence(
                     val signedSnapshot = editTracker.recordEdit()
                     editTracker.markCheckpointed(signedSnapshot)
                     uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                    workingCopyCoordinator.writeWorkingCopyToOrigin(active)
-                        .onSuccess { savedModifiedMillis ->
-                            originBaselineModifiedMillis = savedModifiedMillis
-                            editTracker.markOriginSaved(signedSnapshot)
-                            sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                    var conflict: SaveOriginOutcome.ConflictPreserved? = null
+                    workingCopyCoordinator.writeWorkingCopyToOrigin(active, originBaselineModifiedMillis)
+                        .onSuccess { outcome ->
+                            when (outcome) {
+                                is SaveOriginOutcome.Saved -> {
+                                    originBaselineModifiedMillis = outcome.originModifiedMillis
+                                    editTracker.markOriginSaved(signedSnapshot)
+                                    sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                                }
+                                is SaveOriginOutcome.ConflictPreserved -> conflict = outcome
+                            }
                         }
                         .onFailure { err ->
                             sideEffects.trySend(
                                 EditorSideEffect.ShowError(R.string.editor_error_signed_save, err.message),
                             )
                         }
+                    // After the badge refresh, so the conflict badge is the one that stays.
                     publishPersistenceState()
+                    conflict?.let { onConflictPreserved(signedSnapshot, it) }
                 }.onFailure { err ->
                     sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_sign, err.message))
                 }
             }
         }
+    }
+
+    /**
+     * The origin changed outside this editor since the last save: the local version was kept as a
+     * conflict copy instead of overwriting the external changes.
+     */
+    private fun onConflictPreserved(snapshot: Long, outcome: SaveOriginOutcome.ConflictPreserved) {
+        editTracker.markCheckpointed(snapshot)
+        uiState.update { current ->
+            current.copy(
+                syncStatus = SyncBadgeState.CONFLICT,
+                activeConflict = outcome.conflict,
+            )
+        }
+        sideEffects.trySend(
+            EditorSideEffect.OpenConflictComparison(
+                originalUri = outcome.conflict.originUri,
+                conflictCopyUri = outcome.conflict.conflictCopyUri,
+            ),
+        )
     }
 
     fun export(format: ExportFormat, targetUri: DocumentUri) {

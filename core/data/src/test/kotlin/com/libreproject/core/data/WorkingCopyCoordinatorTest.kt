@@ -279,7 +279,7 @@ class WorkingCopyCoordinatorTest {
         assertEquals(3_000L, journalBaseline())
 
         connector.nextWriteStampMillis = 4_000L
-        coordinator.writeWorkingCopyToOrigin(session).getOrThrow()
+        coordinator.writeWorkingCopyToOrigin(session, baselineOriginModifiedMillis = 3_000L).getOrThrow()
         assertEquals(4_000L, journalBaseline())
 
         // A conflict was resolved by comparing with the origin version of 4_500.
@@ -660,7 +660,7 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
-    fun cleanupStaleTempArtifacts_purgesTempAndOrphansWhilePreservingRecoverableAndConflicts() = runTest {
+    fun cleanupStaleTempArtifacts_purgesTempAndOrphansWhilePreservingRecoverableConflictsAndBackups() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sessionsDir = tempFolder.newFolder("sessions_startup_gc")
         val printFile = File(sessionsDir, "print_spool/old_print.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF-1.4") }
@@ -688,11 +688,15 @@ class WorkingCopyCoordinatorTest {
         val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
 
         val removed = coordinator.cleanupStaleTempArtifacts()
-        assertTrue(removed >= 4)
+        assertTrue(removed >= 3)
         assertFalse(printFile.exists())
         assertFalse(compareFile.exists())
-        assertFalse(backupFile.exists())
         assertFalse(orphanSessionDir.exists())
+        // A leftover origin backup may be the only intact copy of the original: moved, never deleted.
+        assertFalse(backupFile.exists())
+        val preserved = File(sessionsDir, "preserved_origin_backups").listFiles().orEmpty()
+        assertEquals(1, preserved.size)
+        assertEquals("bak", preserved.single().readText())
         assertTrue("Conflict copies must be preserved", conflictFile.exists())
         assertTrue("Recoverable session working copy must be preserved", File(recoverableSessionDir, "document.odt").exists())
     }
@@ -706,7 +710,7 @@ class WorkingCopyCoordinatorTest {
 
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/memo.docx"))
             .getOrThrow().session
-        val encryptRes = coordinator.applyPasswordProtectionAndSave(session, "secret-123")
+        val encryptRes = coordinator.applyPasswordProtectionAndSave(session, "secret-123", baselineOriginModifiedMillis = 100L)
         assertTrue(encryptRes.isFailure)
         assertFalse("Failed non-ODF encryption must not leave sealing enabled", coordinator.isPasswordSealed(session.sessionId))
 

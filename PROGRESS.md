@@ -8,7 +8,7 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **현재 작업 브랜치 및 빌드 상태**
-  - **브랜치**: `main`. 묶음 1~4-⑮ = `df3ca05`, 빌드 스크립트 복구·테스트 서명 = `ec06b22`, 전체 재점검 후속 = `82cf044`, 캔버스 High ②③④ = `12652ec`, Calc 패치 보관 = `cd4aa4e`, Full LOK 계획·README 정정 = `e2391db`·`5e34a41`, **2026-12-14 Full LOK 26.2.7.3 통합(1~4단계) + 전체 High/Medium 수정 + 인스펙터 덱 공통화 + 미사용 코드 정리 = 이 메모와 같은 커밋**, 모두 `origin/main`에 푸시됨. **main은 미완성 코드 없음(정상 빌드 완료).**
+  - **브랜치**: `main`. 묶음 1~4-⑮ = `df3ca05`, 빌드 스크립트 복구·테스트 서명 = `ec06b22`, 전체 재점검 후속 = `82cf044`, 캔버스 High ②③④ = `12652ec`, Calc 패치 보관 = `cd4aa4e`, Full LOK 계획·README 정정 = `e2391db`·`5e34a41`, **2026-12-14 Full LOK 26.2.7.3 통합(1~4단계) + 전체 High/Medium 수정 + 인스펙터 덱 공통화 + 미사용 코드 정리 = `45388e9`**, **2026-12-14 전체 재점검(약 120건) 인계서 작성 + 묶음 R1(데이터 손실·크래시) 수정 = 이 메모와 같은 커밋**, 모두 `origin/main`에 푸시됨. **main은 미완성 코드 없음(R1 변경 모듈 컴파일 통과, 단위 테스트는 미실행).**
   - **브랜치 정책: `main` 하나만 사용(WIP 브랜치 만들지 않음).** 보류 작업은 `patches/`에 patch 파일로 보관.
   - **보류 patch 없음**: 기존 `patches/calc-header-touch.patch`는 2026-12-14 Calc 핸들 터치 UX(B안) 구현과 함께 통합 완료 후 삭제됨.
   - **Windows PC 검증 (2026-12-14, Full LOK 26.2.7.3 + 전체 High + Medium/인스펙터 덱 공통화 + 미사용 코드 정리 완료)**:
@@ -18,6 +18,10 @@
   - **이전 빌드/테스트 상태 (2026-12-06)**: aarch64 Linux(JDK `17.0.21` / Android SDK, `/home/droid/libre-build` ext4 스테이징)에서 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug` 통과(**exit 0, 단위 테스트 202건 / 실패 0건**). 검증 후 Gradle 데몬 종료 확인.
   - **Release APK 재빌드 확인 (2026-12-10, `cd4aa4e`)**: `bash scripts/build-android-apk.sh --release`로 `dist-apk/LibreProject-1.0.0-android-release.apk`(5.62 MB / 5,892,759 bytes, SHA-256 `679196fe94f4330029b02920869394416ad47c7c54eab495546e2b02d081cf54`, v2 서명 및 `.so` 8개 16KB 정렬 PASS) 생성 확인. **단, 저장소에 `liblo-native-code.so` 본체와 런타임 에셋이 없어 현재 APK(Release/Debug 공통)는 편집 엔진 없이 읽기 전용 Embedded Preview 모드로만 실행됨(아래 최우선 과제 참조).**
   - **이전 Release APK·서명 키 기록 (2026-12-06)**: 빌드 스크립트 2종(`build-android-apk.sh`·`.ps1`)에서 삭제된 `embedded_rasterizer.cpp` 컴파일 항목 제거, **누락돼 있던 `-ljnigraphics` 추가(+`-Wl,--no-undefined`로 미해결 심볼을 링크 단계에서 차단)** — 이전 스크립트 빌드본(`ec06b22` 이전 산출물 포함)은 `AndroidBitmap_*`가 미해결이라 `liblok_bridge.so` 로드 실패 위험이 있었음. 이제 `Android.mk`와 컴파일·링크 옵션 일치. 이 PC에 LibreProject 전용 **테스트 서명 키**를 새로 만들어 `/home/droid/.libre-signing/`(`libre-release.keystore` + `keystore.properties`, 저장소 밖·비추적, HopAppProject 키와 별개)에 두었고, `bash scripts/build-android-apk.sh --release`가 자동 v2 서명. 다른 PC에는 이 키가 없으므로 그 PC에서 만든 APK는 미서명이거나 다른 키로 서명됨(설치 전 기존 앱 삭제 필요). 스토어 배포 시에는 별도 정식 키 사용.
+- **이번 세션 완료 항목 — 전체 재점검 + 묶음 R1 데이터 손실·크래시 수정 (2026-12-14, Windows PC)**
+  - 6개 영역 병렬 정밀 점검 결과를 아래 [전체 코드 재점검 인계서 (2026-12-14)]에 묶음 R1~R4로 정리(High 항목은 코드로 직접 재확인).
+  - R1 8건 수정(상세는 해당 절): 복구본+암호 문서 열기 시 미반영 편집 삭제, 정리 작업 fail-open, 원본 백업 삭제, 암호화·서명 저장 충돌 검사 누락, 네이티브 세션 누수(게이트웨이 열기/닫기 취소·중복 열기), Base `ORDER BY` 크래시, `suspendRunCatching` 도입, 정리 작업·열기 경쟁 및 인쇄/내보내기 실패 은폐.
+  - 검증: `:core:common`·`:core:lok-engine`·`:core:data`·`:feature:editor-shell`의 `compileDebugUnitTestKotlin`, `:feature:base-studio`·`:app`의 `compileDebugKotlin` 통과(JDK 17.0.12, Gradle 8.14.3). **사용자 지시로 단위 테스트는 실행하지 않음** — 다음 작업 전에 실행 필요.
 - **★ [최우선 신규 과제] Full LibreOfficeKit 편집 엔진 통합 및 번들링 — 1~4단계 구현·빌드 완료, 5단계(실기기 스모크 테스트) 대기 (2026-12-14)**
   - **확정 엔진 버전**: 공식 F-Droid 오픈소스(MPL 2.0 / LGPLv3+) **LibreOffice `26.2.7.3`** (`git tag libreoffice-26.2.7.3`, `buildId=08dfbf04dcac895fc3a8d30dbf5a00de1b9dda5e`). `arm64-v8a`(`org.documentfoundation.libreoffice_135.apk`)·`x86_64`(`_133.apk`) 모두 `liblo-native-code.so` + 12개 NSS 종속 `.so`가 이미 Android 15+ 16KB 정렬(`PT_LOAD=0x4000`) 충족.
   - **단계별 완료 현황**:
@@ -143,9 +147,69 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **38개 스위트 · 255건** 통과를 먼저 확인하세요.
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **38개 스위트 · 255건** 통과를 먼저 확인하세요. *(2026-12-14 R1 수정 후 아직 미실행 — `WorkingCopyCoordinatorTest`의 백업 보존·신규 시그니처 부분을 우선 확인하고, 실패 시 R1 변경분부터 점검)*
   - **최우선(Full LOK 5단계 실기기 스모크 테스트)**: `scripts/fetch-lok-prebuilt.sh --abi arm64-v8a` (Windows: `scripts/fetch-lok-prebuilt.ps1 -AbiList arm64-v8a`)로 LibreOffice `26.2.7.3` 프리빌트를 받은 뒤 `build-android-apk --release --abi arm64-v8a`로 서명 Release APK를 생성해 실기기에 설치하고, `adb logcat`에서 `LokBridgeJNI: Initialized full LibreOfficeKit runtime` 확인 및 Writer/Calc/Impress/Draw 열기·타일 렌더링·한글 IME 입력/확정·Calc 헤더 인셋/핸들(탭 통과/드래그 점유/자동 채우기)·SAF/로컬 저장·암호 문서·슬라이드쇼(화면 유지/블루투스 리모컨/HDMI 외부 디스플레이) 동작을 검증하세요.
   - **후속 과제**: 실기기 스모크 테스트에서 Calc/Impress 주석 UNO·`.uno:MovePage` 호환성(△) 확인 및 최종 서명 Release APK 패키징.
+  - **2026-12-14 전체 재점검 결과**: 아래 [전체 코드 재점검 인계서 (2026-12-14)]의 묶음을 순서대로 진행하세요. **R1 완료 → 다음은 R2(명령 순서·입력·읽기 전용)**. R1 회귀 테스트(복구본+암호 재시도, 저널 조회 실패, 열기·닫기 취소 누수, ORDER BY 혼합 값) 추가 권장.
+---
+
+## [전체 코드 재점검 인계서 (2026-12-14)]
+
+> 6개 영역(lok-engine+스크립트 / data / document-canvas+designsystem / editor-shell+app / suite-editors / model·common·jsdialog·home·base·빌드) 병렬 정밀 점검 결과. 약 120건 중 중복을 합쳐 정리. ✔=코드로 직접 재확인, △=업스트림 LO 동작·실기기 확인 필요. 위 "중단 지점 및 주의사항"에 이미 있던 알려진 항목은 제외.
+
+### 공통 원인 (모듈 횡단)
+1. `suspend` 안의 `runCatching`이 `CancellationException`까지 삼킴(게이트웨이·`WorkingCopyCoordinator`·타일 렌더) → 취소가 실패 Result로 바뀌어 잘못된 UI 상태·자원 누수.
+2. fail-open 기본값·결과 무시: DB 조회 실패 시 정리 작업이 전부 삭제, 인쇄 실패 시 가짜 PDF, 내보내기 파일 부재 시 작업 사본으로 대체, `trySend` 결과 미확인.
+3. 예외 핸들러 없는 fire-and-forget 엔진 호출 → 앱 크래시 또는 포인터 큐 루프 종료(이후 터치 무시).
+4. 읽기 전용 검사가 핸들러마다 제각각이고 엔진 로드 옵션으로 전달되지 않음 → 화면에서는 편집되고 조용히 사라지는 경로 다수.
+5. `remember` 키·수명 불일치 및 `rememberSaveable` 미사용 → 재생성·회전 시 상태 분열·유실.
+
+### 묶음 R1 — 데이터 손실·크래시 (최우선) — ✅ 2026-12-14 코드 수정 완료 (컴파일만 확인, 단위 테스트 미실행)
+
+> **수정 내역** (변경 모듈: `core/common`, `core/lok-engine`, `core/data`, `feature/editor-shell`)
+> - R1-1: `openPreparedSession`이 실패·취소 시 `abandonOpening`으로 `STATE_OPENING` 해제 — 복구본은 `CLOSED_UNFLUSHED`(복구 유지), 새 사본은 `CLOSED_CLEAN` + 디렉터리 삭제. 엔진용으로 복호화된 봉인 문서는 다시 봉인하고, 실패하면 평문을 남기지 않도록 삭제. 열린 엔진 세션은 `NonCancellable`로 닫음. (부수 효과: 새 사본의 `OPENING` 행이 더 오래된 복구 행을 가리던 문제도 해소)
+> - R1-2: `cleanupStaleTempArtifacts`가 저널 조회 실패 시 세션 디렉터리 정리를 건너뜀(fail-closed).
+> - R1-3: `.origin_write_backups/` 잔존 백업은 삭제하지 않고 `preserved_origin_backups/`로 이동(자동 삭제 없음 — 노출·복원 UI는 R4 충돌 UI와 함께 후속).
+> - R1-4: 공용 `writeOriginUnlessChangedExternally`로 일반 저장·암호화 저장·서명 저장이 모두 충돌 검사. `applyPasswordProtectionAndSave`/`writeWorkingCopyToOrigin`은 `baselineOriginModifiedMillis`를 받고 `SaveOriginOutcome`을 반환, `EditorPersistence.onConflictPreserved`로 충돌 처리 통일.
+> - R1-5: 게이트웨이 `openSession`은 핸들 획득 후 실패 시 `closeDocument`, 호출자 취소 시 큐 뒤에 `closeSession` 예약. `closeSession`은 `NonCancellable` + 엔진 스레드에서 제거·닫기. `LokSessionRecord.docHandle`은 닫힌 뒤 접근 시 예외(닫기 전에 큐에 들어간 백그라운드 타일·저장이 해제된 핸들을 쓰지 않음). `EditorSessionController`는 `openJob`으로 중복 열기 차단, UI가 세션을 받기 전 취소되면 `releaseSessionInBackground`.
+> - R1-6: `OdbSqlEngine.SQL_VALUE_ORDER`(숫자 우선 전순서), WHERE 중첩 64단계 제한, `execute`의 `RuntimeException`을 오류 결과로 변환.
+> - R1-7: `core/common/SuspendResult.kt`의 `suspendRunCatching` 도입, `WorkingCopyCoordinator` suspend 경로와 게이트웨이 `openSession`에 적용. (타일 렌더 `runCatching`은 호출부의 버퍼 정리가 Result 실패에 의존하므로 R4 캔버스 작업 때 함께 전환)
+> - R1-8: 콜드 스타트 정리 작업 경쟁은 `liveSessionIds`(디렉터리 생성 전 등록)로 차단, 인쇄는 Full LOK에서 내보내기 실패 시 오류 반환(가짜 PDF는 Embedded 미리보기 전용), 내보내기 결과 파일이 없으면 작업 사본으로 대체하지 않고 실패.
+> - 테스트 갱신: `WorkingCopyCoordinatorTest`(백업 보존 단언, 신규 시그니처 2곳). **다음 작업 전에 `testDebugUnitTest` 실행 필요**, 회귀 테스트(복구본+암호 재시도, 저널 조회 실패, 열기·닫기 취소 누수, ORDER BY 혼합 값) 추가 권장.
+
+- ✔ **R1-1** 복구본 + 엔진 암호 문서: `openPreparedSession`이 저널을 `STATE_OPENING`으로 둔 채 `DocumentPasswordRequiredException`을 던짐 → 암호 입력 후 재시도 시 크래시로 오인해 `quarantineBrokenRecovery` → **미반영 편집 삭제** (`WorkingCopyCoordinator`).
+- ✔ **R1-2** `cleanupStaleTempArtifacts`가 `findRecoverableSessionIds()` 실패 시 빈 집합으로 간주 → 복구본 포함 모든 세션 디렉터리 삭제(fail-open).
+- ✔ **R1-3** `SafeOriginWriter`가 복원 실패 시 보존을 약속한 백업을 앱 시작 정리 작업이 `.origin_write_backups/`째 삭제(테스트도 삭제를 단언). 쓰기 도중 프로세스가 죽어 남은 백업도 유일한 원본 사본일 수 있음.
+- ✔ **R1-4** 암호화 저장(`applyPasswordProtectionAndSave`)·서명 저장(`writeWorkingCopyToOrigin`)이 충돌 검사 없이 원본 덮어씀.
+- ✔ **R1-5** 네이티브 세션 누수: `openSession`에서 핸들 획득 후 실패·취소 시 `closeDocument` 미호출, `closeSession`이 `sessions.remove` 후 suspend(취소 시 영구 누수). 에디터 쪽 `EditorSessionController.open()`이 Job을 추적하지 않아 다시 시도/암호 확인 연타·로딩 중 뒤로가기 시 세션 중복·고아 발생.
+- **R1-6** Base `ORDER BY` 비교자가 숫자/문자 혼합에서 비추이적 → 32행 이상에서 TimSort `IllegalArgumentException`, `executeSql` 호출부에 catch 없음 → 앱 크래시. 깊은 괄호 중첩 시 재귀 파서 StackOverflow.
+- **R1-7** 공통 `suspendRunCatching`(취소는 재전파) 도입 후 위 경로부터 적용.
+- **R1-8** 콜드 스타트 시 정리 작업과 문서 열기 경쟁(새 작업 사본 삭제 가능), 인쇄 PDF 생성 실패 시 가짜 PDF 인쇄, 내보내기 결과 파일 부재 시 작업 사본을 대상에 기록.
+
+### 묶음 R2 — 명령 순서·입력·읽기 전용
+- ✔ 디스패처 우선순위 역전: 입력·마우스·`setPart`·타일=P0, UNO=P1, 저장=P2 → "굵게" 뒤에 친 글자가 먼저 실행, 수식 확정 직후 탭한 셀에 값 입력, 저장 지연. 문서 변경 명령은 단일 FIFO 등급으로, 우선순위는 타일에만.
+- ✔ density 변경(DeX·외부 디스플레이) 시 `rememberViewportController`가 새 컨트롤러 생성 → `DisposableEffect`가 `inputSequencer`/`inputController`를 영구 close → 이후 타이핑 무시, 오버레이·타일 컨트롤러 분열 (`DocumentTiledSurface.kt`).
+- 읽기 전용 강제: 엔진 로드 옵션 전달, `ExecuteUno`·JSDialog·매크로·레이어/베지어 토글 가드. 수정 암호에 null 응답 시 LO는 읽기 전용으로 여는데 세션은 편집 가능으로 보고(△).
+- fire-and-forget 엔진 호출 공용 `launchEngine {}` + 포인터 큐 step별 try/catch.
+- 열기 직후 이벤트(`ContextChanged` 등) 유실: 구독이 보안 스캔 이후 시작.
+- 닫기가 일회성 이벤트에만 의존(유실 시 `isClosing` 영구 잠금) → `Closed` 상태로 표현.
+- `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`만으로 실행 토큰 우회 가능, 외부 `EXTRA_DOCUMENT_FAMILY` 신뢰.
+
+### 묶음 R3 — JSDialog·Impress·Calc 기능 오류 (실기기 스모크 테스트와 병행)
+- ✔ 슬라이드 전환: `.uno:SlideChangeWindow`는 사이드바 패널 토글 → 칩·슬라이더가 아무것도 적용하지 않고 `markModified`만.
+- ✔ `JsDialogJsonDecoder`: 미지원 `action`을 FULL_UPDATE로 처리해 빈 위젯으로 대화상자 덮어씀, 대상 없는 부분 갱신이 대화상자 전체가 됨, 비-사이드바 종류가 모두 모달 슬롯 공유.
+- JSDialog 이벤트에 위젯 `type` 누락(△), SpinField 키 입력마다 clamp 전송, `.jsonPrimitive` 직접 접근으로 노드 하나 이상 시 대화상자 전체 폐기, 10진 색상값 오해석.
+- 틀 고정 해제가 토글 명령, StarMath 적용 시 수식 이중 입력, 함수 마법사 후 커서 위치 미갱신, 차트 버튼 상시 활성.
+- Impress/Draw에 미지원 변경 추적·비교 탭 노출, 슬라이드 정렬기 다중 선택 미연결, 슬라이드쇼 몰입 모드 없음, 발표자 노트 문서 미연동, 판서·레이저 이동마다 전체 리컴포지션.
+- 엔진: `INVALIDATE_TILES` 파트 무시(`LOK_FEATURE_PART_IN_INVALIDATION_CALLBACK` 미설정), 주석 콜백 플래그·작성자 미설정(△), 기본 저장이 로드 중 작업 파일에 직접 `saveAs`(비원자), 콜백마다 JNI attach/detach, Full LOK 초기화 실패 무진단.
+
+### 묶음 R4 — 성능·중복·리팩터링·고도화
+- **캔버스 성능**: 핀치 줌 중 플레이스홀더 깜빡임(이전 배율 타일 대체 그리기 없음), 팬 중 프리페치 매번 취소 + HardwareBuffer 할당/해제 반복, 줌 프레임마다 전체 리컴포지션, Calc 헤더 계산 O(rows)/프레임, 헤더 스와이프 시 행·열 선택, 단일 탭 ~300ms 지연.
+- **data 기타**: sealing 저장마다 PBKDF2 60만 회 + 패키지 전체 메모리 적재, fsync 없는 원자 교체, WebDAV Keystore 일시 오류에 키 재생성·값 삭제, 템플릿 생성이 `BoundedZipReader` 우회(zip bomb·ODF mimetype 규칙 위반), 서명 검증 C14N/XAdES 미지원·패키지 커버리지 미확인, 매크로 스캔이 `<`·`>` 비교식에서 Sub 누락, `OdbSqlEngine` 정규식 파싱(`DECIMAL(10,2)`·`PRIMARY KEY(...)` 가짜 열), 데스크톱 .odb 저장 시 쿼리 폴더 구조 손실.
+- **중복/추상화**: 핸들러 `editUno()`/`emitError()`, `EditorPersistence.runExclusiveWrite {}`, `SuiteAction` 카탈로그(툴바·덱·메뉴 공용), 태블릿/폰 리본 `EditorRibbon`, `CollectSideEffects()`·`SnackbarReplacer`, core/common `XmlText`·`AtomicFiles`·`OdfFormats`·`HexColor`, `LokCallbackType` 단일화, `scripts/lok-prebuilt.lock`, `FullLokBackend`/`EmbeddedPreviewBackend` 전략, JNI `withDoc()` + RAII.
+- **리팩터링**: `WorkingCopyCoordinator` 5분할(복구 정책·원본 동기화·암호 봉인·내보내기/인쇄·정리) + 세션 단위 Mutex 내재화, `EditorUiState` 영역별 소유권, 미사용 모듈 의존성 제거(base-studio→lok-engine/jsdialog/editor-shell, suite-editors→data/canvas/common, jsdialog·home→common), `verifyModuleDependencies`의 `check` 연결, `LokInputConnection.kt`(763)·`CalcHeadersOverlay.kt`(663) 분할, `BaseStudioViewModel`의 `Dispatchers.Default` 기본값, M3 colorScheme 누락 롤, `.ps1` 빌드 실패 시 `Write-Error`로 로그 tail 미출력.
+- **고도화**: 충돌 사본 비교/선택 UI, 읽기 전용 SAF "사본으로 편집", 암호 창 취소·읽기 전용 열기, IME `CursorAnchorInfo`/`updateSelection`, `getCommandValues`·UNO 결과 콜백(16) 연결, 발표자 노트 연동, 슬라이드 정렬기 썸네일·자동 스크롤, Calc 툴바 확장, 삭제 확인/실행 취소.
+
 ---
 
 ## [전체 코드 정밀 점검 및 리팩토링 인계서 (2026-12-04)]

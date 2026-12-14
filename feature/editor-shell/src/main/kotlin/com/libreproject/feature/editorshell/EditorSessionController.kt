@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.data.AcquiredDocumentSession
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.DocumentPasswordRequiredException
@@ -8,6 +9,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
@@ -30,6 +32,7 @@ internal class EditorSessionController(
 
     private var currentUri: DocumentUri? = null
     private var callbackCollectorJob: Job? = null
+    private var openJob: Job? = null
 
     /** Opens [uri] unless it is the document already open. */
     fun openDocument(uri: DocumentUri) {
@@ -47,40 +50,35 @@ internal class EditorSessionController(
     }
 
     private fun open(uri: DocumentUri, password: String?) {
+        if (openJob?.isActive == true) {
+            // A second tap on retry/password, or a re-delivered open, must not load the document
+            // twice: the first engine session would never be closed.
+            if (uri == currentUri) return
+            // Another document: cancelling makes the coordinator close whatever it already opened.
+            openJob?.cancel()
+        }
         currentUri = uri
         callbackCollectorJob?.cancel()
         persistence.resetForNewSession()
         uiState.update { it.copy(loadingPhase = EditorUiState.LoadingPhase.Initializing) }
 
-        scope.launch {
+        openJob = scope.launch {
             workingCopyCoordinator.acquireAndOpenSession(uri, password = password)
                 .onSuccess { acquired ->
-                    persistence.onSessionAcquired(
-                        originBaselineModifiedMillis = acquired.originBaselineModifiedMillis,
-                        recoveredFromCrash = acquired.recoveredFromCrash,
-                    )
-                    val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
-                    val security = securityInspector.inspectSecurity(session.workingFilePath)
-                    val macros = securityInspector.scanStarBasicMacros(session.workingFilePath)
-                    val enrichedSession = session.copy(signatureState = security.signatureState)
-                    uiState.update {
-                        it.copy(
-                            loadingPhase = EditorUiState.LoadingPhase.Ready,
-                            session = enrichedSession,
-                            recoveredFromCrash = acquired.recoveredFromCrash,
-                            securityState = security,
-                            detectedMacros = macros,
-                            syncStatus = if (acquired.recoveredFromCrash) {
-                                SyncBadgeState.MODIFIED_LOCAL
-                            } else {
-                                SyncBadgeState.SAVED
-                            },
-                        )
+                    try {
+                        publishOpenedSession(acquired)
+                    } catch (cancelled: CancellationException) {
+                        // Cancelled after the engine opened the document but before the UI owned the
+                        // session (e.g. back pressed during the security scan): close it here.
+                        if (uiState.value.session?.sessionId != acquired.session.sessionId) {
+                            workingCopyCoordinator.releaseSessionInBackground(
+                                session = acquired.session,
+                                checkpointPendingEdits = false,
+                                hasUnsavedChanges = acquired.recoveredFromCrash,
+                            )
+                        }
+                        throw cancelled
                     }
-                    if (acquired.recoveredFromCrash) {
-                        sideEffects.trySend(EditorSideEffect.ShowRecoveryBanner(enrichedSession.displayName))
-                    }
-                    subscribeToLokCallbacks(enrichedSession)
                 }
                 .onFailure { error ->
                     uiState.update {
@@ -99,6 +97,35 @@ internal class EditorSessionController(
                     }
                 }
         }
+    }
+
+    private suspend fun publishOpenedSession(acquired: AcquiredDocumentSession) {
+        persistence.onSessionAcquired(
+            originBaselineModifiedMillis = acquired.originBaselineModifiedMillis,
+            recoveredFromCrash = acquired.recoveredFromCrash,
+        )
+        val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
+        val security = securityInspector.inspectSecurity(session.workingFilePath)
+        val macros = securityInspector.scanStarBasicMacros(session.workingFilePath)
+        val enrichedSession = session.copy(signatureState = security.signatureState)
+        uiState.update {
+            it.copy(
+                loadingPhase = EditorUiState.LoadingPhase.Ready,
+                session = enrichedSession,
+                recoveredFromCrash = acquired.recoveredFromCrash,
+                securityState = security,
+                detectedMacros = macros,
+                syncStatus = if (acquired.recoveredFromCrash) {
+                    SyncBadgeState.MODIFIED_LOCAL
+                } else {
+                    SyncBadgeState.SAVED
+                },
+            )
+        }
+        if (acquired.recoveredFromCrash) {
+            sideEffects.trySend(EditorSideEffect.ShowRecoveryBanner(enrichedSession.displayName))
+        }
+        subscribeToLokCallbacks(enrichedSession)
     }
 
     private fun subscribeToLokCallbacks(session: DocumentSession) {

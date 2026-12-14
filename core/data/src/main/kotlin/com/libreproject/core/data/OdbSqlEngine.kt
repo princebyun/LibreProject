@@ -42,17 +42,39 @@ object OdbSqlEngine {
             return tables to OdbSqlQueryResult(sql = rawSql, message = "SQL statement is empty", isError = true)
         }
         val upper = sql.uppercase()
-        return when {
-            upper.startsWith("SELECT ") -> executeSelect(tables, sql)
-            upper.startsWith("INSERT ") -> executeInsert(tables, sql)
-            upper.startsWith("UPDATE ") -> executeUpdate(tables, sql)
-            upper.startsWith("DELETE ") -> executeDelete(tables, sql)
-            upper.startsWith("CREATE TABLE ") -> executeCreateTable(tables, sql)
-            else -> tables to OdbSqlQueryResult(
-                sql = sql,
-                message = "Unsupported SQL command. Supported: SELECT, INSERT, UPDATE, DELETE, CREATE TABLE.",
-                isError = true,
-            )
+        // User-typed SQL must never crash the app: an unexpected failure is an error result.
+        return try {
+            when {
+                upper.startsWith("SELECT ") -> executeSelect(tables, sql)
+                upper.startsWith("INSERT ") -> executeInsert(tables, sql)
+                upper.startsWith("UPDATE ") -> executeUpdate(tables, sql)
+                upper.startsWith("DELETE ") -> executeDelete(tables, sql)
+                upper.startsWith("CREATE TABLE ") -> executeCreateTable(tables, sql)
+                else -> tables to OdbSqlQueryResult(
+                    sql = sql,
+                    message = "Unsupported SQL command. Supported: SELECT, INSERT, UPDATE, DELETE, CREATE TABLE.",
+                    isError = true,
+                )
+            }
+        } catch (e: RuntimeException) {
+            tables to OdbSqlQueryResult(sql = sql, message = e.message ?: e.javaClass.simpleName, isError = true)
+        }
+    }
+
+    /**
+     * ORDER BY order of cell values: numbers (numerically) before text (case-insensitively).
+     * A total order, which mixed numeric/text columns need: comparing numbers numerically but
+     * mixed pairs as text is not transitive ("9" < "10" < "5a" < "9"), and the JDK sort throws
+     * `IllegalArgumentException` ("Comparison method violates its general contract") on that.
+     */
+    internal val SQL_VALUE_ORDER: Comparator<String> = Comparator { va, vb ->
+        val na = va.toDoubleOrNull()
+        val nb = vb.toDoubleOrNull()
+        when {
+            na != null && nb != null -> na.compareTo(nb)
+            na != null -> -1
+            nb != null -> 1
+            else -> va.compareTo(vb, ignoreCase = true)
         }
     }
 
@@ -91,11 +113,7 @@ object OdbSqlEngine {
                 return tables to OdbSqlQueryResult(sql = sql, message = "Unknown ORDER BY column: $orderColName", isError = true)
             }
             val comparator = Comparator<List<String>> { a, b ->
-                val va = a.getOrElse(sortIdx) { "" }
-                val vb = b.getOrElse(sortIdx) { "" }
-                val na = va.toDoubleOrNull()
-                val nb = vb.toDoubleOrNull()
-                if (na != null && nb != null) na.compareTo(nb) else va.compareTo(vb, ignoreCase = true)
+                SQL_VALUE_ORDER.compare(a.getOrElse(sortIdx) { "" }, b.getOrElse(sortIdx) { "" })
             }
             workingRows = if (orderDir == "DESC") {
                 workingRows.sortedWith(comparator.reversed())
@@ -389,6 +407,9 @@ object OdbSqlEngine {
     private class WhereParser(private val table: OdbTableData, private val tokens: List<WhereToken>) {
         private var pos = 0
 
+        /** NOT/parenthesis nesting; bounded so a pathological clause cannot overflow the stack. */
+        private var depth = 0
+
         fun parseAll(): ((List<String>) -> Boolean)? {
             val predicate = parseOr() ?: return null
             return if (pos == tokens.size) predicate else null
@@ -420,6 +441,16 @@ object OdbSqlEngine {
         }
 
         private fun parseUnary(): ((List<String>) -> Boolean)? {
+            if (depth >= MAX_WHERE_NESTING) return null
+            depth++
+            try {
+                return parseUnaryNested()
+            } finally {
+                depth--
+            }
+        }
+
+        private fun parseUnaryNested(): ((List<String>) -> Boolean)? {
             if (peekKeyword("NOT")) {
                 pos++
                 val inner = parseUnary() ?: return null
@@ -520,6 +551,7 @@ object OdbSqlEngine {
 
         private companion object {
             val KEYWORDS = setOf("AND", "OR", "NOT", "LIKE")
+            const val MAX_WHERE_NESTING = 64
         }
     }
 

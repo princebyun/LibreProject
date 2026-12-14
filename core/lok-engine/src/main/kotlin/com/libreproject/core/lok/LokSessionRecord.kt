@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Native handle and live part/selection state of one open document in [DefaultLokEngineGateway]. */
 internal data class LokSessionRecord(
-    val docHandle: Long,
+    private val nativeHandle: Long,
     val workingFilePath: String,
     val family: DocumentFamily,
     /** Follows LOK_CALLBACK_DOCUMENT_SIZE_CHANGED, so part switches never report a stale size. */
@@ -20,4 +20,24 @@ internal data class LokSessionRecord(
     val nextViewId: AtomicInteger = AtomicInteger(1),
     val selectionReducers: ConcurrentHashMap<ViewId, ViewSelectionStateReducer> = ConcurrentHashMap(),
     val commentStore: SessionCommentStore = SessionCommentStore(),
-)
+) {
+    @Volatile
+    private var closed = false
+
+    /**
+     * The native document handle. Commands queued before the document was closed (background
+     * tiles, saves) still run afterwards on the engine thread: they fail here instead of passing
+     * a freed handle to native code.
+     */
+    val docHandle: Long
+        get() {
+            check(!closed) { "Native document is already closed" }
+            return nativeHandle
+        }
+
+    /** Marks the record closed and returns the handle to destroy. Engine thread only. */
+    fun markClosed(): Long {
+        closed = true
+        return nativeHandle
+    }
+}

@@ -3,6 +3,7 @@ package com.libreproject.core.lok
 import android.graphics.Bitmap
 import android.hardware.HardwareBuffer
 import com.libreproject.core.common.TwipConverter
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -17,10 +18,13 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -60,11 +64,32 @@ internal class DefaultLokEngineGateway @Inject constructor(
         originUriRaw: String,
         password: String?,
         readOnly: Boolean,
-    ): Result<DocumentSession> = runCatching {
+    ): Result<DocumentSession> = suspendRunCatching {
         val file = File(workingFilePath)
         require(file.exists() && file.isFile) { "Working file does not exist: $workingFilePath" }
 
-        dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+        try {
+            loadDocument(sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly, file)
+        } catch (cancelled: CancellationException) {
+            // The engine thread may still be loading the document for this cancelled caller. The
+            // close is queued behind that load (same priority, later sequence), so it closes the
+            // document once loaded instead of leaving it open with nobody holding its session.
+            withContext(NonCancellable) { closeSession(sessionId) }
+            throw cancelled
+        }
+    }
+
+    private suspend fun loadDocument(
+        sessionId: SessionId,
+        workingFilePath: String,
+        displayName: String,
+        mimeType: String,
+        originUriRaw: String,
+        password: String?,
+        readOnly: Boolean,
+        file: File,
+    ): DocumentSession {
+        return dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
             val runtimeMode = initializedMode ?: nativeBackend.initialize("", "").also {
                 initializedMode = it
             }
@@ -107,75 +132,82 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     )
             }
             require(handle > 0L) { "Native engine failed to load document: $displayName" }
+            // From here on the document is loaded: any failure must close it, or it stays open
+            // in the engine with nobody holding its handle.
+            try {
+                val family = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+                    resolveNativeFamily(nativeBackend.getDocumentType(handle), inferredFamily)
+                } else {
+                    inferredFamily
+                }
 
-            val family = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                resolveNativeFamily(nativeBackend.getDocumentType(handle), inferredFamily)
-            } else {
-                inferredFamily
+                val parts = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+                    queryNativeParts(handle, family)
+                        ?: parsed?.parts?.map { it.part }
+                        ?: listOf(DocumentPart(index = 0, name = defaultPartName(family, 0), hash = "lok-0"))
+                } else {
+                    parsed!!.parts.map { it.part }
+                }
+
+                val currentPartIndex = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+                    nativeBackend.getCurrentPart(handle)
+                        .takeIf { it >= 0 }
+                        ?.coerceIn(0, (parts.size - 1).coerceAtLeast(0))
+                        ?: 0
+                } else {
+                    0
+                }
+
+                // The full engine knows the real laid-out size; the parser's size is only an estimate.
+                val sizeTwips = nativeBackend.getDocumentSizeTwips(handle)
+                    ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+                    ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+                    ?: fallbackSize
+
+                sessions[sessionId] = LokSessionRecord(
+                    nativeHandle = handle,
+                    workingFilePath = workingFilePath,
+                    family = family,
+                    sizeTwips = sizeTwips,
+                    parts = parts,
+                    currentPartIndex = currentPartIndex,
+                )
+
+                val defaultContext = when (family) {
+                    DocumentFamily.WRITER -> EditingContext.WRITER_TEXT
+                    DocumentFamily.CALC -> EditingContext.CALC_CELL
+                    DocumentFamily.IMPRESS -> EditingContext.SLIDE_PAGE
+                    DocumentFamily.DRAW -> EditingContext.DRAW_SHAPE
+                    DocumentFamily.MATH -> EditingContext.EMBEDDED_MATH
+                    DocumentFamily.BASE -> EditingContext.DEFAULT
+                }
+
+                _events.tryEmit(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
+
+                DocumentSession(
+                    sessionId = sessionId,
+                    primaryViewId = ViewId(0),
+                    originUri = DocumentUri(originUriRaw),
+                    workingFilePath = workingFilePath,
+                    displayName = displayName,
+                    mimeType = mimeType,
+                    family = family,
+                    pageOrPartCount = parts.size,
+                    currentPartIndex = currentPartIndex,
+                    parts = parts,
+                    documentSizeTwips = sizeTwips,
+                    // The embedded preview runtime cannot edit or save documents: it is a viewer, and
+                    // presenting it as editable would silently lose every change.
+                    isReadOnly = readOnly || runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
+                    isModified = false,
+                    signatureState = SignatureState.NONE,
+                    runtimeMode = runtimeMode,
+                )
+            } catch (failure: Throwable) {
+                sessions.remove(sessionId)
+                nativeBackend.closeDocument(handle)
+                throw failure
             }
-
-            val parts = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                queryNativeParts(handle, family)
-                    ?: parsed?.parts?.map { it.part }
-                    ?: listOf(DocumentPart(index = 0, name = defaultPartName(family, 0), hash = "lok-0"))
-            } else {
-                parsed!!.parts.map { it.part }
-            }
-
-            val currentPartIndex = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                nativeBackend.getCurrentPart(handle)
-                    .takeIf { it >= 0 }
-                    ?.coerceIn(0, (parts.size - 1).coerceAtLeast(0))
-                    ?: 0
-            } else {
-                0
-            }
-
-            // The full engine knows the real laid-out size; the parser's size is only an estimate.
-            val sizeTwips = nativeBackend.getDocumentSizeTwips(handle)
-                ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-                ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
-                ?: fallbackSize
-
-            sessions[sessionId] = LokSessionRecord(
-                docHandle = handle,
-                workingFilePath = workingFilePath,
-                family = family,
-                sizeTwips = sizeTwips,
-                parts = parts,
-                currentPartIndex = currentPartIndex,
-            )
-
-            val defaultContext = when (family) {
-                DocumentFamily.WRITER -> EditingContext.WRITER_TEXT
-                DocumentFamily.CALC -> EditingContext.CALC_CELL
-                DocumentFamily.IMPRESS -> EditingContext.SLIDE_PAGE
-                DocumentFamily.DRAW -> EditingContext.DRAW_SHAPE
-                DocumentFamily.MATH -> EditingContext.EMBEDDED_MATH
-                DocumentFamily.BASE -> EditingContext.DEFAULT
-            }
-
-            _events.tryEmit(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
-
-            DocumentSession(
-                sessionId = sessionId,
-                primaryViewId = ViewId(0),
-                originUri = DocumentUri(originUriRaw),
-                workingFilePath = workingFilePath,
-                displayName = displayName,
-                mimeType = mimeType,
-                family = family,
-                pageOrPartCount = parts.size,
-                currentPartIndex = currentPartIndex,
-                parts = parts,
-                documentSizeTwips = sizeTwips,
-                // The embedded preview runtime cannot edit or save documents: it is a viewer, and
-                // presenting it as editable would silently lose every change.
-                isReadOnly = readOnly || runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
-                isModified = false,
-                signatureState = SignatureState.NONE,
-                runtimeMode = runtimeMode,
-            )
         }
     }
 
@@ -189,9 +221,13 @@ internal class DefaultLokEngineGateway @Inject constructor(
     }
 
     override suspend fun closeSession(sessionId: SessionId) {
-        val record = sessions.remove(sessionId) ?: return
-        dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
-            nativeBackend.closeDocument(record.docHandle)
+        // Not cancellable, and the record leaves the map only on the engine thread right before the
+        // native close: a caller cancelled midway can no longer drop the record and leak the document.
+        withContext(NonCancellable) {
+            dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+                val record = sessions.remove(sessionId) ?: return@execute
+                nativeBackend.closeDocument(record.markClosed())
+            }
         }
     }
 
@@ -446,10 +482,11 @@ internal class DefaultLokEngineGateway @Inject constructor(
         action: String,
         data: String?,
     ) {
-        val docHandle = sessions[sessionId]?.docHandle ?: 0L
         val windowId = dialogId.toLongOrNull() ?: 0L
         val argsJson = LokJson.dialogEvent(widgetId, action, data)
         dispatcher.execute(LokCommandPriority.P1_UI_COMMAND) {
+            // Read on the engine thread, where a session is never half-closed.
+            val docHandle = sessions[sessionId]?.docHandle ?: 0L
             nativeBackend.sendDialogEvent(docHandle, windowId, argsJson)
         }
     }
