@@ -44,6 +44,14 @@
        - 신규·갱신 테스트: `LibreMenuCatalogTest`(신규 스위트), `ExportFormatTest`, `CommonUtilitiesR4Test`, `PerformanceAndStressTest`, `WorkingCopyCoordinatorTest`, `DocumentSecurityHardeningTest`, `OdbDatabaseRepositoryTest`, `HomeViewModelTest`, `EditorViewModelTest` (`d140c20` 대비 +1 스위트 / +12건).
        - `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **45개 스위트 · 337건 / 실패 0 / 오류 0 / 스킵 0**. **`main`은 미완성 코드 없음.**
        - **인계 주의사항**: ① 추후 실기기 확인 포인트 — 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작. ② 사용자 선호 — 사용자가 먼저 요청하기 전에는 릴리즈 APK 빌드를 먼저 언급·제안하지 않음.
+  - **2026-12-15 Full-LOK Release APK 빌드 + Android `내 파일` MediaStore 캐시·AVF `virtiofs` `copy_file_range` 크래시 재발 방지 (ARM64 Linux VM)**:
+    1. **`6868455` 기준 Full-LOK Release APK 빌드·검증 완료**: `bash scripts/build-android-apk.sh --release`로 `dist-apk/LibreProject-1.0.0-android-release-20261215-043144-6868455.apk`(**413.31 MB / 433,385,327 bytes**, SHA-256 `6f10ede1c5f96c47d1d6d81b39efee552f5bb23fc18241c436abc21b1e43c2d8`, Full LOK `26.2.7.3` `arm64-v8a`+`x86_64` `.so` 34개 16KB 정렬·`STORED`·v2 서명 PASS, 빌드 캐시 `4,374.7 MB` 회수) 생성 완료.
+    2. **Android `내 파일` 옛 크기(5 MB) 캐시 원인 규명 및 재발 방지 (`scripts/build-android-apk.sh`, `scripts/build-android-apk.ps1`)**:
+       - 기존 `cp -f`가 12월 6~10일자 `5.62 MB` Preview APK와 같은 파일명·inode를 제자리 덮어쓰기해 `virtiofs`(`/mnt/shared`) 경유 시 Android MediaStore 캐시가 갱신되지 않던 문제를 규명.
+       - 양 플랫폼 빌드 스크립트에 **빌드별 고유 파일명**(`LibreProject-<ver>-android[abi]-<suffix>-<YYYYMMDD-HHMMSS>-<git_short>.apk/.aab`)과 **동일 변종 구버전 자동 정리**(`publish_dist_artifact` / `Publish-DistArtifact`, 타 변종 `-arm64`/`-unsigned`/`-preview` 보존)를 적용하고, 현재 APK도 신규 파일명·신규 inode로 갱신 완료.
+    3. **AVF `virtiofs` 내부 `cp` VM 크래시 원인 규명 및 방어 (`scripts/build-android-apk.sh`, `~/.gemini/GEMINI.md`)**:
+       - `/mnt/shared`(`virtiofs`) 내부 동종 파일시스템 복사 시 GNU coreutils `9.7` `cp`/`cat`이 `copy_file_range()`/`FICLONE`을 호출해 Android 16 AVF `crosvm` VM을 0바이트 시점에서 즉시 강제 재부팅시키는 현상을 확인(`journalctl`, `nm -D`).
+       - `scripts/build-android-apk.sh`의 `publish_dist_artifact`를 순수 `read`/`write` 기반 **`dd if=... of=... bs=4M status=none` + `sync` + 원자적 `mv`**로 교체(`bash -n`, `--help`, 변종 필터 테스트 통과)하고, 해당 운영 규칙을 전역 메모리(`~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md` 자동 공유)에 반영.
   - **브랜치 정책: `main` 하나만 사용(WIP 브랜치 만들지 않음).** 보류 작업은 `patches/`에 patch 파일로 보관.
   - **보류 patch 없음**: 기존 `patches/calc-header-touch.patch`는 2026-12-14 Calc 핸들 터치 UX(B안) 구현과 함께 통합 완료 후 삭제됨.
   - **Windows PC 검증 (2026-12-14, Full LOK 26.2.7.3 + 전체 High + Medium/인스펙터 덱 공통화 + 미사용 코드 정리 완료)**:
@@ -202,10 +210,11 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **45개 스위트 · 336건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
-  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 336건)까지 완료되었습니다.
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **45개 스위트 · 337건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
-    - 이번 변경분을 반영한 Full-LOK Release APK 재빌드 및 실기기 검증 (`powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release` 또는 `bash scripts/build-android-apk.sh --release`, 단일 기기용 `-AbiList arm64-v8a` / `--abi arm64-v8a`, Play Store 배포 시 `-Aab` / `--aab` 추가).
+    - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.
+    - *(최신 서명 Full-LOK Release APK는 ARM64 Linux VM에서 `6868455` 기준 빌드 완료: `dist-apk/LibreProject-1.0.0-android-release-20261215-043144-6868455.apk`, SHA-256 `6f10ede1...`)*
 ---
 
 ## [전체 코드 재점검 인계서 (2026-12-14)]

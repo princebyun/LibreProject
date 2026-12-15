@@ -68,6 +68,7 @@ esac
 
 BUILD_LOG="$(mktemp)"
 WORK_DIR=""
+DIST_TMP_FILE=""
 TEMP_KEYSTORE_PROPS=0
 CLEANUP_DONE=0
 BUILD_FAILED=0
@@ -153,6 +154,9 @@ cleanup_runtime() {
         tail -n 80 "$BUILD_LOG" >&2 || true
     fi
     rm -f "$BUILD_LOG" 2>/dev/null || true
+    if [[ -n "$DIST_TMP_FILE" ]]; then
+        rm -f "$DIST_TMP_FILE" 2>/dev/null || true
+    fi
 
     if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
         if (( TEMP_KEYSTORE_PROPS == 1 )); then
@@ -615,13 +619,49 @@ SUFFIX="${MODE}${PREVIEW_TAG}"
 
 DIST_DIR="$REPO_ROOT/dist-apk"
 mkdir -p "$DIST_DIR"
-FINAL_APK="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-${SUFFIX}.apk"
-cp -f "$BUILT_APK" "$FINAL_APK"
+
+BUILD_STAMP="$(date +%Y%m%d-%H%M%S)"
+GIT_SHORT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null | tr -d '\r\n[:space:]' || true)"
+BUILD_TAG="$BUILD_STAMP"
+[[ -n "$GIT_SHORT" ]] && BUILD_TAG="${BUILD_STAMP}-${GIT_SHORT}"
+
+publish_dist_artifact() {
+    local src="$1"
+    local dist_dir="$2"
+    local variant_glob_prefix="$3"
+    local ext="$4"
+    local final_path="$5"
+    local tmp_path="${final_path}.tmp.$$"
+
+    # Stage via dd (pure read/write — avoids GNU cp/cat copy_file_range/FICLONE which crashes
+    # Android AVF crosvm virtiofs on same-fs copies), flush, remove stale artifacts of the same
+    # variant, then atomically rename to a unique filename so MediaStore never serves stale size cache.
+    DIST_TMP_FILE="$tmp_path"
+    rm -f "$tmp_path"
+    dd if="$src" of="$tmp_path" bs=4M status=none
+    if command -v sync >/dev/null 2>&1; then
+        sync "$tmp_path" 2>/dev/null || sync || true
+    fi
+    find "$dist_dir" -maxdepth 1 -type f \( \
+        -name "${variant_glob_prefix}.${ext}" -o \
+        -name "${variant_glob_prefix}-[0-9]*.${ext}" \
+    \) ! -path "$final_path" -delete 2>/dev/null || true
+    mv -f "$tmp_path" "$final_path"
+    DIST_TMP_FILE=""
+    if command -v sync >/dev/null 2>&1; then
+        sync "$final_path" "$dist_dir" 2>/dev/null || sync || true
+    fi
+}
+
+APK_VARIANT_PREFIX="LibreProject-*-android${ABI_TAG}-${SUFFIX}"
+FINAL_APK="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-${SUFFIX}-${BUILD_TAG}.apk"
+publish_dist_artifact "$BUILT_APK" "$DIST_DIR" "$APK_VARIANT_PREFIX" "apk" "$FINAL_APK"
 
 FINAL_AAB=""
 if (( BUILD_AAB == 1 )); then
-    FINAL_AAB="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-release${PREVIEW_TAG}.aab"
-    cp -f "$BUILT_AAB" "$FINAL_AAB"
+    AAB_VARIANT_PREFIX="LibreProject-*-android${ABI_TAG}-release${PREVIEW_TAG}"
+    FINAL_AAB="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-release${PREVIEW_TAG}-${BUILD_TAG}.aab"
+    publish_dist_artifact "$BUILT_AAB" "$DIST_DIR" "$AAB_VARIANT_PREFIX" "aab" "$FINAL_AAB"
 fi
 
 APK_BYTES="$(wc -c < "$FINAL_APK" | tr -d '[:space:]')"

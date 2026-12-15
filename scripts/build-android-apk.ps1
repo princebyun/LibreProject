@@ -45,6 +45,22 @@ $LOK_PINNED_VERSION = $lock["LOK_VERSION"]
 $LOK_REQUIRED_SOS = @($lock["LOK_REQUIRED_SOS"] -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
 $buildLog = Join-Path $env:TEMP ("libre_gradle_" + [System.Guid]::NewGuid().ToString("N") + ".log")
 
+function Publish-DistArtifact([string]$SourcePath, [string]$DistDir, [string]$VariantBaseRegex, [string]$Extension, [string]$FinalPath) {
+    $tmpPath = "$FinalPath.tmp.$PID"
+    try {
+        if (Test-Path $tmpPath) { Remove-Item -Path $tmpPath -Force }
+        Copy-Item -Path $SourcePath -Destination $tmpPath -Force
+        $stalePattern = "^$VariantBaseRegex(-[0-9].*)?\.$Extension$"
+        Get-ChildItem -Path $DistDir -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.FullName -ne $FinalPath -and $_.Name -match $stalePattern
+        } | Remove-Item -Force -ErrorAction SilentlyContinue
+        Move-Item -Path $tmpPath -Destination $FinalPath -Force
+    } catch {
+        if (Test-Path $tmpPath) { Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+}
+
 function Get-DirectorySizeBytes([string]$Path) {
     if (-not (Test-Path $Path)) { return 0L }
     $sum = (Get-ChildItem -Path $Path -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
@@ -418,13 +434,25 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
 
     $distDir = Join-Path $repoRoot "dist-apk"
     New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-    $finalApk = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-$suffix.apk"
-    Copy-Item -Path $builtApk -Destination $finalApk -Force
+    $buildStamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
+    $gitShort = ""
+    try {
+        $gitOut = & git -C $repoRoot rev-parse --short HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $gitOut) { $gitShort = ($gitOut | Select-Object -First 1).Trim() }
+    } catch {
+        $gitShort = ""
+    }
+    $buildTag = if ($gitShort) { "$buildStamp-$gitShort" } else { $buildStamp }
+
+    $apkVariantRegex = [Regex]::Escape("LibreProject-") + "[^/\\]+" + [Regex]::Escape("-android$abiTag-$suffix")
+    $finalApk = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-$suffix-$buildTag.apk"
+    Publish-DistArtifact -SourcePath $builtApk -DistDir $distDir -VariantBaseRegex $apkVariantRegex -Extension "apk" -FinalPath $finalApk
 
     $finalAab = $null
     if ($Aab) {
-        $finalAab = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-release$previewTag.aab"
-        Copy-Item -Path $builtAab -Destination $finalAab -Force
+        $aabVariantRegex = [Regex]::Escape("LibreProject-") + "[^/\\]+" + [Regex]::Escape("-android$abiTag-release$previewTag")
+        $finalAab = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-release$previewTag-$buildTag.aab"
+        Publish-DistArtifact -SourcePath $builtAab -DistDir $distDir -VariantBaseRegex $aabVariantRegex -Extension "aab" -FinalPath $finalAab
     }
 
     $apkItem = Get-Item $finalApk
