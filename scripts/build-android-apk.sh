@@ -575,15 +575,16 @@ LIBRE_ALLOWED_ABIS="$ABI_LIST" bash "$WORK_DIR/scripts/verify_16kb_elf_alignment
 
 if (( USE_FULL_LOK == 1 )); then
     for vt in "${VERIFY_TARGETS[@]}"; do
+        vt_entries="$(unzip -l "$vt")"
         for raw_abi in "${TARGET_ABIS[@]}"; do
             abi="${raw_abi//[[:space:]]/}"
             [[ -n "$abi" ]] || continue
-            if ! unzip -l "$vt" | grep -q "lib/$abi/liblo-native-code.so"; then
+            if ! grep -Fq "lib/$abi/liblo-native-code.so" <<< "$vt_entries"; then
                 echo "FAIL: Missing lib/$abi/liblo-native-code.so in $vt" >&2
                 exit 1
             fi
         done
-        if ! unzip -l "$vt" | grep -q "assets/program/fundamentalrc" || ! unzip -l "$vt" | grep -q "assets/unpack/program/sofficerc"; then
+        if ! grep -Fq "assets/program/fundamentalrc" <<< "$vt_entries" || ! grep -Fq "assets/unpack/program/sofficerc" <<< "$vt_entries"; then
             echo "FAIL: Missing LibreOffice runtime assets in $vt" >&2
             exit 1
         fi

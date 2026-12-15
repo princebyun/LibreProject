@@ -245,14 +245,32 @@ internal class DefaultLokEngineGateway @Inject constructor(
     override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = runCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val boundedIndex = partIndex.coerceIn(0, (record.parts.size - 1).coerceAtLeast(0))
+        val resetSnapshots = HashMap<ViewId, Pair<Boolean, Long>>()
+        var fallbackCellCursorPayload: String? = null
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             val partChanged = boundedIndex != record.currentPartIndex
-            nativeBackend.setPart(record.docHandle, boundedIndex)
+            // Clear stale selection state BEFORE native setPart so synchronous callbacks emitted
+            // by LibreOffice for the target part (e.g. Calc CELL_CURSOR) are preserved rather than wiped.
+            record.selectionReducers.forEach { (viewId, reducer) ->
+                resetSnapshots[viewId] = reducer.prepareForPartSwitch()
+            }
             record.currentPartIndex = boundedIndex
+            nativeBackend.setPart(record.docHandle, boundedIndex)
             if (partChanged && initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
                 nativeBackend.getDocumentSizeTwips(record.docHandle)
                     ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
                     ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+            }
+            // Calc may omit a fresh CELL_CURSOR callback when switching sheets (e.g. identical A1
+            // geometry deduplicated by LOK's callback flush handler); query the active cell cursor directly.
+            if (record.family == DocumentFamily.CALC && initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+                val primaryCursor = record.selectionReducers[ViewId(0)]?.currentState()?.cellCursor
+                if (primaryCursor == null) {
+                    fallbackCellCursorPayload = nativeBackend.getCommandValues(
+                        record.docHandle,
+                        CALC_CELL_CURSOR_COMMAND,
+                    )
+                }
             }
         }
         _events.tryEmit(
@@ -272,10 +290,22 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 dirtyRect = null,
             ),
         )
-        record.selectionReducers.forEach { (viewId, reducer) ->
-            reducer.resetIfNonEmpty()?.let { cleared ->
-                _events.tryEmit(LokCallbackEvent.SelectionChanged(sessionId, viewId, cleared))
-            }
+        fallbackCellCursorPayload?.let { payload ->
+            callbackRouter.route(
+                sessionId = sessionId,
+                viewId = ViewId(0),
+                record = record,
+                callbackType = LokCallbackType.CELL_CURSOR,
+                payload = payload,
+            )
+        }
+        resetSnapshots.forEach { (viewId, snapshot) ->
+            val (hadNonEmpty, resetMutation) = snapshot
+            record.selectionReducers[viewId]
+                ?.emptyStateIfUnchangedSince(hadNonEmpty, resetMutation)
+                ?.let { cleared ->
+                    _events.tryEmit(LokCallbackEvent.SelectionChanged(sessionId, viewId, cleared))
+                }
         }
     }
 
@@ -618,6 +648,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private fun serializeUnoArgs(args: Map<String, UnoArgValue>): String = LokJson.unoArgs(args)
 
     private companion object {
+        const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
+
         val PART_MUTATING_UNO_COMMANDS = setOf(
             UnoCommand.CALC_INSERT_SHEET.command,
             UnoCommand.CALC_DELETE_SHEET.command,

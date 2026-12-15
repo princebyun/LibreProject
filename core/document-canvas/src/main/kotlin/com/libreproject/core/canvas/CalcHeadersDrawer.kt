@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
@@ -49,6 +50,16 @@ internal fun DrawScope.drawCalcHeaders(
     val activeRow = selectionOverlay.cellCursor?.row
     val selectionArea = selectionOverlay.cellSelectionArea
     val borderStrokePx = 1.dp.toPx()
+    val baseTextSizePx = labelPaint.textSize
+    val minTextSizePx = 7.dp.toPx().coerceAtMost(baseTextSizePx)
+    val minLabelGapPx = 2.dp.toPx()
+    val horizontalPaddingPx = 4.dp.toPx()
+    val fm = labelPaint.fontMetrics
+    val lineHeightRatio = if (baseTextSizePx > 0f) {
+        ((fm.descent - fm.ascent) / baseTextSizePx).coerceIn(1.0f, 1.5f)
+    } else {
+        1.15f
+    }
 
     drawFreezePaneLines(
         calcState = calcState,
@@ -70,6 +81,9 @@ internal fun DrawScope.drawCalcHeaders(
         borderStrokePx = borderStrokePx,
         palette = palette,
         labelPaint = labelPaint,
+        baseTextSizePx = baseTextSizePx,
+        minTextSizePx = minTextSizePx,
+        minLabelGapPx = minLabelGapPx,
     )
 
     drawRowHeaderStrip(
@@ -82,7 +96,13 @@ internal fun DrawScope.drawCalcHeaders(
         borderStrokePx = borderStrokePx,
         palette = palette,
         labelPaint = labelPaint,
+        baseTextSizePx = baseTextSizePx,
+        minTextSizePx = minTextSizePx,
+        minLabelGapPx = minLabelGapPx,
+        lineHeightRatio = lineHeightRatio,
+        maxRowLabelWidthPx = (rowHeaderWidthPx - horizontalPaddingPx).coerceAtLeast(1f),
     )
+    labelPaint.textSize = baseTextSizePx
 
     drawSelectAllCorner(
         rowHeaderWidthPx = rowHeaderWidthPx,
@@ -147,19 +167,24 @@ private fun DrawScope.drawColumnHeaderStrip(
     borderStrokePx: Float,
     palette: CalcHeaderPalette,
     labelPaint: AndroidPaint,
+    baseTextSizePx: Float,
+    minTextSizePx: Float,
+    minLabelGapPx: Float,
 ) {
     drawRect(
         color = palette.headerBgColor,
         topLeft = Offset(rowHeaderWidthPx, 0f),
         size = Size((size.width - rowHeaderWidthPx).coerceAtLeast(0f), colHeaderHeightPx),
     )
+    val labelCandidates = ArrayList<CalcHeaderLabelCandidate>(visibleCols.size)
     for (col in visibleCols) {
         val leftPx = twipToAxisScreenPx(CalcHeaderAxis.COLUMN, col.startTwip, snapshot)
         val rightPx = twipToAxisScreenPx(CalcHeaderAxis.COLUMN, col.endTwip, snapshot)
         if (rightPx <= rowHeaderWidthPx || leftPx >= size.width) continue
         val clippedLeft = leftPx.coerceAtLeast(rowHeaderWidthPx)
         val clippedRight = rightPx.coerceAtMost(size.width)
-        val isHighlighted = col.index == activeCol || (
+        val isActive = col.index == activeCol
+        val isHighlighted = isActive || (
             selectionArea != null &&
                 col.endTwip.value > selectionArea.x.value &&
                 col.startTwip.value < selectionArea.right.value
@@ -177,13 +202,36 @@ private fun DrawScope.drawColumnHeaderStrip(
             end = Offset(rightPx, colHeaderHeightPx),
             strokeWidth = borderStrokePx,
         )
-        if (clippedRight - clippedLeft >= 16f) {
+        labelCandidates += CalcHeaderLabelCandidate(
+            entryIndex = col.index,
+            text = col.label,
+            startPx = leftPx,
+            endPx = rightPx,
+            isHighlighted = isHighlighted,
+            isActive = isActive,
+        )
+    }
+    val colPlacements = planCalcHeaderLabels(
+        candidates = labelCandidates,
+        stripStartPx = rowHeaderWidthPx,
+        stripEndPx = size.width,
+        baseTextSizePx = baseTextSizePx,
+        minTextSizePx = minTextSizePx,
+        minGapPx = minLabelGapPx,
+        measurePrimarySpanPx = { text, textSize ->
+            labelPaint.textSize = textSize
+            labelPaint.measureText(text)
+        },
+    )
+    clipRect(left = rowHeaderWidthPx, top = 0f, right = size.width, bottom = colHeaderHeightPx) {
+        for (placement in colPlacements) {
+            labelPaint.textSize = placement.textSizePx
             drawCenteredHeaderLabel(
                 paint = labelPaint,
-                text = col.label,
-                centerX = (clippedLeft + clippedRight) * 0.5f,
+                text = placement.text,
+                centerX = placement.centerPx,
                 centerY = colHeaderHeightPx * 0.5f,
-                colorArgb = if (isHighlighted) palette.activeHeaderTextColorArgb else palette.headerTextColorArgb,
+                colorArgb = if (placement.isHighlighted) palette.activeHeaderTextColorArgb else palette.headerTextColorArgb,
             )
         }
     }
@@ -205,19 +253,26 @@ private fun DrawScope.drawRowHeaderStrip(
     borderStrokePx: Float,
     palette: CalcHeaderPalette,
     labelPaint: AndroidPaint,
+    baseTextSizePx: Float,
+    minTextSizePx: Float,
+    minLabelGapPx: Float,
+    lineHeightRatio: Float,
+    maxRowLabelWidthPx: Float,
 ) {
     drawRect(
         color = palette.headerBgColor,
         topLeft = Offset(0f, colHeaderHeightPx),
         size = Size(rowHeaderWidthPx, (size.height - colHeaderHeightPx).coerceAtLeast(0f)),
     )
+    val labelCandidates = ArrayList<CalcHeaderLabelCandidate>(visibleRows.size)
     for (row in visibleRows) {
         val topPx = twipToAxisScreenPx(CalcHeaderAxis.ROW, row.startTwip, snapshot)
         val bottomPx = twipToAxisScreenPx(CalcHeaderAxis.ROW, row.endTwip, snapshot)
         if (bottomPx <= colHeaderHeightPx || topPx >= size.height) continue
         val clippedTop = topPx.coerceAtLeast(colHeaderHeightPx)
         val clippedBottom = bottomPx.coerceAtMost(size.height)
-        val isHighlighted = row.index == activeRow || (
+        val isActive = row.index == activeRow
+        val isHighlighted = isActive || (
             selectionArea != null &&
                 row.endTwip.value > selectionArea.y.value &&
                 row.startTwip.value < selectionArea.bottom.value
@@ -235,13 +290,38 @@ private fun DrawScope.drawRowHeaderStrip(
             end = Offset(rowHeaderWidthPx, bottomPx),
             strokeWidth = borderStrokePx,
         )
-        if (clippedBottom - clippedTop >= 12f) {
+        labelCandidates += CalcHeaderLabelCandidate(
+            entryIndex = row.index,
+            text = row.label,
+            startPx = topPx,
+            endPx = bottomPx,
+            isHighlighted = isHighlighted,
+            isActive = isActive,
+        )
+    }
+    val rowPlacements = planCalcHeaderLabels(
+        candidates = labelCandidates,
+        stripStartPx = colHeaderHeightPx,
+        stripEndPx = size.height,
+        baseTextSizePx = baseTextSizePx,
+        minTextSizePx = minTextSizePx,
+        minGapPx = minLabelGapPx,
+        maxCrossSpanPx = maxRowLabelWidthPx,
+        measurePrimarySpanPx = { _, textSize -> textSize * lineHeightRatio },
+        measureCrossSpanPx = { text, textSize ->
+            labelPaint.textSize = textSize
+            labelPaint.measureText(text)
+        },
+    )
+    clipRect(left = 0f, top = colHeaderHeightPx, right = rowHeaderWidthPx, bottom = size.height) {
+        for (placement in rowPlacements) {
+            labelPaint.textSize = placement.textSizePx
             drawCenteredHeaderLabel(
                 paint = labelPaint,
-                text = row.label,
+                text = placement.text,
                 centerX = rowHeaderWidthPx * 0.5f,
-                centerY = (clippedTop + clippedBottom) * 0.5f,
-                colorArgb = if (isHighlighted) palette.activeHeaderTextColorArgb else palette.headerTextColorArgb,
+                centerY = placement.centerPx,
+                colorArgb = if (placement.isHighlighted) palette.activeHeaderTextColorArgb else palette.headerTextColorArgb,
             )
         }
     }

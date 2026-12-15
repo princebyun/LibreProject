@@ -803,6 +803,111 @@ class DefaultLokEngineGatewayTest {
         assertEquals("dlopen(liblo-native-code.so) failed: library not found", gateway.lastInitDiagnostic)
     }
 
+    @Test
+    fun selectPart_preservesCalcCellCursorEmittedSynchronouslyDuringSetPart() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex.addAll(listOf("Sheet1", "Sheet2"))
+            partHashesByIndex.addAll(listOf("h1", "h2"))
+            currentPart = 0
+            reportedSize = longArrayOf(22_000L, 18_000L)
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val sheetFile = tempFolder.newFile("calc_sync_cursor.ods").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val session = gateway.openSession(
+            sessionId = SessionId("sess-calc-sync"),
+            workingFilePath = sheetFile.absolutePath,
+            displayName = "calc_sync_cursor.ods",
+            mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+            originUriRaw = sheetFile.toURI().toString(),
+        ).getOrThrow()
+
+        // Existing cursor on Sheet1 (B2)
+        fakeBackend.emitNativeCallback(
+            "sess-calc-sync",
+            0,
+            LokCallbackType.CELL_CURSOR,
+            "1280, 256, 1280, 256, 1, 1",
+        )
+
+        // When switching to Sheet2, LibreOffice synchronously emits Sheet2's A1 cell cursor.
+        fakeBackend.onSetPart = { partIndex ->
+            if (partIndex == 1) {
+                fakeBackend.emitNativeCallback(
+                    "sess-calc-sync",
+                    0,
+                    LokCallbackType.CELL_CURSOR,
+                    "0, 0, 1280, 256, 0, 0",
+                )
+            }
+        }
+
+        gateway.events.test {
+            gateway.selectPart(session.sessionId, 1).getOrThrow()
+            val received = mutableListOf<LokCallbackEvent>()
+            received += awaitItem()
+            received += awaitItem()
+            received += awaitItem()
+            expectNoEvents()
+
+            val selectionEvents = received.filterIsInstance<LokCallbackEvent.SelectionChanged>()
+            assertEquals(1, selectionEvents.size)
+            val cursor = requireNotNull(selectionEvents.single().overlay.cellCursor)
+            assertEquals("A1", cursor.addressLabel)
+            assertEquals(0, cursor.column)
+            assertEquals(0, cursor.row)
+            cancelAndIgnoreRemainingEvents()
+        }
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun selectPart_queriesCalcCellCursorFallbackWhenSetPartEmitsNoCursorCallback() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex.addAll(listOf("Sheet1", "Sheet2"))
+            partHashesByIndex.addAll(listOf("h1", "h2"))
+            currentPart = 0
+            reportedSize = longArrayOf(22_000L, 18_000L)
+            commandValuesResponses[".uno:CellCursor"] = "2560, 512, 1280, 256, 2, 2"
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val sheetFile = tempFolder.newFile("calc_fallback_cursor.ods").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val session = gateway.openSession(
+            sessionId = SessionId("sess-calc-fallback"),
+            workingFilePath = sheetFile.absolutePath,
+            displayName = "calc_fallback_cursor.ods",
+            mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+            originUriRaw = sheetFile.toURI().toString(),
+        ).getOrThrow()
+
+        // Existing cursor on Sheet1
+        fakeBackend.emitNativeCallback(
+            "sess-calc-fallback",
+            0,
+            LokCallbackType.CELL_CURSOR,
+            "0, 0, 1280, 256, 0, 0",
+        )
+
+        gateway.events.test {
+            gateway.selectPart(session.sessionId, 1).getOrThrow()
+            assertTrue(awaitItem() is LokCallbackEvent.DocumentSizeOrPartsChanged)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+            val selectionEvent = awaitItem() as LokCallbackEvent.SelectionChanged
+            expectNoEvents()
+
+            val cursor = requireNotNull(selectionEvent.overlay.cellCursor)
+            assertEquals("C3", cursor.addressLabel)
+            assertEquals(2, cursor.column)
+            assertEquals(2, cursor.row)
+            assertEquals(2560L, cursor.bounds.x.value)
+            cancelAndIgnoreRemainingEvents()
+        }
+        gateway.closeSession(session.sessionId)
+    }
+
     private class FakeLokNativeBackend : LokNativeBackend {
         private var nextHandle = 101L
         val closedHandles = mutableListOf<Long>()
@@ -829,6 +934,8 @@ class DefaultLokEngineGatewayTest {
         var onOpenDocumentBlock: (() -> Unit)? = null
         var onCloseDocument: ((Long) -> Unit)? = null
         var onTrimMemory: ((Int) -> Unit)? = null
+        var onSetPart: ((Int) -> Unit)? = null
+        val commandValuesResponses = mutableMapOf<String, String?>()
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
         fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
@@ -885,7 +992,10 @@ class DefaultLokEngineGatewayTest {
 
         override fun setPart(docHandle: Long, partIndex: Int) {
             commandOrder += "PART:$partIndex"
+            onSetPart?.invoke(partIndex)
         }
+        override fun getCommandValues(docHandle: Long, command: String): String? =
+            commandValuesResponses[command]
         override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) {
             commandOrder += "UNO:$command"
         }

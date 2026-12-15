@@ -45,6 +45,9 @@ interface RecentDocumentDao {
     @Query("UPDATE recent_documents SET isPinned = :pinned WHERE uriRaw = :uriRaw")
     suspend fun setPinned(uriRaw: String, pinned: Boolean)
 
+    @Query("UPDATE recent_documents SET fileSizeBytes = :fileSizeBytes WHERE uriRaw = :uriRaw")
+    suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long)
+
     @Query("DELETE FROM recent_documents WHERE uriRaw = :uriRaw")
     suspend fun deleteByUri(uriRaw: String)
 }

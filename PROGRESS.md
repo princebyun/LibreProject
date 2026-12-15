@@ -15,6 +15,12 @@
     - **Bash 치명 문법 오류 수정 (`scripts/build-android-apk.sh`, `scripts/fetch-lok-prebuilt.sh`)**: `lok-prebuilt.lock` 파싱의 `key="${key//[$'\r\n[:space:]]/}"`에 닫는 작은따옴표가 누락돼 Linux/AVF Bash 실행 시 즉시 `syntax error`로 중단되던 버그를 `key="${key//[[:space:]]/}"` + EOF 개행 누락 방어(`|| [[ -n "$raw_key" ]]`)로 수정(전 `.sh` 3종 `bash -n` · `--help` · lockfile 파싱 13종 검증 통과).
     - `scripts/build-android-apk.sh`: 서명 키 자동 탐색 후보에 `$HOME/.libre-signing/keystore.properties` 추가(`/home/droid` 고정 계정 의존 제거, 기존 `/home/droid` 폴백 유지).
     - `scripts/verify_16kb_elf_alignment.sh`: NDK 내부 `llvm-readelf` 탐색 조건을 `-type f`에서 `\( -type f -o -type l \)`로 확장해 심볼릭 링크 배포판에서도 누락 없이 16KB ELF 정렬 검증 수행.
+  - **2026-12-15 스모크 테스트 경미한 UI 3건 수정 + `build-android-apk.sh` SIGPIPE 버그 수정 + Full-LOK Release APK 빌드 (ARM64 Linux VM)**:
+    1. **저장 후 홈 최근 문서 크기 갱신** (`LibreDatabase.kt`, `WorkingCopyOriginSync.kt`, `WorkingCopyCoordinator.kt`): `RecentDocumentDao.updateFileSize`를 추가해 일반·암호화·서명·강제·종료 시 원본 저장 성공 직후 실제 파일 크기를 DB에 갱신(`isPinned` 유지, `WorkingCopyCoordinatorTest` +2건).
+    2. **시트 전환 직후 Calc 셀 커서 오버레이 복원** (`LokSelectionCallbackParser.kt`, `DefaultLokEngineGateway.kt`): `selectPart`에서 이전 선택 리셋(`prepareForPartSwitch`)과 `currentPartIndex` 갱신을 `nativeBackend.setPart` **이전**으로 이동해 동기 도착한 새 시트 `CELL_CURSOR`가 지워지지 않도록 수정하고, LOK 콜백이 생략된 경우 Full LOK Calc에서 `getCommandValues(".uno:CellCursor")`로 폴백 조회(`DefaultLokEngineGatewayTest` +2건, `LokSelectionCallbackParserTest` +1건).
+    3. **저배율 Calc 헤더 숫자 겹침 방지** (`CalcHeaderGeometry.kt`, `CalcHeadersDrawer.kt`): 생 픽셀 임계값(`12f`/`16f`)을 제거하고 밀도·폰트 메트릭 기반 `planCalcHeaderLabels`(최소 `7dp`까지 적응형 축소, 겹침 없는 간격 스킵, 활성 행/열 우선 배치, 가로 폭 자동 맞춤, `clipRect` 클리핑) 도입(`CalcHeaderTouchRegionTest` +4건).
+    4. **빌드 스크립트 수정 (`scripts/build-android-apk.sh`)**: `set -o pipefail` 환경에서 `unzip -l "$vt" | grep -q ...`가 SIGPIPE(141)로 정상 APK를 누락 오판하던 버그를 `vt_entries="$(unzip -l "$vt")"` + `grep -Fq ... <<< "$vt_entries"`로 수정.
+    5. **최종 검증 및 Release APK**: `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **44개 스위트 · 325건 / 실패 0 / 오류 0 / 스킵 0**. `scripts/fetch-lok-prebuilt.sh --abi arm64-v8a,x86_64` → `bash scripts/build-android-apk.sh --release`로 `dist-apk/LibreProject-1.0.0-android-release.apk`(**413.22 MB / 433,295,431 bytes**, SHA-256 `98fd9c314dd238f88fff7fba5ebafeae4b959af027759d1baad8d18172f7718a`, Full LOK `26.2.7.3` `arm64-v8a`+`x86_64` `.so` 34개 16KB 정렬·`STORED`·v2 서명 PASS, 빌드 캐시 4,343.8 MB 회수) 생성 완료.
   - **브랜치 정책: `main` 하나만 사용(WIP 브랜치 만들지 않음).** 보류 작업은 `patches/`에 patch 파일로 보관.
   - **보류 patch 없음**: 기존 `patches/calc-header-touch.patch`는 2026-12-14 Calc 핸들 터치 UX(B안) 구현과 함께 통합 완료 후 삭제됨.
   - **Windows PC 검증 (2026-12-14, Full LOK 26.2.7.3 + 전체 High + Medium/인스펙터 덱 공통화 + 미사용 코드 정리 완료)**:
@@ -37,7 +43,7 @@
     5. **Impress/Draw 샘플 문서가 실제 LibreOffice에서 빈 화면**(`SampleDocumentCreator`): `<draw:frame>`에 위치·크기가 없어 크기 0으로 배치됨 → `svg:x/y/width/height` + 채우기/테두리 없는 그래픽 자동 스타일 지정.
     6. **Windows 스크립트 2종**: `fetch-lok-prebuilt.ps1`의 다운로드 안내가 `Write-Output`이라 `$apkPath` 배열에 섞여 첫 다운로드가 항상 실패 → `Write-Host`. `build-android-apk.ps1`은 `cmd /c gradlew.bat`가 `NoDefaultCurrentDirectoryInExePath` 환경에서 실패 → `.\gradlew.bat`.
   - **최종 검증**: `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **44개 스위트 · 316건 / 실패 0 / 오류 0 / 스킵 0**. NDK 27 `aarch64`·`x86_64` `-std=c++20 -Wall -Wextra -Werror` JNI 교차 컴파일 통과. 최종 서명 APK: `dist-apk/LibreProject-1.0.0-android-arm64-release.apk`(207.7 MB / 217,793,460 bytes, SHA-256 `88c104a9eb9a24e388ceed79976405f0f55196ffadea2b4c3568c155e57143c3`, v2 서명·`.so` 17개 16KB 정렬·STORED·Full LOK PASS), 에뮬레이터용 `…-x86_64-release.apk`(217.4 MB).
-  - **관찰된 경미한 후속 항목**: 홈 최근 문서 크기가 저장 후에도 "1 KB"로 갱신되지 않음(저장 자체는 정상), 시트 전환 직후 Calc 셀 커서 오버레이가 보이지 않음, Calc 행 헤더 숫자가 작은 배율에서 겹쳐 보일 수 있음.
+  - **관찰된 경미한 후속 항목**: ~~홈 최근 문서 크기가 저장 후에도 "1 KB"로 갱신되지 않음(저장 자체는 정상), 시트 전환 직후 Calc 셀 커서 오버레이가 보이지 않음, Calc 행 헤더 숫자가 작은 배율에서 겹쳐 보일 수 있음.~~ **✅ 2026-12-15 전 3건 수정 및 단위 테스트 검증 완료.**
 - **직전 세션 완료 총괄 — 전체 코드 재점검 후속 묶음 R1~R4 완결 (2026-12-14, Windows PC)**
   - **범위**: 2026-12-14 전체 재점검 인계서의 묶음 R1(회귀 테스트 16건 및 엄격 내보내기/충돌 해제 보정) · R2(명령 순서·입력·읽기 전용) · R3(JSDialog·Calc·Impress·LOK 엔진) · R4(캔버스 성능·데이터 보안/내구성·중복 제거/리팩터링·에디터 UX 고도화) **전 항목 구현·검증 완료**.
   - **핵심 변경 요약**:
@@ -173,11 +179,10 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **44개 스위트 · 316건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
-  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4(44개 스위트 · 316건)까지 핵심 개발·검증이 모두 완료되었습니다.
-  - **선택적 후속 과제(경미한 항목)**:
-    - 에뮬레이터 스모크 테스트에서 관찰된 경미한 UI 3건(저장 후 홈 최근 문서 크기 미갱신, 시트 전환 직후 Calc 셀 커서 오버레이 미표시, 작은 배율에서 Calc 행 헤더 숫자 겹침).
-    - 최종 배포 시 정식 서명 키로 Release APK/AAB 패키징 (`scripts/build-android-apk.ps1 -Release -AbiList arm64-v8a`, Play Store 배포 시 `-Aab` 추가).
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **44개 스위트 · 325건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트(경미한 UI 3건 포함), 전체 코드 재점검 묶음 R1~R4(44개 스위트 · 325건)까지 핵심 개발·검증이 모두 완료되었습니다.
+  - **선택적 후속 과제**:
+    - 최종 배포 시 정식 서명 키로 Release APK/AAB 패키징 (`bash scripts/build-android-apk.sh --release` 또는 단일 ARM64 기기용 `--abi arm64-v8a`, Play Store 배포 시 `--aab` 추가).
 ---
 
 ## [전체 코드 재점검 인계서 (2026-12-14)]

@@ -317,6 +317,9 @@ class HomeViewModelTest {
         override suspend fun setPinned(uriRaw: String, pinned: Boolean) {
             flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(isPinned = pinned) else it }
         }
+        override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) {
+            flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(fileSizeBytes = fileSizeBytes) else it }
+        }
         override suspend fun deleteByUri(uriRaw: String) {
             flow.value = flow.value.filterNot { it.uriRaw == uriRaw }
         }

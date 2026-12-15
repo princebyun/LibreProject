@@ -24,6 +24,126 @@ enum class CalcHeaderTouchRegion { SELECT_ALL_CORNER, COLUMN_HEADER, ROW_HEADER 
 /** Outcome of a completed pointer sequence on a Calc header strip. */
 internal enum class CalcHeaderGestureOutcome { SELECT_HEADER, RESIZE_HEADER, IGNORE }
 
+/** Input geometry for one visible Calc column or row header label along its strip axis. */
+internal data class CalcHeaderLabelCandidate(
+    val entryIndex: Int,
+    val text: String,
+    val startPx: Float,
+    val endPx: Float,
+    val isHighlighted: Boolean,
+    val isActive: Boolean,
+)
+
+/** Non-overlapping label placement selected for drawing on a Calc header strip. */
+internal data class CalcHeaderLabelPlacement(
+    val entryIndex: Int,
+    val text: String,
+    val centerPx: Float,
+    val textSizePx: Float,
+    val isHighlighted: Boolean,
+)
+
+/**
+ * Selects non-overlapping Calc header labels along one axis (row or column).
+ *
+ * When zoom or manual resizing shrinks cells below the default label footprint, font size scales
+ * down to [minTextSizePx]; if cells are still too dense to show every label without collision,
+ * intermediate labels are skipped while giving priority to any active cell header.
+ */
+internal fun planCalcHeaderLabels(
+    candidates: List<CalcHeaderLabelCandidate>,
+    stripStartPx: Float,
+    stripEndPx: Float,
+    baseTextSizePx: Float,
+    minTextSizePx: Float,
+    minGapPx: Float,
+    maxCrossSpanPx: Float? = null,
+    measurePrimarySpanPx: (text: String, textSizePx: Float) -> Float,
+    measureCrossSpanPx: ((text: String, textSizePx: Float) -> Float)? = null,
+): List<CalcHeaderLabelPlacement> {
+    if (candidates.isEmpty() || stripEndPx <= stripStartPx || baseTextSizePx <= 0f) return emptyList()
+    val effectiveMinTextSize = minTextSizePx.coerceIn(1f, baseTextSizePx)
+    val safeGapPx = minGapPx.coerceAtLeast(0f)
+
+    data class PlacedLabel(
+        val placement: CalcHeaderLabelPlacement,
+        val topPx: Float,
+        val bottomPx: Float,
+        val isActive: Boolean,
+    )
+
+    val placed = ArrayList<PlacedLabel>(candidates.size)
+    for (candidate in candidates) {
+        val fullSpanPx = candidate.endPx - candidate.startPx
+        if (fullSpanPx <= 0f) continue
+        val clippedStart = candidate.startPx.coerceAtLeast(stripStartPx)
+        val clippedEnd = candidate.endPx.coerceAtMost(stripEndPx)
+        if (clippedEnd <= clippedStart) continue
+
+        var textSize = baseTextSizePx
+        val basePrimary = measurePrimarySpanPx(candidate.text, baseTextSizePx).coerceAtLeast(1f)
+        // Subtract a 0.5px tolerance so float rounding at exact boundary zooms does not cause jittery skips.
+        val availablePrimary = (fullSpanPx - safeGapPx - 0.5f).coerceAtLeast(0f)
+        if (basePrimary > availablePrimary) {
+            textSize = (baseTextSizePx * (availablePrimary / basePrimary))
+                .coerceIn(effectiveMinTextSize, baseTextSizePx)
+        }
+        if (maxCrossSpanPx != null && measureCrossSpanPx != null && maxCrossSpanPx > 0f) {
+            val crossSpan = measureCrossSpanPx(candidate.text, textSize)
+            if (crossSpan > maxCrossSpanPx) {
+                textSize = (textSize * (maxCrossSpanPx / crossSpan))
+                    .coerceIn(effectiveMinTextSize, textSize)
+            }
+        }
+
+        val primarySpan = measurePrimarySpanPx(candidate.text, textSize).coerceAtLeast(1f)
+        val halfSpan = primarySpan * 0.5f
+        val isPartiallyClipped = clippedStart > candidate.startPx || clippedEnd < candidate.endPx
+        val centerPx = if (isPartiallyClipped && fullSpanPx > primarySpan + safeGapPx) {
+            if (clippedEnd - clippedStart < primarySpan) continue
+            (clippedStart + clippedEnd) * 0.5f
+        } else {
+            val rawCenter = (candidate.startPx + candidate.endPx) * 0.5f
+            val minEdgeInset = minOf(halfSpan, fullSpanPx * 0.5f)
+            if (rawCenter - minEdgeInset < stripStartPx - 0.5f ||
+                rawCenter + minEdgeInset > stripEndPx + 0.5f
+            ) {
+                continue
+            }
+            rawCenter
+        }
+
+        val labelTop = centerPx - halfSpan
+        val labelBottom = centerPx + halfSpan
+
+        if (placed.isNotEmpty() && labelTop < placed.last().bottomPx + safeGapPx) {
+            if (!candidate.isActive) continue
+            while (placed.isNotEmpty() &&
+                !placed.last().isActive &&
+                labelTop < placed.last().bottomPx + safeGapPx
+            ) {
+                placed.removeAt(placed.lastIndex)
+            }
+            if (placed.isNotEmpty() && labelTop < placed.last().bottomPx + safeGapPx) continue
+        }
+
+        placed += PlacedLabel(
+            placement = CalcHeaderLabelPlacement(
+                entryIndex = candidate.entryIndex,
+                text = candidate.text,
+                centerPx = centerPx,
+                textSizePx = textSize,
+                isHighlighted = candidate.isHighlighted,
+            ),
+            topPx = labelTop,
+            bottomPx = labelBottom,
+            isActive = candidate.isActive,
+        )
+    }
+
+    return placed.map { it.placement }
+}
+
 /**
  * Sorted prefix-sum index over customized Calc column widths or row heights.
  * Enables `O(log K)` start-twip lookups and `O(log K)` first-visible-index binary search

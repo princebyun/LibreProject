@@ -139,11 +139,17 @@ internal object LokSelectionCallbackParser {
     }
 
     /**
-     * Parses `LOK_CALLBACK_CELL_CURSOR`:
-     * `"x, y, width, height, column, row"` (or 4-element `"x, y, width, height"`) or `"EMPTY"`.
+     * Parses `LOK_CALLBACK_CELL_CURSOR` or `getCommandValues(".uno:CellCursor")`:
+     * `"x, y, width, height, column, row"` (or 4-element `"x, y, width, height"`),
+     * optional JSON wrapper `{"commandValues": "..."}` / `{"rectangle": "..."}`, or `"EMPTY"`.
      */
     fun parseCellCursor(payload: String, formulaText: String): CellCursorParseResult {
-        val trimmed = payload.trim()
+        val rawTrimmed = payload.trim()
+        val trimmed = if (rawTrimmed.startsWith("{")) {
+            extractJsonCellCursorField(rawTrimmed)?.trim() ?: return CellCursorParseResult.Ignored
+        } else {
+            rawTrimmed
+        }
         if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
             return CellCursorParseResult.Clear
         }
@@ -236,6 +242,13 @@ internal object LokSelectionCallbackParser {
         return (root["rectangle"] as? JsonPrimitive)?.contentOrNull
     }
 
+    private fun extractJsonCellCursorField(rawJson: String): String? {
+        val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+            ?: return null
+        return (root["commandValues"] as? JsonPrimitive)?.contentOrNull
+            ?: (root["rectangle"] as? JsonPrimitive)?.contentOrNull
+    }
+
     private fun parseZeroWidthAllowedRect(raw: String): RectParseResult {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed.equals("EMPTY", ignoreCase = true)) {
@@ -285,6 +298,7 @@ internal class ViewSelectionStateReducer {
     private var explicitCursorVisible: Boolean? = null
     private var pendingCellFormula: String = ""
     private var pendingCellAddress: String? = null
+    private var mutationCount: Long = 0L
 
     fun currentState(): SelectionOverlayState = synchronized(lock) { state }
 
@@ -413,7 +427,29 @@ internal class ViewSelectionStateReducer {
             }
 
             state = next
+            mutationCount += 1L
             next
+        }
+
+    /**
+     * Clears stale selection state ahead of a native part switch without emitting immediately.
+     * Returns `(hadNonEmptyState, resetMutationCount)` so the caller can emit a clear event after
+     * `setPart` only if the engine did not already deliver fresh selection callbacks for the new part.
+     */
+    fun prepareForPartSwitch(): Pair<Boolean, Long> = synchronized(lock) {
+        val empty = SelectionOverlayState()
+        val hadNonEmpty = state != empty
+        state = empty
+        explicitCursorVisible = null
+        pendingCellFormula = ""
+        pendingCellAddress = null
+        mutationCount += 1L
+        hadNonEmpty to mutationCount
+    }
+
+    fun emptyStateIfUnchangedSince(hadNonEmpty: Boolean, expectedMutationCount: Long): SelectionOverlayState? =
+        synchronized(lock) {
+            if (hadNonEmpty && mutationCount == expectedMutationCount) SelectionOverlayState() else null
         }
 
     fun resetIfNonEmpty(): SelectionOverlayState? = synchronized(lock) {
@@ -423,6 +459,7 @@ internal class ViewSelectionStateReducer {
         explicitCursorVisible = null
         pendingCellFormula = ""
         pendingCellAddress = null
+        mutationCount += 1L
         empty
     }
 }

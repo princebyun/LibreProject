@@ -1126,6 +1126,73 @@ class WorkingCopyCoordinatorTest {
         assertEquals("existing-target", exportTarget.readText())
     }
 
+    @Test
+    fun saveToOriginWithConflictCheck_refreshesRecentDocumentFileSizeWhilePreservingPin() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("notes.odt").apply { writeBytes(ByteArray(600) { 1 }) }
+        val originUri = DocumentUri(origin.toURI().toString())
+        val sessionsDir = tempFolder.newFolder("sessions_recent_size_save")
+        val recentDao = InMemoryRecentDao()
+        val lok = FakeLokGateway().apply {
+            onSaveWorkingCopy = { workingFile ->
+                workingFile.writeBytes(ByteArray(12_288) { 2 })
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(
+            FakeOriginConnector(sessionsDir, origin),
+            recentDao,
+            InMemoryJournalDao(),
+            lok,
+            dispatcher,
+        )
+
+        val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
+        coordinator.togglePinRecent(originUri, pinned = true)
+        assertEquals(600L, recentDao.observeAll().first().single().fileSizeBytes)
+
+        val outcome = coordinator.saveToOriginWithConflictCheck(
+            session = acquired.session,
+            baselineOriginModifiedMillis = acquired.originBaselineModifiedMillis,
+        ).getOrThrow()
+
+        assertTrue(outcome is SaveOriginOutcome.Saved)
+        val updatedRecent = recentDao.observeAll().first().single()
+        assertEquals(12_288L, updatedRecent.fileSizeBytes)
+        assertTrue(updatedRecent.isPinned)
+    }
+
+    @Test
+    fun flushAndCloseSession_refreshesRecentDocumentFileSizeOnOriginFlush() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("close_flush.odt").apply { writeBytes(ByteArray(512) { 3 }) }
+        val originUri = DocumentUri(origin.toURI().toString())
+        val sessionsDir = tempFolder.newFolder("sessions_recent_size_close")
+        val recentDao = InMemoryRecentDao()
+        val lok = FakeLokGateway().apply {
+            onSaveWorkingCopy = { workingFile ->
+                workingFile.writeBytes(ByteArray(9_216) { 4 })
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(
+            FakeOriginConnector(sessionsDir, origin),
+            recentDao,
+            InMemoryJournalDao(),
+            lok,
+            dispatcher,
+        )
+
+        val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
+        assertEquals(512L, recentDao.observeAll().first().single().fileSizeBytes)
+
+        coordinator.flushAndCloseSession(
+            session = acquired.session,
+            flushToOrigin = true,
+            hasUnsavedChanges = true,
+        ).getOrThrow()
+
+        assertEquals(9_216L, recentDao.observeAll().first().single().fileSizeBytes)
+    }
+
     private class InMemoryRecentDao : RecentDocumentDao {
         private val flow = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
         override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
@@ -1134,6 +1201,9 @@ class WorkingCopyCoordinatorTest {
         }
         override suspend fun setPinned(uriRaw: String, pinned: Boolean) {
             flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(isPinned = pinned) else it }
+        }
+        override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) {
+            flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(fileSizeBytes = fileSizeBytes) else it }
         }
         override suspend fun deleteByUri(uriRaw: String) {
             flow.value = flow.value.filterNot { it.uriRaw == uriRaw }

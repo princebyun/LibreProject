@@ -1074,6 +1074,7 @@ class EditorViewModelTest {
             override fun observeAll(): Flow<List<RecentDocumentEntity>> = MutableStateFlow(emptyList())
             override suspend fun upsert(entity: RecentDocumentEntity) = Unit
             override suspend fun setPinned(uriRaw: String, pinned: Boolean) = Unit
+            override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) = Unit
             override suspend fun deleteByUri(uriRaw: String) = Unit
         }
         val journalDao = object : SessionJournalDao {

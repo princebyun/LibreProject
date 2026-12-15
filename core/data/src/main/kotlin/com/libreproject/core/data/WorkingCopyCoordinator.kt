@@ -89,7 +89,7 @@ class WorkingCopyCoordinator @Inject constructor(
     private val liveSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val sealingStore = SessionSealingStore(lokEngineGateway, securityInspector)
-    private val originSync = WorkingCopyOriginSync(originConnector, sessionJournalDao)
+    private val originSync = WorkingCopyOriginSync(originConnector, sessionJournalDao, recentDocumentDao)
     private val auxiliaryExporter = WorkingCopyAuxiliaryExporter(originConnector, lokEngineGateway, sealingStore)
     private val sandboxCleaner = WorkingSandboxCleaner(originConnector, sessionJournalDao)
 
@@ -482,6 +482,7 @@ class WorkingCopyCoordinator @Inject constructor(
                     if (flushed) {
                         sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                         originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+                        originSync.refreshRecentFileSize(session)
                     }
                     lokEngineGateway.closeSession(session.sessionId)
                     sealingStore.remove(session.sessionId.value)

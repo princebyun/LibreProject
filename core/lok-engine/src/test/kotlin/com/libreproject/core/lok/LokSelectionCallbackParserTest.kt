@@ -182,4 +182,18 @@ class LokSelectionCallbackParserTest {
         val s6 = reducer.reduce(LokSelectionCallbackParser.CALLBACK_CELL_AUTO_FILL_AREA, "EMPTY", 0)!!
         assertNull(s6.cellAutoFillArea)
     }
+
+    @Test
+    fun parseCellCursor_acceptsJsonWrappedCommandValuesPayload() {
+        val parsed = LokSelectionCallbackParser.parseCellCursor(
+            payload = """{"commandValues": "1280, 512, 1280, 256, 1, 2"}""",
+            formulaText = "=SUM(A1:A2)",
+        )
+        assertTrue(parsed is LokSelectionCallbackParser.CellCursorParseResult.Cursor)
+        val cursor = (parsed as LokSelectionCallbackParser.CellCursorParseResult.Cursor).cursor
+        assertEquals("B3", cursor.addressLabel)
+        assertEquals(1, cursor.column)
+        assertEquals(2, cursor.row)
+        assertEquals("=SUM(A1:A2)", cursor.formulaText)
+    }
 }
