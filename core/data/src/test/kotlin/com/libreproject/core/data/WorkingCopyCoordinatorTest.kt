@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import android.hardware.HardwareBuffer
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
@@ -9,9 +10,11 @@ import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.TileKey
@@ -112,6 +115,59 @@ class WorkingCopyCoordinatorTest {
                 assertTrue(doc.summary.queryEntries.contains("ActiveInventory"))
             }
         }
+    }
+
+    @Test
+    fun sampleDocumentCreator_createNewDocumentAtUri_writesRequestedFormatDirectly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("saf_create_root", "working_sessions")
+        val targetFile = tempFolder.newFile("Budget2026.xlsx")
+        val connector = FakeOriginConnector(sessionsDir, targetFile)
+        val creator = SampleDocumentCreator(connector, dispatcher)
+
+        val uri = creator.createNewDocumentAtUri(
+            family = DocumentFamily.CALC,
+            targetUri = DocumentUri(targetFile.toURI().toString()),
+            format = ExportFormat.XLSX,
+        ).getOrThrow()
+        assertEquals(DocumentUri(targetFile.toURI().toString()), uri)
+        assertTrue(targetFile.length() > 0L)
+        java.util.zip.ZipFile(targetFile).use { zip ->
+            assertTrue(zip.getEntry("xl/workbook.xml") != null)
+            assertTrue(zip.getEntry("xl/worksheets/sheet1.xml") != null)
+        }
+    }
+
+    @Test
+    fun acquireAndOpenSession_resolvesExtensionFromMimeWhenSafDisplayNameLacksExtension() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val rawXlsx = tempFolder.newFile("no_ext_source").apply { writeText("xlsx-payload") }
+        val sessionsDir = tempFolder.newFolder("mime_ext_sessions")
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = sessionsDir
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.success(
+                OriginFileMetadata(
+                    displayName = "Q4_Budget",
+                    mimeType = OfficeFormats.MIME_XLSX,
+                    sizeBytes = rawXlsx.length(),
+                    lastModifiedMillis = 1_000L,
+                    isWritable = true,
+                ),
+            )
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                rawXlsx.copyTo(destinationFile, overwrite = true)
+                destinationFile.length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = Result.success(Unit)
+        }
+        val fakeLok = FakeLokGateway()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), fakeLok, dispatcher)
+
+        val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://cloud/doc/42")).getOrThrow()
+        assertTrue(
+            "Expected working copy to preserve .xlsx from MIME, was ${acquired.session.workingFilePath}",
+            acquired.session.workingFilePath.endsWith(".xlsx"),
+        )
     }
 
     @Test

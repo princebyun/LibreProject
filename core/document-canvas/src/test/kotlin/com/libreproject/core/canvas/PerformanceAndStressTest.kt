@@ -170,13 +170,10 @@ class PerformanceAndStressTest {
     }
 
     @Test
-    fun tileRenderingStrategy_selectsSoftwareBitmapsForApi26To28AndHardwareBufferForApi29Plus() {
-        assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(26))
-        assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(27))
-        assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(28))
-        assertEquals(true, TileRenderingStrategy.usesHardwareBufferTiles(29))
-        assertEquals(true, TileRenderingStrategy.usesHardwareBufferTiles(34))
-        assertEquals(true, TileRenderingStrategy.usesHardwareBufferTiles(35))
+    fun tileRenderingStrategy_usesImmutableNativeHeapBitmapsAcrossAllApiLevels() {
+        for (sdk in listOf(26, 27, 28, 29, 31, 34, 35)) {
+            assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(sdk))
+        }
     }
 
     @Test

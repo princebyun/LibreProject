@@ -65,6 +65,9 @@ class DocumentActivity : ComponentActivity() {
                         widthSizeClass = windowSizeClass.widthSizeClass,
                         onCloseDocument = { finish() },
                         heightSizeClass = windowSizeClass.heightSizeClass,
+                        onActiveDocumentChanged = { activeUri, activeDisplayName ->
+                            updateClaimedDocument(activeUri.raw, activeDisplayName)
+                        },
                     )
                 }
             }
@@ -112,6 +115,18 @@ class DocumentActivity : ComponentActivity() {
             allowedLocalRoots = DocumentIntentValidator.allowedLocalDocumentRoots(filesDir),
             expectedToken = DocumentIntentValidator.internalLaunchToken(filesDir),
         )
+    }
+
+    private fun updateClaimedDocument(newUriRaw: String, displayName: String) {
+        val previous = claimedUri
+        if (previous != newUriRaw) {
+            previous?.let { DocumentWindowRegistry.instance.release(it, taskId) }
+            DocumentWindowRegistry.instance.claim(newUriRaw, taskId) { id -> findAppTask(id) != null }
+            claimedUri = newUriRaw
+        }
+        if (displayName.isNotBlank()) {
+            updateWindowTaskLabel(displayName)
+        }
     }
 
     override fun onDestroy() {

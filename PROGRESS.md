@@ -21,6 +21,29 @@
     3. **저배율 Calc 헤더 숫자 겹침 방지** (`CalcHeaderGeometry.kt`, `CalcHeadersDrawer.kt`): 생 픽셀 임계값(`12f`/`16f`)을 제거하고 밀도·폰트 메트릭 기반 `planCalcHeaderLabels`(최소 `7dp`까지 적응형 축소, 겹침 없는 간격 스킵, 활성 행/열 우선 배치, 가로 폭 자동 맞춤, `clipRect` 클리핑) 도입(`CalcHeaderTouchRegionTest` +4건).
     4. **빌드 스크립트 수정 (`scripts/build-android-apk.sh`)**: `set -o pipefail` 환경에서 `unzip -l "$vt" | grep -q ...`가 SIGPIPE(141)로 정상 APK를 누락 오판하던 버그를 `vt_entries="$(unzip -l "$vt")"` + `grep -Fq ... <<< "$vt_entries"`로 수정.
     5. **최종 검증 및 Release APK**: `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **44개 스위트 · 325건 / 실패 0 / 오류 0 / 스킵 0**. `scripts/fetch-lok-prebuilt.sh --abi arm64-v8a,x86_64` → `bash scripts/build-android-apk.sh --release`로 `dist-apk/LibreProject-1.0.0-android-release.apk`(**413.22 MB / 433,295,431 bytes**, SHA-256 `98fd9c314dd238f88fff7fba5ebafeae4b959af027759d1baad8d18172f7718a`, Full LOK `26.2.7.3` `arm64-v8a`+`x86_64` `.so` 34개 16KB 정렬·`STORED`·v2 서명 PASS, 빌드 캐시 4,343.8 MB 회수) 생성 완료.
+  - **2026-12-15 실기기 검은 화면 깨짐 수정 + MS Office/LibreOffice 전 파일 형식 호환 + 데스크톱 LibreOffice 메뉴바·JSDialog 확장 + 후속 8건 정밀 감사 수정 (Windows PC)**:
+    1. **검은 화면 깨짐 근본 해결 (`ARCHITECTURE.md` ADR-04 개정, `LibreTiledSurfaceView.kt`, `HardwareBufferTileCache.kt`, `DocumentTiledSurface.kt`, `PartImageRenderer.kt`)**:
+       - `SurfaceView` + `holder.lockHardwareCanvas()`(별도 SurfaceFlinger 투명 구멍·`BLASTBufferQueue` 거부·이중 `HardwareRenderer` 충돌) → Compose와 동일 프레임·단일 `HardwareRenderer`를 공유하는 하드웨어 가속 `View`(`onDraw`, 60/120fps 팬·줌 리컴포지션 0회 유지)로 전환.
+       - GPU 비동기 읽기 중 `bitmap.recycle()` 및 `HardwareBuffer` 재사용(`fence=-1`, `memset(0)`) 경합 제거 → 전 API 불변 네이티브 힙 `ARGB_8888` 타일(`nativePaintTileToBitmap`) 기본 경로 전환, `PartImageRenderer` 직접 `ARGB_8888` 렌더, `onTrimMemory` 회수 시 즉시 재그리기 추가.
+    2. **MS Office·LibreOffice 전 파일 형식 생성·저장·다른 이름으로 저장·MIME 호환 (`DocumentModels.kt`, `OfficeFormats.kt`, `OoxmlPackageBuilder.kt`, `SampleDocumentCreator.kt`, `UserPreferencesStore.kt`, `DocumentOriginConnector.kt`, `WorkingCopyCoordinator.kt`, `WorkingCopyAuxiliaryExporter.kt`, `WorkingSandboxCleaner.kt`, `AndroidManifest.xml`, `HomeViewModel.kt`, `HomeScreen.kt`, `EditorPersistence.kt`, `EditorRoute.kt`)**:
+       - 새 문서 기본 형식을 **MS Office 호환(`.docx`/`.xlsx`/`.pptx`)**으로 전환하고 홈에서 **MS Office ↔ OpenDocument(`.odt`/`.ods`/`.odp`)** 기본 형식 전환 및 **새 문서 만들기 다이얼로그**(파일명·형식 선택·앱 내 바로 만들기 또는 SAF 기기 폴더 직접 저장) 추가, 표준 ECMA-376 빈 `.docx`/`.xlsx`/`.pptx` 및 빈 ODF 생성 구현.
+       - `ExportFormat`을 LibreOfficeKit `init.cxx` 전체 맵으로 확장(`DOCX/ODT/DOC/RTF/TXT/HTML/EPUB/PDF`, `XLSX/ODS/XLS/CSV/HTML/PDF`, `PPTX/ODP/PPT/PDF`, `ODG/SVG/PNG/PDF`, `ODF/PDF`)하고 **다른 이름으로 저장 (`SaveAsDocument`)** 시 편집 가능 형식은 저장 후 새 파일로 자동 전환.
+       - 확장자 없는 SAF 파일의 `.odt` 강제 폴백 버그(`OfficeFormats.resolveExtension`), 읽기 전용 "사본으로 편집"의 ODF 강제 버그(`editableCopyFor`), `AndroidManifest.xml` 구형 Office(`.doc`/`.xls`/`.ppt`/`.rtf`/`.html`/`.epub`/`.svg`/`.ott`/`.ots`/`.otp`) MIME 누락 수정.
+    3. **데스크톱 LibreOffice 메뉴바·모바일 메뉴 시트 & JSDialog 런처 (`LibreMenuCatalog.kt`, `LibreMenuChrome.kt`, `EditorTopBar.kt`, `EditorAdaptiveWorkspace.kt`, `EditorScreen.kt`, `EditorSheetsAndDialogs.kt`, `EditorContract.kt`, `EditorDocumentServicesHandler.kt`, `EditorViewModel.kt`)**:
+       - 태블릿/가로(`!isCompact`) 상단 `LibreMenuBar` 및 폰(`isCompact`) `LibreMenuBottomSheet`로 **파일·편집·보기·삽입·서식·표/데이터/슬라이드/도형·도구** 전 메뉴와 실 LibreOffice UNO/JSDialog(`FontDialog`, `FormatCellDialog`, `FormatLine`, `FormatArea`, `InsertSymbol`, `InsertBookmark`, `SpellDialog`, `AutoCorrectDlg`, `DataSubTotals`, `TextToColumns`, `ControlCodes`, `Ruler`, `ToggleSheetGrid`, 기기 이미지 삽입 등) 연결.
+    4. **후속 전체 정밀 감사에서 추가 발견·수정한 결함 8건**:
+       - **세션 전환 시 캔버스 고정 버그(Critical)** (`DocumentTiledSurface.kt`): `AndroidView`를 `key(session.sessionId)`로 감싸 Save As·사본으로 편집·충돌 재열기 시 이전 닫힌 `LibreTiledSurfaceView`/타일 캐시/입력 컨트롤러를 해제하고 새 세션 뷰로 완전 교체.
+       - **백그라운드 복귀·저메모리 회수 후 빈 타일 방어(High)** (`LibreTiledSurfaceView.kt`): `onWindowVisibilityChanged(View.VISIBLE)` 재요청 및 `onDraw` 중 캐시 미스 자가 복구(`needsTileDispatch`, `failedTileKeys` 재시도 무한 루프 차단) 추가.
+       - **프리페치 중 화면 진입 타일 미갱신(High)** (`LibreTiledSurfaceView.kt`): 타일 완료 시 `isCurrentlyVisible(key)` 판정을 추가해 프리페치 중 팬으로 화면에 들어온 타일이 즉시 리페인트되도록 보강.
+       - **비-ODF 문서 서명 시 원본 손상 차단(High)** (`DocumentSecurityInspector.kt`): `signDocumentArchive`에서 `OdfFormats.OPEN_DOCUMENT_EXTENSIONS` 검증을 강제해 `.docx`/`.xlsx`/`.pptx` 등에 ODF ZIP 서명을 덮어쓰는 데이터 손상을 차단(`DocumentSecurityHardeningTest` +1건).
+       - **Save As·사본으로 편집 후 멀티윈도우 URI/태스크 제목 동기화(Medium-High)** (`DocumentActivity.kt`, `EditorRoute.kt`): `onActiveDocumentChanged` → `updateClaimedDocument`로 `DocumentWindowRegistry` 소유 URI 교체 및 `TaskDescription` 갱신.
+       - **비-ODF 암호화/서명 다이얼로그 사전 안내(Medium)** (`EditorSecurityDialogs.kt`, `EditorSheetsAndDialogs.kt`, `feature/editor-shell/src/main/res/values/strings.xml`): `.docx`/`.xlsx`/`.pptx`에서 ODF 전용 암호화/ZIP 서명 제한을 사전 안내하고 네이티브 LibreOffice 서명(`.uno:Signature`) 사용 유도.
+       - **폰 Compact 상단바 공간 확보(Medium)** (`EditorTopBar.kt`): Compact 폭에서 메뉴 시트(`Menu`)와 중복되는 `MoreVert`를 제거해 문서 제목·동기화 배지 가독성 확보(+48dp).
+       - **좁은 폰 새 문서 다이얼로그 버튼 오버플로우 및 예외 복구(Medium)** (`HomeScreen.kt`, `HomeViewModel.kt`): `NewDocumentDialog` 버튼 세로 풀폭 배치 및 `creatingFlow` `try/finally` 정리.
+    5. **단위 테스트·검증 결과 및 다음 인계 메모**:
+       - 신규·갱신 테스트: `LibreMenuCatalogTest`(신규 스위트), `ExportFormatTest`, `CommonUtilitiesR4Test`, `PerformanceAndStressTest`, `WorkingCopyCoordinatorTest`, `DocumentSecurityHardeningTest`, `OdbDatabaseRepositoryTest`, `HomeViewModelTest`, `EditorViewModelTest` (`d140c20` 대비 +1 스위트 / +12건).
+       - `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **45개 스위트 · 337건 / 실패 0 / 오류 0 / 스킵 0**. **`main`은 미완성 코드 없음.**
+       - **인계 주의사항**: ① 추후 실기기 확인 포인트 — 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작. ② 사용자 선호 — 사용자가 먼저 요청하기 전에는 릴리즈 APK 빌드를 먼저 언급·제안하지 않음.
   - **브랜치 정책: `main` 하나만 사용(WIP 브랜치 만들지 않음).** 보류 작업은 `patches/`에 patch 파일로 보관.
   - **보류 patch 없음**: 기존 `patches/calc-header-touch.patch`는 2026-12-14 Calc 핸들 터치 UX(B안) 구현과 함께 통합 완료 후 삭제됨.
   - **Windows PC 검증 (2026-12-14, Full LOK 26.2.7.3 + 전체 High + Medium/인스펙터 덱 공통화 + 미사용 코드 정리 완료)**:
@@ -179,10 +202,10 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **44개 스위트 · 325건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
-  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트(경미한 UI 3건 포함), 전체 코드 재점검 묶음 R1~R4(44개 스위트 · 325건)까지 핵심 개발·검증이 모두 완료되었습니다.
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **45개 스위트 · 336건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 336건)까지 완료되었습니다.
   - **선택적 후속 과제**:
-    - 최종 배포 시 정식 서명 키로 Release APK/AAB 패키징 (`bash scripts/build-android-apk.sh --release` 또는 단일 ARM64 기기용 `--abi arm64-v8a`, Play Store 배포 시 `--aab` 추가).
+    - 이번 변경분을 반영한 Full-LOK Release APK 재빌드 및 실기기 검증 (`powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release` 또는 `bash scripts/build-android-apk.sh --release`, 단일 기기용 `-AbiList arm64-v8a` / `--abi arm64-v8a`, Play Store 배포 시 `-Aab` / `--aab` 추가).
 ---
 
 ## [전체 코드 재점검 인계서 (2026-12-14)]

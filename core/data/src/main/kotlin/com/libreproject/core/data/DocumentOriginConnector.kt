@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.libreproject.core.common.AtomicFiles
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.model.DocumentUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -108,11 +109,13 @@ class AndroidDocumentOriginConnector @Inject constructor(
             )
         } ?: SafDocumentRow()
 
+        val providerMime = context.contentResolver.getType(parsed)
+        val fallbackExt = OfficeFormats.extensionForMimeType(providerMime) ?: "odt"
         val resolvedName = row.displayName?.takeIf { it.isNotBlank() }
             ?: parsed.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "document.odt"
-        val resolvedMime = context.contentResolver.getType(parsed)
-            ?: mimeTypeForExtension(resolvedName.substringAfterLast('.', "").lowercase())
+            ?: "document.$fallbackExt"
+        val resolvedMime = providerMime
+            ?: mimeTypeForExtension(OfficeFormats.resolveExtension(resolvedName, null))
 
         OriginFileMetadata(
             displayName = resolvedName,
@@ -180,20 +183,7 @@ class AndroidDocumentOriginConnector @Inject constructor(
     }
 
     companion object {
-        fun mimeTypeForExtension(ext: String): String = when (ext) {
-            "odt" -> "application/vnd.oasis.opendocument.text"
-            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
-            "odp" -> "application/vnd.oasis.opendocument.presentation"
-            "odg" -> "application/vnd.oasis.opendocument.graphics"
-            "odf" -> "application/vnd.oasis.opendocument.formula"
-            "odb" -> "application/vnd.oasis.opendocument.database"
-            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-            "pdf" -> "application/pdf"
-            "csv" -> "text/csv"
-            else -> "text/plain"
-        }
+        fun mimeTypeForExtension(ext: String): String = OfficeFormats.mimeTypeForExtension(ext)
 
         private const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
 

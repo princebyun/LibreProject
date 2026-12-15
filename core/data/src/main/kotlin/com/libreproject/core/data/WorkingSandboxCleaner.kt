@@ -21,7 +21,11 @@ internal class WorkingSandboxCleaner(
         if (!rootDir.isDirectory) return 0
         var removed = 0
 
-        for (tempDirName in listOf(WorkingCopyCoordinator.PRINT_SPOOL_DIR, WorkingCopyCoordinator.COMPARE_CACHE_DIR)) {
+        for (tempDirName in listOf(
+            WorkingCopyCoordinator.PRINT_SPOOL_DIR,
+            WorkingCopyCoordinator.COMPARE_CACHE_DIR,
+            WorkingCopyCoordinator.NEW_DOC_STAGING_DIR,
+        )) {
             val dir = File(rootDir, tempDirName)
             if (dir.isDirectory) {
                 dir.listFiles().orEmpty().forEach { child ->
@@ -43,6 +47,7 @@ internal class WorkingSandboxCleaner(
         val reservedDirs = setOf(
             WorkingCopyCoordinator.PRINT_SPOOL_DIR,
             WorkingCopyCoordinator.COMPARE_CACHE_DIR,
+            WorkingCopyCoordinator.NEW_DOC_STAGING_DIR,
             WorkingCopyCoordinator.ORIGIN_BACKUP_DIR,
             WorkingCopyCoordinator.PRESERVED_BACKUP_DIR,
             WorkingCopyCoordinator.CONFLICTS_DIR,

@@ -59,6 +59,7 @@ internal fun EditorAdaptiveWorkspace(
     onRequestCompareDocument: () -> Unit,
     onRequestEditAsCopy: () -> Unit,
     onOpenFunctionWizard: () -> Unit,
+    onMenuAction: (LibreMenuAction) -> Unit = {},
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap?,
     canvasSlot: @Composable (DocumentSession) -> Unit,
 ) {
@@ -78,6 +79,14 @@ internal fun EditorAdaptiveWorkspace(
             )
         }
         if (!isCompact) {
+            LibreMenuBar(
+                family = session.family,
+                isReadOnly = session.isReadOnly,
+                isExporting = uiState.isExporting,
+                isPrinting = uiState.isPrinting,
+                onAction = onMenuAction,
+            )
+            HorizontalDivider()
             if (isCalc) {
                 CalcToolbarStrip(
                     formattingState = uiState.formattingState,

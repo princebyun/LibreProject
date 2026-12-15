@@ -365,6 +365,44 @@ internal class EditorPersistence(
     }
 
     /**
+     * Desktop LibreOffice "File -> Save As": writes the open document to [targetUri] in [format]
+     * (e.g. `.docx`, `.xlsx`, `.pptx`, `.doc`, `.xls`, `.ppt`, `.odt`, `.ods`, `.odp`).
+     * When [format] is editable, closes the previous session cleanly and opens [targetUri] so
+     * subsequent saves target the new file and format.
+     */
+    fun saveAs(
+        format: ExportFormat,
+        targetUri: DocumentUri,
+        onOpenSaved: (DocumentUri) -> Unit,
+    ) {
+        if (!format.isEditableDocument) {
+            export(format, targetUri)
+            return
+        }
+        runExclusiveWrite(cancelCheckpoint = true, requireWritable = false) { activeSession ->
+            uiState.update { it.copy(isExporting = true) }
+            workingCopyCoordinator.exportWorkingCopy(
+                session = activeSession,
+                targetUri = targetUri,
+                formatFilter = format.lokFilterFormat,
+            ).onSuccess {
+                uiState.update { it.copy(isExporting = false) }
+                workingCopyCoordinator.flushAndCloseSession(
+                    session = activeSession,
+                    flushToOrigin = false,
+                    hasUnsavedChanges = false,
+                )
+                sessionReleased = true
+                sideEffects.trySend(EditorSideEffect.ShowSavedAsToast(format))
+                onOpenSaved(targetUri)
+            }.onFailure { err ->
+                uiState.update { it.copy(isExporting = false) }
+                host.emitError(R.string.editor_error_export, err.message)
+            }
+        }
+    }
+
+    /**
      * Creates a writable copy of a read-only document at [targetUri] and immediately switches the
      * editor over to that new editable copy.
      */

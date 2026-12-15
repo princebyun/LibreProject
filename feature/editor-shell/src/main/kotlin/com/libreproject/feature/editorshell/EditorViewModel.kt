@@ -113,6 +113,9 @@ class EditorViewModel @Inject constructor(
             }
             EditorIntent.MarkDocumentModified -> persistence.markModifiedAndScheduleCheckpoint()
             EditorIntent.SaveToOrigin -> persistence.saveToOrigin()
+            is EditorIntent.SaveAsDocument -> {
+                persistence.saveAs(intent.format, intent.targetUri, sessionController::reloadDocument)
+            }
             is EditorIntent.ExportDocument -> persistence.export(intent.format, intent.targetUri)
             EditorIntent.OnAppBackgrounded -> persistence.checkpointNow()
             is EditorIntent.ToggleInspectorDeck -> {
@@ -371,15 +374,21 @@ class EditorViewModel @Inject constructor(
             ".uno:ZoomPlus",
             ".uno:ZoomMinus",
             ".uno:Zoom100Percent",
+            ".uno:ControlCodes",
+            ".uno:Ruler",
+            ".uno:ToggleSheetGrid",
+            ".uno:SetDocumentProperties",
         )
 
         /** Commands that only read, navigate or open a dialog: running them does not modify the document. */
         private val NON_MUTATING_UNO_COMMANDS: Set<String> = READ_ONLY_ALLOWED_UNO_COMMANDS + setOf(
             ".uno:Save",
+            ".uno:FontDialog",
             ".uno:ParagraphDialog",
             ".uno:PageDialog",
             ".uno:TableDialog",
             ".uno:FunctionDialog",
+            ".uno:FormatCellDialog",
             ".uno:DataSort",
             ".uno:DataFilterStandardFilter",
             ".uno:DataDataPilotRun",
@@ -388,6 +397,8 @@ class EditorViewModel @Inject constructor(
             ".uno:DataBarFormatDialog",
             ".uno:ConditionalFormatManagerDialog",
             ".uno:Validation",
+            ".uno:TextToColumns",
+            ".uno:DataSubTotals",
             ".uno:DiagramType",
             ".uno:DataRanges",
             ".uno:FormatChartArea",
@@ -395,6 +406,8 @@ class EditorViewModel @Inject constructor(
             ".uno:SlideChangeWindow",
             ".uno:ToggleObjectBezierMode",
             ".uno:TransformDialog",
+            ".uno:FormatLine",
+            ".uno:FormatArea",
             ".uno:ChangeFont",
             ".uno:ChangeFontSize",
             ".uno:ChangeDistance",
@@ -402,6 +415,12 @@ class EditorViewModel @Inject constructor(
             ".uno:Signature",
             ".uno:MacroDialog",
             ".uno:HyperlinkDialog",
+            ".uno:InsertSymbol",
+            ".uno:InsertBookmark",
+            ".uno:SpellDialog",
+            ".uno:AutoCorrectDlg",
+            ".uno:MailMergeWizard",
+            ".uno:Protect",
         )
 
         private fun isReadOnlyAllowedUnoCommand(command: UnoCommand): Boolean =

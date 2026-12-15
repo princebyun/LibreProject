@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -254,8 +255,11 @@ fun DocumentTiledSurface(
                 val visibleKeys = latestViewportController
                     .computeTileGrid(latestSession.primaryViewId, includePrefetchRing = false)
                     .mapTo(HashSet()) { it.key }
-                tileCache.trimForMemoryLevel(level, visibleKeys)
+                val reclaimed = tileCache.trimForMemoryLevel(level, visibleKeys)
                 scope.launch {
+                    if (reclaimed > 0) {
+                        surfaceView.requestRedrawAndTiles()
+                    }
                     lokEngineGateway.trimNativeMemory(level)
                 }
             }
@@ -497,14 +501,18 @@ fun DocumentTiledSurface(
                 }
             },
     ) {
-        AndroidView(
-            factory = { surfaceView },
-            modifier = Modifier.fillMaxSize(),
-            update = { view ->
-                view.updateViewportController(viewportController)
-                view.setCanvasColors(canvasColors)
-            },
-        )
+        // Key AndroidView by sessionId so switching sessions (Save As, Edit as Copy, Conflict Reload)
+        // unmounts the old view and mounts the freshly created LibreTiledSurfaceView + tileCache + IME controller.
+        key(session.sessionId) {
+            AndroidView(
+                factory = { surfaceView },
+                modifier = Modifier.fillMaxSize(),
+                update = { view ->
+                    view.updateViewportController(viewportController)
+                    view.setCanvasColors(canvasColors)
+                },
+            )
+        }
         SelectionOverlayCanvas(
             overlay = selectionOverlay,
             viewportController = viewportController,

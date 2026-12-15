@@ -43,7 +43,7 @@
 | `LibreOffice/core` 레퍼런스 요소 | 데스크톱 동작 특성 | 안드로이드 네이티브 대응 컴포넌트 / 패턴 | 전환 설계 근거 |
 | :--- | :--- | :--- | :--- |
 | **`desktop` (`soffice.bin` 단일 데몬 + 다중 창)** | 단일 프로세스가 모든 열린 문서 창과 생명주기를 독점 관리 | `MainActivity`(허브) + 멀티 태스크 지원 `DocumentActivity`(`FLAG_ACTIVITY_NEW_DOCUMENT` + `MULTIPLE_TASK`) + 프로세스 내 싱글톤 `LokEngineSessionManager` | 태블릿/폴더블/DeX에서 **안드로이드 순정 분할 화면(Split-Screen)으로 두 문서를 나란히 동시 편집**할 수 있으면서, 단일 프로세스 제약이 있는 `lok::Office` C++ 인스턴스를 안전하게 공유 |
-| **`vcl` 오프스크린 렌더링 & 뷰포트** | OS 네이티브 창 DC에 직접 전체 화면 드로잉 | **`SurfaceView`(OpenGL ES 3.0 + `AHardwareBuffer` `256x256` 타일 컴포지터)** + 상단 **Jetpack Compose 투명 오버레이**(커서, 물방울 핸들, 셀 포커스, 주석 핀) | 120Hz 스크롤/핀치 줌 중 Compose Recomposition을 0회로 억제하고, JVM 힙 복사를 제거(Zero-Copy GPU 텍스처 업로드)하여 대용량 문서 OOM 방지 |
+| **`vcl` 오프스크린 렌더링 & 뷰포트** | OS 네이티브 창 DC에 직접 전체 화면 드로잉 | **단일 `HardwareRenderer` 하드웨어 가속 `View`(`onDraw` + 불변 네이티브 힙 `ARGB_8888` `256x256` 타일 컴포지터)** + 상단 **Jetpack Compose 투명 오버레이**(커서, 물방울 핸들, 셀 포커스, 주석 핀) | 120Hz 스크롤/핀치 줌 중 Compose Recomposition을 0회로 억제하면서도 `SurfaceView` 투명 구멍·`BLASTBufferQueue` 거부·`HardwareBuffer` GPU/CPU 펜스 경합으로 인한 실기기 검은 화면 깨짐을 원천 차단 |
 | **메뉴바 + 리본(`NotebookBar`) + 우측 `Sidebar`** | 상단 고정 다단 툴바와 상시 노출 도킹 사이드바 | **`WindowSizeClass` 기반 적응형 크롬**:<br>• **Compact(폰)**: 하단 컨텍스트 바 + `ModalBottomSheet` 인스펙터 + 키보드 상단 보조 스트립<br>• **Expanded(태블릿)**: 상단 `Tabbed Compact` 바 + 우측 도킹 `SidePane` | 스마트폰 한 손 조작성 확보 및 태블릿/외장 모니터 연결 시 데스크톱급 생산성 즉시 전환 |
 | **500+ 고급 VCL 대화상자 (`.ui` 파일)** | 마우스 클릭 전제의 다중 탭 모달 윈도우 | **2-Track 하이브리드 UI**:<br>1) **상위 20% 고빈도 기능**: 전용 네이티브 Compose 시트/바<br>2) **하위 80% 전문 설정**: `LOK_CALLBACK_JSDIALOG` JSON을 해석하는 **Compose 동적 `JSDialogRenderer`** | 수백 개 고급 대화상자를 수동 재구현할 때 발생하는 기능 누락을 방지하여 **100% 기능 동등성**을 달성하면서도 픽셀 스트리밍 대신 Material 3 네이티브 터치 위젯으로 렌더링 |
 | **인플레이스 OLE 편집 (`sfx2` ViewShell 전환)** | Writer 문서 내 표(Calc)·수식(Math)·차트 더블클릭 시 내부 툴바 즉시 교체 | `LOK_CALLBACK_CONTEXT_CHANGED` 및 활성 컨텍스트 기반 **플러그인 툴셋 동적 스위칭 (`:feature:suite-editors`)** | 별도 액티비티 이동 없이 동일 뷰포트 안에서 Writer → Math/Chart/Calc 도구모음이 즉시 전환되어 데스크톱과 동일한 복합 문서 편집 경험 제공 |
@@ -61,7 +61,7 @@
 | :--- | :--- | :--- |
 | **언어 및 빌드** | Kotlin 2.1+, C++20 (NDK r27+), AGP 8.7+, Gradle Convention Plugins | 최신 K2 컴파일러 성능 확보 및 Android 15+ **16KB 메모리 페이지 정렬(`-Wl,-z,max-page-size=16384`)** 필수 정책 대응 |
 | **UI 및 적응형 레이아웃** | Jetpack Compose, Material 3 Adaptive (`window-size-class`, `adaptive-layout`, `adaptive-navigation`) | 스마트폰·폴더블(힌지 인식)·태블릿·크롬북 레이아웃을 단일 선언형 코드베이스로 대응 |
-| **문서 렌더링 엔진** | `LibreOfficeKit` JNI + OpenGL ES 3.0 + NDK `AHardwareBuffer` | 네이티브 C++ 조판 결과를 JVM GC 부담 없이 고주사율(60~120fps) 타일로 합성 |
+| **문서 렌더링 엔진** | `LibreOfficeKit` JNI + 단일 HWUI 하드웨어 가속 `View` + 불변 네이티브 힙 `ARGB_8888` 타일 | 네이티브 C++ 조판 결과를 JVM 힙 밖 네이티브 메모리에 직접 기록하고, Activity 주 `HardwareRenderer`의 GPU 텍스처 캐시로 60~120fps 무깜빡임 합성 |
 | **비동기 및 동시성** | Kotlin Coroutines & Flow + 단일 스레드 `LokCommandDispatcher` | LibreOffice 코어의 `SolarMutex` 스레드 안전성 보장 및 메인 스레드 ANR 원천 차단 |
 | **DI (의존성 주입)** | Dagger Hilt | 컴파일 타임 그래프 검증, `ActivityRetainedComponent` 및 `WorkManager` 통합 표준화 |
 | **로컬 저장소 및 백그라운드** | Room (세션 저널·최근 문서·템플릿 인덱스), Proto DataStore (앱/에디터 설정), WorkManager (원격 동기화·대용량 내보내기) | 타입 안전성 보장 및 OS 백그라운드 실행 제약 준수 |
@@ -78,6 +78,9 @@
 - **ADR-03: 무의미한 클린 아키텍처 보일러플레이트 배제 (Pragmatic Layering)**
   - *결정*: 단순 위임만 수행하는 `UseCase` 클래스와 교체 가능성이 없는 1:1 `Repository` 인터페이스를 만들지 않는다. 인터페이스는 네이티브 JNI 경계(`LokEngineGateway`)와 외부 파일/클라우드 입출력 경계(`DocumentOriginConnector`)에만 정의하여 JVM 단위 테스트 시 Fake 주입에 활용한다.
   - *근거*: 대규모 오피스 기능 구현에서 불필요한 추상 계층은 파일 수만 3배로 늘리고 디버깅 추적성을 저해한다.
+- **ADR-04: 단일 `HardwareRenderer` 하드웨어 가속 `View` + 불변 `ARGB_8888` 타일 채택 (2026-12-15 개정)**
+  - *결정*: 초기 설계의 `SurfaceView`(`lockHardwareCanvas`) + 재사용 `HardwareBuffer` 풀 대신, Compose 창과 동일 프레임·단일 `HardwareRenderer`를 공유하는 하드웨어 가속 `View`(`onDraw`)와 불변 네이티브 힙 `ARGB_8888` 타일(`AndroidBitmap_lockPixels`, 수동 `bitmap.recycle()` 미호출)을 기본 경로로 사용한다.
+  - *근거*: `SurfaceView`는 키보드·시트·리사이즈 시 Compose 투명 구멍과 `BLASTBufferQueue`가 어긋나 검은 화면이 발생하며, `Bitmap.wrapHardwareBuffer()`의 재사용은 GPU 읽기 펜스 부재 및 OEM Adreno/Mali 드라이버 충돌로 검은 타일을 유발한다. 하드웨어 가속 `View` + 불변 `ARGB_8888`은 ADR-02(리컴포지션 0회)와 네이티브 힙 메모리 격리(minSdk 26+)를 유지하면서 전 실기기에서 검은 화면 깨짐을 원천 제거한다.
 
 ---
 
@@ -95,7 +98,7 @@ LibreProject/
 │   ├── model/                    # [Pure Kotlin] 도메인 값 객체(Twip, UnoCommand), 문서 메타데이터, 선택 영역·JSDialog 모델
 │   ├── common/                   # Coroutine Dispatchers, Result 확장, 로거, 단위 변환기 (Twip <-> Px)
 │   ├── lok-engine/               # [NDK/JNI 격리] liblo-native-code.so 바인딩, LokCommandDispatcher, 우선순위 작업 큐, 세션 매니저
-│   ├── document-canvas/          # SurfaceView/OpenGL 타일 렌더러, HardwareBuffer 풀, 제스처·스타일러스·LokInputConnection(한글 IME), 선택 핸들 오버레이
+│   ├── document-canvas/          # 단일 HWUI 하드웨어 가속 View 타일 렌더러, 불변 ARGB_8888 타일 풀, 제스처·스타일러스·LokInputConnection(한글 IME), 선택 핸들 오버레이
 │   ├── jsdialog-compose/         # LOK_CALLBACK_JSDIALOG JSON 파서 및 Material 3 Adaptive 동적 위젯 렌더러
 │   ├── data/                     # SAF WorkingCopy 샌드박스, Room(세션 복구 저널/최근 파일/템플릿), DataStore, WebDAV 동기화, 인쇄/PDF 내보내기
 │   └── designsystem/             # Material 3 Adaptive 테마, 반응형 툴바 프레임(BottomBar/NotebookBar), 도킹 패널, 컬러피커, 아이콘셋

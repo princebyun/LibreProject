@@ -43,12 +43,16 @@ object TileMemoryTrimPolicy {
 }
 
 /**
- * Decides whether the runtime can wrap [HardwareBuffer] directly into a GPU-backed [Bitmap]
- * (Android 10 / API 29+) or must use the software `ARGB_8888` [Bitmap] tile path (API 26-28).
+ * Selects the tile pixel container for canvas rendering.
+ *
+ * Uses immutable native-heap `ARGB_8888` [Bitmap] tiles on all API levels (minSdk 26+):
+ * LibreOfficeKit renders tiles on the CPU into `AndroidBitmap_lockPixels`, and Android HWUI
+ * uploads/caches each immutable bitmap as a GPU texture inside the Activity's primary
+ * `HardwareRenderer` with full driver synchronization—avoiding `Bitmap.wrapHardwareBuffer` +
+ * `USAGE_CPU_WRITE_OFTEN` fence races and OEM Adreno/Mali black-tile driver glitches.
  */
 object TileRenderingStrategy {
-    fun usesHardwareBufferTiles(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
-        sdkInt >= Build.VERSION_CODES.Q
+    fun usesHardwareBufferTiles(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = false
 }
 
 /**
@@ -203,10 +207,14 @@ class BoundedTilePool<T>(
 }
 
 /**
- * Bounded LRU tile pool backed by NDK-compatible AHardwareBuffer instances (API 29+) or
- * software ARGB_8888 Bitmaps (API 26-28). Adapts its tile cap to cover the visible grid plus
- * 1-tile prefetch ring on QHD/4K screens (bounded at [MAX_ADAPTIVE_TILES]) and cleanly
- * releases buffers/bitmaps on eviction or system memory trim callbacks.
+ * Bounded LRU tile pool backed by immutable native-heap `ARGB_8888` [Bitmap] tiles (with legacy
+ * [HardwareBuffer] wrapping retained cleanly). Adapts its tile cap to cover the visible grid plus
+ * 1-tile prefetch ring on QHD/4K screens (bounded at [MAX_ADAPTIVE_TILES]).
+ *
+ * Evicted or invalidated cached tiles are NEVER manually recycled or overwritten in place:
+ * Android's HWUI RenderThread draws DisplayLists asynchronously, so dropping our cache reference
+ * lets ART's `NativeAllocationRegistry` and Skia `sk_sp` free native pixel memory safely only
+ * after the GPU finishes every frame that referenced the tile.
  */
 class HardwareBufferTileCache(
     maxTiles: Int = DEFAULT_MAX_TILES,
@@ -217,16 +225,14 @@ class HardwareBufferTileCache(
         val bitmap: Bitmap?,
     ) {
         fun release() {
-            bitmap?.recycle()
+            // Do not call bitmap.recycle() here: HWUI RenderThread may still be executing a
+            // DisplayList referencing this immutable tile on the GPU. Close any dangling Java
+            // HardwareBuffer handle (wrapped Bitmaps hold their own native AHardwareBuffer ref).
             if (buffer != null && !buffer.isClosed) {
                 buffer.close()
             }
         }
     }
-
-    private val freeListLock = Any()
-    private val hardwareFreeList = ArrayDeque<HardwareBuffer>()
-    private val bitmapFreeList = ArrayDeque<Bitmap>()
 
     private val pool = BoundedTilePool<CachedTile>(
         maxTiles = maxTiles,
@@ -248,19 +254,8 @@ class HardwareBufferTileCache(
     fun allocateBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer =
         acquireBuffer(pixelSize)
 
-    /** Acquires a recycled FIFO [HardwareBuffer] of [pixelSize] when available, otherwise allocates one. */
+    /** Allocates a fresh [HardwareBuffer] of [pixelSize] (never reuses a previously wrapped buffer). */
     fun acquireBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer {
-        synchronized(freeListLock) {
-            val iter = hardwareFreeList.iterator()
-            while (iter.hasNext()) {
-                val candidate = iter.next()
-                iter.remove()
-                if (!candidate.isClosed && candidate.width == pixelSize && candidate.height == pixelSize) {
-                    return candidate
-                }
-                if (!candidate.isClosed) candidate.close()
-            }
-        }
         return HardwareBuffer.create(
             pixelSize,
             pixelSize,
@@ -270,85 +265,44 @@ class HardwareBufferTileCache(
         )
     }
 
-    /** Returns an unused or evicted [HardwareBuffer] to the bounded FIFO free-list for reuse. */
+    /** Closes an unused/uncommitted [HardwareBuffer] that was never wrapped or cached. */
     fun recycleBuffer(buffer: HardwareBuffer) {
-        if (buffer.isClosed) return
-        var dropped: HardwareBuffer? = null
-        synchronized(freeListLock) {
-            if (hardwareFreeList.size >= MAX_RECYCLED_BUFFERS) {
-                dropped = hardwareFreeList.removeFirstOrNull()
-            }
-            hardwareFreeList.addLast(buffer)
-        }
-        if (dropped != null && !dropped!!.isClosed) {
-            dropped!!.close()
+        if (!buffer.isClosed) {
+            buffer.close()
         }
     }
 
     fun allocateSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap =
         acquireSoftwareBitmap(pixelSize)
 
-    /** Acquires a recycled FIFO `ARGB_8888` [Bitmap] of [pixelSize] when available, otherwise allocates one. */
+    /** Allocates a fresh native-heap `ARGB_8888` [Bitmap] of [pixelSize] (immutable once cached). */
     fun acquireSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap {
-        synchronized(freeListLock) {
-            val iter = bitmapFreeList.iterator()
-            while (iter.hasNext()) {
-                val candidate = iter.next()
-                iter.remove()
-                if (!candidate.isRecycled && candidate.width == pixelSize && candidate.height == pixelSize) {
-                    return candidate
-                }
-                if (!candidate.isRecycled) candidate.recycle()
-            }
-        }
         return Bitmap.createBitmap(pixelSize, pixelSize, Bitmap.Config.ARGB_8888)
     }
 
-    /** Returns an unused or evicted software [Bitmap] to the bounded FIFO free-list for reuse. */
+    /** Recycles an uncommitted [Bitmap] that failed or was cancelled before ever reaching a Canvas. */
     fun recycleSoftwareBitmap(bitmap: Bitmap) {
-        if (bitmap.isRecycled) return
-        var dropped: Bitmap? = null
-        synchronized(freeListLock) {
-            if (bitmapFreeList.size >= MAX_RECYCLED_BUFFERS) {
-                dropped = bitmapFreeList.removeFirstOrNull()
-            }
-            bitmapFreeList.addLast(bitmap)
-        }
-        if (dropped != null && !dropped!!.isRecycled) {
-            dropped!!.recycle()
+        if (!bitmap.isRecycled) {
+            bitmap.recycle()
         }
     }
 
     private fun releaseCachedTile(tile: CachedTile) {
-        if (tile.buffer != null) {
-            // Release the Java hardware-bitmap wrapper first; the underlying HardwareBuffer returns to FIFO reuse.
-            tile.bitmap?.recycle()
-            recycleBuffer(tile.buffer)
-        } else if (tile.bitmap != null) {
-            recycleSoftwareBitmap(tile.bitmap)
-        }
+        tile.release()
     }
 
-    private fun drainRecyclePools() {
-        val buffersToClose: List<HardwareBuffer>
-        val bitmapsToRecycle: List<Bitmap>
-        synchronized(freeListLock) {
-            buffersToClose = hardwareFreeList.toList()
-            hardwareFreeList.clear()
-            bitmapsToRecycle = bitmapFreeList.toList()
-            bitmapFreeList.clear()
-        }
-        buffersToClose.forEach { if (!it.isClosed) it.close() }
-        bitmapsToRecycle.forEach { if (!it.isRecycled) it.recycle() }
-    }
-
-    fun put(key: TileKey, buffer: HardwareBuffer): CachedTile {
+    fun put(key: TileKey, buffer: HardwareBuffer): CachedTile? {
         val hardwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
         } else {
             null
         }
-        val entry = CachedTile(key, buffer, hardwareBitmap)
+        // Bitmap.wrapHardwareBuffer acquires its own native AHardwareBuffer ref; close our Java handle immediately.
+        if (!buffer.isClosed) {
+            buffer.close()
+        }
+        if (hardwareBitmap == null) return null
+        val entry = CachedTile(key, buffer = null, bitmap = hardwareBitmap)
         return pool.put(key, entry)
     }
 
@@ -371,21 +325,12 @@ class HardwareBufferTileCache(
 
     fun invalidate(partIndex: Int, dirtyRect: TwipRect?): Int = pool.invalidate(partIndex, dirtyRect)
 
-    fun clearAll(): Int {
-        val cleared = pool.clearAll()
-        drainRecyclePools()
-        return cleared
-    }
+    fun clearAll(): Int = pool.clearAll()
 
     fun trimToVisible(visibleKeys: Set<TileKey>): Int = pool.trimToVisible(visibleKeys)
 
-    fun trimForMemoryLevel(trimLevel: Int, visibleKeys: Set<TileKey>): Int {
-        val removed = pool.trimForMemoryLevel(trimLevel, visibleKeys)
-        if (TileMemoryTrimPolicy.decideAction(trimLevel) != TileTrimAction.NONE) {
-            drainRecyclePools()
-        }
-        return removed
-    }
+    fun trimForMemoryLevel(trimLevel: Int, visibleKeys: Set<TileKey>): Int =
+        pool.trimForMemoryLevel(trimLevel, visibleKeys)
 
     fun metrics(): TileCacheMetrics = pool.metrics()
 
@@ -393,7 +338,6 @@ class HardwareBufferTileCache(
         const val DEFAULT_MAX_TILES = 96
         const val MAX_ADAPTIVE_TILES = 256
         private const val ADAPTIVE_HEADROOM_TILES = 16
-        private const val MAX_RECYCLED_BUFFERS = 24
 
         /**
          * Computes a thrash-free tile cache capacity covering every visible tile plus its 1-tile

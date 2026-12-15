@@ -10,6 +10,8 @@ import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
+import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -71,6 +73,7 @@ internal class EditorDocumentServicesHandler(
             is EditorIntent.HandleDroppedImage -> {
                 insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip, intent.onSourceReleased)
             }
+            is EditorIntent.InsertImageFromUri -> insertImageAtCurrentCursor(intent.imageUri)
         }
     }
 
@@ -180,7 +183,7 @@ internal class EditorDocumentServicesHandler(
                         sessionId = session.sessionId,
                         viewId = session.primaryViewId,
                         command = UnoCommand.INSERT_GRAPHIC,
-                        args = mapOf("FileName" to UnoArgValue.Str("file://${staged.localFilePath}")),
+                        args = mapOf("FileName" to UnoArgValue.Str(toLokFileUrl(staged.localFilePath))),
                     )
                     markModified()
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
@@ -189,6 +192,33 @@ internal class EditorDocumentServicesHandler(
                     emitError(R.string.editor_error_drop_image, err.message)
                 }
         }.invokeOnCompletion { releaseSource() }
+    }
+
+    private fun insertImageAtCurrentCursor(imageUri: DocumentUri) {
+        val session = uiState.value.session ?: return
+        if (session.isReadOnly) return
+        launchEngine {
+            workingCopyCoordinator.stageComparisonFile(imageUri, sessionId = session.sessionId)
+                .onSuccess { staged ->
+                    gateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.INSERT_GRAPHIC,
+                        args = mapOf("FileName" to UnoArgValue.Str(toLokFileUrl(staged.localFilePath))),
+                    )
+                    markModified()
+                    sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
+                }
+                .onFailure { err ->
+                    emitError(R.string.editor_error_drop_image, err.message)
+                }
+        }
+    }
+
+    private fun toLokFileUrl(localPath: String): String {
+        val normalized = File(localPath).absolutePath.replace('\\', '/')
+        val absolutePath = if (normalized.startsWith("/")) normalized else "/$normalized"
+        return URI("file", "", absolutePath, null).toASCIIString()
     }
 
     private fun onceOnly(action: () -> Unit): () -> Unit {

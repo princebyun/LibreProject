@@ -3,6 +3,7 @@ package com.libreproject.core.data
 import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.ZipLimitExceededException
 import com.libreproject.core.common.ZipReadLimits
@@ -213,6 +214,10 @@ class DocumentSecurityInspector private constructor(
         suspendRunCatching {
             val file = File(workingFilePath)
             require(file.exists()) { "Document working copy not found" }
+            val ext = file.extension.lowercase()
+            require(ext in OdfFormats.OPEN_DOCUMENT_EXTENSIONS) {
+                "Local X.509 archive signing requires an OpenDocument format (.$ext is not supported)"
+            }
             val cleanSigner = signerCommonName.trim().ifEmpty { "LibreProject Signer" }
             val entries = OdfPackage.readEntries(file)
 

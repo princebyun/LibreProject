@@ -12,8 +12,10 @@ import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentTemplateItem
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -47,6 +49,7 @@ data class HomeUiState(
     /** Ids of the accounts with a stored password / app token. */
     val webDavAccountsWithSecret: Set<String> = emptySet(),
     val activeVaultSheet: HomeVaultSheet? = null,
+    val defaultFormatPreference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
 )
 
 sealed interface HomeIntent {
@@ -54,7 +57,17 @@ sealed interface HomeIntent {
     data class SelectFamilyFilter(val family: DocumentFamily?) : HomeIntent
     data object RequestOpenDeviceFile : HomeIntent
     data class OpenDocument(val uri: DocumentUri, val family: DocumentFamily? = null) : HomeIntent
-    data class CreateNewDocument(val family: DocumentFamily) : HomeIntent
+    data class CreateNewDocument(
+        val family: DocumentFamily,
+        val format: ExportFormat? = null,
+        val titleBase: String? = null,
+    ) : HomeIntent
+    data class CreateNewDocumentAtUri(
+        val family: DocumentFamily,
+        val targetUri: DocumentUri,
+        val format: ExportFormat? = null,
+    ) : HomeIntent
+    data class SetDefaultFormatPreference(val preference: DocumentFormatPreference) : HomeIntent
     data class TogglePin(val uri: DocumentUri, val pinned: Boolean) : HomeIntent
     data class RemoveRecent(val uri: DocumentUri) : HomeIntent
     data class OpenVaultSheet(val sheet: HomeVaultSheet?) : HomeIntent
@@ -119,6 +132,7 @@ class HomeViewModel @Inject constructor(
         val webDavAccounts: List<WebDavAccount>,
         val accountsWithSecret: Set<String>,
         val activeSheet: HomeVaultSheet?,
+        val defaultFormatPreference: DocumentFormatPreference,
     )
 
     private val vaultSnapshotFlow: Flow<VaultSnapshot> = combine(
@@ -134,6 +148,7 @@ class HomeViewModel @Inject constructor(
             webDavAccounts = prefs.webDavAccounts.map { it.toModel() },
             accountsWithSecret = withSecret,
             activeSheet = sheet,
+            defaultFormatPreference = prefs.resolvedDefaultFormatPreference(),
         )
     }
 
@@ -159,6 +174,7 @@ class HomeViewModel @Inject constructor(
             webDavAccounts = vault.webDavAccounts,
             webDavAccountsWithSecret = vault.accountsWithSecret,
             activeVaultSheet = vault.activeSheet,
+            defaultFormatPreference = vault.defaultFormatPreference,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -178,7 +194,19 @@ class HomeViewModel @Inject constructor(
             is HomeIntent.OpenDocument -> {
                 _sideEffects.trySend(HomeSideEffect.NavigateToDocument(intent.uri, intent.family))
             }
-            is HomeIntent.CreateNewDocument -> createNewSampleDocument(intent.family)
+            is HomeIntent.CreateNewDocument -> createNewSampleDocument(
+                family = intent.family,
+                format = intent.format,
+                titleBase = intent.titleBase,
+            )
+            is HomeIntent.CreateNewDocumentAtUri -> createNewDocumentAtUri(
+                family = intent.family,
+                targetUri = intent.targetUri,
+                format = intent.format,
+            )
+            is HomeIntent.SetDefaultFormatPreference -> viewModelScope.launch {
+                preferencesStore.setDefaultFormatPreference(intent.preference)
+            }
             is HomeIntent.TogglePin -> viewModelScope.launch {
                 recentDocumentsStore.togglePin(intent.uri, intent.pinned)
             }
@@ -295,18 +323,59 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private fun createNewSampleDocument(family: DocumentFamily) {
+    private fun createNewSampleDocument(
+        family: DocumentFamily,
+        format: ExportFormat?,
+        titleBase: String?,
+    ) {
         if (creatingFlow.value) return
         viewModelScope.launch {
             creatingFlow.value = true
-            sampleDocumentCreator.createNewDocument(family)
-                .onSuccess { uri ->
-                    _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
-                }
-                .onFailure { error ->
-                    _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(error.message.orEmpty()))
-                }
-            creatingFlow.value = false
+            try {
+                val pref = uiState.value.defaultFormatPreference
+                sampleDocumentCreator.createNewDocument(
+                    family = family,
+                    titleBase = titleBase,
+                    format = format,
+                    preference = pref,
+                )
+                    .onSuccess { uri ->
+                        _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
+                    }
+                    .onFailure { error ->
+                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(error.message.orEmpty()))
+                    }
+            } finally {
+                creatingFlow.value = false
+            }
+        }
+    }
+
+    private fun createNewDocumentAtUri(
+        family: DocumentFamily,
+        targetUri: DocumentUri,
+        format: ExportFormat?,
+    ) {
+        if (creatingFlow.value) return
+        viewModelScope.launch {
+            creatingFlow.value = true
+            try {
+                val pref = uiState.value.defaultFormatPreference
+                sampleDocumentCreator.createNewDocumentAtUri(
+                    family = family,
+                    targetUri = targetUri,
+                    format = format,
+                    preference = pref,
+                )
+                    .onSuccess { uri ->
+                        _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
+                    }
+                    .onFailure { error ->
+                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(error.message.orEmpty()))
+                    }
+            } finally {
+                creatingFlow.value = false
+            }
         }
     }
 }

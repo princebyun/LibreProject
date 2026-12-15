@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbSavedQuery
@@ -160,12 +161,20 @@ class OdbDatabaseRepositoryTest {
     }
 
     @Test
-    fun sampleDocuments_followOdfPackagingRules() = runTest {
+    fun sampleDocuments_followOdfAndOoxmlPackagingRules() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val creator = SampleDocumentCreator(fileConnector(tempFolder.newFolder("samples", "working_sessions")), dispatcher)
 
+        // OpenDocument preference generates valid STORED-mimetype ODF archives for every family.
         for (family in DocumentFamily.entries) {
-            val file = File(URI(creator.createNewDocument(family).getOrThrow().raw))
+            val file = File(
+                URI(
+                    creator.createNewDocument(
+                        family = family,
+                        preference = DocumentFormatPreference.OPEN_DOCUMENT,
+                    ).getOrThrow().raw,
+                ),
+            )
             ZipFile(file).use { zip ->
                 val first = zip.entries().nextElement()
                 assertEquals("mimetype", first.name)
@@ -173,6 +182,35 @@ class OdbDatabaseRepositoryTest {
                 assertTrue(zip.getEntry(OdfPackage.MANIFEST_ENTRY) != null)
                 if (family == DocumentFamily.BASE) assertNull(zip.getEntry("database/firebird.fdb"))
             }
+        }
+
+        // Default MS Office preference generates standards-compliant OOXML archives for Writer/Calc/Impress.
+        val docx = File(URI(creator.createNewDocument(DocumentFamily.WRITER).getOrThrow().raw))
+        assertEquals("docx", docx.extension)
+        ZipFile(docx).use { zip ->
+            assertTrue(zip.getEntry("[Content_Types].xml") != null)
+            assertTrue(zip.getEntry("_rels/.rels") != null)
+            assertTrue(zip.getEntry("word/document.xml") != null)
+            assertTrue(zip.getEntry("word/styles.xml") != null)
+        }
+
+        val xlsx = File(URI(creator.createNewDocument(DocumentFamily.CALC).getOrThrow().raw))
+        assertEquals("xlsx", xlsx.extension)
+        ZipFile(xlsx).use { zip ->
+            assertTrue(zip.getEntry("[Content_Types].xml") != null)
+            assertTrue(zip.getEntry("xl/workbook.xml") != null)
+            assertTrue(zip.getEntry("xl/worksheets/sheet1.xml") != null)
+            assertTrue(zip.getEntry("xl/styles.xml") != null)
+        }
+
+        val pptx = File(URI(creator.createNewDocument(DocumentFamily.IMPRESS).getOrThrow().raw))
+        assertEquals("pptx", pptx.extension)
+        ZipFile(pptx).use { zip ->
+            assertTrue(zip.getEntry("[Content_Types].xml") != null)
+            assertTrue(zip.getEntry("ppt/presentation.xml") != null)
+            assertTrue(zip.getEntry("ppt/slides/slide1.xml") != null)
+            assertTrue(zip.getEntry("ppt/slideMasters/slideMaster1.xml") != null)
+            assertTrue(zip.getEntry("ppt/theme/theme1.xml") != null)
         }
     }
 

@@ -5,18 +5,16 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.text.InputType
-import android.util.Log
 import android.view.Choreographer
 import android.view.DragEvent
 import android.view.KeyEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.View
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
@@ -39,10 +37,15 @@ import java.util.Collections
 private class TileInvalidation(val sequence: Long, val partIndex: Int, val dirtyRect: TwipRect?)
 
 private const val MAX_TRACKED_INVALIDATIONS = 64
-private const val MAX_FRAME_FAILURE_LOGS = 5
-private const val RESIZE_REDRAW_FRAMES = 3
-private const val TAG = "LibreTiledSurface"
 
+/**
+ * Hardware-accelerated document tile compositor implemented as a standard Android [View].
+ *
+ * Drawing inside the Activity's primary HWUI `HardwareRenderer` (rather than a `SurfaceView`'s
+ * separate SurfaceFlinger window + `lockHardwareCanvas`) eliminates punch-hole black flashes and
+ * `BLASTBufferQueue` buffer rejections during keyboard/sheet/panel resizes while still performing
+ * 60/120fps pan and pinch-zoom with zero Compose recompositions.
+ */
 internal class LibreTiledSurfaceView(
     context: Context,
     @Volatile private var session: DocumentSession,
@@ -53,9 +56,10 @@ internal class LibreTiledSurfaceView(
     private val scope: CoroutineScope,
     private val onDroppedText: (String, Twip, Twip) -> Unit,
     private val onDroppedImageUri: (String, Twip, Twip, () -> Unit) -> Unit,
-) : SurfaceView(context), SurfaceHolder.Callback, View.OnDragListener {
+) : View(context), View.OnDragListener {
 
     private val inFlightKeys = Collections.synchronizedSet(mutableSetOf<TileKey>())
+    private val failedTileKeys = Collections.synchronizedSet(mutableSetOf<TileKey>())
     private val placeholderPaint = Paint().apply {
         color = DocumentCanvasColors.Light.tilePlaceholder.toArgb()
         style = Paint.Style.FILL
@@ -91,7 +95,7 @@ internal class LibreTiledSurfaceView(
     }
 
     @Volatile
-    private var surfaceReady = false
+    private var viewAttached = false
     private var magnifier: Magnifier? = null
 
     /** Where the user is working (caret or active cell), kept in view when the canvas shrinks. */
@@ -103,26 +107,15 @@ internal class LibreTiledSurfaceView(
     private var frameScheduled = false
     private val frameCallback = Choreographer.FrameCallback {
         frameScheduled = false
-        renderFrame()
-        if (resizeRedrawsLeft > 0) {
-            resizeRedrawsLeft--
-            requestRedrawAndTiles()
-        }
+        dispatchMissingTilesAndInvalidate()
     }
 
-    /**
-     * Frames still to draw after a resize. The first frame after surfaceChanged can still be rendered
-     * into a buffer of the old size, which the system rejects (BLASTBufferQueue: rejecting buffer), and
-     * this view only draws on demand: with every tile cached and nothing scrolling, the stale picture
-     * would stay up, e.g. clipped to the keyboard height after a dialog's keyboard closes.
-     */
-    private var resizeRedrawsLeft = 0
     private var invalidationSequence = 0L
     private val recentInvalidations = ArrayDeque<TileInvalidation>()
+    private val reusableDrawRect = RectF()
 
     init {
-        holder.addCallback(this)
-        setZOrderMediaOverlay(false)
+        setWillNotDraw(false)
         isFocusable = true
         isFocusableInTouchMode = true
         setOnDragListener(this)
@@ -211,6 +204,7 @@ internal class LibreTiledSurfaceView(
 
     fun updateSession(updated: DocumentSession) {
         session = updated
+        failedTileKeys.clear()
     }
 
     fun updateViewportController(updated: ViewportController) {
@@ -365,7 +359,7 @@ internal class LibreTiledSurfaceView(
     }
 
     fun showMagnifier(xPx: Float, yPx: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !surfaceReady) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !viewAttached || width <= 0 || height <= 0) return
         val activeMagnifier = magnifier ?: createMagnifier().also { magnifier = it }
         activeMagnifier?.show(xPx, yPx)
     }
@@ -392,36 +386,49 @@ internal class LibreTiledSurfaceView(
         }
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        Log.i(TAG, "surfaceCreated")
-        surfaceReady = true
-        requestRedrawAndTiles()
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewAttached = true
+        if (width > 0 && height > 0) {
+            tileCache.adaptCapacityForViewport(width, height)
+            viewportController.updateViewportSize(width, height, fitWidthIfUnset = true)
+            dispatchMissingTilesAndInvalidate()
+        } else {
+            requestRedrawAndTiles()
+        }
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        Log.i(TAG, "surfaceChanged ${width}x$height")
-        resizeRedrawsLeft = RESIZE_REDRAW_FRAMES
-        val shrank = lastSurfaceHeight in (height + 1)..Int.MAX_VALUE
-        lastSurfaceHeight = height
-        tileCache.adaptCapacityForViewport(width, height)
-        viewportController.updateViewportSize(width, height, fitWidthIfUnset = true)
-        surfaceReady = true
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        val shrank = lastSurfaceHeight in (h + 1)..Int.MAX_VALUE
+        lastSurfaceHeight = h
+        tileCache.adaptCapacityForViewport(w, h)
+        viewportController.updateViewportSize(w, h, fitWidthIfUnset = true)
         // The keyboard (or a bar above it) took space: bring the caret / active cell back into view.
         val focus = if (shrank) focusRectProvider?.invoke() else null
         if (focus != null) {
             viewportController.ensureVisible(focus, marginPx = FOCUS_MARGIN_DP * resources.displayMetrics.density)
             onViewportTransformed()
         } else {
-            requestRedrawAndTiles()
+            dispatchMissingTilesAndInvalidate()
         }
         if (monitorCursorUpdates && hasFocus() && !session.isReadOnly) {
             pushCursorAnchorInfo(force = false)
         }
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        Log.i(TAG, "surfaceDestroyed")
-        surfaceReady = false
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == View.VISIBLE && viewAttached) {
+            // Re-fetch tiles if the OS evicted the cache via TRIM_MEMORY_BACKGROUND while stopped.
+            failedTileKeys.clear()
+            requestRedrawAndTiles()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        viewAttached = false
         monitorCursorUpdates = false
         lastReportedAnchorKey = null
         if (frameScheduled) {
@@ -429,9 +436,11 @@ internal class LibreTiledSurfaceView(
             frameScheduled = false
         }
         dismissMagnifier()
+        super.onDetachedFromWindow()
     }
 
     fun onViewportTransformed() {
+        failedTileKeys.clear()
         val snap = viewportController.currentSnapshot()
         // Keep the 1-tile prefetch ring alive while panning so prefetched buffers are not cancelled every frame.
         val prefetchBounds = viewportController.prefetchDocumentTwipRect(ringTiles = 1)
@@ -453,7 +462,7 @@ internal class LibreTiledSurfaceView(
      * draw and a single tile-request pass per frame instead of one per event.
      */
     fun requestRedrawAndTiles() {
-        if (!surfaceReady || frameScheduled) return
+        if (!viewAttached || frameScheduled) return
         frameScheduled = true
         choreographer.postFrameCallback(frameCallback)
     }
@@ -461,22 +470,31 @@ internal class LibreTiledSurfaceView(
     /** Drops cached tiles in [dirtyRect] and marks tiles still rendering there as stale. */
     fun invalidateTiles(partIndex: Int, dirtyRect: TwipRect?) {
         tileCache.invalidate(partIndex, dirtyRect)
+        failedTileKeys.clear()
         invalidationSequence++
         recentInvalidations.addLast(TileInvalidation(invalidationSequence, partIndex, dirtyRect))
         while (recentInvalidations.size > MAX_TRACKED_INVALIDATIONS) recentInvalidations.removeFirst()
         requestRedrawAndTiles()
     }
 
-    private fun renderFrame() {
-        if (!surfaceReady) return
+    private fun isCurrentlyVisible(key: TileKey): Boolean {
         val snap = viewportController.currentSnapshot()
-        tileCache.adaptCapacityForViewport(snap.viewportWidthPx, snap.viewportHeightPx)
-        val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = true)
-        drawFrame(placements, snap)
+        if (key.partIndex != snap.partIndex || key.zoomMilli != snap.zoomMilli) return false
+        return key.tileTwipRect.intersects(viewportController.visibleDocumentTwipRect())
+    }
+
+    private fun dispatchMissingTilesAndInvalidate() {
+        if (!viewAttached) return
+        val snap = viewportController.currentSnapshot()
+        if (snap.viewportWidthPx > 0 && snap.viewportHeightPx > 0) {
+            tileCache.adaptCapacityForViewport(snap.viewportWidthPx, snap.viewportHeightPx)
+        }
+        invalidate()
         if (monitorCursorUpdates && hasFocus() && !session.isReadOnly) {
             pushCursorAnchorInfo(force = false)
         }
 
+        val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = true)
         val useHardwareBuffer = TileRenderingStrategy.usesHardwareBufferTiles(Build.VERSION.SDK_INT)
         for (placement in placements) {
             if (tileCache.get(placement.key) != null) continue
@@ -487,7 +505,7 @@ internal class LibreTiledSurfaceView(
                 try {
                     if (useHardwareBuffer) {
                         val buffer = tileCache.acquireBuffer(placement.key.pixelSize)
-                        var committed = false
+                        var bufferConsumed = false
                         try {
                             val renderRes = lokEngineGateway.renderTileToHardwareBuffer(
                                 sessionId = session.sessionId,
@@ -496,17 +514,22 @@ internal class LibreTiledSurfaceView(
                                 isSpeculativePrefetch = placement.isPrefetch,
                             )
                             if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
-                                tileCache.put(placement.key, buffer)
-                                committed = true
-                                if (!placement.isPrefetch) requestRedrawAndTiles()
+                                bufferConsumed = true
+                                failedTileKeys.remove(placement.key)
+                                val cached = tileCache.put(placement.key, buffer)
+                                if (cached != null && (!placement.isPrefetch || isCurrentlyVisible(placement.key))) {
+                                    requestRedrawAndTiles()
+                                }
                             } else if (renderRes.isSuccess) {
                                 // Painted before the area changed: request it again with the new content.
                                 requestRedrawAndTiles()
+                            } else {
+                                failedTileKeys.add(placement.key)
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } finally {
-                            if (!committed) tileCache.recycleBuffer(buffer)
+                            if (!bufferConsumed) tileCache.recycleBuffer(buffer)
                         }
                     } else {
                         val bitmap = tileCache.acquireSoftwareBitmap(placement.key.pixelSize)
@@ -519,11 +542,16 @@ internal class LibreTiledSurfaceView(
                                 isSpeculativePrefetch = placement.isPrefetch,
                             )
                             if (renderRes.isSuccess && !invalidatedSince(requestedAt, placement.key)) {
+                                failedTileKeys.remove(placement.key)
                                 tileCache.putBitmap(placement.key, bitmap)
                                 committed = true
-                                if (!placement.isPrefetch) requestRedrawAndTiles()
+                                if (!placement.isPrefetch || isCurrentlyVisible(placement.key)) {
+                                    requestRedrawAndTiles()
+                                }
                             } else if (renderRes.isSuccess) {
                                 requestRedrawAndTiles()
+                            } else {
+                                failedTileKeys.add(placement.key)
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -538,15 +566,6 @@ internal class LibreTiledSurfaceView(
         }
     }
 
-    private var frameFailureLogs = 0
-
-    /** Logs why a frame could not be drawn or shown (first few only: a broken surface fails every frame). */
-    private fun logFrameFailure(stage: String, error: Throwable) {
-        if (frameFailureLogs >= MAX_FRAME_FAILURE_LOGS) return
-        frameFailureLogs++
-        Log.w(TAG, "Canvas $stage failed", error)
-    }
-
     private fun invalidatedSince(sequence: Long, key: TileKey): Boolean {
         if (invalidationSequence == sequence) return false
         val oldestTracked = recentInvalidations.firstOrNull()?.sequence ?: return true
@@ -558,80 +577,37 @@ internal class LibreTiledSurfaceView(
         }
     }
 
-    private fun drawFrame(placements: List<TilePlacement>, snapshot: ViewportSnapshot) {
-        if (!surfaceReady) return
-        val canvas = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                holder.lockHardwareCanvas()
-            } else {
-                holder.lockCanvas()
-            }
-        } catch (error: Throwable) {
-            logFrameFailure("lock", error)
-            null
-        } ?: return
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawColor(deskBackgroundColor)
+        val snapshot = viewportController.currentSnapshot()
+        if (snapshot.viewportWidthPx <= 0 || snapshot.viewportHeightPx <= 0) return
 
-        try {
-            canvas.drawColor(deskBackgroundColor)
-            val hasInsets = snapshot.contentInsetLeftPx > 0f || snapshot.contentInsetTopPx > 0f
-            if (hasInsets) {
-                canvas.save()
-                canvas.clipRect(
-                    snapshot.contentInsetLeftPx,
-                    snapshot.contentInsetTopPx,
-                    canvas.width.toFloat(),
-                    canvas.height.toFloat(),
-                )
-            }
-            val dst = RectF()
-            var hasMissingVisible = false
-            val exactTiles = ArrayList<Pair<TilePlacement, HardwareBufferTileCache.CachedTile>>(placements.size)
-            for (placement in placements) {
-                if (placement.isPrefetch) continue
-                val cached = tileCache.get(placement.key)
-                val bmp = cached?.bitmap
-                if (bmp != null && !bmp.isRecycled) {
-                    exactTiles += placement to cached
-                } else {
-                    hasMissingVisible = true
-                    val size = placement.key.pixelSize.toFloat()
-                    dst.set(
-                        placement.screenLeftPx,
-                        placement.screenTopPx,
-                        placement.screenLeftPx + size,
-                        placement.screenTopPx + size,
-                    )
-                    canvas.drawRect(dst, placeholderPaint)
-                    canvas.drawRect(dst, tileBorderPaint)
+        val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = false)
+        val hasInsets = snapshot.contentInsetLeftPx > 0f || snapshot.contentInsetTopPx > 0f
+        if (hasInsets) {
+            canvas.save()
+            canvas.clipRect(
+                snapshot.contentInsetLeftPx,
+                snapshot.contentInsetTopPx,
+                width.toFloat(),
+                height.toFloat(),
+            )
+        }
+        val dst = reusableDrawRect
+        var hasMissingVisible = false
+        var needsTileDispatch = false
+        val exactTiles = ArrayList<Pair<TilePlacement, HardwareBufferTileCache.CachedTile>>(placements.size)
+        for (placement in placements) {
+            val cached = tileCache.get(placement.key)
+            val bmp = cached?.bitmap
+            if (bmp != null && !bmp.isRecycled) {
+                exactTiles += placement to cached
+            } else {
+                hasMissingVisible = true
+                if (placement.key !in inFlightKeys && placement.key !in failedTileKeys) {
+                    needsTileDispatch = true
                 }
-            }
-            // Pass 2: draw prior-zoom cached tiles scaled into place so pinch-zoom never flickers placeholders.
-            if (hasMissingVisible) {
-                val visibleBounds = viewportController.visibleDocumentTwipRect()
-                val fallbacks = tileCache.findFallbackTiles(
-                    viewId = session.primaryViewId,
-                    partIndex = snapshot.partIndex,
-                    bounds = visibleBounds,
-                    currentZoomMilli = snapshot.zoomMilli,
-                )
-                if (fallbacks.isNotEmpty()) {
-                    val docRect = viewportController.documentTwipRectToScreenRect(snapshot.documentSizeTwips)
-                    canvas.save()
-                    canvas.clipRect(docRect.left, docRect.top, docRect.right, docRect.bottom)
-                    for (fallback in fallbacks) {
-                        val bmp = fallback.bitmap ?: continue
-                        if (bmp.isRecycled) continue
-                        val mapped = viewportController.documentTwipRectToScreenRect(fallback.key.tileTwipRect)
-                        dst.set(mapped.left, mapped.top, mapped.right, mapped.bottom)
-                        canvas.drawBitmap(bmp, null, dst, fallbackTilePaint)
-                    }
-                    canvas.restore()
-                }
-            }
-            // Pass 3: crisp exact-zoom tiles paint over any fallback backdrop.
-            for ((placement, cached) in exactTiles) {
-                val bmp = cached.bitmap ?: continue
-                if (bmp.isRecycled) continue
                 val size = placement.key.pixelSize.toFloat()
                 dst.set(
                     placement.screenLeftPx,
@@ -639,18 +615,52 @@ internal class LibreTiledSurfaceView(
                     placement.screenLeftPx + size,
                     placement.screenTopPx + size,
                 )
-                canvas.drawBitmap(bmp, null, dst, null)
+                canvas.drawRect(dst, placeholderPaint)
+                canvas.drawRect(dst, tileBorderPaint)
             }
-            if (hasInsets) {
+        }
+        // Pass 2: draw prior-zoom cached tiles scaled into place so pinch-zoom never flickers placeholders.
+        if (hasMissingVisible) {
+            val visibleBounds = viewportController.visibleDocumentTwipRect()
+            val fallbacks = tileCache.findFallbackTiles(
+                viewId = session.primaryViewId,
+                partIndex = snapshot.partIndex,
+                bounds = visibleBounds,
+                currentZoomMilli = snapshot.zoomMilli,
+            )
+            if (fallbacks.isNotEmpty()) {
+                val docRect = viewportController.documentTwipRectToScreenRect(snapshot.documentSizeTwips)
+                canvas.save()
+                canvas.clipRect(docRect.left, docRect.top, docRect.right, docRect.bottom)
+                for (fallback in fallbacks) {
+                    val bmp = fallback.bitmap ?: continue
+                    if (bmp.isRecycled) continue
+                    val mapped = viewportController.documentTwipRectToScreenRect(fallback.key.tileTwipRect)
+                    dst.set(mapped.left, mapped.top, mapped.right, mapped.bottom)
+                    canvas.drawBitmap(bmp, null, dst, fallbackTilePaint)
+                }
                 canvas.restore()
             }
-        } finally {
-            try {
-                holder.unlockCanvasAndPost(canvas)
-            } catch (error: Throwable) {
-                // Surface released concurrently while posting frame.
-                logFrameFailure("post", error)
-            }
+        }
+        // Pass 3: crisp exact-zoom tiles paint over any fallback backdrop.
+        for ((placement, cached) in exactTiles) {
+            val bmp = cached.bitmap ?: continue
+            if (bmp.isRecycled) continue
+            val size = placement.key.pixelSize.toFloat()
+            dst.set(
+                placement.screenLeftPx,
+                placement.screenTopPx,
+                placement.screenLeftPx + size,
+                placement.screenTopPx + size,
+            )
+            canvas.drawBitmap(bmp, null, dst, null)
+        }
+        if (hasInsets) {
+            canvas.restore()
+        }
+        // Self-heal if the system evicted tiles (e.g. TRIM_MEMORY_BACKGROUND) and resumed straight into onDraw.
+        if (needsTileDispatch && viewAttached && !frameScheduled) {
+            requestRedrawAndTiles()
         }
     }
 }

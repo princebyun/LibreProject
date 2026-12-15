@@ -2,6 +2,7 @@ package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
@@ -206,7 +207,7 @@ class WorkingCopyCoordinator @Inject constructor(
             }
 
             val freshSessionId = SessionId(UUID.randomUUID().toString())
-            val safeExt = metadata.displayName.substringAfterLast('.', "odt").lowercase()
+            val safeExt = OfficeFormats.resolveExtension(metadata.displayName, metadata.mimeType)
             // Registered before its directory exists, so a concurrent startup cleanup never deletes it.
             liveSessionIds.add(freshSessionId.value)
             val sessionDir = File(originConnector.workingSessionsRootDir(), freshSessionId.value)
@@ -585,6 +586,7 @@ class WorkingCopyCoordinator @Inject constructor(
 
         internal const val PRINT_SPOOL_DIR = "print_spool"
         internal const val COMPARE_CACHE_DIR = "compare_cache"
+        internal const val NEW_DOC_STAGING_DIR = ".new_doc_staging"
         internal const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
         internal const val PRESERVED_BACKUP_DIR = "preserved_origin_backups"
         internal const val CONFLICTS_DIR = "conflicts"

@@ -1806,6 +1806,72 @@ class EditorViewModelTest {
         assertFalse(viewModel.uiState.value.session!!.isReadOnly)
     }
 
+    @Test
+    fun saveAsDocument_switchesToNewEditableFormatAndKeepsSessionForPdfExport() = runTest(testDispatcher) {
+        val sourceFile = tempFolder.newFile("draft.odt").apply { writeText("v1") }
+        val savedDocx = tempFolder.newFile("draft_converted.docx")
+        val exportedPdf = tempFolder.newFile("draft_export.pdf")
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(sourceFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sourceFile.toURI().toString())))
+        runCurrent()
+        assertEquals(DocumentUri(sourceFile.toURI().toString()), viewModel.uiState.value.session!!.originUri)
+
+        viewModel.sideEffects.test {
+            // Non-editable format (PDF) exports without closing or switching the active session.
+            val pdfUri = DocumentUri(exportedPdf.toURI().toString())
+            viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.PDF, pdfUri))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowExportedToast(ExportFormat.PDF), awaitItem())
+            assertEquals("pdf", fakeLok.lastExportFormat)
+            assertEquals(DocumentUri(sourceFile.toURI().toString()), viewModel.uiState.value.session!!.originUri)
+
+            // Editable format (DOCX) saves via docx filter, closes old session, and reopens the new .docx.
+            val docxUri = DocumentUri(savedDocx.toURI().toString())
+            viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.DOCX, docxUri))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedAsToast(ExportFormat.DOCX), awaitItem())
+            assertEquals("docx", fakeLok.lastExportFormat)
+            assertEquals(docxUri, viewModel.uiState.value.session!!.originUri)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun insertImageFromUri_andDesktopMenuDialogUnoCommands_behaveCorrectly() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("report.docx").apply { writeText("body") }
+        val imageFile = tempFolder.newFile("chart image.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(docFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        // Dialog-opening UNO commands from the LibreOffice menu do not falsely mark the document modified.
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.FONT_DIALOG))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.SPELL_DIALOG))
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.CONTROL_CODES))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.contains(".uno:FontDialog") })
+        assertTrue(fakeLok.unoLog.any { it.contains(".uno:SpellDialog") })
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        // Picking an image from device storage stages it and dispatches .uno:InsertGraphic.
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.InsertImageFromUri(DocumentUri(imageFile.toURI().toString())))
+            runCurrent()
+            val toast = awaitItem()
+            assertTrue(toast is EditorSideEffect.ShowDroppedImageToast)
+            assertTrue(fakeLok.unoLog.any { it.contains(".uno:InsertGraphic") })
+            assertTrue(viewModel.uiState.value.session!!.isModified)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private class TestLokGateway(
         private val failOpen: Boolean = false,
         private val family: DocumentFamily = DocumentFamily.WRITER,

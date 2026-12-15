@@ -1,9 +1,6 @@
 package com.libreproject.feature.editorshell
 
 import android.graphics.Bitmap
-import android.graphics.ColorSpace
-import android.hardware.HardwareBuffer
-import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.libreproject.core.lok.LokEngineGateway
@@ -51,11 +48,7 @@ internal object PartImageRenderer {
             tileTwipRect = TwipRect(Twip.ZERO, Twip.ZERO, Twip(plan.squareTwips), Twip(plan.squareTwips)),
             pixelSize = plan.tilePixels,
         )
-        val software = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            renderViaHardwareBuffer(gateway, session, key, plan)
-        } else {
-            renderViaSoftwareBitmap(gateway, session, key, plan)
-        } ?: return null
+        val software = renderViaSoftwareBitmap(gateway, session, key, plan) ?: return null
 
         val cropped = if (plan.cropWidth == plan.tilePixels && plan.cropHeight == plan.tilePixels) {
             software
@@ -65,32 +58,6 @@ internal object PartImageRenderer {
             }
         }
         return cropped.asImageBitmap()
-    }
-
-    private suspend fun renderViaHardwareBuffer(
-        gateway: LokEngineGateway,
-        session: DocumentSession,
-        key: TileKey,
-        plan: Plan,
-    ): Bitmap? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        val buffer = HardwareBuffer.create(
-            plan.tilePixels,
-            plan.tilePixels,
-            HardwareBuffer.RGBA_8888,
-            1,
-            HardwareBuffer.USAGE_CPU_WRITE_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE,
-        )
-        return try {
-            gateway.renderTileToHardwareBuffer(session.sessionId, key, buffer).getOrNull() ?: return null
-            val hardware = Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB)) ?: return null
-            // A software copy outlives the buffer, which goes back right away.
-            val copy = hardware.copy(Bitmap.Config.ARGB_8888, false)
-            hardware.recycle()
-            copy
-        } finally {
-            buffer.close()
-        }
     }
 
     private suspend fun renderViaSoftwareBitmap(

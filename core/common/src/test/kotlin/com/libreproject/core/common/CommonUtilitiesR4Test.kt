@@ -82,4 +82,23 @@ class CommonUtilitiesR4Test {
         assertEquals(0xFF1976D2.toInt(), HexColor.toOpaqueArgbInt("#1976D2"))
         assertEquals("#00AB12", HexColor.formatRgbHex(0x00AB12L))
     }
+
+    @Test
+    fun officeFormats_resolvesBidirectionalMimesAndExtensionlessSafNames() {
+        assertEquals(OfficeFormats.MIME_DOCX, OfficeFormats.mimeTypeForExtension("docx"))
+        assertEquals(OfficeFormats.MIME_XLSX, OfficeFormats.mimeTypeForExtension(".XLSX"))
+        assertEquals(OfficeFormats.MIME_PPT, OfficeFormats.mimeTypeForExtension("ppt"))
+        assertEquals("xlsx", OfficeFormats.extensionForMimeType(OfficeFormats.MIME_XLSX))
+        assertEquals("pptx", OfficeFormats.extensionForMimeType("${OfficeFormats.MIME_PPTX}; charset=utf-8"))
+        assertEquals("doc", OfficeFormats.extensionForMimeType(OfficeFormats.MIME_DOC))
+
+        // Extensionless SAF names must resolve via MIME type instead of defaulting to .odt.
+        assertEquals("xlsx", OfficeFormats.resolveExtension("Q4_Budget", OfficeFormats.MIME_XLSX))
+        assertEquals("docx", OfficeFormats.resolveExtension("MeetingNotes", OfficeFormats.MIME_DOCX))
+        assertEquals("ppt", OfficeFormats.resolveExtension("LegacyDeck", OfficeFormats.MIME_PPT))
+        // Explicit valid filename extension wins.
+        assertEquals("pptx", OfficeFormats.resolveExtension("Pitch.pptx", OfficeFormats.MIME_PDF))
+        // Unknown name and MIME falls back cleanly.
+        assertEquals("odt", OfficeFormats.resolveExtension("NoExt", "application/octet-stream"))
+    }
 }

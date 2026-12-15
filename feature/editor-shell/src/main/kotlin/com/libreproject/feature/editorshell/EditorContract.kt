@@ -117,6 +117,7 @@ sealed interface EditorIntent {
     ) : Canvas
     data object MarkDocumentModified : EditorIntent
     data object SaveToOrigin : EditorIntent
+    data class SaveAsDocument(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
     data class ExportDocument(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
     data object OnAppBackgrounded : EditorIntent
     data class ToggleInspectorDeck(val deck: InspectorDeckType?) : EditorIntent
@@ -211,6 +212,8 @@ sealed interface EditorIntent {
         val yTwip: Twip,
         val onSourceReleased: () -> Unit = {},
     ) : DocumentServices
+    /** Inserts an image chosen from the Android document/photo picker at the current cursor. */
+    data class InsertImageFromUri(val imageUri: DocumentUri) : DocumentServices
     data class HandleDesktopShortcut(val command: UnoCommand) : EditorIntent
     data class DispatchJsDialogEvent(
         val dialogId: String,
@@ -230,6 +233,7 @@ sealed interface EditorSideEffect {
     data object ShowEncryptedToast : EditorSideEffect
     data object ShowSignedToast : EditorSideEffect
     data class ShowMacroExecutedToast(val macroName: String) : EditorSideEffect
+    data class ShowSavedAsToast(val format: ExportFormat) : EditorSideEffect
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
     data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect
     data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect

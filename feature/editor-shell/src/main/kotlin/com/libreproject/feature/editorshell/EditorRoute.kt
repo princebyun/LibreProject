@@ -22,6 +22,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +72,7 @@ fun EditorRoute(
     widthSizeClass: WindowWidthSizeClass,
     onCloseDocument: () -> Unit,
     heightSizeClass: WindowHeightSizeClass = WindowHeightSizeClass.Medium,
+    onActiveDocumentChanged: (DocumentUri, String) -> Unit = { _, _ -> },
     viewModel: EditorViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -78,7 +80,9 @@ fun EditorRoute(
     val viewportController = rememberViewportController()
     val context = LocalContext.current
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    var pendingSaveAsFormat by remember { mutableStateOf<ExportFormat?>(null) }
     var pendingEditableCopyFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    var saveAsTrigger by remember { mutableIntStateOf(0) }
     val canvasInput = rememberCanvasInputBridge()
 
     // Screen commands (toolbars, sheets, menus, Back) run after any text still composing in the canvas
@@ -112,6 +116,31 @@ fun EditorRoute(
         }
     }
 
+    val saveAsDocumentLauncher = rememberLauncherForActivityResult(
+        contract = CreateTypedDocumentContract(),
+    ) { targetUri ->
+        val format = pendingSaveAsFormat
+        pendingSaveAsFormat = null
+        if (targetUri != null && format != null) {
+            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(targetUri, readWriteFlags) }
+            viewModel.onIntent(
+                EditorIntent.SaveAsDocument(
+                    format = format,
+                    targetUri = DocumentUri(targetUri.toString()),
+                ),
+            )
+        }
+    }
+
+    val insertImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            viewModel.onIntent(EditorIntent.InsertImageFromUri(DocumentUri(selectedUri.toString())))
+        }
+    }
+
     val editAsCopyLauncher = rememberLauncherForActivityResult(
         contract = CreateTypedDocumentContract(),
     ) { targetUri ->
@@ -139,6 +168,11 @@ fun EditorRoute(
 
     LaunchedEffect(documentUri) {
         viewModel.onIntent(EditorIntent.OpenDocument(documentUri))
+    }
+
+    LaunchedEffect(uiState.session?.originUri, uiState.session?.displayName) {
+        val active = uiState.session ?: return@LaunchedEffect
+        onActiveDocumentChanged(active.originUri, active.displayName)
     }
 
     // State-driven closure guarantees the Activity finishes even if a one-shot side effect was
@@ -170,6 +204,9 @@ fun EditorRoute(
             }
             is EditorSideEffect.ShowMacroExecutedToast -> {
                 show(context.getString(R.string.editor_macro_executed_notice, effect.macroName))
+            }
+            is EditorSideEffect.ShowSavedAsToast -> {
+                show(context.getString(R.string.editor_saved_as_notice, effect.format.extension.uppercase()))
             }
             is EditorSideEffect.ShowExportedToast -> {
                 show(context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()))
@@ -231,6 +268,24 @@ fun EditorRoute(
                 ),
             )
         },
+        onRequestSaveAs = { format ->
+            val session = uiState.session ?: return@EditorScreen
+            pendingSaveAsFormat = format
+            saveAsDocumentLauncher.launch(
+                SafExportRequest(
+                    format = format,
+                    suggestedFileName = format.suggestedFileName(session.displayName),
+                ),
+            )
+        },
+        onRequestInsertImage = {
+            insertImageLauncher.launch(arrayOf("image/*"))
+        },
+        onZoomReset = {
+            val updated = viewportController.setZoomMilli(1000)
+            viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
+        },
+        saveAsTrigger = saveAsTrigger,
         onRequestCompareDocument = {
             compareDocumentLauncher.launch(
                 arrayOf(
@@ -255,7 +310,7 @@ fun EditorRoute(
         },
         onRequestEditAsCopy = {
             val session = uiState.session ?: return@EditorScreen
-            val copyFormat = ExportFormat.editableCopyFor(session.family)
+            val copyFormat = ExportFormat.editableCopyFor(session.family, session.displayName)
             pendingEditableCopyFormat = copyFormat
             editAsCopyLauncher.launch(
                 SafExportRequest(
@@ -349,14 +404,7 @@ fun EditorRoute(
                                 viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
                             }
                             UnoCommand.SAVE_AS -> {
-                                val defaultExport = ExportFormat.supportedFor(session.family).first()
-                                pendingExportFormat = defaultExport
-                                exportDocumentLauncher.launch(
-                                    SafExportRequest(
-                                        format = defaultExport,
-                                        suggestedFileName = defaultExport.suggestedFileName(session.displayName),
-                                    ),
-                                )
+                                saveAsTrigger += 1
                             }
                             else -> viewModel.onIntent(EditorIntent.HandleDesktopShortcut(command))
                         }

@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +61,10 @@ fun EditorScreen(
     onZoomStep: (Int) -> Unit,
     canvasSlot: @Composable (DocumentSession) -> Unit,
     modifier: Modifier = Modifier,
+    onRequestSaveAs: (ExportFormat) -> Unit = onRequestExport,
+    onRequestInsertImage: () -> Unit = {},
+    onZoomReset: () -> Unit = {},
+    saveAsTrigger: Int = 0,
     onRequestEditAsCopy: () -> Unit = {},
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
     /** Lay the slideshow presenter console beside the slide (wide or short windows). */
@@ -68,6 +73,45 @@ fun EditorScreen(
     val isCompact = widthSizeClass == WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
     val dialogs = remember { EditorDialogState() }
+
+    LaunchedEffect(saveAsTrigger) {
+        if (saveAsTrigger > 0) {
+            dialogs.showSaveAsSheet = true
+        }
+    }
+
+    val dispatchMenuAction: (LibreMenuAction) -> Unit = { action ->
+        val session = uiState.session
+        when (action) {
+            is LibreMenuAction.Uno -> onIntent(EditorIntent.ExecuteUno(action.command, action.args))
+            LibreMenuAction.Save -> onIntent(EditorIntent.SaveToOrigin)
+            LibreMenuAction.OpenSaveAsSheet -> dialogs.showSaveAsSheet = true
+            is LibreMenuAction.QuickExport -> onRequestExport(action.format)
+            LibreMenuAction.Print -> onIntent(EditorIntent.PrintDocument)
+            LibreMenuAction.OpenEncryptDialog -> dialogs.showEncryptDialog = true
+            LibreMenuAction.OpenSignatureSheet -> dialogs.showSignatureSheet = true
+            LibreMenuAction.OpenMacroSheet -> dialogs.showMacroSandboxSheet = true
+            LibreMenuAction.ToggleSearchBar -> onIntent(EditorIntent.ToggleSearchBar)
+            LibreMenuAction.CompareDocument -> onRequestCompareDocument()
+            LibreMenuAction.PickImageToInsert -> onRequestInsertImage()
+            is LibreMenuAction.ZoomDelta -> onZoomStep(action.deltaMilli)
+            LibreMenuAction.ZoomReset -> onZoomReset()
+            is LibreMenuAction.OpenInspector -> onIntent(EditorIntent.SelectInspectorDeck(action.deck))
+            is LibreMenuAction.CalcFreeze -> onIntent(EditorIntent.ToggleCalcFreezePanes(action.mode))
+            LibreMenuAction.OpenCalcFunctionWizard -> dialogs.showCalcFunctionWizard = true
+            LibreMenuAction.AddCalcSheet -> {
+                val nextNum = (session?.parts?.size ?: 0) + 1
+                onIntent(EditorIntent.AddCalcSheet("Sheet$nextNum"))
+            }
+            LibreMenuAction.AddSlide -> onIntent(EditorIntent.AddSlide)
+            LibreMenuAction.DuplicateCurrentSlide -> session?.let { onIntent(EditorIntent.DuplicateSlide(it.currentPartIndex)) }
+            LibreMenuAction.DeleteCurrentSlide -> session?.let { onIntent(EditorIntent.DeleteSlide(it.currentPartIndex)) }
+            LibreMenuAction.ToggleHideCurrentSlide -> session?.let { onIntent(EditorIntent.ToggleHideSlide(it.currentPartIndex)) }
+            LibreMenuAction.ToggleMasterView -> onIntent(EditorIntent.ToggleMasterView)
+            LibreMenuAction.ToggleBezierMode -> onIntent(EditorIntent.ToggleBezierMode)
+            LibreMenuAction.StartSlideshow -> onIntent(EditorIntent.StartSlideshow)
+        }
+    }
 
     if (uiState.impressDrawState.slideshow.isActive && uiState.session != null) {
         val activeSession = uiState.session
@@ -172,6 +216,7 @@ fun EditorScreen(
                             onRequestCompareDocument = onRequestCompareDocument,
                             onRequestEditAsCopy = onRequestEditAsCopy,
                             onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                            onMenuAction = dispatchMenuAction,
                             renderPartImage = renderPartImage,
                             canvasSlot = canvasSlot,
                         )
@@ -184,6 +229,9 @@ fun EditorScreen(
                 isCompact = isCompact,
                 dialogs = dialogs,
                 onIntent = onIntent,
+                onSelectSaveAs = onRequestSaveAs,
+                onSelectExport = onRequestExport,
+                onMenuAction = dispatchMenuAction,
             )
         }
     }

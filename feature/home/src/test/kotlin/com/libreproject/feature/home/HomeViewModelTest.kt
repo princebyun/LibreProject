@@ -17,7 +17,9 @@ import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -86,6 +88,7 @@ class HomeViewModelTest {
         val viewModel = buildViewModel(FakeRecentDao(emptyList()))
 
         viewModel.sideEffects.test {
+            // Default preference is MS Office Open XML (.pptx for Impress).
             viewModel.onIntent(HomeIntent.CreateNewDocument(DocumentFamily.IMPRESS))
             advanceUntilIdle()
 
@@ -93,7 +96,56 @@ class HomeViewModelTest {
             assertTrue(effect is HomeSideEffect.NavigateToDocument)
             val nav = effect as HomeSideEffect.NavigateToDocument
             assertEquals(DocumentFamily.IMPRESS, nav.family)
-            assertTrue(nav.uri.raw.endsWith(".odp"))
+            assertTrue("Expected .pptx by default, was ${nav.uri.raw}", nav.uri.raw.endsWith(".pptx"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun formatPreferenceAndExplicitCreation_switchBetweenMsOfficeAndOdfAndSupportSafUri() = runTest(testDispatcher) {
+        val viewModel = buildViewModel(FakeRecentDao(emptyList()))
+        advanceUntilIdle()
+
+        viewModel.uiState.test {
+            assertEquals(DocumentFormatPreference.OFFICE_OPEN_XML, expectMostRecentItem().defaultFormatPreference)
+
+            viewModel.onIntent(HomeIntent.SetDefaultFormatPreference(DocumentFormatPreference.OPEN_DOCUMENT))
+            advanceUntilIdle()
+            assertEquals(DocumentFormatPreference.OPEN_DOCUMENT, expectMostRecentItem().defaultFormatPreference)
+
+            viewModel.sideEffects.test {
+                viewModel.onIntent(HomeIntent.CreateNewDocument(DocumentFamily.CALC))
+                advanceUntilIdle()
+                val odsNav = awaitItem() as HomeSideEffect.NavigateToDocument
+                assertTrue("Expected .ods under OPEN_DOCUMENT, was ${odsNav.uri.raw}", odsNav.uri.raw.endsWith(".ods"))
+
+                // Explicit format + custom title overrides default preference cleanly.
+                viewModel.onIntent(
+                    HomeIntent.CreateNewDocument(
+                        family = DocumentFamily.WRITER,
+                        format = ExportFormat.DOCX,
+                        titleBase = "MeetingNotes",
+                    ),
+                )
+                advanceUntilIdle()
+                val docxNav = awaitItem() as HomeSideEffect.NavigateToDocument
+                assertTrue(docxNav.uri.raw.endsWith("MeetingNotes.docx"))
+
+                val safTarget = tempFolder.newFile("DirectSave.xlsx")
+                val safUri = DocumentUri(safTarget.toURI().toString())
+                viewModel.onIntent(
+                    HomeIntent.CreateNewDocumentAtUri(
+                        family = DocumentFamily.CALC,
+                        targetUri = safUri,
+                        format = ExportFormat.XLSX,
+                    ),
+                )
+                advanceUntilIdle()
+                val safNav = awaitItem() as HomeSideEffect.NavigateToDocument
+                assertEquals(safUri, safNav.uri)
+                assertEquals(DocumentFamily.CALC, safNav.family)
+                cancelAndIgnoreRemainingEvents()
+            }
             cancelAndIgnoreRemainingEvents()
         }
     }

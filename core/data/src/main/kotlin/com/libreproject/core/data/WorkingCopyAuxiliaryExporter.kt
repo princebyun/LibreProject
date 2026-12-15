@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.AtomicFiles
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
@@ -83,7 +84,7 @@ internal class WorkingCopyAuxiliaryExporter(
         sessionId: SessionId?,
     ): Result<StagedAuxiliaryFile> = suspendRunCatching {
         val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
-        val safeExt = metadata.displayName.substringAfterLast('.', "odt").lowercase()
+        val safeExt = OfficeFormats.resolveExtension(metadata.displayName, metadata.mimeType)
         val compareDir = File(originConnector.workingSessionsRootDir(), WorkingCopyCoordinator.COMPARE_CACHE_DIR)
             .apply { mkdirs() }
         val dest = File(compareDir, "compare_${UUID.randomUUID()}.$safeExt")

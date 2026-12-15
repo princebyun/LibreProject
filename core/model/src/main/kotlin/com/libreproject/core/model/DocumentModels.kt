@@ -310,6 +310,33 @@ value class UnoCommand(val command: String) {
         val ZOOM_IN = UnoCommand(".uno:ZoomPlus")
         val ZOOM_OUT = UnoCommand(".uno:ZoomMinus")
         val ZOOM_RESET = UnoCommand(".uno:Zoom100Percent")
+
+        // Desktop LibreOffice Menu Bar & JSDialog commands
+        val CONTROL_CODES = UnoCommand(".uno:ControlCodes")
+        val RULER = UnoCommand(".uno:Ruler")
+        val FONT_DIALOG = UnoCommand(".uno:FontDialog")
+        val RESET_ATTRIBUTES = UnoCommand(".uno:ResetAttributes")
+        val SUPER_SCRIPT = UnoCommand(".uno:SuperScript")
+        val SUB_SCRIPT = UnoCommand(".uno:SubScript")
+        val INCREMENT_INDENT = UnoCommand(".uno:IncrementIndent")
+        val DECREMENT_INDENT = UnoCommand(".uno:DecrementIndent")
+        val INSERT_PAGEBREAK = UnoCommand(".uno:InsertPagebreak")
+        val INSERT_PAGE_HEADER = UnoCommand(".uno:InsertPageHeader")
+        val INSERT_PAGE_FOOTER = UnoCommand(".uno:InsertPageFooter")
+        val INSERT_PAGE_NUMBER_FIELD = UnoCommand(".uno:InsertPageNumberField")
+        val INSERT_SYMBOL = UnoCommand(".uno:InsertSymbol")
+        val INSERT_BOOKMARK = UnoCommand(".uno:InsertBookmark")
+        val SPELL_DIALOG = UnoCommand(".uno:SpellDialog")
+        val AUTO_CORRECT_DLG = UnoCommand(".uno:AutoCorrectDlg")
+        val CALC_FORMAT_CELL_DIALOG = UnoCommand(".uno:FormatCellDialog")
+        val CALC_TOGGLE_SHEET_GRID = UnoCommand(".uno:ToggleSheetGrid")
+        val CALC_INSERT_CURRENT_DATE = UnoCommand(".uno:InsertCurrentDate")
+        val CALC_INSERT_CURRENT_TIME = UnoCommand(".uno:InsertCurrentTime")
+        val CALC_TEXT_TO_COLUMNS = UnoCommand(".uno:TextToColumns")
+        val CALC_DATA_SUBTOTALS = UnoCommand(".uno:DataSubTotals")
+        val DRAW_FORMAT_LINE = UnoCommand(".uno:FormatLine")
+        val DRAW_FORMAT_AREA = UnoCommand(".uno:FormatArea")
+        val IMPRESS_INSERT_PAGE_NUMBER = UnoCommand(".uno:InsertPageNumber")
     }
 }
 
@@ -380,45 +407,123 @@ data class FormattingToolbarState(
     val isNumberedList: Boolean = false,
 )
 
+/** Preferred default format family when creating new documents or editable copies. */
+enum class DocumentFormatPreference {
+    /** Microsoft Office Open XML (.docx / .xlsx / .pptx) for maximum cross-suite compatibility. */
+    OFFICE_OPEN_XML,
+    /** OpenDocument Format (.odt / .ods / .odp) — LibreOffice native standard. */
+    OPEN_DOCUMENT,
+}
+
+/**
+ * Document save-as and export formats aligned with upstream LibreOfficeKit's `desktop/source/lib/init.cxx`
+ * extension maps (`aWriterExtensionMap`, `aCalcExtensionMap`, `aImpressExtensionMap`, `aDrawExtensionMap`).
+ */
 enum class ExportFormat(
     val extension: String,
     val mimeType: String,
     val lokFilterFormat: String,
+    /** `true` when the saved file can be reopened and edited directly in LibreProject ("Save As"). */
+    val isEditableDocument: Boolean = true,
 ) {
-    ODT("odt", "application/vnd.oasis.opendocument.text", "odt"),
-    DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
-    ODS("ods", "application/vnd.oasis.opendocument.spreadsheet", "ods"),
-    XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
-    ODP("odp", "application/vnd.oasis.opendocument.presentation", "odp"),
-    PPTX("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
-    ODG("odg", "application/vnd.oasis.opendocument.graphics", "odg"),
-    ODF("odf", "application/vnd.oasis.opendocument.formula", "odf"),
-    PDF("pdf", "application/pdf", "pdf");
+    // Writer
+    DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx", true),
+    ODT("odt", "application/vnd.oasis.opendocument.text", "odt", true),
+    DOC("doc", "application/msword", "doc", true),
+    RTF("rtf", "application/rtf", "rtf", true),
+    TXT("txt", "text/plain", "txt", true),
+    HTML("html", "text/html", "html", false),
+    EPUB("epub", "application/epub+zip", "epub", false),
+
+    // Calc
+    XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx", true),
+    ODS("ods", "application/vnd.oasis.opendocument.spreadsheet", "ods", true),
+    XLS("xls", "application/vnd.ms-excel", "xls", true),
+    CSV("csv", "text/csv", "csv", true),
+
+    // Impress
+    PPTX("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx", true),
+    ODP("odp", "application/vnd.oasis.opendocument.presentation", "odp", true),
+    PPT("ppt", "application/vnd.ms-powerpoint", "ppt", true),
+
+    // Draw & Math
+    ODG("odg", "application/vnd.oasis.opendocument.graphics", "odg", true),
+    SVG("svg", "image/svg+xml", "svg", false),
+    PNG("png", "image/png", "png", false),
+    ODF("odf", "application/vnd.oasis.opendocument.formula", "odf", true),
+
+    // Universal distribution
+    PDF("pdf", "application/pdf", "pdf", false);
 
     fun suggestedFileName(currentDisplayName: String): String {
-        val base = currentDisplayName.substringBeforeLast('.', currentDisplayName)
+        val base = currentDisplayName.trim()
+            .substringBeforeLast('.', currentDisplayName.trim())
             .ifBlank { "document" }
         return "$base.$extension"
     }
 
     companion object {
+        fun fromExtension(rawExt: String?): ExportFormat? {
+            val normalized = rawExt?.trim()?.lowercase()?.removePrefix(".") ?: return null
+            return entries.firstOrNull { it.extension == normalized }
+        }
+
         fun supportedFor(family: DocumentFamily): List<ExportFormat> = when (family) {
-            DocumentFamily.WRITER -> listOf(ODT, DOCX, PDF)
-            DocumentFamily.CALC -> listOf(ODS, XLSX, PDF)
-            DocumentFamily.IMPRESS -> listOf(ODP, PPTX, PDF)
-            DocumentFamily.DRAW -> listOf(ODG, PDF)
+            DocumentFamily.WRITER -> listOf(DOCX, ODT, DOC, RTF, TXT, HTML, EPUB, PDF)
+            DocumentFamily.CALC -> listOf(XLSX, ODS, XLS, CSV, HTML, PDF)
+            DocumentFamily.IMPRESS -> listOf(PPTX, ODP, PPT, PDF)
+            DocumentFamily.DRAW -> listOf(ODG, SVG, PNG, PDF)
             DocumentFamily.MATH -> listOf(ODF, PDF)
             DocumentFamily.BASE -> listOf(PDF)
         }
 
-        /** Preferred writable OpenDocument format when creating an editable copy of a read-only file. */
-        fun editableCopyFor(family: DocumentFamily): ExportFormat = when (family) {
-            DocumentFamily.WRITER -> ODT
-            DocumentFamily.CALC -> ODS
-            DocumentFamily.IMPRESS -> ODP
+        /** Editable "Save As" formats supported for [family] (switches active editor to saved file). */
+        fun saveAsFormatsFor(family: DocumentFamily): List<ExportFormat> =
+            supportedFor(family).filter { it.isEditableDocument }
+
+        /** Non-editable distribution/export formats for [family] (PDF, HTML, EPUB, SVG, PNG). */
+        fun exportOnlyFormatsFor(family: DocumentFamily): List<ExportFormat> =
+            supportedFor(family).filterNot { it.isEditableDocument }
+
+        /** Formats available when creating a brand-new blank document of [family]. */
+        fun creatableFormatsFor(family: DocumentFamily): List<ExportFormat> = when (family) {
+            DocumentFamily.WRITER -> listOf(DOCX, ODT)
+            DocumentFamily.CALC -> listOf(XLSX, ODS)
+            DocumentFamily.IMPRESS -> listOf(PPTX, ODP)
+            DocumentFamily.DRAW -> listOf(ODG)
+            DocumentFamily.MATH -> listOf(ODF)
+            DocumentFamily.BASE -> emptyList()
+        }
+
+        /** Default blank-document creation format honoring the user's [preference]. */
+        fun defaultCreateFormatFor(
+            family: DocumentFamily,
+            preference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
+        ): ExportFormat = when (family) {
+            DocumentFamily.WRITER -> if (preference == DocumentFormatPreference.OFFICE_OPEN_XML) DOCX else ODT
+            DocumentFamily.CALC -> if (preference == DocumentFormatPreference.OFFICE_OPEN_XML) XLSX else ODS
+            DocumentFamily.IMPRESS -> if (preference == DocumentFormatPreference.OFFICE_OPEN_XML) PPTX else ODP
             DocumentFamily.DRAW -> ODG
             DocumentFamily.MATH -> ODF
             DocumentFamily.BASE -> ODT
+        }
+
+        /**
+         * Preferred writable format when creating an editable copy of a read-only file.
+         * Preserves the source document's editable format (e.g. `.xlsx` stays `.xlsx`, `.pptx` stays `.pptx`)
+         * when supported for [family], otherwise falls back to [defaultCreateFormatFor].
+         */
+        fun editableCopyFor(
+            family: DocumentFamily,
+            currentDisplayName: String? = null,
+            preference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
+        ): ExportFormat {
+            val existingExt = currentDisplayName?.substringAfterLast('.', "")?.lowercase()
+            val matched = fromExtension(existingExt)
+            if (matched != null && matched.isEditableDocument && matched in supportedFor(family)) {
+                return matched
+            }
+            return defaultCreateFormatFor(family, preference)
         }
     }
 }

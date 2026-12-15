@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.SaveAs
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -61,7 +63,6 @@ internal fun EditorTopBar(
     onRequestExport: (ExportFormat) -> Unit,
     onZoomStep: (Int) -> Unit,
 ) {
-    var showExportMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     TopAppBar(
@@ -127,16 +128,26 @@ internal fun EditorTopBar(
         actions = {
             if (uiState.session != null) {
                 val session = uiState.session
-                IconButton(onClick = { onIntent(EditorIntent.ToggleSearchBar) }) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = stringResource(R.string.editor_action_search),
-                        tint = if (uiState.searchBarState != null) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                if (isCompact) {
+                    IconButton(onClick = { dialogs.showLibreMenuSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Menu,
+                            contentDescription = stringResource(R.string.editor_action_menu),
+                        )
+                    }
+                }
+                if (!isCompact) {
+                    IconButton(onClick = { onIntent(EditorIntent.ToggleSearchBar) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = stringResource(R.string.editor_action_search),
+                            tint = if (uiState.searchBarState != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
 
                 if (!session.isReadOnly) {
@@ -163,43 +174,20 @@ internal fun EditorTopBar(
                     }
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { showExportMenu = true },
-                        enabled = !uiState.isExporting,
-                    ) {
-                        if (uiState.isExporting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.IosShare,
-                                contentDescription = stringResource(R.string.editor_action_export),
-                            )
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = showExportMenu,
-                        onDismissRequest = { showExportMenu = false },
-                    ) {
-                        ExportFormat.supportedFor(session.family).forEach { format ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.editor_export_format_item,
-                                            format.extension.uppercase(),
-                                        ),
-                                    )
-                                },
-                                onClick = {
-                                    showExportMenu = false
-                                    onRequestExport(format)
-                                },
-                            )
-                        }
+                IconButton(
+                    onClick = { dialogs.showSaveAsSheet = true },
+                    enabled = !uiState.isExporting,
+                ) {
+                    if (uiState.isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.SaveAs,
+                            contentDescription = stringResource(R.string.editor_action_save_as),
+                        )
                     }
                 }
 
@@ -243,58 +231,78 @@ internal fun EditorTopBar(
                     )
                 }
 
-                Box {
-                    IconButton(onClick = { showMoreMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.editor_action_more),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Outlined.Print, contentDescription = null) },
-                            text = { Text(stringResource(R.string.editor_action_print)) },
-                            enabled = !uiState.isPrinting,
-                            onClick = {
-                                showMoreMenu = false
-                                onIntent(EditorIntent.PrintDocument)
-                            },
-                        )
-                        if (!session.isReadOnly) {
+                if (!isCompact) {
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.editor_action_more),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                        ) {
                             DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                                text = { Text(stringResource(R.string.editor_action_encrypt)) },
+                                leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null) },
+                                text = { Text(stringResource(R.string.editor_menu_item_save_as)) },
+                                enabled = !uiState.isExporting,
                                 onClick = {
                                     showMoreMenu = false
-                                    dialogs.showEncryptDialog = true
+                                    dialogs.showSaveAsSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
+                                text = { Text(stringResource(R.string.editor_menu_item_export_pdf)) },
+                                enabled = !uiState.isExporting,
+                                onClick = {
+                                    showMoreMenu = false
+                                    onRequestExport(ExportFormat.PDF)
+                                },
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Outlined.Print, contentDescription = null) },
+                                text = { Text(stringResource(R.string.editor_action_print)) },
+                                enabled = !uiState.isPrinting,
+                                onClick = {
+                                    showMoreMenu = false
+                                    onIntent(EditorIntent.PrintDocument)
+                                },
+                            )
+                            if (!session.isReadOnly) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                                    text = { Text(stringResource(R.string.editor_action_encrypt)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        dialogs.showEncryptDialog = true
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
+                                text = { Text(stringResource(R.string.editor_action_signature)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    dialogs.showSignatureSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            R.string.editor_action_macros,
+                                            uiState.detectedMacros.size,
+                                        ),
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    dialogs.showMacroSandboxSheet = true
                                 },
                             )
                         }
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
-                            text = { Text(stringResource(R.string.editor_action_signature)) },
-                            onClick = {
-                                showMoreMenu = false
-                                dialogs.showSignatureSheet = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(
-                                        R.string.editor_action_macros,
-                                        uiState.detectedMacros.size,
-                                    ),
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                dialogs.showMacroSandboxSheet = true
-                            },
-                        )
                     }
                 }
             }

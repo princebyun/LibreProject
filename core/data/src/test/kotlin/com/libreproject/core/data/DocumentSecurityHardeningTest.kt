@@ -120,6 +120,24 @@ class DocumentSecurityHardeningTest {
     }
 
     @Test
+    fun signDocumentArchive_rejectsNonOdfFormatsWithoutCorruptingOriginalBytes() = runTest {
+        val inspector = DocumentSecurityInspector(StandardTestDispatcher(testScheduler))
+        val docxFile = tempFolder.newFile("contract.docx").apply {
+            OoxmlPackageBuilder.writeBlankDocx(this)
+        }
+        val originalDocxBytes = docxFile.readBytes()
+        val docxResult = inspector.signDocumentArchive(docxFile.absolutePath, "Signer")
+        assertTrue("Signing .docx with ODF signature wrapper must fail", docxResult.isFailure)
+        assertTrue("Original .docx bytes must remain completely untouched", originalDocxBytes.contentEquals(docxFile.readBytes()))
+
+        val legacyDocFile = tempFolder.newFile("legacy.doc").apply { writeText("binary-doc-content") }
+        val originalDocBytes = legacyDocFile.readBytes()
+        val docResult = inspector.signDocumentArchive(legacyDocFile.absolutePath, "Signer")
+        assertTrue("Signing .doc with ODF signature wrapper must fail", docResult.isFailure)
+        assertTrue("Original .doc bytes must remain completely untouched", originalDocBytes.contentEquals(legacyDocFile.readBytes()))
+    }
+
+    @Test
     fun inspectSecurity_verifiesRealX509PkixChainAndCryptographicSignature() = runTest(testDispatcher) {
         val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
         val caPair = kpg.generateKeyPair()

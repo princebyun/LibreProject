@@ -3,6 +3,7 @@ package com.libreproject.core.data.prefs
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
+import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.Flow
@@ -52,10 +53,15 @@ data class UserPreferences(
     val customFontPaths: List<String> = emptyList(),
     val webDavAccounts: List<StoredWebDavAccount> = emptyList(),
     val macroPolicyName: String = MacroExecutionPolicy.PROMPT_ALWAYS.name,
+    val defaultFormatPreferenceName: String = DocumentFormatPreference.OFFICE_OPEN_XML.name,
 ) {
     fun resolvedMacroPolicy(): MacroExecutionPolicy =
         runCatching { MacroExecutionPolicy.valueOf(macroPolicyName) }
             .getOrDefault(MacroExecutionPolicy.PROMPT_ALWAYS)
+
+    fun resolvedDefaultFormatPreference(): DocumentFormatPreference =
+        runCatching { DocumentFormatPreference.valueOf(defaultFormatPreferenceName) }
+            .getOrDefault(DocumentFormatPreference.OFFICE_OPEN_XML)
 }
 
 object UserPreferencesSerializer : Serializer<UserPreferences> {
@@ -120,5 +126,9 @@ class UserPreferencesStore @Inject constructor(
 
     suspend fun setMacroPolicy(policy: MacroExecutionPolicy) {
         dataStore.updateData { it.copy(macroPolicyName = policy.name) }
+    }
+
+    suspend fun setDefaultFormatPreference(preference: DocumentFormatPreference) {
+        dataStore.updateData { it.copy(defaultFormatPreferenceName = preference.name) }
     }
 }

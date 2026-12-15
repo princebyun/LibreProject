@@ -55,6 +55,7 @@ import com.libreproject.core.model.X509CertificateSummary
 fun EncryptDocumentDialog(
     onConfirmPassword: (String) -> Unit,
     onDismiss: () -> Unit,
+    isOpenDocument: Boolean = true,
 ) {
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
@@ -67,39 +68,49 @@ fun EncryptDocumentDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
                 Text(
-                    text = stringResource(R.string.editor_encrypt_desc),
+                    text = stringResource(
+                        if (isOpenDocument) R.string.editor_encrypt_desc else R.string.editor_encrypt_odf_only_notice,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.editor_password_hint)) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = confirm,
-                    onValueChange = { confirm = it },
-                    label = { Text(stringResource(R.string.editor_encrypt_confirm_hint)) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    isError = mismatch,
-                    supportingText = if (mismatch) {
-                        { Text(stringResource(R.string.editor_encrypt_mismatch)) }
+                    color = if (isOpenDocument) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
-                        null
+                        MaterialTheme.colorScheme.error
                     },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
+                if (isOpenDocument) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.editor_password_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it },
+                        label = { Text(stringResource(R.string.editor_encrypt_confirm_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = mismatch,
+                        supportingText = if (mismatch) {
+                            { Text(stringResource(R.string.editor_encrypt_mismatch)) }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onConfirmPassword(password) },
-                enabled = password.length >= 4 && password == confirm,
-            ) { Text(stringResource(R.string.editor_encrypt_apply)) }
+            if (isOpenDocument) {
+                Button(
+                    onClick = { onConfirmPassword(password) },
+                    enabled = password.length >= 4 && password == confirm,
+                ) { Text(stringResource(R.string.editor_encrypt_apply)) }
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.editor_dialog_cancel)) }
@@ -115,6 +126,7 @@ fun DigitalSignatureSheet(
     onSignDocument: (signerCommonName: String) -> Unit,
     onOpenNativeSignatureDialog: () -> Unit,
     onDismiss: () -> Unit,
+    isOpenDocument: Boolean = true,
 ) {
     var signerName by remember { mutableStateOf("LibreProject User") }
 
@@ -194,23 +206,36 @@ fun DigitalSignatureSheet(
 
             if (!isReadOnly) {
                 HorizontalDivider()
-                OutlinedTextField(
-                    value = signerName,
-                    onValueChange = { signerName = it },
-                    label = { Text(stringResource(R.string.editor_signature_signer_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (!isOpenDocument) {
+                    Text(
+                        text = stringResource(R.string.editor_signature_odf_only_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = signerName,
+                        onValueChange = { signerName = it },
+                        label = { Text(stringResource(R.string.editor_signature_signer_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 ) {
-                    Button(
-                        onClick = { onSignDocument(signerName.trim()) },
-                        enabled = signerName.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text(stringResource(R.string.editor_signature_sign_button)) }
-                    OutlinedButton(onClick = onOpenNativeSignatureDialog) {
+                    if (isOpenDocument) {
+                        Button(
+                            onClick = { onSignDocument(signerName.trim()) },
+                            enabled = signerName.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) { Text(stringResource(R.string.editor_signature_sign_button)) }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenNativeSignatureDialog,
+                        modifier = if (isOpenDocument) Modifier else Modifier.fillMaxWidth(),
+                    ) {
                         Text(stringResource(R.string.editor_signature_native_dialog))
                     }
                 }

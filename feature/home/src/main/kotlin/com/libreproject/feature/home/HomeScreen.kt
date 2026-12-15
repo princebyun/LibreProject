@@ -1,7 +1,11 @@
 package com.libreproject.feature.home
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +31,8 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,18 +43,23 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -66,8 +77,32 @@ import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.designsystem.displayLabel
 import com.libreproject.core.designsystem.iconVector
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
+
+private const val MIME_ODB = "application/vnd.oasis.opendocument.database"
+
+private data class CreateSafDocumentRequest(
+    val family: DocumentFamily,
+    val format: ExportFormat?,
+    val mimeType: String,
+    val suggestedFileName: String,
+)
+
+private class CreateNewSafDocumentContract : ActivityResultContract<CreateSafDocumentRequest, Uri?>() {
+    override fun createIntent(context: Context, input: CreateSafDocumentRequest): Intent {
+        return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = input.mimeType
+            putExtra(Intent.EXTRA_TITLE, input.suggestedFileName)
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+        if (resultCode == Activity.RESULT_OK) intent?.data else null
+}
 
 @Composable
 fun HomeRoute(
@@ -112,6 +147,25 @@ fun HomeRoute(
         }
     }
 
+    var pendingSafCreate by remember { mutableStateOf<CreateSafDocumentRequest?>(null) }
+    val createSafDocumentLauncher = rememberLauncherForActivityResult(
+        contract = CreateNewSafDocumentContract(),
+    ) { uri ->
+        val req = pendingSafCreate
+        pendingSafCreate = null
+        if (uri != null && req != null) {
+            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, readWriteFlags) }
+            viewModel.onIntent(
+                HomeIntent.CreateNewDocumentAtUri(
+                    family = req.family,
+                    targetUri = DocumentUri(uri.toString()),
+                    format = req.format,
+                ),
+            )
+        }
+    }
+
     CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
         when (effect) {
             HomeSideEffect.LaunchSystemFilePicker -> {
@@ -142,6 +196,20 @@ fun HomeRoute(
         onIntent = viewModel::onIntent,
         onRequestImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
         onRequestImportFont = { importFontLauncher.launch(arrayOf("*/*")) },
+        onRequestCreateAtSaf = { family, format, titleBase ->
+            val resolvedFormat = format ?: ExportFormat.defaultCreateFormatFor(family, uiState.defaultFormatPreference)
+            val ext = if (family == DocumentFamily.BASE) "odb" else resolvedFormat.extension
+            val mime = if (family == DocumentFamily.BASE) MIME_ODB else resolvedFormat.mimeType
+            val cleanBase = titleBase.trim().substringBeforeLast('.', titleBase.trim()).ifBlank { "document" }
+            val request = CreateSafDocumentRequest(
+                family = family,
+                format = format,
+                mimeType = mime,
+                suggestedFileName = "$cleanBase.$ext",
+            )
+            pendingSafCreate = request
+            createSafDocumentLauncher.launch(request)
+        },
     )
 }
 
@@ -154,8 +222,10 @@ fun HomeScreen(
     onIntent: (HomeIntent) -> Unit,
     onRequestImportTemplate: () -> Unit = {},
     onRequestImportFont: () -> Unit = {},
+    onRequestCreateAtSaf: (DocumentFamily, ExportFormat?, String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
+    var pendingCreateFamily by remember { mutableStateOf<DocumentFamily?>(null) }
     val gridColumns = when (widthSizeClass) {
         WindowWidthSizeClass.Compact -> 1
         WindowWidthSizeClass.Medium -> 2
@@ -240,11 +310,58 @@ fun HomeScreen(
                             text = stringResource(R.string.home_section_create),
                             style = MaterialTheme.typography.titleMedium,
                         )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item {
+                                Text(
+                                    text = stringResource(R.string.home_format_pref_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = uiState.defaultFormatPreference == DocumentFormatPreference.OFFICE_OPEN_XML,
+                                    onClick = {
+                                        onIntent(
+                                            HomeIntent.SetDefaultFormatPreference(
+                                                DocumentFormatPreference.OFFICE_OPEN_XML,
+                                            ),
+                                        )
+                                    },
+                                    label = { Text(text = stringResource(R.string.home_format_pref_ooxml)) },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = uiState.defaultFormatPreference == DocumentFormatPreference.OPEN_DOCUMENT,
+                                    onClick = {
+                                        onIntent(
+                                            HomeIntent.SetDefaultFormatPreference(
+                                                DocumentFormatPreference.OPEN_DOCUMENT,
+                                            ),
+                                        )
+                                    },
+                                    label = { Text(text = stringResource(R.string.home_format_pref_odf)) },
+                                )
+                            }
+                        }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
                             items(DocumentFamily.entries) { family ->
+                                val defaultExt = if (family == DocumentFamily.BASE) {
+                                    "odb"
+                                } else {
+                                    ExportFormat.defaultCreateFormatFor(
+                                        family = family,
+                                        preference = uiState.defaultFormatPreference,
+                                    ).extension
+                                }
                                 QuickCreateSuiteCard(
                                     family = family,
-                                    onClick = { onIntent(HomeIntent.CreateNewDocument(family)) },
+                                    defaultExtension = defaultExt,
+                                    onClick = { pendingCreateFamily = family },
                                 )
                             }
                         }
@@ -314,11 +431,138 @@ fun HomeScreen(
         )
         null -> Unit
     }
+
+    pendingCreateFamily?.let { family ->
+        NewDocumentDialog(
+            family = family,
+            defaultPreference = uiState.defaultFormatPreference,
+            onCreateLocal = { format, titleBase ->
+                pendingCreateFamily = null
+                onIntent(HomeIntent.CreateNewDocument(family = family, format = format, titleBase = titleBase))
+            },
+            onCreateAtSaf = { format, titleBase ->
+                pendingCreateFamily = null
+                onRequestCreateAtSaf(family, format, titleBase)
+            },
+            onDismiss = { pendingCreateFamily = null },
+        )
+    }
+}
+
+@Composable
+private fun NewDocumentDialog(
+    family: DocumentFamily,
+    defaultPreference: DocumentFormatPreference,
+    onCreateLocal: (ExportFormat?, String) -> Unit,
+    onCreateAtSaf: (ExportFormat?, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val creatableFormats = remember(family) { ExportFormat.creatableFormatsFor(family) }
+    val initialFormat = remember(family, defaultPreference) {
+        if (family == DocumentFamily.BASE) null else ExportFormat.defaultCreateFormatFor(family, defaultPreference)
+    }
+    var selectedFormat by remember(family, defaultPreference) { mutableStateOf(initialFormat) }
+    val defaultTitle = stringResource(
+        when (family) {
+            DocumentFamily.WRITER -> R.string.home_new_doc_default_writer
+            DocumentFamily.CALC -> R.string.home_new_doc_default_calc
+            DocumentFamily.IMPRESS -> R.string.home_new_doc_default_impress
+            DocumentFamily.DRAW -> R.string.home_new_doc_default_draw
+            DocumentFamily.MATH -> R.string.home_new_doc_default_math
+            DocumentFamily.BASE -> R.string.home_new_doc_default_base
+        },
+    )
+    var titleInput by remember(family) { mutableStateOf(defaultTitle) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.home_new_doc_dialog_title, family.displayLabel())) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
+                OutlinedTextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it },
+                    label = { Text(text = stringResource(R.string.home_new_doc_name_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = stringResource(R.string.home_new_doc_format_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (creatableFormats.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.home_format_desc_odb),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs)) {
+                        creatableFormats.forEach { format ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedFormat = format },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                            ) {
+                                RadioButton(
+                                    selected = selectedFormat == format,
+                                    onClick = { selectedFormat = format },
+                                )
+                                Text(
+                                    text = stringResource(formatDescriptionRes(format)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = LibreSpacing.xs),
+                ) {
+                    Button(
+                        onClick = { onCreateLocal(selectedFormat, titleInput) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = stringResource(R.string.home_new_doc_create_local))
+                    }
+                    OutlinedButton(
+                        onClick = { onCreateAtSaf(selectedFormat, titleInput) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = stringResource(R.string.home_new_doc_create_saf))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.home_new_doc_cancel))
+            }
+        },
+    )
+}
+
+private fun formatDescriptionRes(format: ExportFormat): Int = when (format) {
+    ExportFormat.DOCX -> R.string.home_format_desc_docx
+    ExportFormat.ODT -> R.string.home_format_desc_odt
+    ExportFormat.XLSX -> R.string.home_format_desc_xlsx
+    ExportFormat.ODS -> R.string.home_format_desc_ods
+    ExportFormat.PPTX -> R.string.home_format_desc_pptx
+    ExportFormat.ODP -> R.string.home_format_desc_odp
+    ExportFormat.ODG -> R.string.home_format_desc_odg
+    else -> R.string.home_format_desc_odf
 }
 
 @Composable
 private fun QuickCreateSuiteCard(
     family: DocumentFamily,
+    defaultExtension: String,
     onClick: () -> Unit,
 ) {
     val accent = DocumentFamilyTokens.accentColor(family)
@@ -344,6 +588,11 @@ private fun QuickCreateSuiteCard(
                 text = family.displayLabel(),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = ".${defaultExtension.lowercase()}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

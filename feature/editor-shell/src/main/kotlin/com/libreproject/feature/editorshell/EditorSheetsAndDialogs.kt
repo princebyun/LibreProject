@@ -15,11 +15,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogModalHost
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.calc.CalcFunctionWizardSheet
+import java.io.File
 
 /** Holds which editor dialogs and sheets are open; they outlive the slideshow, like the editor state. */
 @Stable
@@ -28,17 +31,26 @@ internal class EditorDialogState {
     var showEncryptDialog by mutableStateOf(false)
     var showSignatureSheet by mutableStateOf(false)
     var showMacroSandboxSheet by mutableStateOf(false)
+    var showSaveAsSheet by mutableStateOf(false)
+    var showLibreMenuSheet by mutableStateOf(false)
 }
 
-/** Function wizard, engine (JSDialog) modal, encryption, signature, macro sandbox and save-conflict dialogs. */
+/** Function wizard, engine (JSDialog) modal, encryption, signature, macro sandbox, Save As and menu sheets. */
 @Composable
 internal fun EditorSheetsAndDialogs(
     uiState: EditorUiState,
     isCompact: Boolean,
     dialogs: EditorDialogState,
     onIntent: (EditorIntent) -> Unit,
+    onSelectSaveAs: (ExportFormat) -> Unit = {},
+    onSelectExport: (ExportFormat) -> Unit = {},
+    onMenuAction: (LibreMenuAction) -> Unit = {},
 ) {
-    val isCalc = uiState.session?.family == DocumentFamily.CALC
+    val activeSession = uiState.session
+    val isCalc = activeSession?.family == DocumentFamily.CALC
+    val isOpenDocument = activeSession?.let {
+        File(it.workingFilePath).extension.lowercase() in OdfFormats.OPEN_DOCUMENT_EXTENSIONS
+    } ?: true
 
     if (dialogs.showCalcFunctionWizard && isCalc) {
         CalcFunctionWizardSheet(
@@ -81,13 +93,14 @@ internal fun EditorSheetsAndDialogs(
                 onIntent(EditorIntent.SaveEncryptedCopy(pw))
             },
             onDismiss = { dialogs.showEncryptDialog = false },
+            isOpenDocument = isOpenDocument,
         )
     }
 
     if (dialogs.showSignatureSheet) {
         DigitalSignatureSheet(
             securityState = uiState.securityState,
-            isReadOnly = uiState.session?.isReadOnly == true,
+            isReadOnly = activeSession?.isReadOnly == true,
             onSignDocument = { signer ->
                 onIntent(EditorIntent.SignDocumentWithX509(signer))
             },
@@ -96,6 +109,7 @@ internal fun EditorSheetsAndDialogs(
                 onIntent(EditorIntent.ExecuteUno(UnoCommand.SIGNATURE_DIALOG))
             },
             onDismiss = { dialogs.showSignatureSheet = false },
+            isOpenDocument = isOpenDocument,
         )
     }
 
@@ -124,6 +138,28 @@ internal fun EditorSheetsAndDialogs(
             onReloadOrigin = { onIntent(EditorIntent.ResolveConflictReloadOrigin) },
             onCompareNow = { onIntent(EditorIntent.ResolveConflictByCompare) },
             onDismiss = { onIntent(EditorIntent.DismissConflictDialog) },
+        )
+    }
+
+    if (dialogs.showSaveAsSheet && activeSession != null) {
+        SaveAsFormatSheet(
+            family = activeSession.family,
+            currentDisplayName = activeSession.displayName,
+            isExporting = uiState.isExporting,
+            onSelectSaveAs = onSelectSaveAs,
+            onSelectExport = onSelectExport,
+            onDismiss = { dialogs.showSaveAsSheet = false },
+        )
+    }
+
+    if (dialogs.showLibreMenuSheet && activeSession != null) {
+        LibreMenuBottomSheet(
+            family = activeSession.family,
+            isReadOnly = activeSession.isReadOnly,
+            isExporting = uiState.isExporting,
+            isPrinting = uiState.isPrinting,
+            onAction = onMenuAction,
+            onDismiss = { dialogs.showLibreMenuSheet = false },
         )
     }
 }
