@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.libreproject.core.designsystem.LibreTheme
@@ -21,8 +22,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
+            val darkTheme = isSystemInDarkTheme()
+            SyncSystemBarsWithTheme(darkTheme = darkTheme)
             val windowSizeClass = calculateWindowSizeClass(this)
-            LibreTheme {
+            LibreTheme(darkTheme = darkTheme) {
                 HomeRoute(
                     widthSizeClass = windowSizeClass.widthSizeClass,
                     onOpenDocument = { uri, family ->

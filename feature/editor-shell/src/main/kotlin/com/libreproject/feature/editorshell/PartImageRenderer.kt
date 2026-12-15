@@ -53,9 +53,7 @@ internal object PartImageRenderer {
         val cropped = if (plan.cropWidth == plan.tilePixels && plan.cropHeight == plan.tilePixels) {
             software
         } else {
-            Bitmap.createBitmap(software, 0, 0, plan.cropWidth, plan.cropHeight).also {
-                if (it !== software) software.recycle()
-            }
+            Bitmap.createBitmap(software, 0, 0, plan.cropWidth, plan.cropHeight)
         }
         return cropped.asImageBitmap()
     }
@@ -68,10 +66,9 @@ internal object PartImageRenderer {
     ): Bitmap? {
         val software = Bitmap.createBitmap(plan.tilePixels, plan.tilePixels, Bitmap.Config.ARGB_8888)
         val rendered = gateway.renderTileToBitmap(session.sessionId, key, software)
-        if (rendered.isFailure) {
-            software.recycle()
-            return null
-        }
+        // Drop uncommitted Bitmaps without calling recycle() so ART NativeAllocationRegistry frees
+        // native pixel memory safely without risking a Use-After-Recycle race with LokNativeCommandThread.
+        if (rendered.isFailure) return null
         return software
     }
 }

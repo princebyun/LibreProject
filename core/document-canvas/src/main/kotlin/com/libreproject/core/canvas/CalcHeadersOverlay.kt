@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -214,8 +215,8 @@ fun CalcHeadersOverlay(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+        Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
             // Subscribe strictly in draw phase for 60/120fps pan/zoom without recomposition.
             viewportRevisionProvider()
             drawCalcHeaders(

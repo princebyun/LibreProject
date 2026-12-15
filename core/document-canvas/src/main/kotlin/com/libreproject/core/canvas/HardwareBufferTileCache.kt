@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.hardware.HardwareBuffer
 import android.os.Build
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
@@ -223,6 +225,7 @@ class HardwareBufferTileCache(
         val key: TileKey,
         val buffer: HardwareBuffer?,
         val bitmap: Bitmap?,
+        val imageBitmap: ImageBitmap? = bitmap?.asImageBitmap(),
     ) {
         fun release() {
             // Do not call bitmap.recycle() here: HWUI RenderThread may still be executing a
@@ -280,12 +283,14 @@ class HardwareBufferTileCache(
         return Bitmap.createBitmap(pixelSize, pixelSize, Bitmap.Config.ARGB_8888)
     }
 
-    /** Recycles an uncommitted [Bitmap] that failed or was cancelled before ever reaching a Canvas. */
-    fun recycleSoftwareBitmap(bitmap: Bitmap) {
-        if (!bitmap.isRecycled) {
-            bitmap.recycle()
-        }
-    }
+    /**
+     * Intentionally does NOT call `bitmap.recycle()`: if a tile coroutine is cancelled while
+     * `LokNativeCommandThread` is still inside `AndroidBitmap_lockPixels`, recycling from the main
+     * thread would cause a native Use-After-Recycle race. Dropping the reference lets ART's
+     * `NativeAllocationRegistry` release native pixel memory safely once no thread holds it.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun recycleSoftwareBitmap(bitmap: Bitmap) = Unit
 
     private fun releaseCachedTile(tile: CachedTile) {
         tile.release()

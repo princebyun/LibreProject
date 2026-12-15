@@ -1,0 +1,324 @@
+package com.libreproject.core.canvas
+
+import android.view.Choreographer
+import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.TileKey
+import com.libreproject.core.model.TwipRect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+private class TileInvalidation(val sequence: Long, val partIndex: Int, val dirtyRect: TwipRect?)
+
+private const val MAX_TRACKED_INVALIDATIONS = 64
+
+internal enum class TileRenderOutcome {
+    COMMITTED,
+    STALE,
+    FAILED,
+}
+
+internal interface TileRenderExecutor {
+    fun hasCached(key: TileKey): Boolean
+    fun invalidate(partIndex: Int, dirtyRect: TwipRect?)
+    fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int)
+    suspend fun renderTile(
+        sessionId: SessionId,
+        key: TileKey,
+        isPrefetch: Boolean,
+        canCommit: () -> Boolean,
+    ): TileRenderOutcome
+}
+
+internal interface FrameDispatchScheduler {
+    fun schedule(onFrame: () -> Unit)
+    fun cancel()
+}
+
+internal class ChoreographerFrameScheduler : FrameDispatchScheduler {
+    private val choreographer = Choreographer.getInstance()
+    private var pendingCallback: Choreographer.FrameCallback? = null
+
+    override fun schedule(onFrame: () -> Unit) {
+        if (pendingCallback != null) return
+        val callback = Choreographer.FrameCallback {
+            pendingCallback = null
+            onFrame()
+        }
+        pendingCallback = callback
+        choreographer.postFrameCallback(callback)
+    }
+
+    override fun cancel() {
+        val current = pendingCallback ?: return
+        pendingCallback = null
+        choreographer.removeFrameCallback(current)
+    }
+}
+
+internal class AndroidTileRenderExecutor(
+    private val tileCache: HardwareBufferTileCache,
+    private val lokEngineGateway: LokEngineGateway,
+) : TileRenderExecutor {
+    override fun hasCached(key: TileKey): Boolean = tileCache.get(key) != null
+
+    override fun invalidate(partIndex: Int, dirtyRect: TwipRect?) {
+        tileCache.invalidate(partIndex, dirtyRect)
+    }
+
+    override fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int) {
+        tileCache.adaptCapacityForViewport(viewportWidthPx, viewportHeightPx)
+    }
+
+    override suspend fun renderTile(
+        sessionId: SessionId,
+        key: TileKey,
+        isPrefetch: Boolean,
+        canCommit: () -> Boolean,
+    ): TileRenderOutcome {
+        val bitmap = tileCache.acquireSoftwareBitmap(key.pixelSize)
+        val renderRes = lokEngineGateway.renderTileToBitmap(
+            sessionId = sessionId,
+            key = key,
+            bitmap = bitmap,
+            isSpeculativePrefetch = isPrefetch,
+        )
+        // Never call bitmap.recycle() on cancellation, failure, or staleness: LokNativeCommandThread
+        // may still hold locked pixels on coroutine cancellation, and ART NativeAllocationRegistry
+        // reclaims native pixel memory deterministically once all references are dropped.
+        if (renderRes.isFailure) return TileRenderOutcome.FAILED
+        if (!canCommit()) return TileRenderOutcome.STALE
+        tileCache.putBitmap(key, bitmap)
+        return TileRenderOutcome.COMMITTED
+    }
+}
+
+/**
+ * Coordinates tile grid dispatch, invalidation staleness checks, bounded retry on transient
+ * failures, and initial document-configuration gating (preventing an `A4_PAGE` double tile wave)
+ * for the pure Compose Draw-Phase tile compositor (ADR-04).
+ */
+internal class TileRenderScheduler(
+    @Volatile private var session: DocumentSession,
+    @Volatile private var viewportController: ViewportController,
+    private val executor: TileRenderExecutor,
+    private val cancelPendingTiles: (SessionId, Int, TwipRect) -> Unit,
+    private val scope: CoroutineScope,
+    private val onTilesVisualChanged: () -> Unit,
+    private val frameScheduler: FrameDispatchScheduler = ChoreographerFrameScheduler(),
+    private val maxRetries: Int = DEFAULT_MAX_TILE_RETRIES,
+    private val retryDelayBaseMs: Long = DEFAULT_RETRY_DELAY_BASE_MS,
+) {
+    private val inFlightKeys = ConcurrentHashMap.newKeySet<TileKey>()
+    private val retryPendingKeys = ConcurrentHashMap.newKeySet<TileKey>()
+    private val failedAttempts = ConcurrentHashMap<TileKey, Int>()
+
+    private val invalidationLock = Any()
+    private var invalidationSequence = 0L
+    private val recentInvalidations = ArrayDeque<TileInvalidation>()
+
+    @Volatile
+    private var documentConfigured = false
+
+    @Volatile
+    private var active = true
+
+    private var lastCancelledZoomMilli: Int = -1
+    private var lastCancelledPrefetchBounds: TwipRect = TwipRect.EMPTY
+
+    val isDocumentConfigured: Boolean
+        get() = documentConfigured
+
+    /** Marks that [ViewportController.configureDocument] has run with real session dimensions. */
+    fun markDocumentConfigured(updatedSession: DocumentSession) {
+        if (!active) return
+        session = updatedSession
+        documentConfigured = true
+        failedAttempts.clear()
+        onTilesVisualChanged()
+        onViewportTransformed()
+    }
+
+    fun updateSession(updatedSession: DocumentSession) {
+        session = updatedSession
+        failedAttempts.clear()
+    }
+
+    fun updateViewportController(updated: ViewportController) {
+        if (viewportController === updated) return
+        viewportController = updated
+        if (documentConfigured) {
+            onViewportTransformed()
+        }
+    }
+
+    fun onViewportTransformed() {
+        if (!active || !documentConfigured) return
+        failedAttempts.clear()
+        val snap = viewportController.currentSnapshot()
+        // Keep the 1-tile prefetch ring alive while panning so prefetched tiles are not cancelled every frame.
+        val prefetchBounds = viewportController.prefetchDocumentTwipRect(ringTiles = 1)
+        if (snap.zoomMilli != lastCancelledZoomMilli || prefetchBounds != lastCancelledPrefetchBounds) {
+            lastCancelledZoomMilli = snap.zoomMilli
+            lastCancelledPrefetchBounds = prefetchBounds
+            cancelPendingTiles(session.sessionId, snap.zoomMilli, prefetchBounds)
+        }
+        scheduleDispatch()
+    }
+
+    /** Drops cached tiles in [dirtyRect] and marks in-flight tiles intersecting it as stale. */
+    fun invalidateTiles(partIndex: Int, dirtyRect: TwipRect?) {
+        if (!active) return
+        executor.invalidate(partIndex, dirtyRect)
+        failedAttempts.clear()
+        synchronized(invalidationLock) {
+            invalidationSequence++
+            recentInvalidations.addLast(TileInvalidation(invalidationSequence, partIndex, dirtyRect))
+            while (recentInvalidations.size > MAX_TRACKED_INVALIDATIONS) {
+                recentInvalidations.removeFirst()
+            }
+        }
+        onTilesVisualChanged()
+        if (documentConfigured) {
+            scheduleDispatch()
+        }
+    }
+
+    /** Called when the host window returns to VISIBLE (recovers tiles evicted under TRIM_MEMORY_BACKGROUND). */
+    fun onWindowVisible() {
+        if (!active) return
+        failedAttempts.clear()
+        onTilesVisualChanged()
+        if (documentConfigured) {
+            scheduleDispatch()
+        }
+    }
+
+    /** Called after memory-trim evicted cached tiles so visible gaps refetch immediately. */
+    fun onCacheTrimmed() {
+        if (!active) return
+        failedAttempts.clear()
+        onTilesVisualChanged()
+        if (documentConfigured) {
+            scheduleDispatch()
+        }
+    }
+
+    /** Draw-phase query checking whether a missing visible tile should trigger a coalesced dispatch. */
+    fun shouldRequestTile(key: TileKey): Boolean {
+        if (!active || !documentConfigured) return false
+        if (key in inFlightKeys || key in retryPendingKeys) return false
+        val attempts = failedAttempts[key] ?: 0
+        return attempts <= maxRetries
+    }
+
+    /** Coalesces bursts of viewport/tile events into a single tile-dispatch pass on the next vsync. */
+    fun scheduleDispatch() {
+        if (!active || !documentConfigured) return
+        frameScheduler.schedule {
+            dispatchMissingTiles()
+        }
+    }
+
+    fun close() {
+        active = false
+        frameScheduler.cancel()
+        inFlightKeys.clear()
+        retryPendingKeys.clear()
+        failedAttempts.clear()
+    }
+
+    internal fun dispatchMissingTiles() {
+        if (!active || !documentConfigured) return
+        val snap = viewportController.currentSnapshot()
+        if (snap.viewportWidthPx <= 0 || snap.viewportHeightPx <= 0) return
+        executor.adaptCapacity(snap.viewportWidthPx, snap.viewportHeightPx)
+
+        val activeSession = session
+        val placements = viewportController.computeTileGrid(activeSession.primaryViewId, includePrefetchRing = true)
+        for (placement in placements) {
+            val key = placement.key
+            if (executor.hasCached(key)) continue
+            if (!shouldRequestTile(key)) continue
+            if (!inFlightKeys.add(key)) continue
+
+            val requestedAt = synchronized(invalidationLock) { invalidationSequence }
+            scope.launch {
+                try {
+                    val outcome = executor.renderTile(
+                        sessionId = activeSession.sessionId,
+                        key = key,
+                        isPrefetch = placement.isPrefetch,
+                        canCommit = { active && !invalidatedSince(requestedAt, key) },
+                    )
+                    inFlightKeys.remove(key)
+                    when (outcome) {
+                        TileRenderOutcome.COMMITTED -> {
+                            failedAttempts.remove(key)
+                            if (!placement.isPrefetch || isCurrentlyVisible(key)) {
+                                onTilesVisualChanged()
+                            }
+                        }
+                        TileRenderOutcome.STALE -> {
+                            // Rendered content predates an invalidation: refetch fresh tile next frame.
+                            scheduleDispatch()
+                        }
+                        TileRenderOutcome.FAILED -> {
+                            handleTileFailure(key)
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } finally {
+                    inFlightKeys.remove(key)
+                }
+            }
+        }
+    }
+
+    private fun handleTileFailure(key: TileKey) {
+        val nextAttempt = (failedAttempts[key] ?: 0) + 1
+        failedAttempts[key] = nextAttempt
+        if (nextAttempt <= maxRetries && active) {
+            if (retryPendingKeys.add(key)) {
+                scope.launch {
+                    try {
+                        delay(retryDelayBaseMs * nextAttempt)
+                        retryPendingKeys.remove(key)
+                        if (active) {
+                            scheduleDispatch()
+                        }
+                    } finally {
+                        retryPendingKeys.remove(key)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isCurrentlyVisible(key: TileKey): Boolean {
+        val snap = viewportController.currentSnapshot()
+        if (key.partIndex != snap.partIndex || key.zoomMilli != snap.zoomMilli) return false
+        return key.tileTwipRect.intersects(viewportController.visibleDocumentTwipRect())
+    }
+
+    private fun invalidatedSince(sequence: Long, key: TileKey): Boolean = synchronized(invalidationLock) {
+        if (invalidationSequence == sequence) return false
+        val oldestTracked = recentInvalidations.firstOrNull()?.sequence ?: return true
+        if (oldestTracked > sequence + 1) return true // older entries were dropped: assume stale
+        return recentInvalidations.any { inv ->
+            inv.sequence > sequence &&
+                inv.partIndex == key.partIndex &&
+                (inv.dirtyRect == null || inv.dirtyRect.intersects(key.tileTwipRect))
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_TILE_RETRIES = 2
+        const val DEFAULT_RETRY_DELAY_BASE_MS = 180L
+    }
+}

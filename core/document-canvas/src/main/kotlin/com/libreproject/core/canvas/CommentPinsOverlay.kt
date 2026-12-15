@@ -16,6 +16,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -79,7 +80,7 @@ fun CommentPinsOverlay(
     val pinSizePx = with(density) { pinSizeDp.toPx() }
     val edgeMarginPx = with(density) { 8.dp.toPx() }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         rootComments.forEach { comment ->
             val isSelected = comment.id == selectedCommentId
             val containerColor = when {

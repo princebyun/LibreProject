@@ -7,38 +7,44 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [최우선 착수 인계] 2026-12-15 태블릿 실기기 정밀 진단 및 ADR-04 설계 변경 제안 (`4ab356d` / `6868455` 기준, 코드 미수정)**
-  - **사용자 실기기(태블릿) 제보 증상**: `LibreProject-1.0.0-android-release-20261215-043144-6868455.apk` 설치·실행 시 ① 모든 화면에서 검은 화면 또는 화면 깨짐 발생, ② 상단 헤더 메뉴 실종, ③ 오류 악화, ④ 전반적인 앱·태블릿 최적화 부족.
-  - **코드·Release APK(`classes.dex`·`assets/`·`AndroidManifest.xml`) 정밀 감사로 규명한 근본 원인**:
-    1. **검은 화면 · 화면 깨짐 · 헤더 메뉴 실종 (Critical)**:
-       - `classes.dex` 역어셈블 확인: Compose `AndroidViewHolder`(`LY0/k.<init>`)가 `Modifier.graphicsLayer(clip = false)` 위에서 `androidViewsHandler.drawView(holder, canvas)` → `view.draw(canvas)`를 호출.
-       - `LibreTiledSurfaceView.kt:580-596`의 `onDraw()`가 전체 뷰 `clipRect` 없이 무제한 `canvas.drawColor(deskBackgroundColor)`(다크 모드 `#1B1F23`)를 호출하고 음수 좌표 타일을 그리며, `DocumentTiledSurface.kt:287-553` · `SelectionOverlayCanvas.kt:98-100` · `CalcHeadersOverlay.kt:217-218` · `EditorAdaptiveWorkspace.kt:200-202` 모두 `Modifier.clipToBounds()`가 누락됨.
-       - `EditorAdaptiveWorkspace.kt:73-202`에서 `LibreMenuBar`·서식 바·수식줄·`ImpressSlideSorterPanel`이 캔버스보다 먼저 그려지므로, 캔버스·오버레이가 영역 밖으로 넘쳐 헤더 메뉴와 툴바를 덮어쓰고 화면을 깨뜨림.
-       - `LibreTiledSurfaceView.kt:401-419`: `onSizeChanged()`가 `AndroidViewHolder.onLayout` 도중 동기적으로 Compose 상태(`viewportRevision`)를 갱신하고 `invalidate()`와 `A4_PAGE` 기준 초기 타일 파동을 발사한 직후, `LaunchedEffect`의 `configureDocument()`가 이를 취소·재요청하는 이중 파동 유발.
-       - `AndroidManifest.xml:18` · `MainActivity.kt:21,28` · `DocumentActivity.kt:30`: `Theme.Material.Light.NoActionBar` 고정 및 `enableEdgeToEdge()`의 `SystemBarStyle` 다크/라이트 동적 미동기화, `MainActivity` `configChanges`에 `uiMode|density|fontScale|fontWeightAdjustment|layoutDirection` 누락.
-       - `HomeScreen.kt:239-270,289-295`: `scrollBehavior` 없는 `152dp` 고정 `LargeTopAppBar` 내부 `title`에 2줄 `Column` 배치(태블릿/폰트 배율 시 잘림 및 상단 공간 과점유), `LazyVerticalGrid` 하단 FAB 여백 누락 및 태블릿 최대 폭 미적용.
-    2. **오류 악화 — 미번들 `.ui` 대화상자 명령 · 네이티브 `Bitmap` 경합 · OOXML 규격 누락 · SAF 상태 유실 (High)**:
-       - APK `assets/share/config/soffice.cfg/` 실사 결과 Android LibreOffice `26.2.7.3` 프리빌트에 포함된 `.ui` 파일은 **9개뿐**(`simpress/ui/{annotation,tabviewbar}.ui`, `swriter/ui/{annotation,hfmenubutton,inforeadonlydialog,pbmenubutton}.ui`, `svt/ui/{scrollbars,tabbuttons,tabbuttonsmirrored}.ui`).
-       - `LibreMenuCatalog.kt`(라인 90, 160, 162, 168, 175-176, 180, 215-217, 228, 231, 236-238, 250, 256-257, 267, 269-273, 310, 313-315, 318, 321), `CalcFunctionWizardSheet`(`.uno:FunctionDialog`), `DigitalSignatureSheet`(`.uno:Signature`) 등에 미번들 `.ui` 대화상자 UNO 명령 25+개가 노출돼 실행 시 LOK 오류·VCL 크래시 유발.
-       - `LibreTiledSurfaceView.kt:535-561` · `PartImageRenderer.kt:69-74`: 코루틴 취소 시 `LokNativeCommandThread`가 C++ `nativePaintTileToBitmap`(`AndroidBitmap_lockPixels`)으로 픽셀을 쓰는 도중 메인 스레드가 `bitmap.recycle()`을 호출하는 Use-After-Recycle 경합.
-       - `OoxmlPackageBuilder.kt:159-179,253-268,315-320`: `PPTX_THEME_XML`의 `fillStyleLst`/`lnStyleLst`/`effectStyleLst`/`bgFillStyleLst`가 각 1개뿐(ECMA-376 최소 3개), `PPTX_SLIDE_MASTER_XML` `<p:txStyles>` 누락, `XLSX_STYLES_XML` `<cellStyles>` 누락.
-       - `HomeScreen.kt:150`(`pendingSafCreate`) · `EditorRoute.kt:82-84`(`pendingExportFormat`/`pendingSaveAsFormat`/`pendingEditableCopyFormat`): `remember` 사용으로 SAF 선택 중 액티비티 재생성 시 상태 유실.
-    3. **태블릿 헤더·크롬 구조 결함 (Medium-High)**:
-       - `EditorAdaptiveWorkspace.kt:81-135`: 태블릿 Calc에서 상단 4단(`TopAppBar` + `LibreMenuBar` + `CalcToolbarStrip` + `CalcFormulaBar` ≈ `232~260dp`) 누적으로 가로/키보드 모드 시 캔버스 극소화, `LibreMenuBar` 버튼 최소 높이(`48dp`) 과다.
-       - `EditorTopBar.kt:129-307`: Medium 폭(`600~839dp`, 태블릿 세로)에 액션 8개(`~376dp`) 집중으로 문서 제목·배지 압박, Compact(분할 화면)에서 `Search`·`MoreVert` 제거, `session == null`(로딩/오류) 시 전 액션 숨김.
-    4. **앱·태블릿 성능 최적화 병목 (High)**:
-       - `DocumentTiledSurface.kt:341-387`: 팬 관성 플링(`VelocityTracker` + `DecayAnimation`) 부재; 핀치 줌 매 120Hz 프레임마다 중간 배율 타일을 단일 스레드 `LokNativeCommandThread`에 폭주시켜 엔진 포화.
-       - `LibreApplication.kt:39-46`: 앱 기동 시 `LokRuntimeAssetUnpacker.ensureUnpacked`(38개 파일, `11.2 MB`) 백그라운드 사전 전개 미수행으로 첫 문서 열기 콜드 스타트 수 초 블로킹.
-       - `PartImageRenderer.kt:47,70`: `zoomMilli = 0`으로 인해 캔버스 팬/줌 때마다 `cancelPendingTiles`가 슬라이드 썸네일까지 일괄 취소하며, `isSpeculativePrefetch = false`(`P1_UI_COMMAND`)로 메인 캔버스 가시 타일과 우선순위 경쟁.
-       - `HardwareBufferTileCache.kt`: `CachedTile` 내 `ImageBitmap` 캐싱·태블릿 RAM 상한 최적화 및 draw 루프 임시 리스트 할당 제거 필요.
-  - **[설계 변경 제안] — `ARCHITECTURE.md` ADR-04 개정안 (다음 세션 착수 전/착수 시 확정)**:
-    - **권장안 (안 A)**: 타일 합성을 **`AndroidView(View.onDraw)` → 순수 Compose Draw-Phase `Canvas`(`Modifier.clipToBounds()`)**로 전환(`CachedTile`에 O(1) 무복사 `Bitmap.asImageBitmap()` 보관, `viewportRevision`·`tileRevision`을 draw 단계에서만 읽어 **ADR-02 리컴포지션 0회 유지**, `SelectionOverlayCanvas`·`CalcHeadersOverlay`와 동일 프레임 동기화 및 100% 클리핑 격리). `AndroidView`는 전혀 그리지 않는(`setWillNotDraw(true)`) 투명 `LibreInputHostView`로 축소해 한글 IME(`LokInputConnection`)·하드웨어 키·드래그 앤 드롭·`Magnifier`만 전담.
-    - **대안 (안 B)**: 기존 `LibreTiledSurfaceView(View.onDraw)` 유지 + `clipToBounds()`/`drawRect`/`post` 지연 보정(`AndroidView` 드로잉 인터롭 및 오버레이 1프레임 지연·OEM 리사이즈 깜빡임 리스크 잔존).
-  - **다음 세션 일괄 수정 계획 (묶음 T1~T4)**:
-    - **T1 (렌더링·클리핑·테마 근본 수정)**: ADR-04 안 A 적용(`ARCHITECTURE.md` 갱신 포함), 순수 Compose Draw-Phase 타일 컴포지터 + 무드로잉 `LibreInputHostView`, 전 레이어 `clipToBounds()`, `bitmap.recycle()` 경합 제거, 초기 이중 타일 파동 차단, `SystemBarStyle`·테마·`MainActivity` `configChanges` 동기화.
-    - **T2 (태블릿 헤더·메뉴 UX 재정비)**: `LibreMenuBar` 슬림화(`~38dp`), Calc 4단 과밀 해소 및 키보드/단신 창 적응형 축소, `EditorTopBar` Medium/Compact 액션 균형, `HomeScreen` `TopAppBar`/스크롤·FAB 여백·태블릿 레이아웃 최적화.
-    - **T3 (엔진 오류 제거 & 파일 호환 안정화)**: `LibreMenuCatalog`에서 미번들 `.ui` 명령 전량 제거 후 실동작 UNO + 네이티브 Compose 다이얼로그(표 크기 지정 삽입·하이퍼링크·특수문자 등) 대체, `OoxmlPackageBuilder` ECMA-376 보완, SAF `rememberSaveable` 전환.
-    - **T4 (성능 최적화 & 검증)**: 관성 플링(`DecayAnimation`), 핀치 줌 폴백 120fps 렌더 + 정지 시 단일 타일 갱신, `LibreApplication` 백그라운드 에셋 사전 전개, `PartImageRenderer` `P2` 우선순위 분리·취소 보호, 회귀 단위 테스트 보강 및 `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 검증. *(※ 사용자 선호: 요청 전 Release APK 빌드 선제안 금지.)*
+- **★ [T1 완료 · T2 착수 대기] 2026-12-15 문서 편집 화면 깨짐·헤더 메뉴 실종 근본 수정 — 묶음 T1 완료 (Windows PC)**
+  - **원인 재검증 확정**: 사용자 실기기 확인(홈 화면 정상, 문서 편집 화면에서 화면 깨짐·상단 헤더 메뉴 `LibreMenuBar` 실종)과 `ui-android-1.8.1` 바이트코드 대조 결과, `EditorTopBar`는 `Scaffold.topBar`에 있어 캔버스 이후 그려져 유지된 반면 본문 `Column` 상단의 `LibreMenuBar`·서식 바·수식줄은 캔버스보다 먼저 그려졌고, `AndroidViewHolder`(`setForceUseOldLayers(true)` + `graphicsLayer(clip = false)`)와 `AndroidViewsHandler`(`setClipChildren(false)`) 위에서 `LibreTiledSurfaceView.onDraw`가 무제한 `canvas.drawColor(...)`를 실행하며 모든 오버레이(`DocumentTiledSurface`·`SelectionOverlayCanvas`·`CalcHeadersOverlay`·`CommentPinsOverlay`·`EditorAdaptiveWorkspace`)에 `Modifier.clipToBounds()`가 누락돼 캔버스가 상단 크롬을 덮어쓰던 구조 결함을 확정.
+  - **T1 완료 항목**:
+    1. **`ARCHITECTURE.md` ADR-04 2차 개정 (안 A 확정)**: 2.2·3.1·3.2·4.1·5.3절을 순수 Jetpack Compose Draw-Phase `Canvas`(`Modifier.clipToBounds()`, 60/120fps 팬·줌 리컴포지션 0회) 타일 컴포지터 + 무드로잉(`setWillNotDraw(true)`) `LibreInputHostView` 구조로 개정.
+    2. **순수 Compose Draw-Phase 타일 컴포지터 & 무드로잉 입력 호스트 (`core/document-canvas`)**:
+       - `HardwareBufferTileCache.kt`: `CachedTile`에 O(1) 무복사 `ImageBitmap` (`bitmap?.asImageBitmap()`) 캐싱, 코루틴 취소 시 C++ `AndroidBitmap_lockPixels` Use-After-Recycle 경합을 유발하던 수동 `bitmap.recycle()` 제거(ART `NativeAllocationRegistry` 결정적 회수).
+       - `TileRenderScheduler.kt` (신규): `isDocumentConfigured` 게이팅(초기 `A4_PAGE` 이중 타일 파동 차단), vsync 병합(`ChoreographerFrameScheduler`), 일시 실패 유한 백오프 재시도(`DEFAULT_MAX_TILE_RETRIES = 2`), 무효화 stale 판정, `onWindowVisible()`/`onCacheTrimmed()` 자동 복구.
+       - `LibreInputHostView.kt` (신규): `setWillNotDraw(true)` 투명 Android `View`로 축소해 한글 IME(`LokInputConnection` + `CursorAnchorInfo`)·하드웨어 키·드래그 앤 드롭(`TextPillDragShadowBuilder`)·`Magnifier`·창 가시성 복귀만 전담. 기존 `LibreTiledSurfaceView.kt` 삭제.
+       - `DocumentTiledSurface.kt`: 순수 Compose `DocumentTilesCanvas`(`Modifier.clipToBounds()`, 경계 내 `drawRect` 배경, 3패스 타일 합성 시 `scratchExactPlacements`/`scratchExactTiles` 재사용으로 프레임당 임시 컬렉션 할당 0, `viewportRevision`·`tileRevision`을 draw 단계에서만 구독) 및 `Modifier.onSizeChanged` 기반 뷰포트 크기 보고로 전환.
+    3. **전 레이어 클리핑 격리 & 네이티브 `Bitmap` 경합 제거**:
+       - `SelectionOverlayCanvas.kt`, `CalcHeadersOverlay.kt`, `CommentPinsOverlay.kt`, `EditorAdaptiveWorkspace.kt`, `EditorScreen.kt`에 `Modifier.clipToBounds()` 적용.
+       - `PartImageRenderer.kt`: 수동 `software.recycle()` 제거.
+    4. **DayNight 테마 · 동적 `SystemBarStyle` · `MainActivity` 설정 변경 동기화 (`app`)**:
+       - `res/values/{colors,themes}.xml`·`res/values-night/{colors,themes}.xml` DayNight 창 배경/테마 분리.
+       - `SystemBarThemeSync.kt` (신규) + `MainActivity.kt`·`DocumentActivity.kt`: `LibreTheme` 다크/라이트 상태와 `enableEdgeToEdge` 시스템 바 스타일 동적 동기화.
+       - `AndroidManifest.xml`: `@style/Theme.LibreProject` 적용 및 `MainActivity` `configChanges`에 `uiMode|density|fontScale|fontWeightAdjustment|layoutDirection` 추가.
+    5. **회귀 테스트 및 검증 결과**:
+       - `TileRenderSchedulerTest.kt` (+1 스위트, +5건): 초기 `A4_PAGE` 이중 파동 차단, 일시 실패 유한 백오프 재시도 및 창 복귀 시 예산 초기화, 재시도 복구 리드로우, 렌더 중 무효화 stale 재요청, 프리페치 타일 화면 진입 시 즉시 리드로우.
+       - `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **46개 스위트 · 342건 / 실패 0 / 오류 0 / 스킵 0** (`117954f` 대비 +1 스위트 / +5건). **`main`은 미완성 코드 없음.**
+  - **다음 작업 인계 (T2 → T3 → T4, 단계별 사용자 확인 후 순차 진행)**:
+    - **T2 (태블릿 헤더·메뉴·크롬 UX 재정비)**:
+      - `LibreMenuBar`를 `Scaffold.topBar`(`EditorTopBar` 직하단)으로 승격해 본문 캔버스와 물리적 격리 + 슬림화(`~38dp`).
+      - 태블릿 Calc 4단 과밀(`TopAppBar`+`LibreMenuBar`+`CalcToolbarStrip`+`CalcFormulaBar`) 해소 및 키보드/단신 창 적응형 축소.
+      - `EditorTopBar` Medium/Compact 액션 균형(`Compact` `Search` 복구, `Medium` 액션 8개 과밀 완화).
+      - `HomeScreen` `LargeTopAppBar` 2줄 잘림 해소·스크롤 연동·`LazyVerticalGrid` 하단 FAB 여백(`88dp`) 및 태블릿 최대 폭 적용.
+    - **T3 (미번들 `.ui` 명령 전량 제거 & 파일 호환·SAF 안정화)**:
+      - `ARCHITECTURE.md`에 프리빌트 `26.2.7.3` 9개 `.ui` 파일 제약 정책 명시.
+      - `LibreMenuCatalog.kt`·`CalcFunctionWizardSheet`·`DigitalSignatureSheet` 및 추가 감사 7개 파일(`EditorRoute.kt`, `WriterInspectorDecks.kt`, `InPlaceOleContextualBar.kt`, `CalcToolbarStrip.kt`, `CalcDataAndStylesDecks.kt`, `ImpressDrawDeckPanels.kt`, `DrawShapeToolbarStrip.kt`, `StarMathEditorPanel.kt`, `SharedInspectorDecks.kt`)의 미번들 `.ui` 대화상자 UNO 명령 전량 제거 후 실동작 파라미터 UNO + 네이티브 Compose 다이얼로그(표 크기 지정 삽입·하이퍼링크·특수문자·책갈피 등)로 대체.
+      - `OoxmlPackageBuilder.kt` ECMA-376 누락 보완(`PPTX_THEME_XML` 스타일 각 3개 이상, `PPTX_SLIDE_MASTER_XML` `<p:txStyles>`, `XLSX_STYLES_XML` `<cellStyles>`).
+      - `HomeScreen.kt`(`pendingSafCreate`)·`EditorRoute.kt`(`pendingExportFormat`/`pendingSaveAsFormat`/`pendingEditableCopyFormat`) `rememberSaveable` 전환.
+    - **T4 (성능 최적화 & 최종 검증)**:
+      - 팬 관성 플링(`VelocityTracker` + `DecayAnimation`) 및 핀치 줌 120fps 폴백 렌더(핀치 정지 시 단일 타일 갱신).
+      - `LibreApplication` 백그라운드 에셋 사전 전개 — `LokRuntimeAssetUnpacker.ensureUnpacked()`에 `synchronized` 단일 비행 락 + 임시 파일 원자 교체 필수 동반(`ACTION_VIEW`·`NativeLokBridge.initialize` 동시 진입 손상 방지).
+      - `PartImageRenderer.kt` `zoomMilli = 0` 취소 면제 및 썸네일(`P2`)·슬라이드쇼(`P1`) 우선순위 분리.
+    - *(※ 사용자 선호: 요청 전 Release APK 빌드 선제안 금지.)*
+
+- **직전 진단 기록 (2026-12-15, `117954f`, T1 완료 / T2~T4 대기)**:
+  - **사용자 실기기(태블릿) 제보 증상**: `LibreProject-1.0.0-android-release-20261215-043144-6868455.apk` 실행 시 문서 편집 화면에서 화면 깨짐·상단 헤더 메뉴 실종(홈 화면 정상), 오류 악화, 태블릿 최적화 부족. 위 T1~T4 묶음으로 순차 해결 중.
 
 - **현재 작업 브랜치 및 빌드 상태**
   - **브랜치**: `main`. 묶음 1~4-⑮ = `df3ca05`, 빌드 스크립트 복구·테스트 서명 = `ec06b22`, 전체 재점검 후속 = `82cf044`, 캔버스 High ②③④ = `12652ec`, Calc 패치 보관 = `cd4aa4e`, Full LOK 계획·README 정정 = `e2391db`·`5e34a41`, **2026-12-14 Full LOK 26.2.7.3 통합(1~4단계) + 전체 High/Medium 수정 + 인스펙터 덱 공통화 + 미사용 코드 정리 = `45388e9`**, **2026-12-14 전체 재점검(약 120건) 인계서 작성 + 묶음 R1 수정 = `1883446`**, **2026-12-14 R1 회귀 테스트(+16건) + 묶음 R2(+8건) + 묶음 R3(+15건, +1 스위트) + 묶음 R4(+19건, +4 스위트) 전체 완료 및 `origin/main` 반영**. **main은 미완성 코드 없음(전체 44개 스위트 · 313건 단위 테스트 + `verifyModuleDependencies` + `:app:hiltJavaCompileDebug` + NDK 27 C++20 JNI 양 ABI 교차 컴파일 통과).**

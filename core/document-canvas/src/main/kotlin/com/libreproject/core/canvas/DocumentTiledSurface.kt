@@ -2,6 +2,7 @@ package com.libreproject.core.canvas
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -18,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,7 +27,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -34,13 +42,15 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
-import kotlin.math.abs
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.libreproject.core.common.TwipConverter
@@ -58,11 +68,14 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Hardware-accelerated SurfaceView compositor consuming Zero-Copy AHardwareBuffer tiles
- * directly from LokEngineGateway with zero Compose recompositions during pan/zoom,
- * paired with a Hangul/CJK composing [LokInputConnection] and [SelectionOverlayCanvas].
+ * Pure Compose Draw-Phase document tile compositor (ADR-04) consuming immutable native-heap
+ * `ARGB_8888` tiles directly from [LokEngineGateway] with zero Compose recompositions during
+ * 60/120fps pan and pinch-zoom, paired with a no-draw [LibreInputHostView] (Hangul/CJK IME,
+ * hardware keys, Drag & Drop, Magnifier) and [SelectionOverlayCanvas].
  */
 @Composable
 fun DocumentTiledSurface(
@@ -102,7 +115,9 @@ fun DocumentTiledSurface(
     val scope = rememberCoroutineScope()
     val tileCache = remember(session.sessionId) { HardwareBufferTileCache() }
     val viewportRevision = remember(session.sessionId) { mutableLongStateOf(0L) }
+    val tileRevision = remember(session.sessionId) { mutableLongStateOf(0L) }
     var activeHoverIcon by remember(session.sessionId) { mutableStateOf(PointerIcon.Default) }
+    var lastViewportHeight by remember(session.sessionId) { mutableIntStateOf(0) }
 
     val latestSession by rememberUpdatedState(session)
     val latestViewportController by rememberUpdatedState(viewportController)
@@ -122,7 +137,20 @@ fun DocumentTiledSurface(
     val latestOnDroppedText by rememberUpdatedState(onDroppedText)
     val latestOnDroppedImageUri by rememberUpdatedState(onDroppedImageUri)
 
-    val surfaceViewHolder = remember(session.sessionId) { arrayOfNulls<LibreTiledSurfaceView>(1) }
+    val tileScheduler = remember(session.sessionId) {
+        TileRenderScheduler(
+            session = session,
+            viewportController = viewportController,
+            executor = AndroidTileRenderExecutor(tileCache, lokEngineGateway),
+            cancelPendingTiles = { sid, zoom, bounds ->
+                lokEngineGateway.cancelPendingTiles(sid, zoom, bounds)
+            },
+            scope = scope,
+            onTilesVisualChanged = { tileRevision.longValue += 1L },
+        )
+    }
+
+    val inputHostViewHolder = remember(session.sessionId) { arrayOfNulls<LibreInputHostView>(1) }
     val inputController = remember(session.sessionId) {
         LokInputController(
             sessionIdProvider = { latestSession.sessionId },
@@ -132,42 +160,36 @@ fun DocumentTiledSurface(
             scope = scope,
             onHardwareShortcut = { cmd -> latestOnHardwareShortcut(cmd) },
             onDocumentEdited = { latestOnDocumentEdited() },
-            onCompositionStateChanged = { _, _ -> surfaceViewHolder[0]?.onImeCompositionChanged() },
+            onCompositionStateChanged = { _, _ -> inputHostViewHolder[0]?.onImeCompositionChanged() },
         )
     }
 
     val inputSequencer = remember(session.sessionId) { CanvasInputSequencer(scope, inputController) }
 
     val canvasColors = DocumentCanvasColors.current()
-    val surfaceView = remember(session.sessionId) {
-        LibreTiledSurfaceView(
+    val inputHostView = remember(session.sessionId) {
+        LibreInputHostView(
             context = context,
             session = session,
-            lokEngineGateway = lokEngineGateway,
             viewportController = viewportController,
-            tileCache = tileCache,
             inputController = inputController,
-            scope = scope,
             onDroppedText = { text, tx, ty -> inputSequencer.submit { latestOnDroppedText(text, tx, ty) } },
             onDroppedImageUri = { uriRaw, tx, ty, onSourceReleased ->
                 inputSequencer.submit { latestOnDroppedImageUri(uriRaw, tx, ty, onSourceReleased) }
             },
+            onWindowVisible = { tileScheduler.onWindowVisible() },
         ).also { view ->
-            surfaceViewHolder[0] = view
+            inputHostViewHolder[0] = view
             inputSequencer.onCompositionCommitted = view::restartImeInput
-            view.focusRectProvider = {
-                val overlay = latestSelectionOverlay
-                overlay.caretRect?.takeIf { overlay.isCaretVisible } ?: overlay.cellCursor?.bounds
-            }
         }
     }
 
-    LaunchedEffect(surfaceView, selectionOverlay) {
-        surfaceView.updateSelectionOverlay(selectionOverlay)
+    LaunchedEffect(inputHostView, selectionOverlay) {
+        inputHostView.updateSelectionOverlay(selectionOverlay)
     }
 
     DisposableEffect(canvasInputBridge, inputSequencer) {
-        canvasInputBridge?.attach(inputSequencer, focusCanvas = surfaceView::restoreFocusWithoutIme)
+        canvasInputBridge?.attach(inputSequencer, focusCanvas = inputHostView::restoreFocusWithoutIme)
         onDispose { canvasInputBridge?.detach(inputSequencer) }
     }
 
@@ -190,7 +212,8 @@ fun DocumentTiledSurface(
         session.documentSizeTwips,
         session.isReadOnly,
     ) {
-        surfaceView.updateViewportController(viewportController)
+        inputHostView.updateViewportController(viewportController)
+        tileScheduler.updateViewportController(viewportController)
         viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
         // A newly shown document starts fitted to its real width (pages, slides). Calc starts at 100%:
         // a sheet fitted to the screen shrinks its cells to unreadable sizes on a phone.
@@ -204,11 +227,11 @@ fun DocumentTiledSurface(
             initialZoomMilli = if (isNewSession && isCalc) TwipConverter.ZOOM_100_MILLI else null,
         )
         configuredSessionId[0] = session.sessionId
-        surfaceView.updateSession(session)
+        inputHostView.updateSession(session)
         if (session.isReadOnly) {
-            surfaceView.hideSoftKeyboard()
+            inputHostView.hideSoftKeyboard()
         }
-        surfaceView.requestRedrawAndTiles()
+        tileScheduler.markDocumentConfigured(session)
         onZoomChanged(viewportController.currentSnapshot().zoomMilli)
     }
 
@@ -218,7 +241,7 @@ fun DocumentTiledSurface(
             .collect { event ->
                 when (event) {
                     is LokCallbackEvent.InvalidateTiles -> {
-                        surfaceView.invalidateTiles(event.partIndex, event.dirtyRect)
+                        tileScheduler.invalidateTiles(event.partIndex, event.dirtyRect)
                     }
                     is LokCallbackEvent.DocumentSizeOrPartsChanged -> {
                         latestViewportController.configureDocument(
@@ -226,7 +249,7 @@ fun DocumentTiledSurface(
                             partIndex = event.currentPart,
                             fitToWidth = false,
                         )
-                        surfaceView.requestRedrawAndTiles()
+                        tileScheduler.scheduleDispatch()
                     }
                     else -> Unit
                 }
@@ -235,21 +258,23 @@ fun DocumentTiledSurface(
 
     // Bind the revision listener independently of the session/input lifecycle so even if a caller
     // swaps ViewportController (or density updates), inputSequencer/inputController are never closed
-    // prematurely and the surface stays synced to the active controller.
-    DisposableEffect(viewportController, surfaceView) {
-        surfaceView.updateViewportController(viewportController)
-        // Every viewport change reaches the tiles here, whoever made it: gestures, toolbar and keyboard
-        // zoom (which only talk to the controller), keeping the caret in view, size reports, DPI shifts.
+    // prematurely and the compositor stays synced to the active controller.
+    DisposableEffect(viewportController, tileScheduler, inputHostView) {
+        inputHostView.updateViewportController(viewportController)
+        tileScheduler.updateViewportController(viewportController)
+        // Every viewport change reaches both Compose draw layers and the tile scheduler here,
+        // whoever made it: gestures, toolbar/keyboard zoom, keeping the caret in view, size reports, DPI shifts.
         viewportController.setRevisionListener {
             viewportRevision.longValue += 1L
-            surfaceView.onViewportTransformed()
+            tileScheduler.onViewportTransformed()
+            inputHostView.notifyViewportChanged()
         }
         onDispose {
             viewportController.setRevisionListener(null)
         }
     }
 
-    DisposableEffect(session.sessionId, tileCache) {
+    DisposableEffect(session.sessionId, tileCache, tileScheduler) {
         val trimCallbacks = object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
                 val visibleKeys = latestViewportController
@@ -258,7 +283,7 @@ fun DocumentTiledSurface(
                 val reclaimed = tileCache.trimForMemoryLevel(level, visibleKeys)
                 scope.launch {
                     if (reclaimed > 0) {
-                        surfaceView.requestRedrawAndTiles()
+                        tileScheduler.onCacheTrimmed()
                     }
                     lokEngineGateway.trimNativeMemory(level)
                 }
@@ -274,8 +299,9 @@ fun DocumentTiledSurface(
         context.applicationContext.registerComponentCallbacks(trimCallbacks)
         onDispose {
             context.applicationContext.unregisterComponentCallbacks(trimCallbacks)
-            surfaceView.dismissMagnifier()
-            surfaceView.hideSoftKeyboard()
+            tileScheduler.close()
+            inputHostView.dismissMagnifier()
+            inputHostView.hideSoftKeyboard()
             inputSequencer.close()
             inputController.close()
             tileCache.clearAll()
@@ -283,10 +309,40 @@ fun DocumentTiledSurface(
     }
 
     val lastTapTracker = remember(session.sessionId) { TapHistoryTracker() }
+    val scratchExactPlacements = remember(session.sessionId) { ArrayList<TilePlacement>(64) }
+    val scratchExactTiles = remember(session.sessionId) { ArrayList<HardwareBufferTileCache.CachedTile>(64) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { intSize ->
+                val w = intSize.width
+                val h = intSize.height
+                if (w <= 0 || h <= 0) return@onSizeChanged
+                val shrank = lastViewportHeight in (h + 1)..Int.MAX_VALUE
+                lastViewportHeight = h
+                tileCache.adaptCapacityForViewport(w, h)
+                val zoomBefore = latestViewportController.currentSnapshot().zoomMilli
+                latestViewportController.updateViewportSize(w, h, fitWidthIfUnset = true)
+                val zoomAfter = latestViewportController.currentSnapshot().zoomMilli
+                if (zoomAfter != zoomBefore && tileScheduler.isDocumentConfigured) {
+                    latestOnZoomChanged(zoomAfter)
+                }
+                // The keyboard (or a bar above it) took space: bring the caret / active cell back into view.
+                if (shrank) {
+                    val overlay = latestSelectionOverlay
+                    val focus = overlay.caretRect?.takeIf { overlay.isCaretVisible }
+                        ?: overlay.cellCursor?.bounds
+                    if (focus != null) {
+                        latestViewportController.ensureVisible(
+                            focus,
+                            marginPx = FOCUS_MARGIN_DP * density.density,
+                        )
+                    }
+                }
+                inputHostView.notifyViewportChanged()
+            }
             .semantics {
                 if (canvasAccessibilityDescription.isNotBlank()) {
                     contentDescription = canvasAccessibilityDescription
@@ -339,7 +395,7 @@ fun DocumentTiledSurface(
                 }
             }
             .pointerInput(session.sessionId) {
-                // Pinch-zoom and pan run purely on ViewportController / SurfaceView without pushing
+                // Pinch-zoom and pan run purely on ViewportController / Draw-Phase Canvas without pushing
                 // per-frame zoomPercent updates into Compose UiState; notify onZoomChanged once settled.
                 awaitEachGesture {
                     var zoomAccum = 1f
@@ -443,7 +499,7 @@ fun DocumentTiledSurface(
                             ty.value in graphicBounds.y.value..graphicBounds.bottom.value
                         if (hitGraphicOrOle && !latestSession.isReadOnly) {
                             inputSequencer.submit { latestOnDocumentDoubleTap(tx, ty) }
-                            surfaceView.requestFocusAndShowIme()
+                            inputHostView.requestFocusAndShowIme()
                         } else {
                             val currentZoom = latestViewportController.currentSnapshot().zoomMilli
                             val targetFactor = if (currentZoom < 1500) 1.6f else 0.625f
@@ -454,7 +510,7 @@ fun DocumentTiledSurface(
                         lastTapTracker.record(upTimeMs, upEventPos.x, upEventPos.y)
                         inputSequencer.submit { latestOnDocumentTap(tx, ty) }
                         if (!latestSession.isReadOnly) {
-                            surfaceView.requestFocusAndShowIme()
+                            inputHostView.requestFocusAndShowIme()
                         }
                     }
                 }
@@ -480,13 +536,13 @@ fun DocumentTiledSurface(
                     lastPoint = longPress.position
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                     sendLongPress(LongPressDragPhase.START, lastPoint)
-                    surfaceView.showMagnifier(lastPoint.x, lastPoint.y)
+                    inputHostView.showMagnifier(lastPoint.x, lastPoint.y)
                     var lifted = false
                     try {
                         lifted = drag(longPress.id) { change ->
                             lastPoint = change.position
                             sendLongPress(LongPressDragPhase.MOVE, change.position)
-                            surfaceView.showMagnifier(change.position.x, change.position.y)
+                            inputHostView.showMagnifier(change.position.x, change.position.y)
                             change.consume()
                         }
                         if (lifted) {
@@ -495,24 +551,37 @@ fun DocumentTiledSurface(
                     } finally {
                         // Lifted: END. Taken over by another detector, or the gesture scope cancelled
                         // (new session, canvas leaving): CANCEL, so the engine still gets its release.
-                        surfaceView.dismissMagnifier()
+                        inputHostView.dismissMagnifier()
                         sendLongPress(if (lifted) LongPressDragPhase.END else LongPressDragPhase.CANCEL, lastPoint)
                     }
                 }
             },
     ) {
         // Key AndroidView by sessionId so switching sessions (Save As, Edit as Copy, Conflict Reload)
-        // unmounts the old view and mounts the freshly created LibreTiledSurfaceView + tileCache + IME controller.
+        // unmounts the old view and mounts the freshly created no-draw LibreInputHostView + IME controller.
         key(session.sessionId) {
             AndroidView(
-                factory = { surfaceView },
-                modifier = Modifier.fillMaxSize(),
+                factory = { inputHostView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds(),
                 update = { view ->
                     view.updateViewportController(viewportController)
-                    view.setCanvasColors(canvasColors)
                 },
             )
         }
+        DocumentTilesCanvas(
+            session = session,
+            viewportController = viewportController,
+            tileCache = tileCache,
+            tileScheduler = tileScheduler,
+            canvasColors = canvasColors,
+            viewportRevisionProvider = { viewportRevision.longValue },
+            tileRevisionProvider = { tileRevision.longValue },
+            scratchExactPlacements = scratchExactPlacements,
+            scratchExactTiles = scratchExactTiles,
+            modifier = Modifier.fillMaxSize(),
+        )
         SelectionOverlayCanvas(
             overlay = selectionOverlay,
             viewportController = viewportController,
@@ -520,8 +589,8 @@ fun DocumentTiledSurface(
             onHandleDrag = { handle, action, tx, ty ->
                 inputSequencer.submit { latestOnSelectionHandleDrag(handle, action, tx, ty) }
             },
-            onMagnifierUpdate = { xPx, yPx -> surfaceView.showMagnifier(xPx, yPx) },
-            onMagnifierDismiss = { surfaceView.dismissMagnifier() },
+            onMagnifierUpdate = { xPx, yPx -> inputHostView.showMagnifier(xPx, yPx) },
+            onMagnifierDismiss = { inputHostView.dismissMagnifier() },
             isReadOnly = session.isReadOnly,
             modifier = Modifier.fillMaxSize(),
         )
@@ -550,6 +619,171 @@ fun DocumentTiledSurface(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+/**
+ * Pure Compose Draw-Phase 3-pass tile compositor (ADR-04).
+ * Reads [viewportRevisionProvider] and [tileRevisionProvider] strictly inside [Canvas] draw scope
+ * so 60/120fps pan/zoom and streaming tile completions trigger zero Compose recompositions and
+ * stay strictly clipped inside the canvas bounds (`Modifier.clipToBounds()`).
+ */
+@Composable
+private fun DocumentTilesCanvas(
+    session: DocumentSession,
+    viewportController: ViewportController,
+    tileCache: HardwareBufferTileCache,
+    tileScheduler: TileRenderScheduler,
+    canvasColors: DocumentCanvasColors,
+    viewportRevisionProvider: () -> Long,
+    tileRevisionProvider: () -> Long,
+    scratchExactPlacements: ArrayList<TilePlacement>,
+    scratchExactTiles: ArrayList<HardwareBufferTileCache.CachedTile>,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds(),
+    ) {
+        // Subscribe strictly in draw phase (ADR-02: zero recompositions).
+        viewportRevisionProvider()
+        tileRevisionProvider()
+
+        // Bounded desk fill (never unbounded native canvas.drawColor).
+        drawRect(color = canvasColors.desk, topLeft = Offset.Zero, size = size)
+
+        val snapshot = viewportController.currentSnapshot()
+        if (snapshot.viewportWidthPx <= 0 || snapshot.viewportHeightPx <= 0) return@Canvas
+
+        val hasInsets = snapshot.contentInsetLeftPx > 0f || snapshot.contentInsetTopPx > 0f
+        if (hasInsets) {
+            clipRect(
+                left = snapshot.contentInsetLeftPx,
+                top = snapshot.contentInsetTopPx,
+                right = size.width,
+                bottom = size.height,
+            ) {
+                drawThreePassDocumentTiles(
+                    session = session,
+                    snapshot = snapshot,
+                    viewportController = viewportController,
+                    tileCache = tileCache,
+                    tileScheduler = tileScheduler,
+                    canvasColors = canvasColors,
+                    exactPlacements = scratchExactPlacements,
+                    exactTiles = scratchExactTiles,
+                )
+            }
+        } else {
+            drawThreePassDocumentTiles(
+                session = session,
+                snapshot = snapshot,
+                viewportController = viewportController,
+                tileCache = tileCache,
+                tileScheduler = tileScheduler,
+                canvasColors = canvasColors,
+                exactPlacements = scratchExactPlacements,
+                exactTiles = scratchExactTiles,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawThreePassDocumentTiles(
+    session: DocumentSession,
+    snapshot: ViewportSnapshot,
+    viewportController: ViewportController,
+    tileCache: HardwareBufferTileCache,
+    tileScheduler: TileRenderScheduler,
+    canvasColors: DocumentCanvasColors,
+    exactPlacements: ArrayList<TilePlacement>,
+    exactTiles: ArrayList<HardwareBufferTileCache.CachedTile>,
+) {
+    val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = false)
+    exactPlacements.clear()
+    exactTiles.clear()
+    var hasMissingVisible = false
+    var needsTileDispatch = false
+
+    // Pass 1: partition cached exact tiles and paint placeholders for missing tiles.
+    for (i in placements.indices) {
+        val placement = placements[i]
+        val cached = tileCache.get(placement.key)
+        val image = cached?.imageBitmap
+        if (cached != null && image != null && cached.bitmap?.isRecycled != true) {
+            exactPlacements.add(placement)
+            exactTiles.add(cached)
+        } else {
+            hasMissingVisible = true
+            if (tileScheduler.shouldRequestTile(placement.key)) {
+                needsTileDispatch = true
+            }
+            val tileSize = placement.key.pixelSize.toFloat()
+            val topLeft = Offset(placement.screenLeftPx, placement.screenTopPx)
+            val tileBoxSize = Size(tileSize, tileSize)
+            drawRect(color = canvasColors.tilePlaceholder, topLeft = topLeft, size = tileBoxSize)
+            drawRect(color = canvasColors.tileBorder, topLeft = topLeft, size = tileBoxSize, style = Stroke(width = 1f))
+        }
+    }
+
+    // Pass 2: draw prior-zoom cached tiles scaled into place so pinch-zoom never flickers placeholders.
+    if (hasMissingVisible) {
+        val visibleBounds = viewportController.visibleDocumentTwipRect()
+        val fallbacks = tileCache.findFallbackTiles(
+            viewId = session.primaryViewId,
+            partIndex = snapshot.partIndex,
+            bounds = visibleBounds,
+            currentZoomMilli = snapshot.zoomMilli,
+        )
+        if (fallbacks.isNotEmpty()) {
+            val docRect = viewportController.documentTwipRectToScreenRect(snapshot.documentSizeTwips)
+            clipRect(
+                left = docRect.left,
+                top = docRect.top,
+                right = docRect.right,
+                bottom = docRect.bottom,
+            ) {
+                for (i in fallbacks.indices) {
+                    val fallback = fallbacks[i]
+                    val image = fallback.imageBitmap ?: continue
+                    if (fallback.bitmap?.isRecycled == true) continue
+                    val mapped = viewportController.documentTwipRectToScreenRect(fallback.key.tileTwipRect)
+                    val dstLeft = mapped.left.roundToInt()
+                    val dstTop = mapped.top.roundToInt()
+                    val dstW = mapped.right.roundToInt() - dstLeft
+                    val dstH = mapped.bottom.roundToInt() - dstTop
+                    if (dstW > 0 && dstH > 0) {
+                        drawImage(
+                            image = image,
+                            dstOffset = IntOffset(dstLeft, dstTop),
+                            dstSize = IntSize(dstW, dstH),
+                            filterQuality = FilterQuality.Low,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 3: crisp pixel-aligned exact-zoom tiles paint over any fallback backdrop.
+    for (i in exactPlacements.indices) {
+        val placement = exactPlacements[i]
+        val cached = exactTiles[i]
+        val image = cached.imageBitmap ?: continue
+        if (cached.bitmap?.isRecycled == true) continue
+        val tilePx = placement.key.pixelSize
+        drawImage(
+            image = image,
+            dstOffset = IntOffset(placement.screenLeftPx.roundToInt(), placement.screenTopPx.roundToInt()),
+            dstSize = IntSize(tilePx, tilePx),
+            filterQuality = FilterQuality.None,
+        )
+    }
+
+    // Self-heal if the OS evicted tiles (e.g. TRIM_MEMORY_BACKGROUND) and resumed straight into draw.
+    if (needsTileDispatch) {
+        tileScheduler.scheduleDispatch()
     }
 }
 

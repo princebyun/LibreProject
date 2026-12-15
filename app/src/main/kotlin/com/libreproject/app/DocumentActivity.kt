@@ -9,6 +9,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import com.libreproject.core.designsystem.LibreTheme
@@ -52,8 +53,10 @@ class DocumentActivity : ComponentActivity() {
         updateWindowTaskLabel(fileName.ifBlank { inferredFamily.name })
 
         setContent {
+            val darkTheme = isSystemInDarkTheme()
+            SyncSystemBarsWithTheme(darkTheme = darkTheme)
             val windowSizeClass = calculateWindowSizeClass(this)
-            LibreTheme {
+            LibreTheme(darkTheme = darkTheme) {
                 if (inferredFamily == DocumentFamily.BASE) {
                     BaseStudioRoute(
                         documentUri = documentUri,

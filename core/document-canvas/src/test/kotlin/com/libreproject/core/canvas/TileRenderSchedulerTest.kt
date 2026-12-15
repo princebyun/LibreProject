@@ -1,0 +1,356 @@
+package com.libreproject.core.canvas
+
+import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentPart
+import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.TileKey
+import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.ViewId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TileRenderSchedulerTest {
+
+    private class ManualFrameScheduler : FrameDispatchScheduler {
+        private var pending: (() -> Unit)? = null
+        var scheduledCount: Int = 0
+            private set
+        var cancelledCount: Int = 0
+            private set
+
+        override fun schedule(onFrame: () -> Unit) {
+            if (pending != null) return
+            scheduledCount++
+            pending = onFrame
+        }
+
+        override fun cancel() {
+            if (pending != null) {
+                pending = null
+                cancelledCount++
+            }
+        }
+
+        fun runFrameIfScheduled(): Boolean {
+            val block = pending ?: return false
+            pending = null
+            block()
+            return true
+        }
+    }
+
+    private class FakeTileRenderExecutor(
+        private val onRender: suspend (TileKey, Boolean, () -> Boolean) -> TileRenderOutcome,
+    ) : TileRenderExecutor {
+        val cache = LinkedHashSet<TileKey>()
+        val requestedKeys = mutableListOf<TileKey>()
+        var invalidatedCount = 0
+
+        override fun hasCached(key: TileKey): Boolean = key in cache
+
+        override fun invalidate(partIndex: Int, dirtyRect: TwipRect?) {
+            invalidatedCount++
+            cache.removeAll { key ->
+                key.partIndex == partIndex && (dirtyRect == null || key.tileTwipRect.intersects(dirtyRect))
+            }
+        }
+
+        override fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int) = Unit
+
+        override suspend fun renderTile(
+            sessionId: SessionId,
+            key: TileKey,
+            isPrefetch: Boolean,
+            canCommit: () -> Boolean,
+        ): TileRenderOutcome {
+            requestedKeys += key
+            val outcome = onRender(key, isPrefetch, canCommit)
+            if (outcome == TileRenderOutcome.COMMITTED) {
+                cache += key
+            }
+            return outcome
+        }
+    }
+
+    private fun sampleSession(
+        size: TwipRect = TwipRect(Twip.ZERO, Twip.ZERO, Twip(15_875L), Twip(8_930L)),
+    ): DocumentSession = DocumentSession(
+        sessionId = SessionId("s1"),
+        primaryViewId = ViewId(0),
+        originUri = DocumentUri("file:///deck.pptx"),
+        workingFilePath = "/tmp/deck.pptx",
+        displayName = "deck.pptx",
+        mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        family = DocumentFamily.IMPRESS,
+        pageOrPartCount = 1,
+        currentPartIndex = 0,
+        parts = listOf(DocumentPart(0, "Slide 1", "h0")),
+        documentSizeTwips = size,
+        isReadOnly = false,
+        isModified = false,
+        signatureState = SignatureState.NONE,
+    )
+
+    @Test
+    fun beforeDocumentConfigured_viewportSizeChangeDoesNotFirePrematureA4TileWave() = runTest {
+        val session = sampleSession()
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        val frames = ManualFrameScheduler()
+        var cancelCalls = 0
+        var visualChanges = 0
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> cancelCalls++ },
+            scope = this,
+            onTilesVisualChanged = { visualChanges++ },
+            frameScheduler = frames,
+        )
+        controller.setRevisionListener { scheduler.onViewportTransformed() }
+
+        // Layout sizes the viewport before LaunchedEffect configures the real slide dimensions.
+        controller.updateViewportSize(widthPx = 1080, heightPx = 720, fitWidthIfUnset = true)
+        assertFalse(scheduler.isDocumentConfigured)
+        assertEquals(0, frames.scheduledCount)
+        assertEquals(0, cancelCalls)
+        assertTrue(executor.requestedKeys.isEmpty())
+
+        // Now LaunchedEffect configures the real slide size and marks the document configured.
+        controller.configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = true, resetScroll = true)
+        scheduler.markDocumentConfigured(session)
+        val realZoom = controller.currentSnapshot().zoomMilli
+
+        assertTrue(scheduler.isDocumentConfigured)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+
+        assertTrue(executor.requestedKeys.isNotEmpty())
+        assertTrue(
+            "Every initial tile must use the real configured zoom ($realZoom), never premature A4 zoom",
+            executor.requestedKeys.all { it.zoomMilli == realZoom },
+        )
+        assertTrue(visualChanges > 0)
+        scheduler.close()
+    }
+
+    @Test
+    fun transientTileFailure_retriesUpToMaxRetriesAndThenStopsLooping() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        var attempts = 0
+        val executor = FakeTileRenderExecutor { _, _, _ ->
+            attempts++
+            TileRenderOutcome.FAILED
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+            maxRetries = 2,
+            retryDelayBaseMs = 100L,
+        )
+
+        scheduler.markDocumentConfigured(session)
+        // Initial attempt (1)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(1, attempts)
+
+        // Backoff retry #1 (100ms) does not fire prematurely, then fires at 100ms -> attempt 2
+        advanceTimeBy(99L)
+        runCurrent()
+        assertFalse(frames.runFrameIfScheduled())
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(2, attempts)
+
+        // Backoff retry #2 (200ms) -> attempt 3 (exhausts maxRetries=2)
+        advanceTimeBy(200L)
+        runCurrent()
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(3, attempts)
+
+        // Further frames / draw queries must not spin infinitely.
+        val key = controller.computeTileGrid(session.primaryViewId, includePrefetchRing = false).first().key
+        assertFalse(scheduler.shouldRequestTile(key))
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertFalse(frames.runFrameIfScheduled())
+        assertEquals(3, attempts)
+
+        // Returning window to VISIBLE resets failure budget and allows recovery.
+        scheduler.onWindowVisible()
+        assertTrue(scheduler.shouldRequestTile(key))
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(4, attempts)
+        // Drain pending retry coroutine cleanly after closing scheduler.
+        scheduler.close()
+        advanceTimeBy(500L)
+        runCurrent()
+    }
+
+    @Test
+    fun transientTileFailure_recoversOnSecondAttemptAndTriggersVisualRedraw() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        var attempts = 0
+        var visualChanges = 0
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            attempts++
+            if (attempts == 1) TileRenderOutcome.FAILED
+            else if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = { visualChanges++ },
+            frameScheduler = frames,
+            maxRetries = 2,
+            retryDelayBaseMs = 50L,
+        )
+
+        scheduler.markDocumentConfigured(session)
+        val baselineVisual = visualChanges
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(1, attempts)
+        assertEquals(baselineVisual, visualChanges)
+
+        advanceTimeBy(50L)
+        runCurrent()
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(1, executor.cache.size)
+        assertEquals(baselineVisual + 1, visualChanges)
+        scheduler.close()
+    }
+
+    @Test
+    fun invalidationDuringInFlightRender_marksResultStaleAndRefetchesFreshTile() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val firstRenderGate = CompletableDeferred<Unit>()
+        var renderCalls = 0
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            renderCalls++
+            if (renderCalls == 1) {
+                firstRenderGate.await()
+            }
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+        )
+
+        scheduler.markDocumentConfigured(session)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(1, renderCalls)
+
+        // Document edits invalidate tiles while render #1 is still in flight.
+        scheduler.invalidateTiles(partIndex = 0, dirtyRect = null)
+        // Release render #1: canCommit() must now return false (STALE) and schedule render #2.
+        firstRenderGate.complete(Unit)
+        runCurrent()
+        assertEquals(0, executor.cache.size)
+
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(2, renderCalls)
+        assertEquals(1, executor.cache.size)
+        scheduler.close()
+    }
+
+    @Test
+    fun prefetchTileEnteringViewportDuringRender_notifiesVisualChangeImmediately() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000L), Twip(12_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val prefetchGate = CompletableDeferred<Unit>()
+        var visualChanges = 0
+        var prefetchStarted = 0
+        val executor = FakeTileRenderExecutor { _, isPrefetch, canCommit ->
+            if (isPrefetch) {
+                prefetchStarted++
+                prefetchGate.await()
+            }
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = { visualChanges++ },
+            frameScheduler = frames,
+        )
+
+        scheduler.markDocumentConfigured(session)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertTrue("Expected at least one speculative prefetch tile to start", prefetchStarted > 0)
+        val afterVisibleCommits = visualChanges
+
+        // Pan deep enough into the prefetch ring (col 2 starts at 512 px) before those prefetch tiles finish.
+        controller.panBy(deltaXPx = -300f, deltaYPx = 0f)
+        prefetchGate.complete(Unit)
+        runCurrent()
+
+        assertTrue(
+            "Prefetch tile that entered viewport before completing must trigger redraw",
+            visualChanges > afterVisibleCommits,
+        )
+        scheduler.close()
+    }
+}
