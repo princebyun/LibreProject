@@ -40,6 +40,8 @@ internal fun EditorBottomChrome(
     onIntent: (EditorIntent) -> Unit,
     onOpenFunctionWizard: () -> Unit,
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
+    /** Phones drop the Calc toolbar strip when the keyboard leaves little room; the formula bar stays. */
+    showCalcToolbar: Boolean = true,
 ) {
     val readySession = session.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
     val isCalc = session.family == DocumentFamily.CALC
@@ -74,16 +76,19 @@ internal fun EditorBottomChrome(
                     onOpenFunctionWizard = onOpenFunctionWizard,
                     onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
                 )
-                HorizontalDivider()
-                CalcToolbarStrip(
-                    formattingState = uiState.formattingState,
-                    calcState = uiState.calcState,
-                    isReadOnly = readySession.isReadOnly,
-                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                    onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-                    onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
-                    customFontFamilies = uiState.customFontFamilies,
-                )
+                // Chart editing swaps the strip for the chart bar, which must stay reachable.
+                if (showCalcToolbar || uiState.calcState.activeChartEditing) {
+                    HorizontalDivider()
+                    CalcToolbarStrip(
+                        formattingState = uiState.formattingState,
+                        calcState = uiState.calcState,
+                        isReadOnly = readySession.isReadOnly,
+                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                        onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                        customFontFamilies = uiState.customFontFamilies,
+                    )
+                }
             } else if (isImpressOrDraw && !readySession.isReadOnly) {
                 HorizontalDivider()
                 DrawShapeToolbarStrip(

@@ -2,6 +2,7 @@ package com.libreproject.feature.suite.calc
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,11 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,13 +36,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,13 +53,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -185,71 +195,68 @@ fun CalcFormulaBar(
         formulaFieldValue = reconcileFormulaFieldValue(formulaFieldValue, calcState.formulaInputText)
     }
 
+    // Tablets use 40dp touch targets here so the bar stays one slim row under the toolbar; phones
+    // keep the 48dp minimum (the bar sits on the keyboard and is used one-handed).
+    val minTouchTarget = if (isCompact) LocalMinimumInteractiveComponentSize.current else 40.dp
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 2.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xxs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-        ) {
-            if (isExpanded) {
-                Box {
-                    OutlinedTextField(
-                        value = draftAddress,
-                        onValueChange = { draftAddress = it.uppercase() },
-                        singleLine = true,
-                        placeholder = { Text(stringResource(R.string.suite_calc_name_box_hint)) },
-                        trailingIcon = {
-                            IconButton(onClick = { nameBoxMenuExpanded = true }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowDropDown,
-                                    contentDescription = stringResource(R.string.suite_calc_name_box_desc),
-                                )
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(
-                            onGo = {
-                                val target = draftAddress.trim()
-                                if (target.isNotEmpty()) onNavigateAddress(target)
-                            },
-                        ),
-                        modifier = Modifier.width(124.dp),
-                    )
-                    DropdownMenu(
-                        expanded = nameBoxMenuExpanded,
-                        onDismissRequest = { nameBoxMenuExpanded = false },
-                    ) {
-                        calcState.namedRanges.forEach { rangeName ->
-                            DropdownMenuItem(
-                                text = { Text(text = rangeName, fontFamily = FontFamily.Monospace) },
-                                onClick = {
-                                    nameBoxMenuExpanded = false
-                                    draftAddress = rangeName
-                                    onNavigateAddress(rangeName)
-                                },
-                            )
-                        }
-                    }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.clickable { nameBoxMenuExpanded = true },
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs)) {
-                        Text(
-                            text = calcState.activeAddressLabel.ifBlank { "A1" },
-                            style = MaterialTheme.typography.labelMedium,
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides minTouchTarget) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+            ) {
+                if (isExpanded) {
+                    Box {
+                        val nameBoxInteraction = remember { MutableInteractionSource() }
+                        val nameBoxStyle = MaterialTheme.typography.bodyMedium.copy(
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        BasicTextField(
+                            value = draftAddress,
+                            onValueChange = { draftAddress = it.uppercase() },
+                            singleLine = true,
+                            textStyle = nameBoxStyle,
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            interactionSource = nameBoxInteraction,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    val target = draftAddress.trim()
+                                    if (target.isNotEmpty()) onNavigateAddress(target)
+                                },
+                            ),
+                            modifier = Modifier
+                                .width(124.dp)
+                                .heightIn(min = DENSE_FIELD_HEIGHT),
+                            decorationBox = { innerTextField ->
+                                DenseOutlinedDecoration(
+                                    text = draftAddress,
+                                    innerTextField = innerTextField,
+                                    singleLine = true,
+                                    interactionSource = nameBoxInteraction,
+                                    placeholder = stringResource(R.string.suite_calc_name_box_hint),
+                                    placeholderStyle = nameBoxStyle,
+                                    trailingIcon = {
+                                        val nameBoxDesc = stringResource(R.string.suite_calc_name_box_desc)
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowDropDown,
+                                            contentDescription = nameBoxDesc,
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clickable(role = Role.Button, onClickLabel = nameBoxDesc) {
+                                                    nameBoxMenuExpanded = true
+                                                },
+                                        )
+                                    },
+                                )
+                            },
                         )
                         DropdownMenu(
                             expanded = nameBoxMenuExpanded,
@@ -260,88 +267,183 @@ fun CalcFormulaBar(
                                     text = { Text(text = rangeName, fontFamily = FontFamily.Monospace) },
                                     onClick = {
                                         nameBoxMenuExpanded = false
+                                        draftAddress = rangeName
                                         onNavigateAddress(rangeName)
                                     },
                                 )
                             }
                         }
                     }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.clickable { nameBoxMenuExpanded = true },
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs)) {
+                            Text(
+                                text = calcState.activeAddressLabel.ifBlank { "A1" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            DropdownMenu(
+                                expanded = nameBoxMenuExpanded,
+                                onDismissRequest = { nameBoxMenuExpanded = false },
+                            ) {
+                                calcState.namedRanges.forEach { rangeName ->
+                                    DropdownMenuItem(
+                                        text = { Text(text = rangeName, fontFamily = FontFamily.Monospace) },
+                                        onClick = {
+                                            nameBoxMenuExpanded = false
+                                            onNavigateAddress(rangeName)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            }
 
-            if (!isReadOnly) {
-                TextButton(onClick = onOpenFunctionWizard) {
-                    Text(
-                        text = stringResource(R.string.suite_calc_fx_button),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
+                if (!isReadOnly) {
+                    TextButton(onClick = onOpenFunctionWizard) {
+                        Text(
+                            text = stringResource(R.string.suite_calc_fx_button),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (!isCompact) {
+                        IconButton(onClick = onAutoSum) {
+                            Icon(
+                                imageVector = Icons.Outlined.Functions,
+                                contentDescription = stringResource(R.string.suite_calc_autosum_desc),
+                            )
+                        }
+                    }
                 }
-                if (!isCompact) {
-                    IconButton(onClick = onAutoSum) {
+
+                val multiline = isExpanded && multilineExpanded
+                val formulaInteraction = remember { MutableInteractionSource() }
+                val formulaStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                BasicTextField(
+                    value = formulaFieldValue,
+                    onValueChange = { next ->
+                        val textChanged = next.text != formulaFieldValue.text
+                        formulaFieldValue = next
+                        if (textChanged) onFormulaInputChange(next.text)
+                    },
+                    readOnly = isReadOnly,
+                    textStyle = formulaStyle,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    interactionSource = formulaInteraction,
+                    singleLine = !multiline,
+                    minLines = if (multiline) 3 else 1,
+                    maxLines = if (multiline) 5 else 1,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (!isReadOnly) onCommitFormula(formulaFieldValue.text)
+                        },
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = DENSE_FIELD_HEIGHT),
+                    decorationBox = { innerTextField ->
+                        DenseOutlinedDecoration(
+                            text = formulaFieldValue.text,
+                            innerTextField = innerTextField,
+                            singleLine = !multiline,
+                            interactionSource = formulaInteraction,
+                            placeholder = stringResource(R.string.suite_calc_formula_placeholder),
+                            placeholderStyle = formulaStyle,
+                        )
+                    },
+                )
+
+                if (!isReadOnly && (calcState.isFormulaEditing || calcState.formulaInputText != calcState.engineFormulaText)) {
+                    IconButton(onClick = onCancelFormula) {
                         Icon(
-                            imageVector = Icons.Outlined.Functions,
-                            contentDescription = stringResource(R.string.suite_calc_autosum_desc),
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.suite_calc_formula_cancel),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    IconButton(onClick = { onCommitFormula(calcState.formulaInputText) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = stringResource(R.string.suite_calc_formula_commit),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                if (isExpanded) {
+                    IconButton(onClick = { multilineExpanded = !multilineExpanded }) {
+                        Icon(
+                            imageVector = if (multilineExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = stringResource(R.string.suite_calc_formula_expand),
                         )
                     }
                 }
             }
-
-            OutlinedTextField(
-                value = formulaFieldValue,
-                onValueChange = { next ->
-                    val textChanged = next.text != formulaFieldValue.text
-                    formulaFieldValue = next
-                    if (textChanged) onFormulaInputChange(next.text)
-                },
-                readOnly = isReadOnly,
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.suite_calc_formula_placeholder),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                singleLine = !(isExpanded && multilineExpanded),
-                minLines = if (isExpanded && multilineExpanded) 3 else 1,
-                maxLines = if (isExpanded && multilineExpanded) 5 else 1,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        if (!isReadOnly) onCommitFormula(formulaFieldValue.text)
-                    },
-                ),
-                modifier = Modifier.weight(1f),
-            )
-
-            if (!isReadOnly && (calcState.isFormulaEditing || calcState.formulaInputText != calcState.engineFormulaText)) {
-                IconButton(onClick = onCancelFormula) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.suite_calc_formula_cancel),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                }
-                IconButton(onClick = { onCommitFormula(calcState.formulaInputText) }) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = stringResource(R.string.suite_calc_formula_commit),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-
-            if (isExpanded) {
-                IconButton(onClick = { multilineExpanded = !multilineExpanded }) {
-                    Icon(
-                        imageVector = if (multilineExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = stringResource(R.string.suite_calc_formula_expand),
-                    )
-                }
-            }
         }
     }
+}
+
+/** Height of the dense formula / name box fields (an OutlinedTextField is 56dp). */
+private val DENSE_FIELD_HEIGHT = 40.dp
+
+/** Outlined-field look for a [BasicTextField] with tighter padding than OutlinedTextField allows. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DenseOutlinedDecoration(
+    text: String,
+    innerTextField: @Composable () -> Unit,
+    singleLine: Boolean,
+    interactionSource: MutableInteractionSource,
+    placeholder: String,
+    placeholderStyle: TextStyle,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    val colors = OutlinedTextFieldDefaults.colors()
+    OutlinedTextFieldDefaults.DecorationBox(
+        value = text,
+        innerTextField = innerTextField,
+        enabled = true,
+        singleLine = singleLine,
+        visualTransformation = VisualTransformation.None,
+        interactionSource = interactionSource,
+        placeholder = {
+            Text(
+                text = placeholder,
+                style = placeholderStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingIcon = trailingIcon,
+        colors = colors,
+        contentPadding = OutlinedTextFieldDefaults.contentPadding(
+            start = LibreSpacing.sm,
+            top = LibreSpacing.xs,
+            end = LibreSpacing.sm,
+            bottom = LibreSpacing.xs,
+        ),
+        container = {
+            OutlinedTextFieldDefaults.Container(
+                enabled = true,
+                isError = false,
+                interactionSource = interactionSource,
+                colors = colors,
+            )
+        },
+    )
 }
 
 /**

@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,20 +53,24 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.SyncBadgeState
 
-/** Title with sync/security badges, then search, save, export, zoom, inspector and the overflow menu. */
+/**
+ * Title with sync/security badges, then the icon actions [EditorLayout.topBarActions] picks for the
+ * window width. A condensed window (keyboard open or short) uses a 48dp bar instead of 64dp.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EditorTopBar(
     uiState: EditorUiState,
     isCompact: Boolean,
+    actions: List<EditorLayout.TopBarAction>,
+    condensed: Boolean,
     dialogs: EditorDialogState,
     onIntent: (EditorIntent) -> Unit,
     onRequestExport: (ExportFormat) -> Unit,
     onZoomStep: (Int) -> Unit,
 ) {
-    var showMoreMenu by remember { mutableStateOf(false) }
-
     TopAppBar(
+        expandedHeight = if (condensed) CONDENSED_TOP_BAR_HEIGHT else TopAppBarDefaults.TopAppBarExpandedHeight,
         navigationIcon = {
             IconButton(onClick = { onIntent(EditorIntent.RequestNavigateBack) }) {
                 Icon(
@@ -75,239 +80,228 @@ internal fun EditorTopBar(
             }
         },
         title = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                uiState.session?.let { session ->
-                    // On phone widths the action icons leave ~70dp here: skip the family badge so the
-                    // document name and sync status stay readable (the bottom toolbar already shows the family).
-                    if (!isCompact) {
-                        DocumentFamilyBadge(family = session.family)
-                    }
-                    Text(
-                        text = session.displayName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .semantics { heading() },
-                    )
-                    SyncStatusPill(
-                        syncStatus = uiState.syncStatus,
-                        onClick = if (uiState.syncStatus == SyncBadgeState.CONFLICT && uiState.latestConflict != null) {
-                            { onIntent(EditorIntent.ReopenConflictDialog) }
-                        } else {
-                            null
-                        },
-                    )
-                    if (uiState.securityState.isPasswordEncrypted) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = stringResource(R.string.editor_action_encrypt),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    if (uiState.securityState.signatureState != SignatureState.NONE) {
-                        Icon(
-                            imageVector = Icons.Outlined.VerifiedUser,
-                            contentDescription = stringResource(R.string.editor_action_signature),
-                            tint = if (uiState.securityState.signatureState == SignatureState.VALID) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
+            EditorTopBarTitle(uiState = uiState, showFamilyBadge = !isCompact, onIntent = onIntent)
         },
         actions = {
-            if (uiState.session != null) {
-                val session = uiState.session
-                if (isCompact) {
-                    IconButton(onClick = { dialogs.showLibreMenuSheet = true }) {
+            val session = uiState.session ?: return@TopAppBar
+            actions.forEach { action ->
+                when (action) {
+                    EditorLayout.TopBarAction.MENU_SHEET -> IconButton(onClick = { dialogs.showLibreMenuSheet = true }) {
                         Icon(
                             imageVector = Icons.Outlined.Menu,
                             contentDescription = stringResource(R.string.editor_action_menu),
                         )
                     }
-                }
-                if (!isCompact) {
-                    IconButton(onClick = { onIntent(EditorIntent.ToggleSearchBar) }) {
+                    EditorLayout.TopBarAction.SEARCH -> IconButton(onClick = { onIntent(EditorIntent.ToggleSearchBar) }) {
                         Icon(
                             imageVector = Icons.Outlined.Search,
                             contentDescription = stringResource(R.string.editor_action_search),
-                            tint = if (uiState.searchBarState != null) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            tint = activeTint(uiState.searchBarState != null),
                         )
                     }
-                }
-
-                if (!session.isReadOnly) {
-                    IconButton(
+                    EditorLayout.TopBarAction.SAVE -> IconButton(
                         onClick = { onIntent(EditorIntent.SaveToOrigin) },
                         enabled = uiState.syncStatus != SyncBadgeState.SYNCING,
                     ) {
                         if (uiState.syncStatus == SyncBadgeState.SYNCING) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Outlined.Save,
                                 contentDescription = stringResource(R.string.editor_action_save),
-                                tint = if (session.isModified) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                tint = activeTint(session.isModified),
                             )
                         }
                     }
-                }
-
-                IconButton(
-                    onClick = { dialogs.showSaveAsSheet = true },
-                    enabled = !uiState.isExporting,
-                ) {
-                    if (uiState.isExporting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.SaveAs,
-                            contentDescription = stringResource(R.string.editor_action_save_as),
-                        )
-                    }
-                }
-
-                if (!isCompact) {
-                    IconButton(onClick = { onZoomStep(-200) }) {
-                        Icon(
-                            Icons.Outlined.ZoomOut,
-                            contentDescription = stringResource(R.string.editor_action_zoom_out),
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.editor_zoom_percent, uiState.zoomPercent),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    IconButton(onClick = { onZoomStep(200) }) {
-                        Icon(
-                            Icons.Outlined.ZoomIn,
-                            contentDescription = stringResource(R.string.editor_action_zoom_in),
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = {
-                        val nextDeck = if (uiState.activeInspectorSheet == null) {
-                            InspectorDeckType.NAVIGATOR
+                    EditorLayout.TopBarAction.SAVE_AS -> IconButton(
+                        onClick = { dialogs.showSaveAsSheet = true },
+                        enabled = !uiState.isExporting,
+                    ) {
+                        if (uiState.isExporting) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         } else {
-                            null
-                        }
-                        onIntent(EditorIntent.ToggleInspectorDeck(nextDeck))
-                    },
-                ) {
-                    Icon(
-                        Icons.Outlined.Tune,
-                        contentDescription = stringResource(R.string.editor_action_inspector),
-                        tint = if (uiState.activeInspectorSheet != null) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-
-                if (!isCompact) {
-                    Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
                             Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = stringResource(R.string.editor_action_more),
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null) },
-                                text = { Text(stringResource(R.string.editor_menu_item_save_as)) },
-                                enabled = !uiState.isExporting,
-                                onClick = {
-                                    showMoreMenu = false
-                                    dialogs.showSaveAsSheet = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
-                                text = { Text(stringResource(R.string.editor_menu_item_export_pdf)) },
-                                enabled = !uiState.isExporting,
-                                onClick = {
-                                    showMoreMenu = false
-                                    onRequestExport(ExportFormat.PDF)
-                                },
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Outlined.Print, contentDescription = null) },
-                                text = { Text(stringResource(R.string.editor_action_print)) },
-                                enabled = !uiState.isPrinting,
-                                onClick = {
-                                    showMoreMenu = false
-                                    onIntent(EditorIntent.PrintDocument)
-                                },
-                            )
-                            if (!session.isReadOnly) {
-                                DropdownMenuItem(
-                                    leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                                    text = { Text(stringResource(R.string.editor_action_encrypt)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        dialogs.showEncryptDialog = true
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
-                                text = { Text(stringResource(R.string.editor_action_signature)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    dialogs.showSignatureSheet = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(
-                                            R.string.editor_action_macros,
-                                            uiState.detectedMacros.size,
-                                        ),
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    dialogs.showMacroSandboxSheet = true
-                                },
+                                imageVector = Icons.Outlined.SaveAs,
+                                contentDescription = stringResource(R.string.editor_action_save_as),
                             )
                         }
                     }
+                    EditorLayout.TopBarAction.ZOOM -> {
+                        IconButton(onClick = { onZoomStep(-200) }) {
+                            Icon(Icons.Outlined.ZoomOut, contentDescription = stringResource(R.string.editor_action_zoom_out))
+                        }
+                        Text(
+                            text = stringResource(R.string.editor_zoom_percent, uiState.zoomPercent),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        IconButton(onClick = { onZoomStep(200) }) {
+                            Icon(Icons.Outlined.ZoomIn, contentDescription = stringResource(R.string.editor_action_zoom_in))
+                        }
+                    }
+                    EditorLayout.TopBarAction.INSPECTOR -> IconButton(
+                        onClick = {
+                            val nextDeck = if (uiState.activeInspectorSheet == null) InspectorDeckType.NAVIGATOR else null
+                            onIntent(EditorIntent.ToggleInspectorDeck(nextDeck))
+                        },
+                    ) {
+                        Icon(
+                            Icons.Outlined.Tune,
+                            contentDescription = stringResource(R.string.editor_action_inspector),
+                            tint = activeTint(uiState.activeInspectorSheet != null),
+                        )
+                    }
+                    EditorLayout.TopBarAction.MORE -> EditorOverflowMenu(
+                        uiState = uiState,
+                        isReadOnly = session.isReadOnly,
+                        dialogs = dialogs,
+                        onIntent = onIntent,
+                        onRequestExport = onRequestExport,
+                    )
                 }
             }
         },
     )
+}
+
+private val CONDENSED_TOP_BAR_HEIGHT = 48.dp
+
+@Composable
+private fun activeTint(active: Boolean) =
+    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+
+@Composable
+private fun EditorTopBarTitle(
+    uiState: EditorUiState,
+    showFamilyBadge: Boolean,
+    onIntent: (EditorIntent) -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val session = uiState.session ?: return@Row
+        // On phone widths the action icons leave little room here: skip the family badge so the
+        // document name and sync status stay readable (the bottom toolbar already shows the family).
+        if (showFamilyBadge) {
+            DocumentFamilyBadge(family = session.family)
+        }
+        Text(
+            text = session.displayName,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .semantics { heading() },
+        )
+        SyncStatusPill(
+            syncStatus = uiState.syncStatus,
+            onClick = if (uiState.syncStatus == SyncBadgeState.CONFLICT && uiState.latestConflict != null) {
+                { onIntent(EditorIntent.ReopenConflictDialog) }
+            } else {
+                null
+            },
+        )
+        if (uiState.securityState.isPasswordEncrypted) {
+            Icon(
+                imageVector = Icons.Outlined.Lock,
+                contentDescription = stringResource(R.string.editor_action_encrypt),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (uiState.securityState.signatureState != SignatureState.NONE) {
+            Icon(
+                imageVector = Icons.Outlined.VerifiedUser,
+                contentDescription = stringResource(R.string.editor_action_signature),
+                tint = if (uiState.securityState.signatureState == SignatureState.VALID) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/** Save As, PDF, print and the security/macro sheets behind the overflow icon. */
+@Composable
+private fun EditorOverflowMenu(
+    uiState: EditorUiState,
+    isReadOnly: Boolean,
+    dialogs: EditorDialogState,
+    onIntent: (EditorIntent) -> Unit,
+    onRequestExport: (ExportFormat) -> Unit,
+) {
+    var showMoreMenu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { showMoreMenu = true }) {
+            Icon(
+                imageVector = Icons.Outlined.MoreVert,
+                contentDescription = stringResource(R.string.editor_action_more),
+            )
+        }
+        DropdownMenu(
+            expanded = showMoreMenu,
+            onDismissRequest = { showMoreMenu = false },
+        ) {
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.SaveAs, contentDescription = null) },
+                text = { Text(stringResource(R.string.editor_menu_item_save_as)) },
+                enabled = !uiState.isExporting,
+                onClick = {
+                    showMoreMenu = false
+                    dialogs.showSaveAsSheet = true
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
+                text = { Text(stringResource(R.string.editor_menu_item_export_pdf)) },
+                enabled = !uiState.isExporting,
+                onClick = {
+                    showMoreMenu = false
+                    onRequestExport(ExportFormat.PDF)
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.Print, contentDescription = null) },
+                text = { Text(stringResource(R.string.editor_action_print)) },
+                enabled = !uiState.isPrinting,
+                onClick = {
+                    showMoreMenu = false
+                    onIntent(EditorIntent.PrintDocument)
+                },
+            )
+            if (!isReadOnly) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                    text = { Text(stringResource(R.string.editor_action_encrypt)) },
+                    onClick = {
+                        showMoreMenu = false
+                        dialogs.showEncryptDialog = true
+                    },
+                )
+            }
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
+                text = { Text(stringResource(R.string.editor_action_signature)) },
+                onClick = {
+                    showMoreMenu = false
+                    dialogs.showSignatureSheet = true
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(stringResource(R.string.editor_action_macros, uiState.detectedMacros.size))
+                },
+                onClick = {
+                    showMoreMenu = false
+                    dialogs.showMacroSandboxSheet = true
+                },
+            )
+        }
+    }
 }
 
 @Composable

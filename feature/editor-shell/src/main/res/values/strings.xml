@@ -9,6 +9,8 @@
     <string name="editor_action_save_as">다른 이름으로 저장 · 내보내기</string>
     <string name="editor_action_export">내보내기</string>
     <string name="editor_action_menu">LibreOffice 메뉴</string>
+    <string name="editor_ribbon_collapse">도구 모음 접기</string>
+    <string name="editor_ribbon_expand">도구 모음 펼치기</string>
     <string name="editor_export_format_item">%1$s 형식으로 내보내기</string>
     <string name="editor_saved_as_notice">%1$s 형식으로 저장하고 새 파일을 열었습니다.</string>
     <string name="editor_save_as_sheet_title">다른 이름으로 저장 · 내보내기</string>

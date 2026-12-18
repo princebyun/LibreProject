@@ -2,6 +2,8 @@ package com.libreproject.feature.editorshell
 
 import androidx.compose.material3.windowsizeclass.WindowHeightSizeClass
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.EngineRuntimeMode
 
@@ -22,6 +24,50 @@ internal object EditorLayout {
     /** Short windows lay the presenter console beside the slide instead of under it. */
     fun presenterSideBySide(width: WindowWidthSizeClass, height: WindowHeightSizeClass): Boolean =
         width == WindowWidthSizeClass.Expanded || height == WindowHeightSizeClass.Compact
+
+    /** Icon actions of the editor top bar, in display order. */
+    enum class TopBarAction { MENU_SHEET, SEARCH, SAVE, SAVE_AS, ZOOM, INSPECTOR, MORE }
+
+    /**
+     * Phones get four icons (the menu sheet carries the rest); medium windows lean on the desktop
+     * menu bar under the top bar for Save As, export and zoom; expanded windows show everything.
+     */
+    fun topBarActions(width: WindowWidthSizeClass, isReadOnly: Boolean): List<TopBarAction> = when (width) {
+        WindowWidthSizeClass.Compact -> listOf(
+            TopBarAction.MENU_SHEET,
+            TopBarAction.SEARCH,
+            if (isReadOnly) TopBarAction.SAVE_AS else TopBarAction.SAVE,
+            TopBarAction.INSPECTOR,
+        )
+        WindowWidthSizeClass.Medium -> listOfNotNull(
+            TopBarAction.SEARCH,
+            TopBarAction.SAVE.takeUnless { isReadOnly },
+            TopBarAction.INSPECTOR,
+            TopBarAction.MORE,
+        )
+        else -> listOfNotNull(
+            TopBarAction.SEARCH,
+            TopBarAction.SAVE.takeUnless { isReadOnly },
+            TopBarAction.SAVE_AS,
+            TopBarAction.ZOOM,
+            TopBarAction.INSPECTOR,
+            TopBarAction.MORE,
+        )
+    }
+
+    /** Below this usable height (window minus system bars and keyboard) the editor chrome condenses. */
+    val CONDENSED_CHROME_MAX_HEIGHT: Dp = 560.dp
+
+    /** True when the keyboard or a short window leaves too little room for the full chrome stack. */
+    fun isChromeCondensed(usableHeight: Dp): Boolean = usableHeight < CONDENSED_CHROME_MAX_HEIGHT
+
+    /**
+     * Whether the formatting ribbon (Calc toolbar, Writer formatting bar, draw strip) is shown.
+     * A condensed window hides it unless the user revealed it for this stretch; otherwise it follows
+     * the user's collapse toggle.
+     */
+    fun isRibbonVisible(condensed: Boolean, collapsedByUser: Boolean, revealedWhileCondensed: Boolean): Boolean =
+        if (condensed) revealedWhileCondensed else !collapsedByUser
 
     enum class ReadOnlyReason { PREVIEW_ENGINE, ORIGIN_NOT_WRITABLE }
 

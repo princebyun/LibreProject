@@ -44,7 +44,8 @@ import com.libreproject.feature.suite.writer.WriterFindReplaceBar
 import com.libreproject.feature.suite.writer.WriterInspectorDecks
 
 /**
- * The ready document: read-only notice, the tablet ribbon (formula bar / formatting strip), the
+ * The ready document: read-only notice, the tablet ribbon (Calc toolbar + formula bar / formatting
+ * strip; [showRibbon] folds the strips away but keeps the formula bar), the
  * in-place OLE and search bars, then slide sorter, canvas and docked inspector side by side. On
  * narrower windows the inspector opens as a bottom sheet instead.
  */
@@ -60,7 +61,7 @@ internal fun EditorAdaptiveWorkspace(
     onRequestCompareDocument: () -> Unit,
     onRequestEditAsCopy: () -> Unit,
     onOpenFunctionWizard: () -> Unit,
-    onMenuAction: (LibreMenuAction) -> Unit = {},
+    showRibbon: Boolean = true,
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap?,
     canvasSlot: @Composable (DocumentSession) -> Unit,
 ) {
@@ -79,26 +80,23 @@ internal fun EditorAdaptiveWorkspace(
                 onRequestEditAsCopy = onRequestEditAsCopy,
             )
         }
+        // The desktop menu bar lives in the Scaffold top bar (EditorScreen); below it, on tablets,
+        // the family ribbon, which folds away when the window is condensed or the user collapses it.
         if (!isCompact) {
-            LibreMenuBar(
-                family = session.family,
-                isReadOnly = session.isReadOnly,
-                isExporting = uiState.isExporting,
-                isPrinting = uiState.isPrinting,
-                onAction = onMenuAction,
-            )
-            HorizontalDivider()
             if (isCalc) {
-                CalcToolbarStrip(
-                    formattingState = uiState.formattingState,
-                    calcState = uiState.calcState,
-                    isReadOnly = session.isReadOnly,
-                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                    onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-                    onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
-                    customFontFamilies = uiState.customFontFamilies,
-                )
-                HorizontalDivider()
+                // Chart editing swaps the strip for the chart bar, which must stay reachable.
+                if (showRibbon || uiState.calcState.activeChartEditing) {
+                    CalcToolbarStrip(
+                        formattingState = uiState.formattingState,
+                        calcState = uiState.calcState,
+                        isReadOnly = session.isReadOnly,
+                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
+                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+                        onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
+                        customFontFamilies = uiState.customFontFamilies,
+                    )
+                    HorizontalDivider()
+                }
                 CalcFormulaBar(
                     calcState = uiState.calcState,
                     isCompact = false,
@@ -112,7 +110,7 @@ internal fun EditorAdaptiveWorkspace(
                     onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
                 )
                 HorizontalDivider()
-            } else if (isImpressOrDraw) {
+            } else if (isImpressOrDraw && showRibbon) {
                 DrawShapeToolbarStrip(
                     family = session.family,
                     formattingState = uiState.formattingState,
@@ -124,7 +122,7 @@ internal fun EditorAdaptiveWorkspace(
                     onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
                 )
                 HorizontalDivider()
-            } else if (!isMath && !session.isReadOnly) {
+            } else if (!isMath && !session.isReadOnly && showRibbon) {
                 WriterFormattingBar(
                     formattingState = uiState.formattingState,
                     isReadOnly = session.isReadOnly,

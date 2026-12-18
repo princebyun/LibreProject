@@ -3,13 +3,18 @@ package com.libreproject.feature.editorshell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -20,13 +25,16 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -149,94 +157,130 @@ fun EditorScreen(
         return
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        // Usable height = window minus status/navigation bars and the soft keyboard.
+        val density = LocalDensity.current
+        val systemBars = WindowInsets.systemBars
+        val reservedBottomPx = maxOf(WindowInsets.ime.getBottom(density), systemBars.getBottom(density))
+        val usableHeight = maxHeight - with(density) { (systemBars.getTop(density) + reservedBottomPx).toDp() }
+        val condensed = EditorLayout.isChromeCondensed(usableHeight)
+        var ribbonCollapsedByUser by rememberSaveable { mutableStateOf(false) }
+        var ribbonRevealedWhileCondensed by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(condensed) { ribbonRevealedWhileCondensed = false }
+        val showRibbon = EditorLayout.isRibbonVisible(condensed, ribbonCollapsedByUser, ribbonRevealedWhileCondensed)
+        val readySession = uiState.session?.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            EditorTopBar(
-                uiState = uiState,
-                isCompact = isCompact,
-                dialogs = dialogs,
-                onIntent = onIntent,
-                onRequestExport = onRequestExport,
-                onZoomStep = onZoomStep,
-            )
-        },
-        bottomBar = {
-            uiState.session?.let { session ->
-                EditorBottomChrome(
-                    uiState = uiState,
-                    session = session,
-                    isCompact = isCompact,
-                    onIntent = onIntent,
-                    onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
-                    renderPartImage = renderPartImage,
-                )
-            }
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .clipToBounds(),
-        ) {
-            when (val phase = uiState.loadingPhase) {
-                EditorUiState.LoadingPhase.Initializing -> {
-                    LibreLoadingState(message = stringResource(R.string.editor_loading_document))
-                }
-                is EditorUiState.LoadingPhase.FatalError -> {
-                    LibreErrorState(
-                        title = stringResource(R.string.editor_error_title),
-                        detail = phase.reason ?: stringResource(R.string.editor_error_unknown),
-                        onRetry = { onIntent(EditorIntent.RetryOpen) },
+            topBar = {
+                Column {
+                    EditorTopBar(
+                        uiState = uiState,
+                        isCompact = isCompact,
+                        actions = EditorLayout.topBarActions(widthSizeClass, uiState.session?.isReadOnly ?: false),
+                        condensed = condensed,
+                        dialogs = dialogs,
+                        onIntent = onIntent,
+                        onRequestExport = onRequestExport,
+                        onZoomStep = onZoomStep,
                     )
-                }
-                is EditorUiState.LoadingPhase.PasswordPrompt -> {
-                    PasswordPromptDialog(
-                        isToModify = phase.isToModify,
-                        wrongPassword = phase.wrongPassword,
-                        onSubmit = { pw -> onIntent(EditorIntent.SubmitPassword(pw)) },
-                        onCancel = { onIntent(EditorIntent.RequestNavigateBack) },
-                        onOpenReadOnly = { onIntent(EditorIntent.OpenReadOnlyWithoutModifyPassword) },
-                    )
-                }
-                EditorUiState.LoadingPhase.Closed -> {
-                    // Host Activity is finishing; keep screen clear without a spinner lock.
-                }
-                EditorUiState.LoadingPhase.Ready -> {
-                    val session = uiState.session
-                    if (session != null) {
-                        EditorAdaptiveWorkspace(
-                            uiState = uiState,
-                            session = session,
-                            isCompact = isCompact,
-                            isExpanded = isExpanded,
-                            onIntent = onIntent,
-                            onZoomStep = onZoomStep,
-                            onRequestCompareDocument = onRequestCompareDocument,
-                            onRequestEditAsCopy = onRequestEditAsCopy,
-                            onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
-                            onMenuAction = dispatchMenuAction,
-                            renderPartImage = renderPartImage,
-                            canvasSlot = canvasSlot,
+                    // Desktop menu bar sits in the top bar slot, physically apart from the canvas.
+                    if (!isCompact && readySession != null) {
+                        LibreMenuBar(
+                            family = readySession.family,
+                            isReadOnly = readySession.isReadOnly,
+                            isExporting = uiState.isExporting,
+                            isPrinting = uiState.isPrinting,
+                            onAction = dispatchMenuAction,
+                            isRibbonVisible = showRibbon,
+                            onToggleRibbon = {
+                                if (condensed) {
+                                    ribbonRevealedWhileCondensed = !ribbonRevealedWhileCondensed
+                                } else {
+                                    ribbonCollapsedByUser = !ribbonCollapsedByUser
+                                }
+                            },
                         )
+                        HorizontalDivider()
                     }
                 }
-            }
+            },
+            bottomBar = {
+                uiState.session?.let { session ->
+                    EditorBottomChrome(
+                        uiState = uiState,
+                        session = session,
+                        isCompact = isCompact,
+                        showCalcToolbar = !condensed,
+                        onIntent = onIntent,
+                        onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                        renderPartImage = renderPartImage,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .clipToBounds(),
+            ) {
+                when (val phase = uiState.loadingPhase) {
+                    EditorUiState.LoadingPhase.Initializing -> {
+                        LibreLoadingState(message = stringResource(R.string.editor_loading_document))
+                    }
+                    is EditorUiState.LoadingPhase.FatalError -> {
+                        LibreErrorState(
+                            title = stringResource(R.string.editor_error_title),
+                            detail = phase.reason ?: stringResource(R.string.editor_error_unknown),
+                            onRetry = { onIntent(EditorIntent.RetryOpen) },
+                        )
+                    }
+                    is EditorUiState.LoadingPhase.PasswordPrompt -> {
+                        PasswordPromptDialog(
+                            isToModify = phase.isToModify,
+                            wrongPassword = phase.wrongPassword,
+                            onSubmit = { pw -> onIntent(EditorIntent.SubmitPassword(pw)) },
+                            onCancel = { onIntent(EditorIntent.RequestNavigateBack) },
+                            onOpenReadOnly = { onIntent(EditorIntent.OpenReadOnlyWithoutModifyPassword) },
+                        )
+                    }
+                    EditorUiState.LoadingPhase.Closed -> {
+                        // Host Activity is finishing; keep screen clear without a spinner lock.
+                    }
+                    EditorUiState.LoadingPhase.Ready -> {
+                        val session = uiState.session
+                        if (session != null) {
+                            EditorAdaptiveWorkspace(
+                                uiState = uiState,
+                                session = session,
+                                isCompact = isCompact,
+                                isExpanded = isExpanded,
+                                onIntent = onIntent,
+                                onZoomStep = onZoomStep,
+                                onRequestCompareDocument = onRequestCompareDocument,
+                                onRequestEditAsCopy = onRequestEditAsCopy,
+                                onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                                showRibbon = showRibbon,
+                                renderPartImage = renderPartImage,
+                                canvasSlot = canvasSlot,
+                            )
+                        }
+                    }
+                }
 
-            EditorSheetsAndDialogs(
-                uiState = uiState,
-                isCompact = isCompact,
-                dialogs = dialogs,
-                onIntent = onIntent,
-                onSelectSaveAs = onRequestSaveAs,
-                onSelectExport = onRequestExport,
-                onMenuAction = dispatchMenuAction,
-            )
+                EditorSheetsAndDialogs(
+                    uiState = uiState,
+                    isCompact = isCompact,
+                    dialogs = dialogs,
+                    onIntent = onIntent,
+                    onSelectSaveAs = onRequestSaveAs,
+                    onSelectExport = onRequestExport,
+                    onMenuAction = dispatchMenuAction,
+                )
+            }
         }
-    }
 
         if (uiState.isClosing) {
             Box(

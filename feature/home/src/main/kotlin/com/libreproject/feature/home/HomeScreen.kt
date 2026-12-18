@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,6 +54,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +86,12 @@ import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
 
 private const val MIME_ODB = "application/vnd.oasis.opendocument.database"
+
+/** Widest the home content grows on tablets / desktop windows before it is centred. */
+private val HOME_CONTENT_MAX_WIDTH = 1200.dp
+
+/** Bottom padding that keeps the last grid row above the extended FAB. */
+private val HOME_FAB_CLEARANCE = 88.dp
 
 private data class CreateSafDocumentRequest(
     val family: DocumentFamily,
@@ -232,20 +241,24 @@ fun HomeScreen(
         else -> 3
     }
 
+    // The large title collapses into a regular bar as the grid scrolls. The bar's title slot holds a
+    // single line, so the subtitle lives at the top of the content instead of being clipped there.
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             LargeTopAppBar(
+                scrollBehavior = scrollBehavior,
                 title = {
-                    Column {
-                        Text(text = stringResource(R.string.home_title))
-                        Text(
-                            text = stringResource(R.string.home_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.home_title),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
                 actions = {
                     IconButton(onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.TEMPLATES)) }) {
@@ -286,118 +299,136 @@ fun HomeScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(gridColumns),
-                contentPadding = PaddingValues(LibreSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    OutlinedTextField(
-                        value = uiState.searchQuery,
-                        onValueChange = { onIntent(HomeIntent.UpdateSearchQuery(it)) },
-                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                        placeholder = { Text(text = stringResource(R.string.home_search_placeholder)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                        Text(
-                            text = stringResource(R.string.home_section_create),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            item {
-                                Text(
-                                    text = stringResource(R.string.home_format_pref_label),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = uiState.defaultFormatPreference == DocumentFormatPreference.OFFICE_OPEN_XML,
-                                    onClick = {
-                                        onIntent(
-                                            HomeIntent.SetDefaultFormatPreference(
-                                                DocumentFormatPreference.OFFICE_OPEN_XML,
-                                            ),
-                                        )
-                                    },
-                                    label = { Text(text = stringResource(R.string.home_format_pref_ooxml)) },
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = uiState.defaultFormatPreference == DocumentFormatPreference.OPEN_DOCUMENT,
-                                    onClick = {
-                                        onIntent(
-                                            HomeIntent.SetDefaultFormatPreference(
-                                                DocumentFormatPreference.OPEN_DOCUMENT,
-                                            ),
-                                        )
-                                    },
-                                    label = { Text(text = stringResource(R.string.home_format_pref_odf)) },
-                                )
-                            }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                            items(DocumentFamily.entries) { family ->
-                                val defaultExt = if (family == DocumentFamily.BASE) {
-                                    "odb"
-                                } else {
-                                    ExportFormat.defaultCreateFormatFor(
-                                        family = family,
-                                        preference = uiState.defaultFormatPreference,
-                                    ).extension
-                                }
-                                QuickCreateSuiteCard(
-                                    family = family,
-                                    defaultExtension = defaultExt,
-                                    onClick = { pendingCreateFamily = family },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                        Text(
-                            text = stringResource(R.string.home_section_recent),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                            items(DocumentFamily.entries) { family ->
-                                FilterChip(
-                                    selected = uiState.selectedFamilyFilter == family,
-                                    onClick = { onIntent(HomeIntent.SelectFamilyFilter(family)) },
-                                    label = { Text(text = family.displayLabel()) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (uiState.recentDocuments.isEmpty()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                // Tablets: cap the content width and centre it, keeping the whole width scrollable.
+                val sidePadding = maxOf(LibreSpacing.md, (maxWidth - HOME_CONTENT_MAX_WIDTH) / 2)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(gridColumns),
+                    contentPadding = PaddingValues(
+                        start = sidePadding,
+                        top = LibreSpacing.md,
+                        end = sidePadding,
+                        // Clear the extended FAB (56dp + 16dp margin) so the last card is never covered.
+                        bottom = HOME_FAB_CLEARANCE,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        EmptyRecentPlaceholder()
-                    }
-                } else {
-                    items(uiState.recentDocuments, key = { it.uri.raw }) { doc ->
-                        RecentDocumentCard(
-                            document = doc,
-                            onClick = { onIntent(HomeIntent.OpenDocument(doc.uri, doc.family)) },
-                            onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
-                            onRemove = { onIntent(HomeIntent.RemoveRecent(doc.uri)) },
+                        Text(
+                            text = stringResource(R.string.home_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        OutlinedTextField(
+                            value = uiState.searchQuery,
+                            onValueChange = { onIntent(HomeIntent.UpdateSearchQuery(it)) },
+                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                            placeholder = { Text(text = stringResource(R.string.home_search_placeholder)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                            Text(
+                                text = stringResource(R.string.home_section_create),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                item {
+                                    Text(
+                                        text = stringResource(R.string.home_format_pref_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = uiState.defaultFormatPreference == DocumentFormatPreference.OFFICE_OPEN_XML,
+                                        onClick = {
+                                            onIntent(
+                                                HomeIntent.SetDefaultFormatPreference(
+                                                    DocumentFormatPreference.OFFICE_OPEN_XML,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text(text = stringResource(R.string.home_format_pref_ooxml)) },
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = uiState.defaultFormatPreference == DocumentFormatPreference.OPEN_DOCUMENT,
+                                        onClick = {
+                                            onIntent(
+                                                HomeIntent.SetDefaultFormatPreference(
+                                                    DocumentFormatPreference.OPEN_DOCUMENT,
+                                                ),
+                                            )
+                                        },
+                                        label = { Text(text = stringResource(R.string.home_format_pref_odf)) },
+                                    )
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                                items(DocumentFamily.entries) { family ->
+                                    val defaultExt = if (family == DocumentFamily.BASE) {
+                                        "odb"
+                                    } else {
+                                        ExportFormat.defaultCreateFormatFor(
+                                            family = family,
+                                            preference = uiState.defaultFormatPreference,
+                                        ).extension
+                                    }
+                                    QuickCreateSuiteCard(
+                                        family = family,
+                                        defaultExtension = defaultExt,
+                                        onClick = { pendingCreateFamily = family },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                            Text(
+                                text = stringResource(R.string.home_section_recent),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                                items(DocumentFamily.entries) { family ->
+                                    FilterChip(
+                                        selected = uiState.selectedFamilyFilter == family,
+                                        onClick = { onIntent(HomeIntent.SelectFamilyFilter(family)) },
+                                        label = { Text(text = family.displayLabel()) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.recentDocuments.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyRecentPlaceholder()
+                        }
+                    } else {
+                        items(uiState.recentDocuments, key = { it.uri.raw }) { doc ->
+                            RecentDocumentCard(
+                                document = doc,
+                                onClick = { onIntent(HomeIntent.OpenDocument(doc.uri, doc.family)) },
+                                onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
+                                onRemove = { onIntent(HomeIntent.RemoveRecent(doc.uri)) },
+                            )
+                        }
                     }
                 }
             }

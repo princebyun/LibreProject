@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,30 +10,40 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
@@ -40,9 +51,13 @@ import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.ExportFormat
 
+/** Height of the slim desktop menu bar under the editor top bar. */
+internal val LibreMenuBarHeight = 38.dp
+
 /**
  * Desktop LibreOffice-style top menu bar (File / Edit / View / Insert / Format / Table|Data|Slide / Tools)
- * displayed on Medium & Expanded windows (tablets, foldables, DeX, landscape).
+ * displayed on Medium & Expanded windows (tablets, foldables, DeX, landscape). It lives in the
+ * Scaffold top bar, physically apart from the document canvas, and ends with the ribbon toggle.
  */
 @Composable
 internal fun LibreMenuBar(
@@ -52,57 +67,123 @@ internal fun LibreMenuBar(
     isPrinting: Boolean,
     onAction: (LibreMenuAction) -> Unit,
     modifier: Modifier = Modifier,
+    isRibbonVisible: Boolean = true,
+    onToggleRibbon: (() -> Unit)? = null,
 ) {
     val sections = remember(family) { LibreMenuCatalog.sectionsFor(family) }
     var expandedCategory by remember(family) { mutableStateOf<LibreMenuCategory?>(null) }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(LibreMenuBarHeight),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = LibreSpacing.xs),
-            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
-        ) {
-            sections.forEach { section ->
-                Box {
-                    TextButton(
-                        onClick = {
-                            expandedCategory = if (expandedCategory == section.category) null else section.category
-                        },
-                        contentPadding = PaddingValues(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xxs),
-                    ) {
-                        Text(
-                            text = stringResource(section.titleRes),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = expandedCategory == section.category,
-                        onDismissRequest = { expandedCategory = null },
-                        modifier = Modifier.heightIn(max = 420.dp),
-                    ) {
-                        section.items.forEach { item ->
-                            if (item.dividerBefore) {
-                                HorizontalDivider()
-                            }
-                            val enabled = isMenuItemEnabled(item, isReadOnly, isExporting, isPrinting)
-                            DropdownMenuItem(
-                                text = { Text(text = stringResource(item.labelRes)) },
-                                enabled = enabled,
-                                onClick = {
-                                    expandedCategory = null
-                                    onAction(item.action)
-                                },
-                            )
-                        }
-                    }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = LibreSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                sections.forEach { section ->
+                    val isOpen = expandedCategory == section.category
+                    LibreMenuBarCategory(
+                        section = section,
+                        isOpen = isOpen,
+                        isReadOnly = isReadOnly,
+                        isExporting = isExporting,
+                        isPrinting = isPrinting,
+                        onToggle = { expandedCategory = if (isOpen) null else section.category },
+                        onDismiss = { expandedCategory = null },
+                        onAction = onAction,
+                    )
                 }
             }
+            if (onToggleRibbon != null) {
+                RibbonToggleButton(isRibbonVisible = isRibbonVisible, onToggle = onToggleRibbon)
+            }
         }
+    }
+}
+
+/** One slim menu title (30dp pill) with its drop-down of items. */
+@Composable
+private fun LibreMenuBarCategory(
+    section: LibreMenuSection,
+    isOpen: Boolean,
+    isReadOnly: Boolean,
+    isExporting: Boolean,
+    isPrinting: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+    onAction: (LibreMenuAction) -> Unit,
+) {
+    Box {
+        Box(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (isOpen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .clickable(role = Role.Button, onClick = onToggle)
+                .padding(horizontal = LibreSpacing.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(section.titleRes),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (isOpen) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+            )
+        }
+        DropdownMenu(
+            expanded = isOpen,
+            onDismissRequest = onDismiss,
+            modifier = Modifier.heightIn(max = 420.dp),
+        ) {
+            section.items.forEach { item ->
+                if (item.dividerBefore) {
+                    HorizontalDivider()
+                }
+                DropdownMenuItem(
+                    text = { Text(text = stringResource(item.labelRes)) },
+                    enabled = isMenuItemEnabled(item, isReadOnly, isExporting, isPrinting),
+                    onClick = {
+                        onDismiss()
+                        onAction(item.action)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Folds the formatting ribbon away (or back) to give the canvas more height. */
+@Composable
+private fun RibbonToggleButton(isRibbonVisible: Boolean, onToggle: () -> Unit) {
+    val toggleLabel = stringResource(
+        if (isRibbonVisible) R.string.editor_ribbon_collapse else R.string.editor_ribbon_expand,
+    )
+    Box(
+        modifier = Modifier
+            .padding(horizontal = LibreSpacing.xxs)
+            .size(32.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(role = Role.Button, onClickLabel = toggleLabel, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (isRibbonVisible) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            contentDescription = toggleLabel,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

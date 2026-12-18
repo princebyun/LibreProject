@@ -7,7 +7,18 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [T1 완료 · T2 착수 대기] 2026-12-15 문서 편집 화면 깨짐·헤더 메뉴 실종 근본 수정 — 묶음 T1 완료 (Windows PC)**
+- **★ [T2 완료 · T3 착수 대기] 2026-12-18 태블릿 헤더·메뉴·크롬 UX 재정비 — 묶음 T2 완료 (Windows PC)**
+  - **T2 완료 항목**:
+    1. **`LibreMenuBar` → `Scaffold.topBar` 승격 + 슬림화** (`EditorScreen.kt`, `LibreMenuChrome.kt`, `EditorAdaptiveWorkspace.kt`): 메뉴바를 본문 `Column`에서 빼서 `EditorTopBar` 바로 아래(`topBar` 슬롯 `Column`)로 옮겨 캔버스와 물리적으로 분리. 높이 `38dp`(`LibreMenuBarHeight`) 고정, 메뉴 제목은 `TextButton`(최소 40/48dp) 대신 30dp 알약형 `clickable`(`Role.Button`, 열린 메뉴 강조)로 교체, 오른쪽 끝에 **도구 모음 접기/펼치기** 토글 추가. `EditorAdaptiveWorkspace`의 `onMenuAction` 파라미터 제거.
+    2. **키보드·단신 창 적응형 축소** (`EditorLayout.kt`, `EditorScreen.kt`, `EditorBottomChrome.kt`, `EditorTopBar.kt`): `BoxWithConstraints`로 창 높이에서 시스템 바·IME를 뺀 가용 높이가 `560dp`(`CONDENSED_CHROME_MAX_HEIGHT`) 미만이면 condensed — 상단바 `64dp → 48dp`(`TopAppBar(expandedHeight)`), 태블릿 리본(Calc 툴바·Writer 서식 바·Draw 도형 줄) 자동 숨김(수식줄은 유지, 차트 편집 바는 항상 표시), 폰 Calc는 키보드 위 `CalcToolbarStrip` 숨김(수식줄 유지). 리본 표시 규칙은 순수 함수 `EditorLayout.isRibbonVisible`(평상시 사용자 토글, condensed 중에는 일시 펼침 — condensed 상태가 바뀌면 초기화, `rememberSaveable`).
+    3. **Calc 수식줄 밀도 개선** (`CalcFormulaBar.kt`): 수식·이름 상자 `OutlinedTextField`(56dp)를 `BasicTextField` + `OutlinedTextFieldDefaults.DecorationBox`/`Container` 기반 40dp 필드(`DenseOutlinedDecoration`)로 교체, 태블릿(`!isCompact`)에서만 `LocalMinimumInteractiveComponentSize = 40dp`(폰은 48dp 유지). 태블릿 Calc 4단 합계 약 `64+48+56+64 = 232dp → 64+38+56+48 = 206dp`(condensed 시 `48+38+48 = 134dp`).
+    4. **`EditorTopBar` 액션 균형** (`EditorTopBar.kt`, `EditorLayout.topBarActions`): Compact = 메뉴 시트·**찾기(복구)**·저장(읽기 전용이면 다른 이름으로 저장)·인스펙터 4개, Medium = 찾기·저장·인스펙터·더보기 4개(다른 이름으로 저장·확대/축소는 메뉴바/더보기로), Expanded = 기존 전체. 제목/더보기 메뉴를 `EditorTopBarTitle`·`EditorOverflowMenu`로 분리.
+    5. **홈 화면** (`HomeScreen.kt`): `LargeTopAppBar` 제목을 한 줄(`maxLines = 1`)로 바꾸고 부제목은 그리드 첫 줄로 이동(2줄 잘림 해소), `exitUntilCollapsedScrollBehavior` + `nestedScroll` 스크롤 연동, `LazyVerticalGrid` 하단 FAB 여백 `88dp`, 태블릿 최대 콘텐츠 폭 `1200dp` 중앙 정렬(좌우 패딩 방식이라 전체 폭 스크롤 유지).
+    6. **검증**: `EditorLayoutTest` +4건(폰 4아이콘·찾기 포함/읽기 전용 대체, Medium/Expanded 액션 구성, condensed 경계, 리본 표시 규칙). `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **46개 스위트 · 346건 / 실패 0 / 오류 0 / 스킵 0** (`a7ab3be` 대비 +4건). **`main`은 미완성 코드 없음.**
+    7. **실기기 확인 필요(Compose 레이아웃이라 JVM 테스트 불가)**: 태블릿에서 메뉴바가 상단바 바로 아래 고정 표시되는지, 메뉴 드롭다운 위치, 키보드 개폐 시 리본 접힘/펼침·상단바 높이 전환이 자연스러운지, 40dp 수식줄 입력·커서 표시, 홈 큰 제목 접힘 동작.
+  - **다음 작업**: 아래 T3 → T4 (단계별 사용자 확인 후 진행).
+
+- **[T1 완료] 2026-12-15 문서 편집 화면 깨짐·헤더 메뉴 실종 근본 수정 — 묶음 T1 완료 (Windows PC)**
   - **원인 재검증 확정**: 사용자 실기기 확인(홈 화면 정상, 문서 편집 화면에서 화면 깨짐·상단 헤더 메뉴 `LibreMenuBar` 실종)과 `ui-android-1.8.1` 바이트코드 대조 결과, `EditorTopBar`는 `Scaffold.topBar`에 있어 캔버스 이후 그려져 유지된 반면 본문 `Column` 상단의 `LibreMenuBar`·서식 바·수식줄은 캔버스보다 먼저 그려졌고, `AndroidViewHolder`(`setForceUseOldLayers(true)` + `graphicsLayer(clip = false)`)와 `AndroidViewsHandler`(`setClipChildren(false)`) 위에서 `LibreTiledSurfaceView.onDraw`가 무제한 `canvas.drawColor(...)`를 실행하며 모든 오버레이(`DocumentTiledSurface`·`SelectionOverlayCanvas`·`CalcHeadersOverlay`·`CommentPinsOverlay`·`EditorAdaptiveWorkspace`)에 `Modifier.clipToBounds()`가 누락돼 캔버스가 상단 크롬을 덮어쓰던 구조 결함을 확정.
   - **T1 완료 항목**:
     1. **`ARCHITECTURE.md` ADR-04 2차 개정 (안 A 확정)**: 2.2·3.1·3.2·4.1·5.3절을 순수 Jetpack Compose Draw-Phase `Canvas`(`Modifier.clipToBounds()`, 60/120fps 팬·줌 리컴포지션 0회) 타일 컴포지터 + 무드로잉(`setWillNotDraw(true)`) `LibreInputHostView` 구조로 개정.
@@ -27,7 +38,7 @@
        - `TileRenderSchedulerTest.kt` (+1 스위트, +5건): 초기 `A4_PAGE` 이중 파동 차단, 일시 실패 유한 백오프 재시도 및 창 복귀 시 예산 초기화, 재시도 복구 리드로우, 렌더 중 무효화 stale 재요청, 프리페치 타일 화면 진입 시 즉시 리드로우.
        - `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **46개 스위트 · 342건 / 실패 0 / 오류 0 / 스킵 0** (`117954f` 대비 +1 스위트 / +5건). **`main`은 미완성 코드 없음.**
   - **다음 작업 인계 (T2 → T3 → T4, 단계별 사용자 확인 후 순차 진행)**:
-    - **T2 (태블릿 헤더·메뉴·크롬 UX 재정비)**:
+    - ~~**T2 (태블릿 헤더·메뉴·크롬 UX 재정비)**~~ **✅ 2026-12-18 완료(위 T2 항목 참조)**:
       - `LibreMenuBar`를 `Scaffold.topBar`(`EditorTopBar` 직하단)으로 승격해 본문 캔버스와 물리적 격리 + 슬림화(`~38dp`).
       - 태블릿 Calc 4단 과밀(`TopAppBar`+`LibreMenuBar`+`CalcToolbarStrip`+`CalcFormulaBar`) 해소 및 키보드/단신 창 적응형 축소.
       - `EditorTopBar` Medium/Compact 액션 균형(`Compact` `Search` 복구, `Medium` 액션 8개 과밀 완화).
@@ -249,7 +260,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **45개 스위트 · 337건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **46개 스위트 · 346건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
     - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.
