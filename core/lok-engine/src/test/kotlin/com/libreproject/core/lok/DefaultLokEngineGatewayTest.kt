@@ -7,6 +7,7 @@ import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CancellationException
@@ -428,7 +429,12 @@ class DefaultLokEngineGatewayTest {
             fakeBackend.partNamesByIndex.add("Forecast")
             fakeBackend.partHashesByIndex.add("h-fc")
             fakeBackend.currentPart = 3
-            gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.CALC_INSERT_SHEET)
+            gateway.postUnoCommand(
+                session.sessionId,
+                ViewId(0),
+                UnoCommand.CALC_INSERT_SHEET,
+                mapOf("Name" to UnoArgValue.Str("Forecast"), "Index" to UnoArgValue.Int32(4)),
+            )
             val afterInsert = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
             assertEquals(4, afterInsert.parts.size)
             assertEquals("Forecast", afterInsert.parts[3].name)
@@ -614,6 +620,39 @@ class DefaultLokEngineGatewayTest {
             listOf("UNO:.uno:Bold", "KEY:97", "MOUSE:0", "PART:1", "SAVE", "CLOSE:101"),
             fakeBackend.commandOrder,
         )
+    }
+
+    @Test
+    fun postUnoCommand_neverForwardsDialogCommandsTheBundledEngineCannotBuild() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply { mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = openTextSession(gateway, "dialog-guard").getOrThrow()
+
+        // Always-dialog commands and bare arg-dependent commands are dropped before the engine.
+        gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.FONT_DIALOG)
+        gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.HYPERLINK_DIALOG)
+        gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.INSERT_TABLE)
+        gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.INSERT_SYMBOL)
+        // The same arg-dependent commands with their arguments, and plain commands, go through.
+        gateway.postUnoCommand(
+            session.sessionId,
+            ViewId(0),
+            UnoCommand.INSERT_TABLE,
+            mapOf("Columns" to UnoArgValue.Int32(3), "Rows" to UnoArgValue.Int32(2)),
+        )
+        gateway.postUnoCommand(
+            session.sessionId,
+            ViewId(0),
+            UnoCommand.INSERT_SYMBOL,
+            mapOf("Symbols" to UnoArgValue.Str("©")),
+        )
+        gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.BOLD)
+
+        assertEquals(
+            listOf("UNO:.uno:InsertTable", "UNO:.uno:InsertSymbol", "UNO:.uno:Bold"),
+            fakeBackend.commandOrder.filter { it.startsWith("UNO:") },
+        )
+        gateway.closeSession(session.sessionId)
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.core.model.UnoDialogPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -145,6 +146,12 @@ class EditorViewModel @Inject constructor(
         }
         val session = _uiState.value.session ?: return
         if (session.isReadOnly && !isReadOnlyAllowedUnoCommand(intent.command)) {
+            return
+        }
+        // The bundled engine has no layout for desktop dialogs / sidebar decks (UnoDialogPolicy):
+        // say so instead of sending a command that cannot work.
+        if (UnoDialogPolicy.opensUnbundledDialog(intent.command, intent.args)) {
+            _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable))
             return
         }
         host.launchEngine {
@@ -353,9 +360,6 @@ class EditorViewModel @Inject constructor(
             ".uno:PageUp",
             ".uno:PageDown",
             ".uno:ExecuteSearch",
-            ".uno:WordCountDialog",
-            ".uno:Navigator",
-            ".uno:DesignerDialog",
             ".uno:ShowTrackedChanges",
             ".uno:NextTrackedChange",
             ".uno:PreviousTrackedChange",
@@ -369,58 +373,21 @@ class EditorViewModel @Inject constructor(
             ".uno:NotesMode",
             ".uno:Presentation",
             ".uno:PrintDefault",
-            ".uno:SearchDialog",
-            ".uno:SaveAs",
             ".uno:ZoomPlus",
             ".uno:ZoomMinus",
             ".uno:Zoom100Percent",
             ".uno:ControlCodes",
             ".uno:Ruler",
             ".uno:ToggleSheetGrid",
-            ".uno:SetDocumentProperties",
         )
 
-        /** Commands that only read, navigate or open a dialog: running them does not modify the document. */
+        /**
+         * Commands that only read, navigate or toggle a view mode: running them does not modify the
+         * document. (Dialog commands never get this far: `executeUno` refuses them.)
+         */
         private val NON_MUTATING_UNO_COMMANDS: Set<String> = READ_ONLY_ALLOWED_UNO_COMMANDS + setOf(
             ".uno:Save",
-            ".uno:FontDialog",
-            ".uno:ParagraphDialog",
-            ".uno:PageDialog",
-            ".uno:TableDialog",
-            ".uno:FunctionDialog",
-            ".uno:FormatCellDialog",
-            ".uno:DataSort",
-            ".uno:DataFilterStandardFilter",
-            ".uno:DataDataPilotRun",
-            ".uno:ConditionalFormatDialog",
-            ".uno:ColorScaleFormatDialog",
-            ".uno:DataBarFormatDialog",
-            ".uno:ConditionalFormatManagerDialog",
-            ".uno:Validation",
-            ".uno:TextToColumns",
-            ".uno:DataSubTotals",
-            ".uno:DiagramType",
-            ".uno:DataRanges",
-            ".uno:FormatChartArea",
-            ".uno:CustomAnimation",
-            ".uno:SlideChangeWindow",
             ".uno:ToggleObjectBezierMode",
-            ".uno:TransformDialog",
-            ".uno:FormatLine",
-            ".uno:FormatArea",
-            ".uno:ChangeFont",
-            ".uno:ChangeFontSize",
-            ".uno:ChangeDistance",
-            ".uno:ChangeAlignment",
-            ".uno:Signature",
-            ".uno:MacroDialog",
-            ".uno:HyperlinkDialog",
-            ".uno:InsertSymbol",
-            ".uno:InsertBookmark",
-            ".uno:SpellDialog",
-            ".uno:AutoCorrectDlg",
-            ".uno:MailMergeWizard",
-            ".uno:Protect",
         )
 
         private fun isReadOnlyAllowedUnoCommand(command: UnoCommand): Boolean =

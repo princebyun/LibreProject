@@ -74,6 +74,8 @@ fun EditorScreen(
     onRequestInsertImage: () -> Unit = {},
     onZoomReset: () -> Unit = {},
     saveAsTrigger: Int = 0,
+    /** Bumped by Ctrl+K and the canvas context menu to open the native hyperlink dialog. */
+    hyperlinkTrigger: Int = 0,
     onRequestEditAsCopy: () -> Unit = {},
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
     /** Lay the slideshow presenter console beside the slide (wide or short windows). */
@@ -86,6 +88,11 @@ fun EditorScreen(
     LaunchedEffect(saveAsTrigger) {
         if (saveAsTrigger > 0) {
             dialogs.showSaveAsSheet = true
+        }
+    }
+    LaunchedEffect(hyperlinkTrigger) {
+        if (hyperlinkTrigger > 0 && uiState.session?.isReadOnly == false) {
+            dialogs.showHyperlinkDialog = true
         }
     }
 
@@ -119,6 +126,12 @@ fun EditorScreen(
             LibreMenuAction.ToggleMasterView -> onIntent(EditorIntent.ToggleMasterView)
             LibreMenuAction.ToggleBezierMode -> onIntent(EditorIntent.ToggleBezierMode)
             LibreMenuAction.StartSlideshow -> onIntent(EditorIntent.StartSlideshow)
+            LibreMenuAction.OpenInsertTableDialog -> dialogs.showInsertTableDialog = true
+            LibreMenuAction.OpenHyperlinkDialog -> dialogs.showHyperlinkDialog = true
+            LibreMenuAction.OpenSpecialCharacterDialog -> dialogs.showSpecialCharacterDialog = true
+            LibreMenuAction.OpenBookmarkDialog -> dialogs.showBookmarkDialog = true
+            LibreMenuAction.ToggleCurrentSheetProtection ->
+                session?.let { onIntent(EditorIntent.ToggleCalcSheetProtection(it.currentPartIndex)) }
         }
     }
 

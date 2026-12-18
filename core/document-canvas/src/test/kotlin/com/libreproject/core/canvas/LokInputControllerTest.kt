@@ -331,11 +331,10 @@ class LokInputControllerTest {
             ),
             shortcuts,
         )
-        // Only engine-backed commands hit LOK; shell-orchestrated commands (Find/Print/Zoom/F5/F11) do not double-fire
+        // Only engine-backed commands hit LOK; shell-orchestrated commands (Find/Print/Zoom/Ctrl+K/F5/F11) do not double-fire
         assertEquals(
             listOf(
                 "UNO:.uno:PasteUnformatted",
-                "UNO:.uno:HyperlinkDialog",
                 "UNO:.uno:LeftPara",
                 "UNO:.uno:CenterPara",
                 "UNO:.uno:RightPara",

@@ -18,6 +18,7 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.core.model.UnoDialogPolicy
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -378,6 +379,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
         args: Map<String, UnoArgValue>,
         notifyWhenFinished: Boolean,
     ) {
+        // The bundled engine has no .ui layout for dialogs/sidebar decks; never ask it for one.
+        if (UnoDialogPolicy.opensUnbundledDialog(command, args)) return
         val record = sessions[sessionId] ?: return
         val argsJson = serializeUnoArgs(args)
         var nativePartsChanged = false

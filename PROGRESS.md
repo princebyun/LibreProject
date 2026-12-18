@@ -7,7 +7,20 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [T2 완료 · T3 착수 대기] 2026-12-18 태블릿 헤더·메뉴·크롬 UX 재정비 — 묶음 T2 완료 (Windows PC)**
+- **★ [T3 완료 · T4 착수 대기] 2026-12-18 미번들 `.ui` 대화상자 명령 전량 제거·네이티브 대화상자·OOXML·SAF 상태 보존 — 묶음 T3 완료 (Windows PC)**
+  - **원인 확정**: 프리빌트 캐시 `~/.libre-lok-prebuilt/26.2.7.3/assets/share/config/soffice.cfg`의 `.ui`는 9개뿐(`simpress` 2, `swriter` 4, `svt` 3). 글꼴·단락·페이지·표 속성·정렬·필터·조건부 서식·유효성·차트·전환·애니메이션·서명·매크로 등 데스크톱 대화상자와 사이드바 덱은 어떤 경로로도 열리지 않음 → 메뉴/덱 버튼이 무반응이던 원인.
+  - **T3 완료 항목**:
+    1. **정책 단일화 (`ARCHITECTURE.md` §3.3 ADR-05 신설, `core/model/UnoDialogPolicy.kt` 신규)**: `ALWAYS_DIALOG`(인자 무관 대화상자 42종) / `DIALOG_WITHOUT_ARGS`(인자 없을 때만 대화상자 — `InsertTable`·`InsertSymbol`·`InsertBookmark`·`Insert`·`Name`·`Protect`·`AssignLayout` 등 18종). 3중 방어 — ① UI 진입점 제거/대체 ② `EditorViewModel.executeUno`가 엔진에 보내지 않고 `ShowError(editor_error_dialog_unavailable)` 안내 ③ `DefaultLokEngineGateway.postUnoCommand` 최종 무음 차단.
+    2. **네이티브 Compose 대화상자 (`feature/suite-editors/NativeInsertDialogs.kt` 신규)**: 표 삽입(`.uno:InsertTable{Columns≤63,Rows≤500}`), 하이퍼링크(`.uno:SetHyperlink{Hyperlink.Text,Hyperlink.URL}` — `javascript:`/`vbscript:`/`data:` 차단, `https://`·`mailto:` 자동 보정), 특수 문자(7개 그룹, 서로게이트 쌍 안전 분리, `.uno:InsertSymbol{Symbols}`), 책갈피(`.uno:InsertBookmark{Bookmark}`, 금지 문자 검사). `EditorSheetsAndDialogs`에서 호스팅, 읽기 전용이면 미표시.
+    3. **진입점 정리**: `LibreMenuCatalog`(대화상자 항목 제거, 빈 섹션 자동 제외 — Math는 서식 메뉴 없음, 하이퍼링크·특수 문자·책갈피·표 삽입 → 네이티브 대화상자, Impress 슬라이드 번호 → `.uno:InsertPageField`, 레이아웃 6종 → `AssignLayout{WhatLayout}`, Calc 시트 보호 → `ToggleCalcSheetProtection` 인텐트), `WriterInspectorDecks`(목차·단어 수·편지 병합·단락/페이지/표 속성·셀 분할 제거, 표 삽입은 네이티브), `InPlaceOleContextualBar`(차트 유형/범위/영역·표 분할/속성 제거), `CalcDataAndStylesDecks`·`CalcToolbarStrip`(사용자 정렬·표준 필터·피벗·조건부/유효성·차트 대화상자 제거), `ImpressDrawDeckPanels`(변형·전환·애니메이션 제거, 레이아웃 칩 추가), `StarMathEditorPanel`(글꼴/크기/간격/정렬 대화상자 제거), `SharedInspectorDecks`(스타일 관리자 제거), `CalcFunctionWizardSheet`(엔진 함수 마법사 버튼 제거), `DigitalSignatureSheet`(엔진 서명 대화상자 제거, ODF가 아니면 '다른 이름으로 저장' 안내). `DrawShapeToolbarStrip`은 대화상자 명령 없음 확인. Ctrl+K·컨텍스트 메뉴 하이퍼링크 → 네이티브 대화상자(`LokKeyMapping.isShellOrchestratedOnly`에 `HYPERLINK_DIALOG` 추가). `READ_ONLY_ALLOWED`/`NON_MUTATING` 집합에서 대화상자 항목 제거(인자 있는 `InsertSymbol` 등이 수정으로 집계되도록).
+    4. **`OoxmlPackageBuilder.kt` ECMA-376 보완**: PPTX 테마 `fillStyleLst`·`lnStyleLst`·`effectStyleLst`·`bgFillStyleLst` 각 3개, 슬라이드 마스터 `<p:txStyles>`(제목/본문 3수준/기타, 스키마 순서 준수), XLSX `<cellStyles>`(Normal) + `<dxfs>`·`<tableStyles>`.
+    5. **SAF 대기 상태 보존**: `HomeScreen.pendingSafCreate`(요청 클래스 `Serializable`) 및 `EditorRoute.pendingExportFormat`/`pendingSaveAsFormat`/`pendingEditableCopyFormat` → `rememberSaveable`(SAF 피커 중 Activity 재생성 시 결과 유실 방지).
+    6. **검증**: 신규 `UnoDialogPolicyTest`(3), `NativeInsertCommandsTest`(6), `OoxmlPackageBuilderTest`(3 — 전 엔트리 XML 정형성·스타일 목록 개수·요소 순서), `LibreMenuCatalogTest.noMenuItemSendsADialogTheBundledEngineCannotBuild`(전 패밀리 메뉴 정책 검사), `DefaultLokEngineGatewayTest` 차단 테스트, `EditorViewModelTest`(대화상자 → ShowError·미전송, 인자 있는 `InsertSymbol`/`AssignLayout` 전송) 갱신. `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **49개 스위트 · 360건 / 실패 0 / 오류 0 / 스킵 0** (`bf752af` 대비 +3 스위트 / +14건). **`main`은 미완성 코드 없음.**
+    7. **실기기 확인 필요(LOK 런타임 동작이라 JVM 테스트 불가)**: `.uno:SetHyperlink` 인자명(`Hyperlink.Text`/`Hyperlink.URL`) 적용 여부, `.uno:InsertBookmark{Bookmark}` 직접 삽입, Impress `AssignLayout` id(0/1/3/19/32/20) 매핑, Impress `.uno:InsertPageField` 슬라이드 번호, `.uno:InsertObjectChart`(유지)가 차트 마법사 없이 삽입되는지, 정책 차단 시 스낵바 안내 표시. 실패 항목이 있으면 `NativeInsertCommands` 인자만 조정하면 됨.
+    8. *(정리 여지)* 진입점 제거로 쓰이지 않게 된 문자열 리소스 일부가 남아 있음(빌드·동작 무관, 필요 시 lint `UnusedResources`로 일괄 정리).
+  - **다음 작업**: T4 (사용자 확인 후 진행).
+
+- **[T2 완료] 2026-12-18 태블릿 헤더·메뉴·크롬 UX 재정비 — 묶음 T2 완료 (Windows PC)**
   - **T2 완료 항목**:
     1. **`LibreMenuBar` → `Scaffold.topBar` 승격 + 슬림화** (`EditorScreen.kt`, `LibreMenuChrome.kt`, `EditorAdaptiveWorkspace.kt`): 메뉴바를 본문 `Column`에서 빼서 `EditorTopBar` 바로 아래(`topBar` 슬롯 `Column`)로 옮겨 캔버스와 물리적으로 분리. 높이 `38dp`(`LibreMenuBarHeight`) 고정, 메뉴 제목은 `TextButton`(최소 40/48dp) 대신 30dp 알약형 `clickable`(`Role.Button`, 열린 메뉴 강조)로 교체, 오른쪽 끝에 **도구 모음 접기/펼치기** 토글 추가. `EditorAdaptiveWorkspace`의 `onMenuAction` 파라미터 제거.
     2. **키보드·단신 창 적응형 축소** (`EditorLayout.kt`, `EditorScreen.kt`, `EditorBottomChrome.kt`, `EditorTopBar.kt`): `BoxWithConstraints`로 창 높이에서 시스템 바·IME를 뺀 가용 높이가 `560dp`(`CONDENSED_CHROME_MAX_HEIGHT`) 미만이면 condensed — 상단바 `64dp → 48dp`(`TopAppBar(expandedHeight)`), 태블릿 리본(Calc 툴바·Writer 서식 바·Draw 도형 줄) 자동 숨김(수식줄은 유지, 차트 편집 바는 항상 표시), 폰 Calc는 키보드 위 `CalcToolbarStrip` 숨김(수식줄 유지). 리본 표시 규칙은 순수 함수 `EditorLayout.isRibbonVisible`(평상시 사용자 토글, condensed 중에는 일시 펼침 — condensed 상태가 바뀌면 초기화, `rememberSaveable`).
@@ -16,7 +29,7 @@
     5. **홈 화면** (`HomeScreen.kt`): `LargeTopAppBar` 제목을 한 줄(`maxLines = 1`)로 바꾸고 부제목은 그리드 첫 줄로 이동(2줄 잘림 해소), `exitUntilCollapsedScrollBehavior` + `nestedScroll` 스크롤 연동, `LazyVerticalGrid` 하단 FAB 여백 `88dp`, 태블릿 최대 콘텐츠 폭 `1200dp` 중앙 정렬(좌우 패딩 방식이라 전체 폭 스크롤 유지).
     6. **검증**: `EditorLayoutTest` +4건(폰 4아이콘·찾기 포함/읽기 전용 대체, Medium/Expanded 액션 구성, condensed 경계, 리본 표시 규칙). `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **46개 스위트 · 346건 / 실패 0 / 오류 0 / 스킵 0** (`a7ab3be` 대비 +4건). **`main`은 미완성 코드 없음.**
     7. **실기기 확인 필요(Compose 레이아웃이라 JVM 테스트 불가)**: 태블릿에서 메뉴바가 상단바 바로 아래 고정 표시되는지, 메뉴 드롭다운 위치, 키보드 개폐 시 리본 접힘/펼침·상단바 높이 전환이 자연스러운지, 40dp 수식줄 입력·커서 표시, 홈 큰 제목 접힘 동작.
-  - **다음 작업**: 아래 T3 → T4 (단계별 사용자 확인 후 진행).
+  - **다음 작업**: T3 완료(위 항목) → T4.
 
 - **[T1 완료] 2026-12-15 문서 편집 화면 깨짐·헤더 메뉴 실종 근본 수정 — 묶음 T1 완료 (Windows PC)**
   - **원인 재검증 확정**: 사용자 실기기 확인(홈 화면 정상, 문서 편집 화면에서 화면 깨짐·상단 헤더 메뉴 `LibreMenuBar` 실종)과 `ui-android-1.8.1` 바이트코드 대조 결과, `EditorTopBar`는 `Scaffold.topBar`에 있어 캔버스 이후 그려져 유지된 반면 본문 `Column` 상단의 `LibreMenuBar`·서식 바·수식줄은 캔버스보다 먼저 그려졌고, `AndroidViewHolder`(`setForceUseOldLayers(true)` + `graphicsLayer(clip = false)`)와 `AndroidViewsHandler`(`setClipChildren(false)`) 위에서 `LibreTiledSurfaceView.onDraw`가 무제한 `canvas.drawColor(...)`를 실행하며 모든 오버레이(`DocumentTiledSurface`·`SelectionOverlayCanvas`·`CalcHeadersOverlay`·`CommentPinsOverlay`·`EditorAdaptiveWorkspace`)에 `Modifier.clipToBounds()`가 누락돼 캔버스가 상단 크롬을 덮어쓰던 구조 결함을 확정.
@@ -43,7 +56,7 @@
       - 태블릿 Calc 4단 과밀(`TopAppBar`+`LibreMenuBar`+`CalcToolbarStrip`+`CalcFormulaBar`) 해소 및 키보드/단신 창 적응형 축소.
       - `EditorTopBar` Medium/Compact 액션 균형(`Compact` `Search` 복구, `Medium` 액션 8개 과밀 완화).
       - `HomeScreen` `LargeTopAppBar` 2줄 잘림 해소·스크롤 연동·`LazyVerticalGrid` 하단 FAB 여백(`88dp`) 및 태블릿 최대 폭 적용.
-    - **T3 (미번들 `.ui` 명령 전량 제거 & 파일 호환·SAF 안정화)**:
+    - ~~**T3 (미번들 `.ui` 명령 전량 제거 & 파일 호환·SAF 안정화)**~~ **✅ 2026-12-18 완료(위 T3 항목 참조)**:
       - `ARCHITECTURE.md`에 프리빌트 `26.2.7.3` 9개 `.ui` 파일 제약 정책 명시.
       - `LibreMenuCatalog.kt`·`CalcFunctionWizardSheet`·`DigitalSignatureSheet` 및 추가 감사 7개 파일(`EditorRoute.kt`, `WriterInspectorDecks.kt`, `InPlaceOleContextualBar.kt`, `CalcToolbarStrip.kt`, `CalcDataAndStylesDecks.kt`, `ImpressDrawDeckPanels.kt`, `DrawShapeToolbarStrip.kt`, `StarMathEditorPanel.kt`, `SharedInspectorDecks.kt`)의 미번들 `.ui` 대화상자 UNO 명령 전량 제거 후 실동작 파라미터 UNO + 네이티브 Compose 다이얼로그(표 크기 지정 삽입·하이퍼링크·특수문자·책갈피 등)로 대체.
       - `OoxmlPackageBuilder.kt` ECMA-376 누락 보완(`PPTX_THEME_XML` 스타일 각 3개 이상, `PPTX_SLIDE_MASTER_XML` `<p:txStyles>`, `XLSX_STYLES_XML` `<cellStyles>`).
@@ -260,7 +273,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **46개 스위트 · 346건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **49개 스위트 · 360건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
     - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.

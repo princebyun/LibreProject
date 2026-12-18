@@ -124,7 +124,6 @@ fun DigitalSignatureSheet(
     securityState: DocumentSecurityState,
     isReadOnly: Boolean,
     onSignDocument: (signerCommonName: String) -> Unit,
-    onOpenNativeSignatureDialog: () -> Unit,
     onDismiss: () -> Unit,
     isOpenDocument: Boolean = true,
 ) {
@@ -221,23 +220,14 @@ fun DigitalSignatureSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    if (isOpenDocument) {
-                        Button(
-                            onClick = { onSignDocument(signerName.trim()) },
-                            enabled = signerName.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                        ) { Text(stringResource(R.string.editor_signature_sign_button)) }
-                    }
-                    OutlinedButton(
-                        onClick = onOpenNativeSignatureDialog,
-                        modifier = if (isOpenDocument) Modifier else Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.editor_signature_native_dialog))
-                    }
+                // The desktop signature dialog (.uno:Signature) has no bundled layout, so only the
+                // app's own ODF package signing is offered.
+                if (isOpenDocument) {
+                    Button(
+                        onClick = { onSignDocument(signerName.trim()) },
+                        enabled = signerName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.editor_signature_sign_button)) }
                 }
             }
         }

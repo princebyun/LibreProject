@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -79,10 +80,13 @@ fun EditorRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val viewportController = rememberViewportController()
     val context = LocalContext.current
-    var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
-    var pendingSaveAsFormat by remember { mutableStateOf<ExportFormat?>(null) }
-    var pendingEditableCopyFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    // The SAF picker can outlive this Activity (rotation, process death while the system picker is
+    // up): keep the requested format across recreation so the picker result is not dropped.
+    var pendingExportFormat by rememberSaveable { mutableStateOf<ExportFormat?>(null) }
+    var pendingSaveAsFormat by rememberSaveable { mutableStateOf<ExportFormat?>(null) }
+    var pendingEditableCopyFormat by rememberSaveable { mutableStateOf<ExportFormat?>(null) }
     var saveAsTrigger by remember { mutableIntStateOf(0) }
+    var hyperlinkTrigger by remember { mutableIntStateOf(0) }
     val canvasInput = rememberCanvasInputBridge()
 
     // Screen commands (toolbars, sheets, menus, Back) run after any text still composing in the canvas
@@ -286,6 +290,7 @@ fun EditorRoute(
             viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
         },
         saveAsTrigger = saveAsTrigger,
+        hyperlinkTrigger = hyperlinkTrigger,
         onRequestCompareDocument = {
             compareDocumentLauncher.launch(
                 arrayOf(
@@ -406,6 +411,9 @@ fun EditorRoute(
                             UnoCommand.SAVE_AS -> {
                                 saveAsTrigger += 1
                             }
+                            UnoCommand.HYPERLINK_DIALOG -> {
+                                hyperlinkTrigger += 1
+                            }
                             else -> viewModel.onIntent(EditorIntent.HandleDesktopShortcut(command))
                         }
                     },
@@ -495,7 +503,7 @@ fun EditorRoute(
                             text = { Text(stringResource(R.string.editor_context_hyperlink)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.HYPERLINK_DIALOG))
+                                hyperlinkTrigger += 1
                             },
                         )
                     }

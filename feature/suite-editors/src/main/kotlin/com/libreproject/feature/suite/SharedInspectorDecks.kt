@@ -210,15 +210,6 @@ internal fun SharedStylesDeck(
             .padding(LibreSpacing.md),
         verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
     ) {
-        item {
-            Button(
-                onClick = { onExecuteUno(UnoCommand.DESIGNER_DIALOG, emptyMap()) },
-                enabled = !isReadOnly,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.suite_writer_tool_styles_manager))
-            }
-        }
         if (quickStyles.isNotEmpty() && quickStylesHeaderRes != null) {
             item {
                 Text(

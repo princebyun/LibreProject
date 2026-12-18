@@ -87,18 +87,8 @@ fun InPlaceOleContextualBar(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                     )
-                    FilledTonalButton(
-                        onClick = { onExecuteUno(UnoCommand.CHART_DIAGRAM_TYPE, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_calc_chart_type)) }
-                    FilledTonalButton(
-                        onClick = { onExecuteUno(UnoCommand.CHART_DATA_RANGES, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_calc_chart_data_ranges)) }
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.CHART_FORMAT_AREA, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_calc_chart_format)) }
+                    // Chart type / data range / area dialogs have no bundled layout: edit the chart in
+                    // place (select, drag, resize) and leave with the exit button.
                     TextButton(onClick = onExitOleEditing) {
                         Text(stringResource(R.string.suite_ole_exit_edit))
                     }
@@ -141,14 +131,6 @@ fun InPlaceOleContextualBar(
                         onClick = { onExecuteUno(UnoCommand.MERGE_CELLS, emptyMap()) },
                         enabled = !isReadOnly,
                     ) { Text(stringResource(R.string.suite_writer_tool_merge_cells)) }
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.SPLIT_CELL, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_writer_tool_split_cell)) }
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.TABLE_DIALOG, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_writer_tool_table_props)) }
                     TextButton(
                         onClick = { onExecuteUno(UnoCommand.WRITER_DELETE_TABLE, emptyMap()) },
                         enabled = !isReadOnly,

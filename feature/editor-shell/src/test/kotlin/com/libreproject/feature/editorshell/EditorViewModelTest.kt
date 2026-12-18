@@ -44,6 +44,7 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.NativeInsertCommands
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -755,14 +756,16 @@ class EditorViewModelTest {
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
-        // 1. Slide management, Master View, Bezier mode, Slide Transition sidebar panel, Graphic handle drag
+        // 1. Slide management, Master View, Bezier mode, slide layout (with arguments), Graphic handle drag
         viewModel.onIntent(EditorIntent.AddSlide)
         viewModel.onIntent(EditorIntent.DuplicateSlide(0))
         viewModel.onIntent(EditorIntent.MoveSlide(0, 1))
         viewModel.onIntent(EditorIntent.ToggleHideSlide(0))
         viewModel.onIntent(EditorIntent.ToggleMasterView)
         viewModel.onIntent(EditorIntent.ToggleBezierMode)
-        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.IMPRESS_SLIDE_TRANSITION))
+        viewModel.onIntent(
+            EditorIntent.ExecuteUno(UnoCommand.IMPRESS_ASSIGN_LAYOUT, NativeInsertCommands.slideLayoutArgs(19)),
+        )
         viewModel.onIntent(
             EditorIntent.DragSelectionHandle(
                 handle = SelectionHandleKind.GRAPHIC_ROTATE,
@@ -778,7 +781,7 @@ class EditorViewModelTest {
         assertTrue(viewModel.uiState.value.impressDrawState.isBezierEditMode)
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertPage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideMasterPage:") })
-        assertTrue(fakeLok.unoLog.any { it == ".uno:SlideChangeWindow:{}" })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:AssignLayout:") && it.contains("WhatLayout") })
         assertTrue(fakeLok.touchLog.any { it == "SELECT_GRAPHIC:END:2400,1200" })
 
         // 2. Draw Layers add, toggle visibility, delete
@@ -1851,14 +1854,29 @@ class EditorViewModelTest {
         runCurrent()
         assertFalse(viewModel.uiState.value.session!!.isModified)
 
-        // Dialog-opening UNO commands from the LibreOffice menu do not falsely mark the document modified.
-        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.FONT_DIALOG))
-        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.SPELL_DIALOG))
-        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.CONTROL_CODES))
-        runCurrent()
-        assertTrue(fakeLok.unoLog.any { it.contains(".uno:FontDialog") })
-        assertTrue(fakeLok.unoLog.any { it.contains(".uno:SpellDialog") })
+        // Desktop dialogs the bundled engine cannot build never reach LOK: the user is told instead,
+        // and neither they nor a view toggle mark the document modified.
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.FONT_DIALOG))
+            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.SPELL_DIALOG))
+            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.INSERT_SYMBOL))
+            viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.CONTROL_CODES))
+            runCurrent()
+            repeat(3) {
+                assertEquals(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable), awaitItem())
+            }
+            expectNoEvents()
+        }
+        assertFalse(fakeLok.unoLog.any { it.contains(".uno:FontDialog") || it.contains(".uno:SpellDialog") })
+        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:InsertSymbol:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ControlCodes:") })
         assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        // The same command with the arguments the native dialog supplies is forwarded and edits the document.
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.INSERT_SYMBOL, NativeInsertCommands.symbolArgs("€")!!))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertSymbol:") && it.contains("Symbols") })
+        assertTrue(viewModel.uiState.value.session!!.isModified)
 
         // Picking an image from device storage stages it and dispatches .uno:InsertGraphic.
         viewModel.sideEffects.test {

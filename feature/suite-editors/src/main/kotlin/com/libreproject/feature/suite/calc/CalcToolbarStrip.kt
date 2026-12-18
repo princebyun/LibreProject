@@ -21,7 +21,6 @@ import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.GridOn
-import androidx.compose.material.icons.outlined.PivotTableChart
 import androidx.compose.material.icons.outlined.TableRows
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material3.AssistChip
@@ -291,26 +290,12 @@ fun CalcToolbarStrip(
                             onExecuteUno(UnoCommand.CALC_SORT_DESCENDING, emptyMap())
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_sort_custom)) },
-                        onClick = {
-                            sortFilterMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_DATA_SORT, emptyMap())
-                        },
-                    )
                     HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.suite_calc_autofilter_toggle)) },
                         onClick = {
                             sortFilterMenuOpen = false
                             onExecuteUno(UnoCommand.CALC_AUTO_FILTER, emptyMap())
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_standard_filter)) },
-                        onClick = {
-                            sortFilterMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_STANDARD_FILTER, emptyMap())
                         },
                     )
                 }
@@ -361,12 +346,6 @@ fun CalcToolbarStrip(
             }
 
             AssistChip(
-                onClick = { onExecuteUno(UnoCommand.CALC_PIVOT_TABLE_RUN, emptyMap()) },
-                enabled = !isReadOnly,
-                leadingIcon = { Icon(Icons.Outlined.PivotTableChart, contentDescription = null) },
-                label = { Text(stringResource(R.string.suite_calc_pivot_btn)) },
-            )
-            AssistChip(
                 onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_CHART, emptyMap()) },
                 enabled = !isReadOnly,
                 leadingIcon = { Icon(Icons.Outlined.BarChart, contentDescription = null) },
@@ -406,18 +385,7 @@ private fun Chart2InPlaceBar(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
             )
-            FilledTonalButton(
-                onClick = { onExecuteUno(UnoCommand.CHART_DIAGRAM_TYPE, emptyMap()) },
-                enabled = !isReadOnly,
-            ) { Text(stringResource(R.string.suite_calc_chart_type)) }
-            FilledTonalButton(
-                onClick = { onExecuteUno(UnoCommand.CHART_DATA_RANGES, emptyMap()) },
-                enabled = !isReadOnly,
-            ) { Text(stringResource(R.string.suite_calc_chart_data_ranges)) }
-            OutlinedButton(
-                onClick = { onExecuteUno(UnoCommand.CHART_FORMAT_AREA, emptyMap()) },
-                enabled = !isReadOnly,
-            ) { Text(stringResource(R.string.suite_calc_chart_format)) }
+            // Chart type / data range / area dialogs have no bundled layout; edit in place, then exit.
             TextButton(onClick = onExitChartEditing) {
                 Text(stringResource(R.string.suite_calc_chart_exit))
             }

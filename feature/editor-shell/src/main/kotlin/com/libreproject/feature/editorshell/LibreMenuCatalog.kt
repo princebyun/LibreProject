@@ -7,6 +7,7 @@ import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.NativeInsertCommands
 
 internal enum class LibreMenuCategory {
     FILE,
@@ -47,6 +48,13 @@ internal sealed interface LibreMenuAction {
     data object ToggleMasterView : LibreMenuAction
     data object ToggleBezierMode : LibreMenuAction
     data object StartSlideshow : LibreMenuAction
+
+    // Native Compose replacements for desktop dialogs the bundled engine has no layout for.
+    data object OpenInsertTableDialog : LibreMenuAction
+    data object OpenHyperlinkDialog : LibreMenuAction
+    data object OpenSpecialCharacterDialog : LibreMenuAction
+    data object OpenBookmarkDialog : LibreMenuAction
+    data object ToggleCurrentSheetProtection : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -64,8 +72,13 @@ internal data class LibreMenuSection(
 
 /**
  * Pure catalog mapping upstream desktop LibreOffice's top-level menus (File, Edit, View, Insert,
- * Format, Table/Data/Slide/Shape, Tools) to real UNO commands, JSDialog launchers, and native
+ * Format, Table/Data/Slide/Shape, Tools) to UNO commands that run directly and to native
  * mobile/tablet shell actions for each [DocumentFamily].
+ *
+ * The bundled engine ships no `.ui` layouts for desktop dialogs or sidebar decks
+ * ([com.libreproject.core.model.UnoDialogPolicy]), so no item may send a dialog command: those
+ * features are either served by a native Compose dialog (table, hyperlink, special character,
+ * bookmark) or left out. `LibreMenuCatalogTest` enforces this for every family.
  */
 internal object LibreMenuCatalog {
 
@@ -77,7 +90,7 @@ internal object LibreMenuCatalog {
         add(formatSection(family))
         domainSection(family)?.let { add(it) }
         add(toolsSection(family))
-    }
+    }.filter { it.items.isNotEmpty() }
 
     private fun fileSection(): LibreMenuSection = LibreMenuSection(
         category = LibreMenuCategory.FILE,
@@ -87,7 +100,6 @@ internal object LibreMenuCatalog {
             LibreMenuItem(R.string.editor_menu_item_save_as, LibreMenuAction.OpenSaveAsSheet),
             LibreMenuItem(R.string.editor_menu_item_export_pdf, LibreMenuAction.QuickExport(ExportFormat.PDF)),
             LibreMenuItem(R.string.editor_action_print, LibreMenuAction.Print, dividerBefore = true),
-            LibreMenuItem(R.string.editor_menu_item_doc_properties, LibreMenuAction.Uno(UnoCommand.SET_DOCUMENT_PROPERTIES)),
             LibreMenuItem(R.string.editor_action_encrypt, LibreMenuAction.OpenEncryptDialog, requiresWritable = true, dividerBefore = true),
             LibreMenuItem(R.string.editor_action_signature, LibreMenuAction.OpenSignatureSheet),
         ),
@@ -157,27 +169,25 @@ internal object LibreMenuCatalog {
         items = buildList {
             if (family != DocumentFamily.MATH) {
                 add(LibreMenuItem(R.string.editor_menu_item_insert_image, LibreMenuAction.PickImageToInsert, requiresWritable = true))
-                add(LibreMenuItem(R.string.editor_context_hyperlink, LibreMenuAction.Uno(UnoCommand.HYPERLINK_DIALOG), requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_context_hyperlink, LibreMenuAction.OpenHyperlinkDialog, requiresWritable = true))
                 add(LibreMenuItem(R.string.editor_context_insert_comment, LibreMenuAction.OpenInspector(InspectorDeckType.COMMENTS), requiresWritable = true))
-                add(LibreMenuItem(R.string.editor_menu_item_insert_symbol, LibreMenuAction.Uno(UnoCommand.INSERT_SYMBOL), requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_insert_symbol, LibreMenuAction.OpenSpecialCharacterDialog, requiresWritable = true))
                 add(LibreMenuItem(R.string.editor_menu_item_insert_chart, LibreMenuAction.Uno(UnoCommand.INSERT_OBJECT_CHART), requiresWritable = true, dividerBefore = true))
                 add(LibreMenuItem(R.string.editor_menu_item_insert_math, LibreMenuAction.Uno(UnoCommand.INSERT_OBJECT_STAR_MATH), requiresWritable = true))
             }
             when (family) {
                 DocumentFamily.WRITER -> {
-                    add(LibreMenuItem(R.string.editor_menu_item_insert_table, LibreMenuAction.Uno(UnoCommand.INSERT_TABLE), requiresWritable = true, dividerBefore = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_insert_table, LibreMenuAction.OpenInsertTableDialog, requiresWritable = true, dividerBefore = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_page_break, LibreMenuAction.Uno(UnoCommand.INSERT_PAGEBREAK), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_header, LibreMenuAction.Uno(UnoCommand.INSERT_PAGE_HEADER), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_footer, LibreMenuAction.Uno(UnoCommand.INSERT_PAGE_FOOTER), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_page_number, LibreMenuAction.Uno(UnoCommand.INSERT_PAGE_NUMBER_FIELD), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_footnote, LibreMenuAction.Uno(UnoCommand.INSERT_FOOTNOTE), requiresWritable = true, dividerBefore = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_endnote, LibreMenuAction.Uno(UnoCommand.INSERT_ENDNOTE), requiresWritable = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_insert_toc, LibreMenuAction.Uno(UnoCommand.INSERT_MULTI_INDEX), requiresWritable = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_insert_bookmark, LibreMenuAction.Uno(UnoCommand.INSERT_BOOKMARK), requiresWritable = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_insert_bookmark, LibreMenuAction.OpenBookmarkDialog, requiresWritable = true))
                 }
                 DocumentFamily.CALC -> {
                     add(LibreMenuItem(R.string.editor_menu_item_insert_function, LibreMenuAction.OpenCalcFunctionWizard, requiresWritable = true, dividerBefore = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_insert_pivot, LibreMenuAction.Uno(UnoCommand.CALC_PIVOT_TABLE_RUN), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_sheet, LibreMenuAction.AddCalcSheet, requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_row, LibreMenuAction.Uno(UnoCommand.CALC_INSERT_ROWS_BEFORE), requiresWritable = true, dividerBefore = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_col, LibreMenuAction.Uno(UnoCommand.CALC_INSERT_COLUMNS_BEFORE), requiresWritable = true))
@@ -191,13 +201,12 @@ internal object LibreMenuCatalog {
                     add(LibreMenuItem(R.string.editor_menu_item_insert_line, LibreMenuAction.Uno(UnoCommand.DRAW_INSERT_LINE), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_arrow, LibreMenuAction.Uno(UnoCommand.DRAW_INSERT_ARROW), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_insert_connector, LibreMenuAction.Uno(UnoCommand.DRAW_INSERT_CONNECTOR), requiresWritable = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_insert_table, LibreMenuAction.OpenInsertTableDialog, requiresWritable = true, dividerBefore = true))
                     if (family == DocumentFamily.IMPRESS) {
-                        add(LibreMenuItem(R.string.editor_menu_item_insert_slide_number, LibreMenuAction.Uno(UnoCommand.IMPRESS_INSERT_PAGE_NUMBER), requiresWritable = true, dividerBefore = true))
+                        add(LibreMenuItem(R.string.editor_menu_item_insert_slide_number, LibreMenuAction.Uno(UnoCommand.INSERT_PAGE_FIELD), requiresWritable = true))
                     }
                 }
-                DocumentFamily.MATH -> {
-                    add(LibreMenuItem(R.string.editor_menu_item_insert_symbol, LibreMenuAction.Uno(UnoCommand.INSERT_SYMBOL), requiresWritable = true))
-                }
+                // Math symbols come from the StarMath panel's own symbol palette.
                 else -> Unit
             }
         },
@@ -207,15 +216,9 @@ internal object LibreMenuCatalog {
         category = LibreMenuCategory.FORMAT,
         titleRes = R.string.editor_menu_format,
         items = buildList {
-            if (family == DocumentFamily.MATH) {
-                add(LibreMenuItem(R.string.editor_menu_item_format_font, LibreMenuAction.Uno(UnoCommand.MATH_CHANGE_FONT), requiresWritable = true))
-                add(LibreMenuItem(R.string.editor_menu_item_format_paragraph, LibreMenuAction.Uno(UnoCommand.MATH_CHANGE_DISTANCE), requiresWritable = true))
-                return@buildList
-            }
-            add(LibreMenuItem(R.string.editor_menu_item_format_font, LibreMenuAction.Uno(UnoCommand.FONT_DIALOG), requiresWritable = true))
-            add(LibreMenuItem(R.string.editor_menu_item_format_paragraph, LibreMenuAction.Uno(UnoCommand.PARAGRAPH_DIALOG), requiresWritable = true))
-            add(LibreMenuItem(R.string.editor_menu_item_format_page, LibreMenuAction.Uno(UnoCommand.PAGE_DIALOG), requiresWritable = true))
-            add(LibreMenuItem(R.string.editor_menu_item_format_clear, LibreMenuAction.Uno(UnoCommand.RESET_ATTRIBUTES), requiresWritable = true, dividerBefore = true))
+            // StarMath font/size/spacing dialogs have no bundled layout: Math has no Format menu.
+            if (family == DocumentFamily.MATH) return@buildList
+            add(LibreMenuItem(R.string.editor_menu_item_format_clear, LibreMenuAction.Uno(UnoCommand.RESET_ATTRIBUTES), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_bold, LibreMenuAction.Uno(UnoCommand.BOLD), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_italic, LibreMenuAction.Uno(UnoCommand.ITALIC), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_underline, LibreMenuAction.Uno(UnoCommand.UNDERLINE), requiresWritable = true))
@@ -225,17 +228,10 @@ internal object LibreMenuCatalog {
             add(LibreMenuItem(R.string.editor_menu_item_format_indent_dec, LibreMenuAction.Uno(UnoCommand.DECREMENT_INDENT), requiresWritable = true))
             when (family) {
                 DocumentFamily.CALC -> {
-                    add(LibreMenuItem(R.string.editor_menu_item_format_cells, LibreMenuAction.Uno(UnoCommand.CALC_FORMAT_CELL_DIALOG), requiresWritable = true, dividerBefore = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_format_wrap, LibreMenuAction.Uno(UnoCommand.CALC_WRAP_TEXT), requiresWritable = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_format_wrap, LibreMenuAction.Uno(UnoCommand.CALC_WRAP_TEXT), requiresWritable = true, dividerBefore = true))
                     add(LibreMenuItem(R.string.editor_menu_item_format_merge_cells, LibreMenuAction.Uno(UnoCommand.CALC_TOGGLE_MERGE_CELLS), requiresWritable = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_format_conditional, LibreMenuAction.Uno(UnoCommand.CALC_CONDITIONAL_FORMAT_DIALOG), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_format_optimal_col, LibreMenuAction.Uno(UnoCommand.CALC_OPTIMAL_COLUMN_WIDTH), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_format_optimal_row, LibreMenuAction.Uno(UnoCommand.CALC_OPTIMAL_ROW_HEIGHT), requiresWritable = true))
-                }
-                DocumentFamily.IMPRESS, DocumentFamily.DRAW -> {
-                    add(LibreMenuItem(R.string.editor_menu_item_format_transform, LibreMenuAction.Uno(UnoCommand.DRAW_TRANSFORM_DIALOG), requiresWritable = true, dividerBefore = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_format_line, LibreMenuAction.Uno(UnoCommand.DRAW_FORMAT_LINE), requiresWritable = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_format_area, LibreMenuAction.Uno(UnoCommand.DRAW_FORMAT_AREA), requiresWritable = true))
                 }
                 else -> Unit
             }
@@ -247,15 +243,13 @@ internal object LibreMenuCatalog {
             category = LibreMenuCategory.DOMAIN,
             titleRes = R.string.editor_menu_table,
             items = listOf(
-                LibreMenuItem(R.string.editor_menu_item_insert_table, LibreMenuAction.Uno(UnoCommand.INSERT_TABLE), requiresWritable = true),
+                LibreMenuItem(R.string.editor_menu_item_insert_table, LibreMenuAction.OpenInsertTableDialog, requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_table_insert_row, LibreMenuAction.Uno(UnoCommand.WRITER_INSERT_ROWS_AFTER), requiresWritable = true, dividerBefore = true),
                 LibreMenuItem(R.string.editor_menu_item_table_insert_col, LibreMenuAction.Uno(UnoCommand.WRITER_INSERT_COLUMNS_AFTER), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_table_delete_row, LibreMenuAction.Uno(UnoCommand.CALC_DELETE_ROWS), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_table_delete_col, LibreMenuAction.Uno(UnoCommand.CALC_DELETE_COLUMNS), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_table_merge, LibreMenuAction.Uno(UnoCommand.MERGE_CELLS), requiresWritable = true, dividerBefore = true),
-                LibreMenuItem(R.string.editor_menu_item_table_split, LibreMenuAction.Uno(UnoCommand.SPLIT_CELL), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_table_properties, LibreMenuAction.Uno(UnoCommand.TABLE_DIALOG), requiresWritable = true, dividerBefore = true),
-                LibreMenuItem(R.string.editor_menu_item_table_delete, LibreMenuAction.Uno(UnoCommand.WRITER_DELETE_TABLE), requiresWritable = true),
+                LibreMenuItem(R.string.editor_menu_item_table_delete, LibreMenuAction.Uno(UnoCommand.WRITER_DELETE_TABLE), requiresWritable = true, dividerBefore = true),
             ),
         )
         DocumentFamily.CALC -> LibreMenuSection(
@@ -264,29 +258,31 @@ internal object LibreMenuCatalog {
             items = listOf(
                 LibreMenuItem(R.string.editor_menu_item_data_sort_asc, LibreMenuAction.Uno(UnoCommand.CALC_SORT_ASCENDING), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_data_sort_desc, LibreMenuAction.Uno(UnoCommand.CALC_SORT_DESCENDING), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_data_sort_dialog, LibreMenuAction.Uno(UnoCommand.CALC_DATA_SORT), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_data_autofilter, LibreMenuAction.Uno(UnoCommand.CALC_AUTO_FILTER), requiresWritable = true, dividerBefore = true),
-                LibreMenuItem(R.string.editor_menu_item_data_stdfilter, LibreMenuAction.Uno(UnoCommand.CALC_STANDARD_FILTER), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_data_validation, LibreMenuAction.Uno(UnoCommand.CALC_VALIDATION_DIALOG), requiresWritable = true, dividerBefore = true),
-                LibreMenuItem(R.string.editor_menu_item_data_text_to_cols, LibreMenuAction.Uno(UnoCommand.CALC_TEXT_TO_COLUMNS), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_data_subtotals, LibreMenuAction.Uno(UnoCommand.CALC_DATA_SUBTOTALS), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_insert_pivot, LibreMenuAction.Uno(UnoCommand.CALC_PIVOT_TABLE_RUN), requiresWritable = true, dividerBefore = true),
-                LibreMenuItem(R.string.editor_menu_item_data_pivot_refresh, LibreMenuAction.Uno(UnoCommand.CALC_PIVOT_TABLE_RECALC), requiresWritable = true),
+                LibreMenuItem(R.string.editor_menu_item_data_pivot_refresh, LibreMenuAction.Uno(UnoCommand.CALC_PIVOT_TABLE_RECALC), requiresWritable = true, dividerBefore = true),
             ),
         )
         DocumentFamily.IMPRESS -> LibreMenuSection(
             category = LibreMenuCategory.DOMAIN,
             titleRes = R.string.editor_menu_slide,
-            items = listOf(
-                LibreMenuItem(R.string.editor_menu_item_slide_new, LibreMenuAction.AddSlide, requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_slide_duplicate, LibreMenuAction.DuplicateCurrentSlide, requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_slide_delete, LibreMenuAction.DeleteCurrentSlide, requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_slide_hide, LibreMenuAction.ToggleHideCurrentSlide, requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_slide_layout, LibreMenuAction.Uno(UnoCommand.IMPRESS_ASSIGN_LAYOUT), requiresWritable = true, dividerBefore = true),
-                LibreMenuItem(R.string.editor_menu_item_slide_transition, LibreMenuAction.Uno(UnoCommand.IMPRESS_SLIDE_TRANSITION), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_slide_animation, LibreMenuAction.Uno(UnoCommand.IMPRESS_CUSTOM_ANIMATION), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_start_slideshow, LibreMenuAction.StartSlideshow, dividerBefore = true),
-            ),
+            items = buildList {
+                add(LibreMenuItem(R.string.editor_menu_item_slide_new, LibreMenuAction.AddSlide, requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_slide_duplicate, LibreMenuAction.DuplicateCurrentSlide, requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_slide_delete, LibreMenuAction.DeleteCurrentSlide, requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_slide_hide, LibreMenuAction.ToggleHideCurrentSlide, requiresWritable = true))
+                // Layouts sent directly with `WhatLayout` (the layouts sidebar deck has no bundled layout).
+                NativeInsertCommands.SLIDE_LAYOUTS.forEachIndexed { index, (labelRes, layoutId) ->
+                    add(
+                        LibreMenuItem(
+                            labelRes,
+                            LibreMenuAction.Uno(UnoCommand.IMPRESS_ASSIGN_LAYOUT, NativeInsertCommands.slideLayoutArgs(layoutId)),
+                            requiresWritable = true,
+                            dividerBefore = index == 0,
+                        ),
+                    )
+                }
+                add(LibreMenuItem(R.string.editor_menu_item_start_slideshow, LibreMenuAction.StartSlideshow, dividerBefore = true))
+            },
         )
         DocumentFamily.DRAW -> LibreMenuSection(
             category = LibreMenuCategory.DOMAIN,
@@ -306,19 +302,10 @@ internal object LibreMenuCatalog {
         category = LibreMenuCategory.TOOLS,
         titleRes = R.string.editor_menu_tools,
         items = buildList {
-            if (family != DocumentFamily.MATH) {
-                add(LibreMenuItem(R.string.editor_menu_item_tools_spell, LibreMenuAction.Uno(UnoCommand.SPELL_DIALOG), requiresWritable = true))
-            }
-            if (family == DocumentFamily.WRITER) {
-                add(LibreMenuItem(R.string.editor_menu_item_tools_word_count, LibreMenuAction.Uno(UnoCommand.WORD_COUNT_DIALOG)))
-                add(LibreMenuItem(R.string.editor_menu_item_tools_autocorrect, LibreMenuAction.Uno(UnoCommand.AUTO_CORRECT_DLG), requiresWritable = true))
-                add(LibreMenuItem(R.string.editor_menu_item_tools_mail_merge, LibreMenuAction.Uno(UnoCommand.MAIL_MERGE_WIZARD), requiresWritable = true))
-            }
             if (family == DocumentFamily.CALC) {
-                add(LibreMenuItem(R.string.editor_menu_item_tools_protect_sheet, LibreMenuAction.Uno(UnoCommand.CALC_PROTECT_SHEET), requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_tools_protect_sheet, LibreMenuAction.ToggleCurrentSheetProtection, requiresWritable = true))
             }
-            add(LibreMenuItem(R.string.editor_menu_item_tools_macro_sandbox, LibreMenuAction.OpenMacroSheet, dividerBefore = true))
-            add(LibreMenuItem(R.string.editor_menu_item_tools_macro_dialog, LibreMenuAction.Uno(UnoCommand.MACRO_DIALOG)))
+            add(LibreMenuItem(R.string.editor_menu_item_tools_macro_sandbox, LibreMenuAction.OpenMacroSheet, dividerBefore = family == DocumentFamily.CALC))
         },
     )
 }

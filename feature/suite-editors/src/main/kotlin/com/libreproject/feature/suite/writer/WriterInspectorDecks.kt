@@ -13,6 +13,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -33,6 +37,7 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.InsertTableDialog
 import com.libreproject.feature.suite.QuickStylePreset
 import com.libreproject.feature.suite.R
 import com.libreproject.feature.suite.SharedCommentsDeck
@@ -160,11 +165,6 @@ private fun NavigatorDeck(
                 modifier = Modifier.padding(top = LibreSpacing.xs),
             ) {
                 AssistChip(
-                    onClick = { onExecuteUno(UnoCommand.INSERT_MULTI_INDEX, emptyMap()) },
-                    enabled = !session.isReadOnly,
-                    label = { Text(stringResource(R.string.suite_writer_tool_toc)) },
-                )
-                AssistChip(
                     onClick = { onExecuteUno(UnoCommand.INSERT_FOOTNOTE, emptyMap()) },
                     enabled = !session.isReadOnly,
                     label = { Text(stringResource(R.string.suite_writer_tool_footnote)) },
@@ -173,15 +173,6 @@ private fun NavigatorDeck(
                     onClick = { onExecuteUno(UnoCommand.INSERT_ENDNOTE, emptyMap()) },
                     enabled = !session.isReadOnly,
                     label = { Text(stringResource(R.string.suite_writer_tool_endnote)) },
-                )
-                AssistChip(
-                    onClick = { onExecuteUno(UnoCommand.WORD_COUNT_DIALOG, emptyMap()) },
-                    label = { Text(stringResource(R.string.suite_writer_tool_word_count)) },
-                )
-                AssistChip(
-                    onClick = { onExecuteUno(UnoCommand.MAIL_MERGE_WIZARD, emptyMap()) },
-                    enabled = !session.isReadOnly,
-                    label = { Text(stringResource(R.string.suite_writer_tool_mail_merge)) },
                 )
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
@@ -199,6 +190,10 @@ private fun PropertiesDeck(
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onJsDialogAction: (String, String, String, String, String?) -> Unit,
 ) {
+    var showInsertTable by rememberSaveable { mutableStateOf(false) }
+    if (showInsertTable) {
+        InsertTableDialog(onExecuteUno = onExecuteUno, onDismiss = { showInsertTable = false })
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
@@ -217,29 +212,13 @@ private fun PropertiesDeck(
                 modifier = Modifier.padding(top = LibreSpacing.xs),
             ) {
                 FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.PARAGRAPH_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_writer_tool_paragraph)) }
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.PAGE_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_writer_tool_page)) }
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.INSERT_TABLE, emptyMap()) },
+                    onClick = { showInsertTable = true },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_writer_tool_insert_table)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.TABLE_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_writer_tool_table_props)) }
                 OutlinedButton(
                     onClick = { onExecuteUno(UnoCommand.MERGE_CELLS, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_writer_tool_merge_cells)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.SPLIT_CELL, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_writer_tool_split_cell)) }
                 FilledTonalButton(
                     onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_STAR_MATH, emptyMap()) },
                     enabled = !isReadOnly,

@@ -58,20 +58,12 @@ internal fun CalcDataToolsDeck(
                     onClick = { onExecuteUno(UnoCommand.CALC_SORT_DESCENDING, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_calc_sort_desc)) }
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_DATA_SORT, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_sort_custom)) }
                 FilterChip(
                     selected = calcState.isAutoFilterActive,
                     onClick = { onExecuteUno(UnoCommand.CALC_AUTO_FILTER, emptyMap()) },
                     enabled = !isReadOnly,
                     label = { Text(stringResource(R.string.suite_calc_autofilter_toggle)) },
                 )
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_PIVOT_TABLE_RUN, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_pivot_create)) }
                 OutlinedButton(
                     onClick = { onExecuteUno(UnoCommand.CALC_PIVOT_TABLE_RECALC, emptyMap()) },
                     enabled = !isReadOnly,
@@ -80,42 +72,6 @@ internal fun CalcDataToolsDeck(
                     onClick = { onExecuteUno(UnoCommand.CALC_PIVOT_TABLE_DELETE, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_calc_pivot_delete)) }
-            }
-        }
-
-        item {
-            HorizontalDivider()
-            Text(
-                text = stringResource(R.string.suite_calc_section_cond_validation),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = LibreSpacing.xs),
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                modifier = Modifier.padding(top = LibreSpacing.xs),
-            ) {
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_CONDITIONAL_FORMAT_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_cond_condition)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_COLOR_SCALE_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_cond_color_scale)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_DATA_BAR_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_cond_data_bar)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_CONDITIONAL_FORMAT_MANAGER, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_cond_manager)) }
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.CALC_VALIDATION_DIALOG, emptyMap()) },
-                    enabled = !isReadOnly,
-                ) { Text(stringResource(R.string.suite_calc_data_validation)) }
             }
         }
 
@@ -136,14 +92,6 @@ internal fun CalcDataToolsDeck(
                     onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_CHART, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_calc_chart_insert)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.CHART_DIAGRAM_TYPE, emptyMap()) },
-                    enabled = !isReadOnly && calcState.activeChartEditing,
-                ) { Text(stringResource(R.string.suite_calc_chart_type)) }
-                OutlinedButton(
-                    onClick = { onExecuteUno(UnoCommand.CHART_DATA_RANGES, emptyMap()) },
-                    enabled = !isReadOnly && calcState.activeChartEditing,
-                ) { Text(stringResource(R.string.suite_calc_chart_data_ranges)) }
             }
         }
 

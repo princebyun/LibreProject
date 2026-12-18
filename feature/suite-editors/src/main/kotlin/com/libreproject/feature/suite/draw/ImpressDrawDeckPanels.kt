@@ -6,12 +6,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Slideshow
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -24,6 +20,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.NativeInsertCommands
 import com.libreproject.feature.suite.R
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -42,15 +39,9 @@ internal fun ImpressDrawPropertiesDeck(
         verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
     ) {
         item {
-            FilledTonalButton(
-                onClick = { onExecuteUno(UnoCommand.DRAW_TRANSFORM_DIALOG, emptyMap()) },
-                enabled = !isReadOnly,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(stringResource(R.string.suite_draw_transform)) }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                modifier = Modifier.padding(top = LibreSpacing.xs),
             ) {
                 OutlinedButton(onClick = { onExecuteUno(UnoCommand.DRAW_GROUP, emptyMap()) }, enabled = !isReadOnly) {
                     Text(stringResource(R.string.suite_draw_group))
@@ -70,50 +61,30 @@ internal fun ImpressDrawPropertiesDeck(
             }
         }
 
+        // Transition / animation / layout sidebar decks have no bundled .ui layout: offer the
+        // slide layouts natively through `.uno:AssignLayout` + `WhatLayout` instead.
         if (family == DocumentFamily.IMPRESS) {
             item {
                 HorizontalDivider()
                 Text(
-                    text = stringResource(R.string.suite_impress_section_transition),
+                    text = stringResource(R.string.suite_native_layout_section),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = LibreSpacing.xs),
                 )
-                Text(
-                    text = stringResource(R.string.suite_impress_transition_panel_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = LibreSpacing.xxs),
-                )
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.IMPRESS_SLIDE_TRANSITION, emptyMap()) },
-                    enabled = !isReadOnly,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = LibreSpacing.xs),
-                ) {
-                    Icon(Icons.Outlined.Slideshow, contentDescription = null, modifier = Modifier.padding(end = LibreSpacing.xs))
-                    Text(stringResource(R.string.suite_impress_open_transition_panel))
-                }
-            }
-
-            item {
-                HorizontalDivider()
-                Text(
-                    text = stringResource(R.string.suite_impress_section_animation),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                     modifier = Modifier.padding(top = LibreSpacing.xs),
-                )
-                FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.IMPRESS_CUSTOM_ANIMATION, emptyMap()) },
-                    enabled = !isReadOnly,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = LibreSpacing.xs),
                 ) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.padding(end = LibreSpacing.xs))
-                    Text(stringResource(R.string.suite_impress_open_animation_panel))
+                    NativeInsertCommands.SLIDE_LAYOUTS.forEach { (labelRes, layoutId) ->
+                        OutlinedButton(
+                            onClick = {
+                                onExecuteUno(UnoCommand.IMPRESS_ASSIGN_LAYOUT, NativeInsertCommands.slideLayoutArgs(layoutId))
+                            },
+                            enabled = !isReadOnly,
+                        ) { Text(stringResource(labelRes)) }
+                    }
                 }
             }
         }

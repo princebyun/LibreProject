@@ -447,14 +447,13 @@ private fun DenseOutlinedDecoration(
 }
 
 /**
- * Searchable Calc Function Wizard sheet providing instant function insertion into the
- * formula bar alongside direct access to LibreOffice's full `.uno:FunctionDialog` JSDialog.
+ * Searchable Calc Function Wizard sheet inserting function templates into the formula bar.
+ * (The desktop `.uno:FunctionDialog` has no bundled layout, so this sheet is the only wizard.)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalcFunctionWizardSheet(
     onSelectFunction: (CalcFunctionSpec) -> Unit,
-    onOpenNativeFunctionDialog: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -480,28 +479,10 @@ fun CalcFunctionWizardSheet(
                 .padding(bottom = LibreSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.suite_calc_fx_wizard_title),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                FilledTonalButton(
-                    onClick = {
-                        onDismiss()
-                        onOpenNativeFunctionDialog()
-                    },
-                ) {
-                    Text(
-                        text = stringResource(R.string.suite_calc_fx_open_native),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.suite_calc_fx_wizard_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
 
             OutlinedTextField(
                 value = query,

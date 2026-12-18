@@ -124,6 +124,8 @@ internal object LokKeyMapping {
             command == UnoCommand.HYPERLINK_DIALOG
 
     fun isShellOrchestratedOnly(command: UnoCommand): Boolean = when (command) {
+        // Ctrl+K opens the app's native hyperlink dialog: the engine has no layout for its own.
+        UnoCommand.HYPERLINK_DIALOG,
         UnoCommand.SEARCH_DIALOG,
         UnoCommand.EXECUTE_SEARCH,
         UnoCommand.PRINT_DEFAULT,

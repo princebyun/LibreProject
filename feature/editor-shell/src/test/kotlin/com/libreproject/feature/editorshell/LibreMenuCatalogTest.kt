@@ -3,6 +3,7 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.core.model.UnoDialogPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,11 +30,7 @@ class LibreMenuCatalogTest {
 
         val calcSections = LibreMenuCatalog.sectionsFor(DocumentFamily.CALC)
         assertEquals(R.string.editor_menu_data, calcSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)
-        assertTrue(
-            calcSections.flatMap { it.items }.any {
-                it.action == LibreMenuAction.Uno(UnoCommand.CALC_FORMAT_CELL_DIALOG)
-            },
-        )
+        assertTrue(calcSections.flatMap { it.items }.any { it.action == LibreMenuAction.ToggleCurrentSheetProtection })
 
         val impressSections = LibreMenuCatalog.sectionsFor(DocumentFamily.IMPRESS)
         assertEquals(R.string.editor_menu_slide, impressSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)
@@ -44,6 +41,23 @@ class LibreMenuCatalogTest {
 
         val mathSections = LibreMenuCatalog.sectionsFor(DocumentFamily.MATH)
         assertFalse(mathSections.any { it.category == LibreMenuCategory.DOMAIN })
+    }
+
+    @Test
+    fun noMenuItemSendsADialogTheBundledEngineCannotBuild() {
+        DocumentFamily.entries.forEach { family ->
+            val sections = LibreMenuCatalog.sectionsFor(family)
+            assertTrue("$family has an empty section", sections.none { it.items.isEmpty() })
+            val blocked = sections.flatMap { it.items }
+                .mapNotNull { it.action as? LibreMenuAction.Uno }
+                .filter { UnoDialogPolicy.opensUnbundledDialog(it.command, it.args) }
+            assertTrue("$family menu still sends $blocked", blocked.isEmpty())
+        }
+        val writerActions = LibreMenuCatalog.sectionsFor(DocumentFamily.WRITER).flatMap { it.items }.map { it.action }
+        assertTrue(LibreMenuAction.OpenInsertTableDialog in writerActions)
+        assertTrue(LibreMenuAction.OpenHyperlinkDialog in writerActions)
+        assertTrue(LibreMenuAction.OpenSpecialCharacterDialog in writerActions)
+        assertTrue(LibreMenuAction.OpenBookmarkDialog in writerActions)
     }
 
     @Test

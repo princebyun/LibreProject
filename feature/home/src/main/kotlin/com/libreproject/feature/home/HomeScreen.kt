@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,12 +94,13 @@ private val HOME_CONTENT_MAX_WIDTH = 1200.dp
 /** Bottom padding that keeps the last grid row above the extended FAB. */
 private val HOME_FAB_CLEARANCE = 88.dp
 
+/** Serializable so the pending request survives Activity recreation while the SAF picker is open. */
 private data class CreateSafDocumentRequest(
     val family: DocumentFamily,
     val format: ExportFormat?,
     val mimeType: String,
     val suggestedFileName: String,
-)
+) : java.io.Serializable
 
 private class CreateNewSafDocumentContract : ActivityResultContract<CreateSafDocumentRequest, Uri?>() {
     override fun createIntent(context: Context, input: CreateSafDocumentRequest): Intent {
@@ -156,7 +158,7 @@ fun HomeRoute(
         }
     }
 
-    var pendingSafCreate by remember { mutableStateOf<CreateSafDocumentRequest?>(null) }
+    var pendingSafCreate by rememberSaveable { mutableStateOf<CreateSafDocumentRequest?>(null) }
     val createSafDocumentLauncher = rememberLauncherForActivityResult(
         contract = CreateNewSafDocumentContract(),
     ) { uri ->

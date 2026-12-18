@@ -258,26 +258,6 @@ fun StarMathEditorPanel(
                 maxLines = if (compactInline) 3 else 6,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            if (!compactInline && !isReadOnly) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
-                ) {
-                    FilledTonalButton(onClick = { onExecuteUno(UnoCommand.MATH_CHANGE_FONT, emptyMap()) }) {
-                        Text(stringResource(R.string.suite_math_font))
-                    }
-                    OutlinedButton(onClick = { onExecuteUno(UnoCommand.MATH_CHANGE_FONT_SIZE, emptyMap()) }) {
-                        Text(stringResource(R.string.suite_math_size))
-                    }
-                    OutlinedButton(onClick = { onExecuteUno(UnoCommand.MATH_CHANGE_DISTANCE, emptyMap()) }) {
-                        Text(stringResource(R.string.suite_math_spacing))
-                    }
-                    OutlinedButton(onClick = { onExecuteUno(UnoCommand.MATH_CHANGE_ALIGNMENT, emptyMap()) }) {
-                        Text(stringResource(R.string.suite_math_alignment))
-                    }
-                }
-            }
         }
     }
 }

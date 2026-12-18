@@ -20,7 +20,12 @@ import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogModalHost
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.BookmarkInsertDialog
+import com.libreproject.feature.suite.HyperlinkInsertDialog
+import com.libreproject.feature.suite.InsertTableDialog
+import com.libreproject.feature.suite.SpecialCharacterDialog
 import com.libreproject.feature.suite.calc.CalcFunctionWizardSheet
 import java.io.File
 
@@ -33,6 +38,12 @@ internal class EditorDialogState {
     var showMacroSandboxSheet by mutableStateOf(false)
     var showSaveAsSheet by mutableStateOf(false)
     var showLibreMenuSheet by mutableStateOf(false)
+
+    // Native replacements for desktop dialogs (UnoDialogPolicy).
+    var showInsertTableDialog by mutableStateOf(false)
+    var showHyperlinkDialog by mutableStateOf(false)
+    var showSpecialCharacterDialog by mutableStateOf(false)
+    var showBookmarkDialog by mutableStateOf(false)
 }
 
 /** Function wizard, engine (JSDialog) modal, encryption, signature, macro sandbox, Save As and menu sheets. */
@@ -48,6 +59,22 @@ internal fun EditorSheetsAndDialogs(
 ) {
     val activeSession = uiState.session
     val isCalc = activeSession?.family == DocumentFamily.CALC
+    val executeUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit = { command, args ->
+        onIntent(EditorIntent.ExecuteUno(command, args))
+    }
+    val canEdit = activeSession?.isReadOnly == false
+    if (dialogs.showInsertTableDialog && canEdit) {
+        InsertTableDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showInsertTableDialog = false })
+    }
+    if (dialogs.showHyperlinkDialog && canEdit) {
+        HyperlinkInsertDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showHyperlinkDialog = false })
+    }
+    if (dialogs.showSpecialCharacterDialog && canEdit) {
+        SpecialCharacterDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showSpecialCharacterDialog = false })
+    }
+    if (dialogs.showBookmarkDialog && canEdit) {
+        BookmarkInsertDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showBookmarkDialog = false })
+    }
     val isOpenDocument = activeSession?.let {
         File(it.workingFilePath).extension.lowercase() in OdfFormats.OPEN_DOCUMENT_EXTENSIONS
     } ?: true
@@ -56,9 +83,6 @@ internal fun EditorSheetsAndDialogs(
         CalcFunctionWizardSheet(
             onSelectFunction = { spec ->
                 onIntent(EditorIntent.InsertCalcFunctionTemplate(spec.name))
-            },
-            onOpenNativeFunctionDialog = {
-                onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_FUNCTION_DIALOG))
             },
             onDismiss = { dialogs.showCalcFunctionWizard = false },
         )
@@ -103,10 +127,6 @@ internal fun EditorSheetsAndDialogs(
             isReadOnly = activeSession?.isReadOnly == true,
             onSignDocument = { signer ->
                 onIntent(EditorIntent.SignDocumentWithX509(signer))
-            },
-            onOpenNativeSignatureDialog = {
-                dialogs.showSignatureSheet = false
-                onIntent(EditorIntent.ExecuteUno(UnoCommand.SIGNATURE_DIALOG))
             },
             onDismiss = { dialogs.showSignatureSheet = false },
             isOpenDocument = isOpenDocument,

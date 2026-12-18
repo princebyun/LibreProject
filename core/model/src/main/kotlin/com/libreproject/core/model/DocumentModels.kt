@@ -305,6 +305,8 @@ value class UnoCommand(val command: String) {
         val PASTE = UnoCommand(".uno:Paste")
         val PASTE_UNFORMATTED = UnoCommand(".uno:PasteUnformatted")
         val HYPERLINK_DIALOG = UnoCommand(".uno:HyperlinkDialog")
+        /** Inserts a link directly: `Hyperlink.Text` + `Hyperlink.URL` (no dialog). */
+        val SET_HYPERLINK = UnoCommand(".uno:SetHyperlink")
         val INSERT_GRAPHIC = UnoCommand(".uno:InsertGraphic")
         val SEARCH_DIALOG = UnoCommand(".uno:SearchDialog")
         val ZOOM_IN = UnoCommand(".uno:ZoomPlus")
@@ -337,6 +339,8 @@ value class UnoCommand(val command: String) {
         val DRAW_FORMAT_LINE = UnoCommand(".uno:FormatLine")
         val DRAW_FORMAT_AREA = UnoCommand(".uno:FormatArea")
         val IMPRESS_INSERT_PAGE_NUMBER = UnoCommand(".uno:InsertPageNumber")
+        /** Inserts a page/slide number field at the text cursor (no header/footer dialog). */
+        val INSERT_PAGE_FIELD = UnoCommand(".uno:InsertPageField")
     }
 }
 
