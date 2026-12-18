@@ -157,6 +157,7 @@ internal fun EditorBottomChrome(
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
                     slideAspectRatio = slideAspectRatio,
                     loadSlideThumbnail = renderPartImage,
+                    thumbnailRevisions = uiState.impressDrawState.thumbnailRevisions,
                 )
             }
             else -> {

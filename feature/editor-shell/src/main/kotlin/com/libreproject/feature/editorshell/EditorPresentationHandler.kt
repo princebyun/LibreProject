@@ -49,17 +49,17 @@ internal class EditorPresentationHandler(
                 editUnoOnPart(intent.partIndex, command)
             }
             is EditorIntent.ToggleSlideSelection -> {
+                val hash = uiState.value.session?.parts?.firstOrNull { it.index == intent.partIndex }?.hash ?: return
                 updateImpressDraw { state ->
-                    val existing = state.selectedSlideIndices
-                    val nextSet = if (intent.partIndex in existing) existing - intent.partIndex else existing + intent.partIndex
-                    state.copy(selectedSlideIndices = nextSet)
+                    val existing = state.selectedSlideHashes
+                    state.copy(selectedSlideHashes = if (hash in existing) existing - hash else existing + hash)
                 }
             }
             EditorIntent.DuplicateSelectedSlides -> duplicateSelectedSlides()
             EditorIntent.ToggleHideSelectedSlides -> toggleHideSelectedSlides()
             EditorIntent.DeleteSelectedSlides -> deleteSelectedSlides()
             EditorIntent.ClearSlideSelection -> {
-                updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+                updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
             }
             EditorIntent.ToggleMasterView -> toggleMasterView()
             EditorIntent.ToggleBezierMode -> {
@@ -198,7 +198,7 @@ internal class EditorPresentationHandler(
                 gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
             }
         }
-        updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+        updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
         markModified()
     }
 
@@ -219,7 +219,7 @@ internal class EditorPresentationHandler(
                 gateway.postUnoCommand(session.sessionId, session.primaryViewId, command)
             }
         }
-        updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+        updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
         markModified()
     }
 
@@ -241,14 +241,12 @@ internal class EditorPresentationHandler(
                 )
             }
         }
-        updateImpressDraw { it.copy(selectedSlideIndices = emptySet()) }
+        updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
         markModified()
     }
 
-    private fun selectedValidPartIndices(session: DocumentSession): List<Int> {
-        val valid = session.parts.mapTo(HashSet()) { it.index }
-        return uiState.value.impressDrawState.selectedSlideIndices.filter { it in valid }
-    }
+    private fun selectedValidPartIndices(session: DocumentSession): List<Int> =
+        uiState.value.impressDrawState.selectedSlideIndices(session.parts).toList()
 
     private fun addDrawLayer(name: String) {
         val session = editableSession() ?: return

@@ -176,6 +176,9 @@ value class UnoCommand(val command: String) {
         val REPLY_COMMENT = UnoCommand(".uno:ReplyComment")
         val RESOLVE_COMMENT = UnoCommand(".uno:ResolveComment")
         val DELETE_COMMENT = UnoCommand(".uno:DeleteComment")
+        val DELETE_NOTE = UnoCommand(".uno:DeleteNote")
+        val REPLY_TO_ANNOTATION = UnoCommand(".uno:ReplyToAnnotation")
+        val DELETE_ANNOTATION = UnoCommand(".uno:DeleteAnnotation")
         val COMPARE_DOCUMENTS = UnoCommand(".uno:CompareDocuments")
         val EXECUTE_SEARCH = UnoCommand(".uno:ExecuteSearch")
         val PARAGRAPH_DIALOG = UnoCommand(".uno:ParagraphDialog")
@@ -602,11 +605,15 @@ data class CalcHeaderEntry(
     val endTwip: Twip get() = startTwip + sizeTwip
 }
 
+/** The cell a formula-bar edit started on; Enter writes there even if the cursor moved meanwhile. */
+data class FormulaEditTarget(val partIndex: Int, val addressLabel: String)
+
 data class CalcSpreadsheetState(
     val activeAddressLabel: String = "A1",
     val formulaInputText: String = "",
     val engineFormulaText: String = "",
     val isFormulaEditing: Boolean = false,
+    val formulaEditTarget: FormulaEditTarget? = null,
     val isFrozenPanes: Boolean = false,
     val frozenColumnCount: Int = 0,
     val frozenRowCount: Int = 0,
@@ -703,11 +710,22 @@ data class SlideshowState(
 data class ImpressDrawState(
     val isMasterView: Boolean = false,
     val isBezierEditMode: Boolean = false,
-    val selectedSlideIndices: Set<Int> = emptySet(),
+    /**
+     * Multi-selected slides by [DocumentPart.hash] (the engine's page id), not by position: a slide
+     * keeps its selection while others are added, moved or removed, so a batch action never lands
+     * on a slide that merely slid into a selected position.
+     */
+    val selectedSlideHashes: Set<String> = emptySet(),
+    /** Per slide ([DocumentPart.hash]): bumped after its content changed, so its thumbnail re-renders. */
+    val thumbnailRevisions: Map<String, Int> = emptyMap(),
     val layers: List<DrawLayer> = DEFAULT_DRAW_LAYERS,
     val activeLayerIndex: Int = 0,
     val slideshow: SlideshowState = SlideshowState(),
 ) {
+    /** Current positions of the selected slides in [parts]; slides that no longer exist drop out. */
+    fun selectedSlideIndices(parts: List<DocumentPart>): Set<Int> =
+        parts.filter { it.hash in selectedSlideHashes }.mapTo(LinkedHashSet()) { it.index }
+
     companion object {
         val DEFAULT_DRAW_LAYERS: List<DrawLayer> = listOf(
             DrawLayer(0, "Layout", isVisible = true, isLocked = false),

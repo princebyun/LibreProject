@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SearchBarState
@@ -42,7 +43,7 @@ internal class EditorWriterHandler(
             is EditorIntent.ReplyToComment -> {
                 if (intent.text.isBlank()) return
                 postCommentCommand(
-                    UnoCommand.REPLY_COMMENT,
+                    commentCommands()?.reply ?: return,
                     mapOf(
                         "Id" to UnoArgValue.Str(intent.parentId),
                         "Text" to UnoArgValue.Str(intent.text),
@@ -50,10 +51,10 @@ internal class EditorWriterHandler(
                 )
             }
             is EditorIntent.ResolveComment -> {
-                postCommentCommand(UnoCommand.RESOLVE_COMMENT, mapOf("Id" to UnoArgValue.Str(intent.commentId)))
+                postCommentCommand(commentCommands()?.resolve ?: return, mapOf("Id" to UnoArgValue.Str(intent.commentId)))
             }
             is EditorIntent.DeleteComment -> {
-                postCommentCommand(UnoCommand.DELETE_COMMENT, mapOf("Id" to UnoArgValue.Str(intent.commentId)))
+                postCommentCommand(commentCommands()?.delete ?: return, mapOf("Id" to UnoArgValue.Str(intent.commentId)))
             }
             is EditorIntent.CompareWithDocument -> compareWithSecondaryDocument(intent.compareUri)
         }
@@ -108,6 +109,10 @@ internal class EditorWriterHandler(
         postUno(session, UnoCommand.EXECUTE_SEARCH, args)
         markModified()
     }
+
+    /** The open application's own comment commands: a Writer command means nothing to Calc or Impress. */
+    private fun commentCommands(): CommentCommandSet? =
+        uiState.value.session?.let { CommentCommandSet.forFamily(it.family) }
 
     /** Comment edits change the document: ignored when it is read-only. */
     private fun postCommentCommand(command: UnoCommand, args: Map<String, UnoArgValue>) {

@@ -34,6 +34,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
@@ -129,6 +130,7 @@ fun ImpressDrawInspectorDecks(
             )
             InspectorDeckType.COMMENTS -> SharedCommentsDeck(
                 isReadOnly = session.isReadOnly,
+                commands = CommentCommandSet.forFamily(session.family),
                 comments = comments,
                 selectedCommentId = selectedCommentId,
                 onAddComment = onAddComment,

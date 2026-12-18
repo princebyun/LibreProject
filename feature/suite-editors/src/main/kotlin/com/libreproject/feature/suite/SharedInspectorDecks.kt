@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogSidebarHost
+import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.EngineRuntimeMode
@@ -257,6 +258,8 @@ internal fun SharedStylesDeck(
 @Composable
 internal fun SharedCommentsDeck(
     isReadOnly: Boolean,
+    /** What this application can do with a comment; actions it lacks get no button. */
+    commands: CommentCommandSet,
     comments: List<DocumentComment>,
     selectedCommentId: String?,
     onAddComment: (String) -> Unit,
@@ -382,7 +385,7 @@ internal fun SharedCommentsDeck(
                             }
                         }
 
-                        if (!isReadOnly) {
+                        if (!isReadOnly && commands.reply != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -408,15 +411,21 @@ internal fun SharedCommentsDeck(
                                     Text(stringResource(R.string.suite_comments_reply_send))
                                 }
                             }
+                        }
+                        if (!isReadOnly && (commands.resolve != null || commands.delete != null)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
                             ) {
-                                TextButton(onClick = { onResolveComment(comment.id) }) {
-                                    Text(stringResource(R.string.suite_comments_resolve))
+                                if (commands.resolve != null && !comment.resolved) {
+                                    TextButton(onClick = { onResolveComment(comment.id) }) {
+                                        Text(stringResource(R.string.suite_comments_resolve))
+                                    }
                                 }
-                                TextButton(onClick = { onDeleteComment(comment.id) }) {
-                                    Text(stringResource(R.string.suite_comments_delete))
+                                if (commands.delete != null) {
+                                    TextButton(onClick = { onDeleteComment(comment.id) }) {
+                                        Text(stringResource(R.string.suite_comments_delete))
+                                    }
                                 }
                             }
                         }

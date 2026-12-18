@@ -13,7 +13,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -106,6 +105,8 @@ fun ImpressSlideSorterPanel(
     onClearSlideSelection: () -> Unit = {},
     slideAspectRatio: Float = 16f / 9f,
     loadSlideThumbnail: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
+    /** Bumped per [DocumentPart.hash] when the slide's content changed: its thumbnail re-renders. */
+    thumbnailRevisions: Map<String, Int> = emptyMap(),
 ) {
     var railCollapsed by remember { mutableStateOf(false) }
     var pendingDeletePart by remember { mutableStateOf<DocumentPart?>(null) }
@@ -365,6 +366,7 @@ fun ImpressSlideSorterPanel(
                         isImpress = family == DocumentFamily.IMPRESS,
                         slideAspectRatio = slideAspectRatio,
                         loadSlideThumbnail = loadSlideThumbnail,
+                        thumbnailRevision = thumbnailRevisions[part.hash] ?: 0,
                         onSelect = { onSelectPart(part.index) },
                         onToggleSelect = { onToggleSelectSlide(part.index) },
                         onMoveUp = { onMoveSlide(part.index, (part.index - 1).coerceAtLeast(0)) },
@@ -428,6 +430,8 @@ fun ImpressCompactSlidePillBar(
     onClearSlideSelection: () -> Unit = {},
     slideAspectRatio: Float = 16f / 9f,
     loadSlideThumbnail: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
+    /** Bumped per [DocumentPart.hash] when the slide's content changed: its thumbnail re-renders. */
+    thumbnailRevisions: Map<String, Int> = emptyMap(),
 ) {
     var showCarouselSheet by remember { mutableStateOf(false) }
     var pendingDeletePart by remember { mutableStateOf<DocumentPart?>(null) }
@@ -546,6 +550,7 @@ fun ImpressCompactSlidePillBar(
                                 isImpress = family == DocumentFamily.IMPRESS,
                                 slideAspectRatio = slideAspectRatio,
                                 loadSlideThumbnail = loadSlideThumbnail,
+                                thumbnailRevision = thumbnailRevisions[part.hash] ?: 0,
                                 onSelect = {
                                     onSelectPart(part.index)
                                     showCarouselSheet = false
@@ -611,6 +616,7 @@ private fun SlideThumbnailCard(
     isImpress: Boolean,
     slideAspectRatio: Float,
     loadSlideThumbnail: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap?,
+    thumbnailRevision: Int,
     onSelect: () -> Unit,
     onToggleSelect: () -> Unit,
     onMoveUp: () -> Unit,
@@ -619,8 +625,10 @@ private fun SlideThumbnailCard(
     onToggleHide: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = part.index, key2 = part.hash) {
-        value = loadSlideThumbnail(part.index, 240)
+    // An edit re-renders in place: the old picture stays until the new one is ready (no blank flash).
+    var thumbnail by remember(part.hash) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(part.index, part.hash, thumbnailRevision) {
+        loadSlideThumbnail(part.index, 240)?.let { thumbnail = it }
     }
     OutlinedCard(
         border = BorderStroke(

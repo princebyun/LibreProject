@@ -16,6 +16,7 @@ import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
+import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
@@ -24,6 +25,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
@@ -33,6 +35,7 @@ import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.PresentationStrokePoint
+import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
@@ -44,8 +47,8 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
-import com.libreproject.feature.suite.NativeInsertCommands
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.NativeInsertCommands
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1653,7 +1656,7 @@ class EditorViewModelTest {
         assertEquals(2, deleteUno.size)
         assertTrue(deleteUno[0].contains("Int32(value=2)"))
         assertTrue(deleteUno[1].contains("Int32(value=1)"))
-        assertTrue(viewModel.uiState.value.impressDrawState.selectedSlideIndices.isEmpty())
+        assertTrue(viewModel.uiState.value.impressDrawState.selectedSlideHashes.isEmpty())
 
         // Opening slideshow reads authentic speaker notes from the ODP working copy.
         viewModel.onIntent(EditorIntent.StartSlideshow)
@@ -1888,6 +1891,140 @@ class EditorViewModelTest {
             assertTrue(viewModel.uiState.value.session!!.isModified)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun calcFormulaCommit_writesIntoTheCellTheEditStartedOnEvenAfterTheCursorMoved() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("pinned.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = EditorViewModel(createCoordinator(calcFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        suspend fun moveCursorTo(label: String) {
+            fakeLok.eventsFlow.emit(
+                LokCallbackEvent.SelectionChanged(
+                    session.sessionId,
+                    ViewId(0),
+                    SelectionOverlayState(
+                        cellCursor = CellCursorState(
+                            bounds = TwipRect(Twip(0), Twip(0), Twip(1280), Twip(256)),
+                            column = 0,
+                            row = 0,
+                            addressLabel = label,
+                            formulaText = "",
+                        ),
+                    ),
+                ),
+            )
+            runCurrent()
+        }
+
+        moveCursorTo("B3")
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("=1+1"))
+        // A tap on the grid moves the cursor while the formula bar still holds the edit.
+        moveCursorTo("D5")
+        assertEquals("=1+1", viewModel.uiState.value.calcState.formulaInputText)
+        viewModel.onIntent(EditorIntent.CommitFormulaBarText("=1+1"))
+        runCurrent()
+
+        val goTo = fakeLok.unoLog.indexOfLast { it.startsWith(".uno:GoToCell:") && "B3" in it }
+        val enter = fakeLok.unoLog.indexOfLast { it.startsWith(".uno:EnterString:") && "=1+1" in it }
+        assertTrue("must return to B3 before writing", goTo in 0 until enter)
+        assertNull(viewModel.uiState.value.calcState.formulaEditTarget)
+    }
+
+    @Test
+    fun comments_sendTheOpenApplicationsOwnCommands() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("notes.ods").apply { writeText("sheet") }
+        val calcLok = TestLokGateway(family = DocumentFamily.CALC)
+        val calcVm = EditorViewModel(createCoordinator(calcFile, calcLok), calcLok, DocumentSecurityInspector(testDispatcher))
+        calcVm.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        runCurrent()
+        calcVm.onIntent(EditorIntent.ReplyToComment("n1", "ignored"))
+        calcVm.onIntent(EditorIntent.ResolveComment("n1"))
+        calcVm.onIntent(EditorIntent.DeleteComment("n1"))
+        runCurrent()
+        assertEquals(listOf(".uno:DeleteNote"), calcLok.unoLog.filter { "Note" in it || "Comment" in it }.map { it.substringBefore(":{") })
+
+        val odpFile = tempFolder.newFile("notes.odp").apply { writeText("deck") }
+        val impressLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        val impressVm = EditorViewModel(createCoordinator(odpFile, impressLok), impressLok, DocumentSecurityInspector(testDispatcher))
+        impressVm.onIntent(EditorIntent.OpenDocument(DocumentUri(odpFile.toURI().toString())))
+        runCurrent()
+        impressVm.onIntent(EditorIntent.ReplyToComment("a1", "Thanks"))
+        impressVm.onIntent(EditorIntent.ResolveComment("a1"))
+        impressVm.onIntent(EditorIntent.DeleteComment("a1"))
+        runCurrent()
+        assertEquals(
+            listOf(".uno:ReplyToAnnotation", ".uno:DeleteAnnotation"),
+            impressLok.unoLog.filter { "Annotation" in it || "Comment" in it }.map { it.substringBefore(":{") },
+        )
+    }
+
+    @Test
+    fun slideThumbnails_refreshOncePerBurstOfRepaintsOnThatSlide() = runTest(testDispatcher) {
+        val odpFile = tempFolder.newFile("thumbs.odp").apply { writeText("deck") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        val viewModel = EditorViewModel(createCoordinator(odpFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(odpFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        repeat(5) {
+            fakeLok.eventsFlow.emit(LokCallbackEvent.InvalidateTiles(session.sessionId, ViewId(0), partIndex = 1, dirtyRect = null))
+        }
+        runCurrent()
+        assertTrue(viewModel.uiState.value.impressDrawState.thumbnailRevisions.isEmpty())
+        advanceTimeBy(EditorSessionController.THUMBNAIL_REFRESH_DELAY_MS + 1)
+        runCurrent()
+        assertEquals(mapOf("h1" to 1), viewModel.uiState.value.impressDrawState.thumbnailRevisions)
+    }
+
+    @Test
+    fun openingAnotherDocumentWhileOneIsOpen_closesTheFirstEngineSession() = runTest(testDispatcher) {
+        val first = tempFolder.newFile("first.odt").apply { writeText("one") }
+        val second = tempFolder.newFile("second.odt").apply { writeText("two") }
+        val fakeLok = TestLokGateway()
+        val viewModel = EditorViewModel(createCoordinator(first, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(first.toURI().toString())))
+        runCurrent()
+        assertEquals(0, fakeLok.closeSessionCount)
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(second.toURI().toString())))
+        advanceUntilIdle()
+        assertEquals(2, fakeLok.openSessionCount)
+        assertEquals(1, fakeLok.closeSessionCount)
+    }
+
+    @Test
+    fun openingAnotherDocument_carriesNothingOfThePreviousOneOver() {
+        val previous = EditorUiState(
+            loadingPhase = EditorUiState.LoadingPhase.Ready,
+            comments = listOf(DocumentComment(id = "c1", author = "A", dateTime = "", text = "old")),
+            selectedCommentId = "c1",
+            searchBarState = SearchBarState(query = "old"),
+            activeInspectorSheet = InspectorDeckType.COMMENTS,
+            calcState = CalcSpreadsheetState(activeAddressLabel = "Z9", isFormulaEditing = true),
+            impressDrawState = ImpressDrawState(selectedSlideHashes = setOf("s1")),
+            customFontFamilies = listOf("Pretendard"),
+            macroPolicy = MacroExecutionPolicy.BLOCK_ALL,
+            zoomPercent = 150,
+            isExporting = true,
+        )
+        val opening = EditorSessionController.stateForOpening(previous)
+        assertEquals(EditorUiState.LoadingPhase.Initializing, opening.loadingPhase)
+        assertNull(opening.session)
+        assertTrue(opening.comments.isEmpty())
+        assertNull(opening.selectedCommentId)
+        assertNull(opening.searchBarState)
+        assertNull(opening.activeInspectorSheet)
+        assertEquals(CalcSpreadsheetState(), opening.calcState)
+        assertEquals(ImpressDrawState(), opening.impressDrawState)
+        assertFalse(opening.isExporting)
+        // App- and window-level settings stay.
+        assertEquals(listOf("Pretendard"), opening.customFontFamilies)
+        assertEquals(MacroExecutionPolicy.BLOCK_ALL, opening.macroPolicy)
+        assertEquals(150, opening.zoomPercent)
     }
 
     private class TestLokGateway(

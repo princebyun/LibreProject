@@ -5,6 +5,7 @@ import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SyncBadgeState
@@ -12,6 +13,7 @@ import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -41,6 +43,10 @@ internal class EditorSessionController(
 
     private var boundSessionId: SessionId? = null
     private val bufferedOpenEvents = ArrayDeque<LokCallbackEvent>()
+
+    /** Slides repainted since the last thumbnail refresh; flushed after a quiet moment. */
+    private val dirtyThumbnailParts = HashSet<Int>()
+    private var thumbnailRefreshJob: Job? = null
 
     /** Opens [uri] unless it is the document already open. */
     fun openDocument(uri: DocumentUri) {
@@ -88,14 +94,11 @@ internal class EditorSessionController(
         }
         currentUri = uri
         stopCallbackCollection()
+        // Every caller that switches documents closes the old session first; anything still open here
+        // (a stray re-open of another file) would otherwise stay loaded in the engine for good.
+        persistence.releaseSessionOnTeardown()
         persistence.resetForNewSession()
-        uiState.update {
-            it.copy(
-                loadingPhase = EditorUiState.LoadingPhase.Initializing,
-                activeConflict = null,
-                latestConflict = null,
-            )
-        }
+        uiState.update { previous -> stateForOpening(previous) }
 
         // Subscribe before openSession starts so initial ContextChanged and LOK callbacks emitted
         // during load or security inspection are buffered instead of lost on the replay=0 flow.
@@ -202,6 +205,26 @@ internal class EditorSessionController(
         callbackCollectorJob = null
         boundSessionId = null
         bufferedOpenEvents.clear()
+        thumbnailRefreshJob?.cancel()
+        thumbnailRefreshJob = null
+        dirtyThumbnailParts.clear()
+    }
+
+    /**
+     * A slide's tiles were repainted: its sorter thumbnail is stale. Typing repaints many times a
+     * second, so the revisions are bumped once the burst settles, not per callback.
+     */
+    private fun markThumbnailDirty(partIndex: Int) {
+        val family = uiState.value.session?.family
+        if (family != DocumentFamily.IMPRESS && family != DocumentFamily.DRAW) return
+        dirtyThumbnailParts += partIndex
+        if (thumbnailRefreshJob?.isActive == true) return
+        thumbnailRefreshJob = scope.launch {
+            delay(THUMBNAIL_REFRESH_DELAY_MS)
+            val dirty = dirtyThumbnailParts.toSet()
+            dirtyThumbnailParts.clear()
+            uiState.update { current -> withBumpedThumbnails(current, dirty) }
+        }
     }
 
     private fun handleLokEvent(event: LokCallbackEvent) {
@@ -210,11 +233,37 @@ internal class EditorSessionController(
                 persistence.onEngineModifiedStatus(event.rawStateValue)
             event is LokCallbackEvent.ErrorOccurred ->
                 sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_engine, event.message))
-            else -> uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
+            else -> {
+                if (event is LokCallbackEvent.InvalidateTiles) markThumbnailDirty(event.partIndex)
+                uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
+            }
         }
     }
 
-    private companion object {
+    internal companion object {
         const val MAX_BUFFERED_OPEN_EVENTS = 512
+        const val THUMBNAIL_REFRESH_DELAY_MS = 800L
+
+        fun withBumpedThumbnails(state: EditorUiState, dirtyPartIndices: Set<Int>): EditorUiState {
+            val parts = state.session?.parts ?: return state
+            val hashes = parts.filter { it.index in dirtyPartIndices }.map { it.hash }
+            if (hashes.isEmpty()) return state
+            val revisions = state.impressDrawState.thumbnailRevisions.toMutableMap()
+            for (hash in hashes) revisions[hash] = (revisions[hash] ?: 0) + 1
+            return state.copy(impressDrawState = state.impressDrawState.copy(thumbnailRevisions = revisions))
+        }
+
+        /**
+         * The state while a document loads: nothing of the previous document (its session, comments,
+         * sheets and slides, selection, search, open sheets and dialogs, conflicts) carries over to
+         * the next one. Only what belongs to the app or the window survives.
+         */
+        fun stateForOpening(previous: EditorUiState): EditorUiState = EditorUiState(
+            loadingPhase = EditorUiState.LoadingPhase.Initializing,
+            customFontFamilies = previous.customFontFamilies,
+            macroPolicy = previous.macroPolicy,
+            // Mirrors the viewport, which outlives the document.
+            zoomPercent = previous.zoomPercent,
+        )
     }
 }

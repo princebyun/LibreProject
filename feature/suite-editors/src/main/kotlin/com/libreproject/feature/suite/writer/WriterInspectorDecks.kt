@@ -23,6 +23,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.jsdialog.JsDialogSidebarHost
+import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
@@ -116,6 +117,7 @@ fun WriterInspectorDecks(
             )
             InspectorDeckType.COMMENTS -> SharedCommentsDeck(
                 isReadOnly = session.isReadOnly,
+                commands = CommentCommandSet.forFamily(session.family),
                 comments = comments,
                 selectedCommentId = selectedCommentId,
                 onAddComment = onAddComment,

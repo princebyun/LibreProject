@@ -175,7 +175,7 @@ internal fun EditorAdaptiveWorkspace(
                     family = session.family,
                     parts = session.parts,
                     currentPartIndex = session.currentPartIndex,
-                    selectedSlideIndices = uiState.impressDrawState.selectedSlideIndices,
+                    selectedSlideIndices = uiState.impressDrawState.selectedSlideIndices(session.parts),
                     isMasterView = uiState.impressDrawState.isMasterView,
                     isExpanded = isExpanded,
                     isReadOnly = session.isReadOnly,
@@ -193,6 +193,7 @@ internal fun EditorAdaptiveWorkspace(
                     onClearSlideSelection = { onIntent(EditorIntent.ClearSlideSelection) },
                     slideAspectRatio = slideAspectRatio,
                     loadSlideThumbnail = renderPartImage,
+                    thumbnailRevisions = uiState.impressDrawState.thumbnailRevisions,
                 )
                 VerticalDivider()
             }

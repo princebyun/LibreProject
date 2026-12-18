@@ -37,16 +37,20 @@ class DocumentActivity : ComponentActivity() {
             return
         }
 
-        val existingTaskId = DocumentWindowRegistry.instance.claim(uriString, taskId) { id -> findAppTask(id) != null }
+        // After Save As / an editable copy this window edits another file than its launch intent names:
+        // a recreated window (process death, a configuration change it does not handle) resumes that
+        // file instead of reopening the original. The value only ever came from this window's own state.
+        val activeUriString = savedInstanceState?.getString(STATE_ACTIVE_DOCUMENT_URI) ?: uriString
+        val existingTaskId = DocumentWindowRegistry.instance.claim(activeUriString, taskId) { id -> findAppTask(id) != null }
         if (existingTaskId != null) {
             // The document is already open in another window: focus it instead of mounting it twice.
             findAppTask(existingTaskId)?.moveToFront()
             if (isTaskRoot) finishAndRemoveTask() else finish()
             return
         }
-        claimedUri = uriString
+        claimedUri = activeUriString
 
-        val documentUri = DocumentUri(uriString)
+        val documentUri = DocumentUri(activeUriString)
         val inferredFamily = inferFamily(intent)
         val fileName = intent.data?.lastPathSegment.orEmpty()
 
@@ -132,6 +136,11 @@ class DocumentActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        claimedUri?.let { outState.putString(STATE_ACTIVE_DOCUMENT_URI, it) }
+    }
+
     override fun onDestroy() {
         if (isFinishing) {
             claimedUri?.let { DocumentWindowRegistry.instance.release(it, taskId) }
@@ -180,6 +189,7 @@ class DocumentActivity : ComponentActivity() {
     companion object {
         const val EXTRA_DOCUMENT_FAMILY = "extra_document_family"
         private const val EXTRA_INTERNAL_LAUNCH_TOKEN = "extra_internal_launch_token"
+        private const val STATE_ACTIVE_DOCUMENT_URI = "state_active_document_uri"
 
         fun createWindowIntent(
             context: Context,

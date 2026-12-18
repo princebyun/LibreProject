@@ -18,6 +18,7 @@ import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
@@ -115,6 +116,7 @@ fun CalcInspectorDecks(
             )
             InspectorDeckType.COMMENTS -> SharedCommentsDeck(
                 isReadOnly = session.isReadOnly,
+                commands = CommentCommandSet.forFamily(session.family),
                 comments = comments,
                 selectedCommentId = selectedCommentId,
                 onAddComment = onAddComment,

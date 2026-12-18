@@ -3,6 +3,8 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.FormulaEditTarget
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.calc.insertFunctionIntoFormula
@@ -17,21 +19,20 @@ internal class EditorCalcHandler(
     fun handle(intent: EditorIntent.Calc) {
         when (intent) {
             is EditorIntent.UpdateFormulaInput -> {
-                if (editableSession() == null) return
-                updateCalc { it.copy(formulaInputText = intent.text, isFormulaEditing = true) }
+                val session = editableSession() ?: return
+                updateCalc { beginFormulaEdit(it, session).copy(formulaInputText = intent.text) }
             }
             is EditorIntent.CommitFormulaBarText -> commitFormula(intent.formula)
             EditorIntent.CancelFormulaEdit -> cancelFormulaEdit()
             is EditorIntent.NavigateToCellAddress -> navigateToCellAddress(intent.address)
             is EditorIntent.InsertCalcFunctionTemplate -> {
-                if (editableSession() == null) return
+                val session = editableSession() ?: return
                 updateCalc { calc ->
-                    calc.copy(
+                    beginFormulaEdit(calc, session).copy(
                         formulaInputText = insertFunctionIntoFormula(
                             currentFormula = calc.formulaInputText,
                             functionName = intent.functionName,
                         ),
-                        isFormulaEditing = true,
                     )
                 }
             }
@@ -130,13 +131,49 @@ internal class EditorCalcHandler(
         uiState.update { current -> current.copy(calcState = transform(current.calcState)) }
     }
 
+    /** The first keystroke of an edit pins the cell it belongs to. */
+    private fun beginFormulaEdit(calc: CalcSpreadsheetState, session: DocumentSession): CalcSpreadsheetState =
+        calc.copy(
+            isFormulaEditing = true,
+            formulaEditTarget = calc.formulaEditTarget.takeIf { calc.isFormulaEditing }
+                ?: FormulaEditTarget(session.currentPartIndex, calc.activeAddressLabel),
+        )
+
+    /**
+     * Writes [formula] into the cell the edit started on. A tap on the grid moves the cursor without
+     * ending the edit, and `.uno:EnterString` writes to the cursor cell: go back to the pinned cell first.
+     */
     private fun commitFormula(formula: String) {
-        if (!editUno(UnoCommand.CALC_ENTER_STRING, mapOf("StringName" to UnoArgValue.Str(formula)))) return
+        val session = editableSession() ?: return
+        val calc = uiState.value.calcState
+        val target = calc.formulaEditTarget?.takeIf { calc.isFormulaEditing }
+        launchEngine {
+            if (target != null) {
+                val otherSheet = target.partIndex != session.currentPartIndex
+                if (otherSheet) gateway.selectPart(session.sessionId, target.partIndex).getOrThrow()
+                if (otherSheet || target.addressLabel != calc.activeAddressLabel) {
+                    gateway.postUnoCommand(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        command = UnoCommand.CALC_GO_TO_CELL,
+                        args = mapOf("ToPoint" to UnoArgValue.Str(target.addressLabel)),
+                    )
+                }
+            }
+            gateway.postUnoCommand(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                command = UnoCommand.CALC_ENTER_STRING,
+                args = mapOf("StringName" to UnoArgValue.Str(formula)),
+            )
+        }
+        markModified()
         updateCalc {
             it.copy(
                 formulaInputText = formula,
                 engineFormulaText = formula,
                 isFormulaEditing = false,
+                formulaEditTarget = null,
             )
         }
     }
@@ -144,7 +181,7 @@ internal class EditorCalcHandler(
     /** Called by Back too: drops the typed text and shows the engine's formula again. */
     fun cancelFormulaEdit() {
         uiState.value.session?.let { session -> postUno(session, UnoCommand.CANCEL) }
-        updateCalc { it.copy(formulaInputText = it.engineFormulaText, isFormulaEditing = false) }
+        updateCalc { it.copy(formulaInputText = it.engineFormulaText, isFormulaEditing = false, formulaEditTarget = null) }
     }
 
     /** Jumps to [address] (a cell, range or name) and remembers it in the name box history. */

@@ -32,7 +32,15 @@
       - `XmlText.parseDocument`: DOCTYPE 선언(UTF-16 BOM 포함)을 파서 이전에 거부 — Android 파서는 기능 스위치를 무시하고 내부 엔티티를 확장함.
       - `TemplateAndFontVault`: 가져오기를 숨김 임시 파일(`.import-*.tmp`)로 복사·검증 후 원자 이동 → 손상 파일이 같은 이름의 기존 파일을 지우거나 덮지 않음. `builtin_` 접두사는 `imported_`로 바꿔 내장 템플릿 위장·삭제 불가 문제 차단. 글꼴 가져오기도 `suspendRunCatching`.
       - 테스트 +5: Milestone6(ETag 기준 동기화·설정 읽기 실패 기본값·보관함 원자 가져오기), CommonUtilitiesR4(DOCTYPE), HomeViewModelTest(시작 시 보관함 실패).
-    - **R6-2 에디터 세션**: Save As/사본 편집 후 Activity 재생성 시 원본 재오픈·세션 누수 → 세션 교체 시 문서별 UI 상태 초기화 → 댓글 답글·해결·삭제 패밀리별 UNO 매핑(미지원 버튼 숨김) → 슬라이드 다중 선택을 `part.hash` 기준으로 → 수식줄 커밋 대상 셀 고정 → 썸네일 파트별 리비전(InvalidateTiles 기반) 갱신.
+    - **R6-2 에디터 세션 — ✅ 완료 (2026-12-18, 전체 검증 51 스위트·382 테스트·실패 0)**:
+      - Save As/사본 편집 후 재생성: `DocumentActivity`가 지금 편집 중인 URI(`claimedUri`)를 `onSaveInstanceState`에 저장하고 재생성 시 그 URI를 엽니다(설정 변경·프로세스 종료 후에도 원본으로 되돌아가지 않음). `EditorSessionController.open`은 다른 문서를 열기 전에 아직 열린 세션을 `releaseSessionOnTeardown`으로 닫아 엔진 세션 누수를 막습니다.
+      - 세션 교체 시 `stateForOpening`: 이전 문서의 세션·댓글·시트/슬라이드 상태·선택·검색·열린 시트/대화상자·충돌이 넘어가지 않음(글꼴 목록·매크로 정책·줌만 유지). 로딩 중에는 `session = null`이라 이전 세션으로 저장 등이 실행되지 않음.
+      - 댓글: 새 `CommentCommandSet.forFamily` — Writer `ReplyComment/ResolveComment/DeleteComment`, Calc `DeleteNote`(답글·해결 없음), Impress/Draw `ReplyToAnnotation/DeleteAnnotation`(해결 없음). `SharedCommentsDeck`은 지원하지 않는 버튼을 숨기고 이미 해결된 댓글엔 해결 버튼을 숨김.
+      - 슬라이드 다중 선택: `ImpressDrawState.selectedSlideHashes`(엔진 페이지 ID) + `selectedSlideIndices(parts)` — 실행 취소·이동·삭제 후에도 다른 슬라이드에 일괄 작업이 적용되지 않음.
+      - 수식줄: 첫 입력 시 `FormulaEditTarget(시트, 주소)` 고정 → 커서가 다른 셀로 옮겨진 뒤 Enter 시 `selectPart`/`.uno:GoToCell`로 돌아가 `.uno:EnterString`.
+      - 썸네일: `InvalidateTiles` 파트를 모아 800ms 후 `thumbnailRevisions[hash]`를 올림(Impress/Draw만) → 슬라이드 정렬기 카드가 이전 이미지를 유지한 채 다시 렌더.
+      - 테스트 +7: EditorSessionModelR6Test 2개, EditorViewModelTest 5개(수식 대상 셀·패밀리별 댓글 명령·썸네일 갱신·세션 교체 초기화·이전 세션 해제 — 마지막은 수정 제거 시 실패 확인).
+      - 실기기 확인 필요: Calc `.uno:DeleteNote`·Impress `.uno:ReplyToAnnotation`/`.uno:DeleteAnnotation` 실제 동작, 썸네일 갱신 시 깜빡임 여부.
     - **R6-3 캔버스 입력**: 마우스 우클릭이 탭·롱프레스로도 처리되는 문제 → 메모리 트림 후 백그라운드 재렌더 억제 → 세션 전환 시 조합 중 한글의 새 세션 커밋 → 느린 핀치 누적 배율 → 팬 중 재시도 한도 초기화 → 데드 코드 정리.
     - 실기기 확인이 먼저인 항목(엔진 `ReadOnly=true` 옵션·`setClientVisibleArea`, Impress `.uno:MovePage`/레이어 인자, 도형 핸들 좌표)은 R6 이후 기기 로그 확인 후 착수.
 
