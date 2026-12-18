@@ -7,7 +7,49 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [R5 완료] 2026-12-18 엔진 정밀 재분석 · 전체 오류 점검 — 다중 문서 뷰 전환·파트 목록 동기화·기존 댓글·타일 깜빡임·보안/충돌 수정 (Windows PC)**
+- **★ [R6 완료] 2026-12-18 R5 미처리 점검 결과 정리 — 데이터 안전·에디터 세션·캔버스 입력 (Windows PC)**
+  - **커밋**: R6-1 `4e23faf` · R6-2 `0e06db4` · R6-3 `2ae434b` (모두 `origin/main` 푸시 완료, 브랜치 없음). 각 묶음은 지적 사항을 코드에서 먼저 재현·확인한 뒤 수정하고 회귀 테스트를 붙임.
+  - **R6-1 데이터 안전 — ✅ 완료 (2026-12-18, 전체 검증 50 스위트·375 테스트·실패 0)**:
+    - WebDAV: 새 `WebDavEtagStore`(SharedPreferences `webdav_etags`, 키 `계정ID\u0001원격URL`)가 업로드 성공 시 ETag를 기억 → `WebDavSyncEngine.syncWithStoredBaseline`이 그 값을 `If-Match` 기준으로 사용. 기준이 없는데 원격 파일이 이미 있으면 덮어쓰지 않고 충돌 사본으로 올림. 워커는 `KEY_EXPECTED_ETAG` 입력 대신 저장소 사용.
+    - 시작 크래시 방지: DataStore `ReplaceFileCorruptionHandler { UserPreferences() }` + `UserPreferencesStore.preferences`가 `IOException` 시 기본값 방출. `HomeViewModel`의 템플릿·글꼴 목록(init)·삭제·WebDAV 동기화 요청을 `launchReportingFailure`로 감싸 `ShowErrorMessage`로 전환.
+    - `XmlText.parseDocument`: DOCTYPE 선언(UTF-16 BOM 포함)을 파서 이전에 거부 — Android 파서는 기능 스위치를 무시하고 내부 엔티티를 확장함.
+    - `TemplateAndFontVault`: 가져오기를 숨김 임시 파일(`.import-*.tmp`)로 복사·검증 후 원자 이동 → 손상 파일이 같은 이름의 기존 파일을 지우거나 덮지 않음. `builtin_` 접두사는 `imported_`로 바꿔 내장 템플릿 위장·삭제 불가 문제 차단. 글꼴 가져오기도 `suspendRunCatching`.
+    - 테스트 +5: Milestone6(ETag 기준 동기화·설정 읽기 실패 기본값·보관함 원자 가져오기), CommonUtilitiesR4(DOCTYPE), HomeViewModelTest(시작 시 보관함 실패).
+  - **R6-2 에디터 세션 — ✅ 완료 (2026-12-18, 전체 검증 51 스위트·382 테스트·실패 0)**:
+    - Save As/사본 편집 후 재생성: `DocumentActivity`가 지금 편집 중인 URI(`claimedUri`)를 `onSaveInstanceState`에 저장하고 재생성 시 그 URI를 엽니다(설정 변경·프로세스 종료 후에도 원본으로 되돌아가지 않음). `EditorSessionController.open`은 다른 문서를 열기 전에 아직 열린 세션을 `releaseSessionOnTeardown`으로 닫아 엔진 세션 누수를 막습니다.
+    - 세션 교체 시 `stateForOpening`: 이전 문서의 세션·댓글·시트/슬라이드 상태·선택·검색·열린 시트/대화상자·충돌이 넘어가지 않음(글꼴 목록·매크로 정책·줌만 유지). 로딩 중에는 `session = null`이라 이전 세션으로 저장 등이 실행되지 않음.
+    - 댓글: 새 `CommentCommandSet.forFamily` — Writer `ReplyComment/ResolveComment/DeleteComment`, Calc `DeleteNote`(답글·해결 없음), Impress/Draw `ReplyToAnnotation/DeleteAnnotation`(해결 없음). `SharedCommentsDeck`은 지원하지 않는 버튼을 숨기고 이미 해결된 댓글엔 해결 버튼을 숨김.
+    - 슬라이드 다중 선택: `ImpressDrawState.selectedSlideHashes`(엔진 페이지 ID) + `selectedSlideIndices(parts)` — 실행 취소·이동·삭제 후에도 다른 슬라이드에 일괄 작업이 적용되지 않음.
+    - 수식줄: 첫 입력 시 `FormulaEditTarget(시트, 주소)` 고정 → 커서가 다른 셀로 옮겨진 뒤 Enter 시 `selectPart`/`.uno:GoToCell`로 돌아가 `.uno:EnterString`.
+    - 썸네일: `InvalidateTiles` 파트를 모아 800ms 후 `thumbnailRevisions[hash]`를 올림(Impress/Draw만) → 슬라이드 정렬기 카드가 이전 이미지를 유지한 채 다시 렌더.
+    - 테스트 +7: EditorSessionModelR6Test 2개, EditorViewModelTest 5개(수식 대상 셀·패밀리별 댓글 명령·썸네일 갱신·세션 교체 초기화·이전 세션 해제 — 마지막은 수정 제거 시 실패 확인).
+    - 실기기 확인 필요: Calc `.uno:DeleteNote`·Impress `.uno:ReplyToAnnotation`/`.uno:DeleteAnnotation` 실제 동작, 썸네일 갱신 시 깜빡임 여부.
+  - **R6-3 캔버스 입력 — ✅ 완료 (2026-12-18, 전체 검증 54 스위트·385 테스트·실패 0, NDK 빌드 성공) → R6 전체 완료**:
+    - 우클릭: Compose Main 패스는 안쪽 감지기가 먼저 받아 우클릭 핸들러의 소비보다 앞섬 → 탭·롱프레스·팬 감지기가 `currentEvent.buttons.isSecondaryPressed`면 건너뜀(컨텍스트 메뉴가 탭에 바로 닫히던 문제).
+    - 메모리 트림: `TileMemoryTrimPolicy.shouldRefillAfterTrim` — 창이 보이고 앱이 실행 중(`< TRIM_MEMORY_UI_HIDDEN`)일 때만 즉시 재렌더. 숨은 창·백그라운드는 `onWindowVisible`에서 복구.
+    - IME: 새 `SessionInputTarget`이 입력 컨트롤러를 생성 시점 세션에 고정 → 문서 전환 후 이전 뷰에서 끝난 조합 글자가 새 문서에 들어가거나 새 문서를 수정됨으로 표시하지 않음.
+    - 핀치: 새 `PinchZoomAccumulator`가 정수 `zoomMilli`에 반영되지 못한 배율을 다음 프레임으로 넘김(느린 핀치가 확대되지 않던 문제), 최소·최대 배율에서는 누적하지 않음.
+    - 타일 재시도: `applyViewportTransform`이 팬 프레임마다 `failedAttempts`를 지우던 것 제거(계속 실패하는 타일을 매 프레임 재요청).
+    - 데드 코드: HardwareBuffer 타일 경로 전부(게이트웨이 `renderTileToHardwareBuffer`, 런타임 전략·브리지 `paintTileToHardwareBuffer`, JNI `nativePaintTileToHardwareBuffer`/`nativeBlitBitmapToHardwareBuffer`/`ScopedHardwareBuffer`, 캐시 `put(HardwareBuffer)`·버퍼 할당, `TileRenderingStrategy`), `LibreInputHostView.startCrossWindowTextDrag`+드래그 그림자, `TileRenderScheduler.updateSession`. 타일은 Bitmap 경로 하나(`HardwareBufferTileCache`는 이름만 유지).
+    - 테스트: +4(SessionInputTarget, PinchZoomAccumulator 2, 트림 재렌더 판정), TileRenderScheduler 재시도 테스트에 팬 프레임 단계 추가, `TileRenderingStrategy` 테스트 1건 삭제.
+    - 미착수(실기기 확인 필요): 도형/텍스트 핸들 드래그 좌표 보정(Calc만 앵커 보정), 아래 기기 우선 항목.
+  - **검증(최종)**: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **54개 스위트 · 385건 / 실패 0 / 오류 0 / 스킵 0** (`39d710c` 대비 +4 스위트 / +15건). `:core:lok-engine:externalNativeBuildDebug`(arm64-v8a·x86_64) 성공(HardwareBuffer JNI 제거 후). **`main`은 미완성 코드 없음.**
+  - **API·구조 변경 요약(다음 작업자가 알아야 할 것)**:
+    - `LokEngineGateway.renderTileToHardwareBuffer`, `NativeLokBackend.paintTileToHardwareBuffer`, `LokRuntimeStrategy.paintTileToHardwareBuffer`, JNI `nativePaintTileToHardwareBuffer`/`nativeBlitBitmapToHardwareBuffer` **삭제** — 새 게이트웨이 가짜 객체는 이 메서드를 구현하지 않음. 타일은 `renderTileToBitmap`만.
+    - `ImpressDrawState.selectedSlideIndices` 필드 → `selectedSlideHashes` + `selectedSlideIndices(parts)` 함수. `ImpressDrawState.thumbnailRevisions`, `CalcSpreadsheetState.formulaEditTarget`, `CommentCommandSet`, `FormulaEditTarget` 신규(core:model).
+    - `SharedCommentsDeck(commands = CommentCommandSet.forFamily(...))` 필수 인자, `ImpressSlideSorterPanel`/캐러셀에 `thumbnailRevisions` 선택 인자.
+    - WebDAV 동기화 워커 입력 `KEY_EXPECTED_ETAG` 삭제 — ETag 기준은 `WebDavEtagStore`(Hilt 바인딩)가 보관. 업데이트 직후 첫 동기화는 기준이 없어 원격에 같은 파일이 있으면 **충돌 사본**으로 올라감(의도된 동작).
+    - `EditorSessionController.stateForOpening`이 문서를 열 때마다 UI 상태를 초기화 — 새 문서 범위 상태를 `EditorUiState`에 추가할 때 앱/창 범위면 여기서 유지 목록에 넣을 것.
+  - **실기기 확인 필요(JVM 테스트로 확인 불가)**:
+    - 데이터: 다른 기기에서 원격 파일을 바꾼 뒤 이 기기 동기화 시 충돌 사본 생성, 설정 파일 손상 시 기본값으로 시작.
+    - 에디터: Save As 후 화면 회전·언어 변경·다크 모드 전환(재생성) 시 저장한 파일 유지, Calc 메모 삭제(`.uno:DeleteNote`)·Impress 주석 답글/삭제(`.uno:ReplyToAnnotation`/`.uno:DeleteAnnotation`) 동작, 수식 입력 중 다른 셀 탭 후 Enter, 슬라이드 편집 후 정렬기 썸네일 갱신·깜빡임.
+    - 캔버스: 마우스 우클릭 메뉴 유지, 느린 핀치 확대, 한글 조합 중 다른 이름으로 저장 후 새 문서에 글자 미입력, 홈으로 나갔다 돌아왔을 때 타일 복구.
+  - **남은 항목(우선순위순, R5 점검 결과 중 R6에서 처리하지 않은 것)**:
+    - 코드로 확정 가능: ① 인쇄 PDF 복사가 메인 스레드 ② 이벤트 버퍼 `DROP_OLDEST`(512) 오버플로 시 무효화 유실 → 전체 무효화 승격 ③ 암호 봉인 세션의 평문 저장~재봉인 사이 종료 시 보호 소실 ④ 크래시 루프 격리가 1회 만에 복구본 삭제 ⑤ Base Studio 재생성 시 미저장 편집 유실 ⑥ 최근 항목 삭제 시 열린 문서 URI 권한 해제 ⑦ ODB 전체 아카이브 힙 적재 ⑧ PBKDF2 반복 횟수 상한 없음(DoS) ⑨ ODB SQL 문자열 안의 `WHERE` 분리 오류.
+    - 실기기 로그 먼저: 엔진 `ReadOnly=true` 로드 옵션(CSV 필터 옵션 오용 가능성)·`setClientVisibleArea`/`setClientZoom` 미호출(Calc 스크롤 한계·비 100% 배율 커서 어긋남), Impress `.uno:MovePage`·레이어 명령 인자, 도형/텍스트 핸들 드래그 좌표(Calc만 앵커 보정).
+  - **다음 작업 제안 — R7**: 위 "코드로 확정 가능" ①~⑨를 R6와 같은 방식(지적 재확인 → 수정 → 회귀 테스트 → 묶음 커밋)으로 처리하고, 실기기 확인 결과가 오면 엔진 항목에 착수.
+
+- **[R5 완료] 2026-12-18 엔진 정밀 재분석 · 전체 오류 점검 — 다중 문서 뷰 전환·파트 목록 동기화·기존 댓글·타일 깜빡임·보안/충돌 수정 (Windows PC)**
   - **엔진(LOK) 수정**:
     1. **다중 문서 뷰 전환** (`lok_bridge_jni.cpp`, `lok_abi.h`): LOK의 "현재 뷰"는 프로세스 전역이라 키/마우스 입력, UNO 디스패치(데스크톱 활성 프레임), Calc 페인트, 대부분의 `getCommandValues`가 호출한 문서가 아니라 **마지막으로 활성화된 뷰**에 적용됨. `documentLaunchMode="intoExisting"`으로 문서마다 별도 작업(분할 화면 동시 표시 가능)이므로, 문서 B를 연 뒤 문서 A로 돌아가면 A의 입력·명령이 B에 들어가거나(같은 Calc끼리) 무시되던 결함. 로드 직후 문서 자신의 뷰 id(`getViewIds` 우선, 없으면 `getView`)를 기록하고, 모든 문서 호출(`withDoc`/`withDocVoid`·타일 페인트·JSDialog 이벤트) 직전에 `activateView`로 `setView`(이미 현재 뷰면 생략). `getViewIds` 슬롯 타입 지정(오프셋 불변, static_assert 유지).
     2. **타일 버퍼 형식 검사**: `AHardwareBuffer` 형식이 `R8G8B8A8`/`R8G8B8X8`가 아니면 거부(4바이트/픽셀 가정 버퍼 오버런 방지).
@@ -25,32 +67,7 @@
     - 에디터: Save As/사본 편집 후 Activity 재생성 시 원본 재오픈·새 세션 누수(`EditorRoute` `LaunchedEffect(documentUri)`), 세션 교체 중 닫힌 세션이 `uiState.session`에 남음, Calc/Impress 댓글 답글·해결·삭제가 Writer 전용 UNO로 전송, 슬라이드 다중 선택이 인덱스 기반(구조 변경 시 다른 슬라이드 삭제 위험), 수식줄 커밋 대상 셀 미고정, 썸네일이 내용 편집 후 갱신 안 됨(`getPartHash`는 페이지 id), `.uno:MovePage`·레이어 명령 인자 형상 의심(실기기 확인), 인쇄 PDF 복사가 메인 스레드.
     - 캔버스: 마우스 우클릭이 탭으로도 처리돼 컨텍스트 메뉴가 바로 닫힘, 메모리 트림 직후 백그라운드에서 타일 재렌더, 도형/텍스트 핸들 드래그가 손가락 위치를 그대로 전송(Calc만 앵커 보정), 세션 전환 시 조합 중 한글이 새 세션으로 커밋, 느린 핀치 배율 반올림 손실, 팬/플링 중 재시도 한도 매 프레임 초기화, 데드 코드(HardwareBuffer 경로·`startCrossWindowTextDrag`·`updateSession`).
     - 데이터: WebDAV `KEY_EXPECTED_ETAG` 미전달로 충돌 검사 무력(원격 덮어씀), 암호 봉인 세션의 평문 저장~재봉인 사이 종료 시 보호 소실, 크래시 루프 격리가 1회 만에 복구본 삭제, Base Studio 재생성 시 미저장 편집 유실, ODB 전체 아카이브 힙 적재, 템플릿·글꼴 가져오기 비원자적 덮어쓰기, Home 초기화 예외로 시작 크래시 가능(DataStore 손상 핸들러 없음), 최근 항목 삭제 시 열린 문서 URI 권한 해제, Android `XmlText` XXE 기능 설정 무시(DTD 거부 필요), PBKDF2 반복 증폭 DoS, ODB SQL 문자열 내 `WHERE` 분리.
-  - **다음 작업 — R6 (실기기 없이 코드로 확정 가능한 항목부터, 묶음 단위 검증·커밋)**:
-    - **R6-1 데이터 안전 — ✅ 완료 (2026-12-18, 전체 검증 50 스위트·375 테스트·실패 0)**:
-      - WebDAV: 새 `WebDavEtagStore`(SharedPreferences `webdav_etags`, 키 `계정ID\u0001원격URL`)가 업로드 성공 시 ETag를 기억 → `WebDavSyncEngine.syncWithStoredBaseline`이 그 값을 `If-Match` 기준으로 사용. 기준이 없는데 원격 파일이 이미 있으면 덮어쓰지 않고 충돌 사본으로 올림. 워커는 `KEY_EXPECTED_ETAG` 입력 대신 저장소 사용.
-      - 시작 크래시 방지: DataStore `ReplaceFileCorruptionHandler { UserPreferences() }` + `UserPreferencesStore.preferences`가 `IOException` 시 기본값 방출. `HomeViewModel`의 템플릿·글꼴 목록(init)·삭제·WebDAV 동기화 요청을 `launchReportingFailure`로 감싸 `ShowErrorMessage`로 전환.
-      - `XmlText.parseDocument`: DOCTYPE 선언(UTF-16 BOM 포함)을 파서 이전에 거부 — Android 파서는 기능 스위치를 무시하고 내부 엔티티를 확장함.
-      - `TemplateAndFontVault`: 가져오기를 숨김 임시 파일(`.import-*.tmp`)로 복사·검증 후 원자 이동 → 손상 파일이 같은 이름의 기존 파일을 지우거나 덮지 않음. `builtin_` 접두사는 `imported_`로 바꿔 내장 템플릿 위장·삭제 불가 문제 차단. 글꼴 가져오기도 `suspendRunCatching`.
-      - 테스트 +5: Milestone6(ETag 기준 동기화·설정 읽기 실패 기본값·보관함 원자 가져오기), CommonUtilitiesR4(DOCTYPE), HomeViewModelTest(시작 시 보관함 실패).
-    - **R6-2 에디터 세션 — ✅ 완료 (2026-12-18, 전체 검증 51 스위트·382 테스트·실패 0)**:
-      - Save As/사본 편집 후 재생성: `DocumentActivity`가 지금 편집 중인 URI(`claimedUri`)를 `onSaveInstanceState`에 저장하고 재생성 시 그 URI를 엽니다(설정 변경·프로세스 종료 후에도 원본으로 되돌아가지 않음). `EditorSessionController.open`은 다른 문서를 열기 전에 아직 열린 세션을 `releaseSessionOnTeardown`으로 닫아 엔진 세션 누수를 막습니다.
-      - 세션 교체 시 `stateForOpening`: 이전 문서의 세션·댓글·시트/슬라이드 상태·선택·검색·열린 시트/대화상자·충돌이 넘어가지 않음(글꼴 목록·매크로 정책·줌만 유지). 로딩 중에는 `session = null`이라 이전 세션으로 저장 등이 실행되지 않음.
-      - 댓글: 새 `CommentCommandSet.forFamily` — Writer `ReplyComment/ResolveComment/DeleteComment`, Calc `DeleteNote`(답글·해결 없음), Impress/Draw `ReplyToAnnotation/DeleteAnnotation`(해결 없음). `SharedCommentsDeck`은 지원하지 않는 버튼을 숨기고 이미 해결된 댓글엔 해결 버튼을 숨김.
-      - 슬라이드 다중 선택: `ImpressDrawState.selectedSlideHashes`(엔진 페이지 ID) + `selectedSlideIndices(parts)` — 실행 취소·이동·삭제 후에도 다른 슬라이드에 일괄 작업이 적용되지 않음.
-      - 수식줄: 첫 입력 시 `FormulaEditTarget(시트, 주소)` 고정 → 커서가 다른 셀로 옮겨진 뒤 Enter 시 `selectPart`/`.uno:GoToCell`로 돌아가 `.uno:EnterString`.
-      - 썸네일: `InvalidateTiles` 파트를 모아 800ms 후 `thumbnailRevisions[hash]`를 올림(Impress/Draw만) → 슬라이드 정렬기 카드가 이전 이미지를 유지한 채 다시 렌더.
-      - 테스트 +7: EditorSessionModelR6Test 2개, EditorViewModelTest 5개(수식 대상 셀·패밀리별 댓글 명령·썸네일 갱신·세션 교체 초기화·이전 세션 해제 — 마지막은 수정 제거 시 실패 확인).
-      - 실기기 확인 필요: Calc `.uno:DeleteNote`·Impress `.uno:ReplyToAnnotation`/`.uno:DeleteAnnotation` 실제 동작, 썸네일 갱신 시 깜빡임 여부.
-    - **R6-3 캔버스 입력 — ✅ 완료 (2026-12-18, 전체 검증 54 스위트·385 테스트·실패 0, NDK 빌드 성공) → R6 전체 완료**:
-      - 우클릭: Compose Main 패스는 안쪽 감지기가 먼저 받아 우클릭 핸들러의 소비보다 앞섬 → 탭·롱프레스·팬 감지기가 `currentEvent.buttons.isSecondaryPressed`면 건너뜀(컨텍스트 메뉴가 탭에 바로 닫히던 문제).
-      - 메모리 트림: `TileMemoryTrimPolicy.shouldRefillAfterTrim` — 창이 보이고 앱이 실행 중(`< TRIM_MEMORY_UI_HIDDEN`)일 때만 즉시 재렌더. 숨은 창·백그라운드는 `onWindowVisible`에서 복구.
-      - IME: 새 `SessionInputTarget`이 입력 컨트롤러를 생성 시점 세션에 고정 → 문서 전환 후 이전 뷰에서 끝난 조합 글자가 새 문서에 들어가거나 새 문서를 수정됨으로 표시하지 않음.
-      - 핀치: 새 `PinchZoomAccumulator`가 정수 `zoomMilli`에 반영되지 못한 배율을 다음 프레임으로 넘김(느린 핀치가 확대되지 않던 문제), 최소·최대 배율에서는 누적하지 않음.
-      - 타일 재시도: `applyViewportTransform`이 팬 프레임마다 `failedAttempts`를 지우던 것 제거(계속 실패하는 타일을 매 프레임 재요청).
-      - 데드 코드: HardwareBuffer 타일 경로 전부(게이트웨이 `renderTileToHardwareBuffer`, 런타임 전략·브리지 `paintTileToHardwareBuffer`, JNI `nativePaintTileToHardwareBuffer`/`nativeBlitBitmapToHardwareBuffer`/`ScopedHardwareBuffer`, 캐시 `put(HardwareBuffer)`·버퍼 할당, `TileRenderingStrategy`), `LibreInputHostView.startCrossWindowTextDrag`+드래그 그림자, `TileRenderScheduler.updateSession`. 타일은 Bitmap 경로 하나(`HardwareBufferTileCache`는 이름만 유지).
-      - 테스트: +4(SessionInputTarget, PinchZoomAccumulator 2, 트림 재렌더 판정), TileRenderScheduler 재시도 테스트에 팬 프레임 단계 추가, `TileRenderingStrategy` 테스트 1건 삭제.
-      - 미착수(실기기 확인 필요): 도형/텍스트 핸들 드래그 좌표 보정(Calc만 앵커 보정), 아래 기기 우선 항목.
-    - 실기기 확인이 먼저인 항목(엔진 `ReadOnly=true` 옵션·`setClientVisibleArea`, Impress `.uno:MovePage`/레이어 인자, 도형 핸들 좌표)은 R6 이후 기기 로그 확인 후 착수.
+  - **다음 작업 — R6**: 위 **R6 완료** 항목에서 처리(R6-1 데이터 안전·R6-2 에디터 세션·R6-3 캔버스 입력). 아래 미처리 목록 중 R6에서 고친 것은 R6 섹션의 "남은 항목"에서 제외됨.
 
 - **[T4 완료 · T1~T4 전체 완료] 2026-12-18 성능 최적화 — 팬 관성 플링·핀치 줌 타일 요청 보류·에셋 사전 전개·파트 이미지 우선순위 (Windows PC)**
   - **T4 완료 항목**:
@@ -328,7 +345,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **50개 스위트 · 370건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **54개 스위트 · 385건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
     - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.
