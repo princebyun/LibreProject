@@ -2,9 +2,6 @@ package com.libreproject.core.canvas
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
-import android.graphics.ColorSpace
-import android.hardware.HardwareBuffer
-import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.libreproject.core.model.TileKey
@@ -42,19 +39,15 @@ object TileMemoryTrimPolicy {
         trimLevel >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> TileTrimAction.KEEP_VISIBLE_ONLY
         else -> TileTrimAction.NONE
     }
-}
 
-/**
- * Selects the tile pixel container for canvas rendering.
- *
- * Uses immutable native-heap `ARGB_8888` [Bitmap] tiles on all API levels (minSdk 26+):
- * LibreOfficeKit renders tiles on the CPU into `AndroidBitmap_lockPixels`, and Android HWUI
- * uploads/caches each immutable bitmap as a GPU texture inside the Activity's primary
- * `HardwareRenderer` with full driver synchronization—avoiding `Bitmap.wrapHardwareBuffer` +
- * `USAGE_CPU_WRITE_OFTEN` fence races and OEM Adreno/Mali black-tile driver glitches.
- */
-object TileRenderingStrategy {
-    fun usesHardwareBufferTiles(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = false
+    /**
+     * Whether trimmed visible tiles are re-rendered right away. Only for a window on screen: the
+     * hidden-UI and background levels arrive as the app leaves, and a hidden document window (other
+     * task, split screen) gets every app-wide trim too. Refilling then would undo the trim at the cost
+     * of engine work nobody sees; such a window refills when it is shown again (`onWindowVisible`).
+     */
+    fun shouldRefillAfterTrim(trimLevel: Int, windowVisible: Boolean, reclaimedTiles: Int): Boolean =
+        windowVisible && reclaimedTiles > 0 && trimLevel < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
 }
 
 /**
@@ -219,8 +212,11 @@ class BoundedTilePool<T>(
 }
 
 /**
- * Bounded LRU tile pool backed by immutable native-heap `ARGB_8888` [Bitmap] tiles (with legacy
- * [HardwareBuffer] wrapping retained cleanly). Adapts its tile cap to cover the visible grid plus
+ * Bounded LRU tile pool backed by immutable native-heap `ARGB_8888` [Bitmap] tiles on every API
+ * level: LibreOfficeKit paints on the CPU into `AndroidBitmap_lockPixels`, and HWUI uploads each
+ * immutable bitmap as a GPU texture with full driver synchronization. (A `HardwareBuffer` path via
+ * `Bitmap.wrapHardwareBuffer` was dropped: `USAGE_CPU_WRITE_OFTEN` fence races and OEM black tiles.)
+ * The class keeps its historical name. Adapts its tile cap to cover the visible grid plus
  * 1-tile prefetch ring on QHD/4K screens (bounded at [MAX_ADAPTIVE_TILES]).
  *
  * Evicted or invalidated cached tiles are NEVER manually recycled or overwritten in place:
@@ -233,18 +229,12 @@ class HardwareBufferTileCache(
 ) {
     class CachedTile(
         val key: TileKey,
-        val buffer: HardwareBuffer?,
         val bitmap: Bitmap?,
         val imageBitmap: ImageBitmap? = bitmap?.asImageBitmap(),
     ) {
-        fun release() {
-            // Do not call bitmap.recycle() here: HWUI RenderThread may still be executing a
-            // DisplayList referencing this immutable tile on the GPU. Close any dangling Java
-            // HardwareBuffer handle (wrapped Bitmaps hold their own native AHardwareBuffer ref).
-            if (buffer != null && !buffer.isClosed) {
-                buffer.close()
-            }
-        }
+        // Never bitmap.recycle(): HWUI RenderThread may still be drawing a DisplayList that
+        // references this immutable tile; dropping the reference lets ART free it safely.
+        fun release() = Unit
     }
 
     private val pool = BoundedTilePool<CachedTile>(
@@ -267,27 +257,6 @@ class HardwareBufferTileCache(
         .findIntersectingFallbackTiles(viewId, partIndex, bounds, currentZoomMilli)
         .map { it.second }
 
-    fun allocateBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer =
-        acquireBuffer(pixelSize)
-
-    /** Allocates a fresh [HardwareBuffer] of [pixelSize] (never reuses a previously wrapped buffer). */
-    fun acquireBuffer(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): HardwareBuffer {
-        return HardwareBuffer.create(
-            pixelSize,
-            pixelSize,
-            HardwareBuffer.RGBA_8888,
-            1,
-            HardwareBuffer.USAGE_CPU_WRITE_OFTEN or HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE,
-        )
-    }
-
-    /** Closes an unused/uncommitted [HardwareBuffer] that was never wrapped or cached. */
-    fun recycleBuffer(buffer: HardwareBuffer) {
-        if (!buffer.isClosed) {
-            buffer.close()
-        }
-    }
-
     fun allocateSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap =
         acquireSoftwareBitmap(pixelSize)
 
@@ -309,23 +278,8 @@ class HardwareBufferTileCache(
         tile.release()
     }
 
-    fun put(key: TileKey, buffer: HardwareBuffer): CachedTile? {
-        val hardwareBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
-        } else {
-            null
-        }
-        // Bitmap.wrapHardwareBuffer acquires its own native AHardwareBuffer ref; close our Java handle immediately.
-        if (!buffer.isClosed) {
-            buffer.close()
-        }
-        if (hardwareBitmap == null) return null
-        val entry = CachedTile(key, buffer = null, bitmap = hardwareBitmap)
-        return pool.put(key, entry)
-    }
-
     fun putBitmap(key: TileKey, bitmap: Bitmap): CachedTile {
-        val entry = CachedTile(key, buffer = null, bitmap = bitmap)
+        val entry = CachedTile(key, bitmap = bitmap)
         return pool.put(key, entry)
     }
 

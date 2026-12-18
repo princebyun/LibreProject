@@ -206,6 +206,16 @@ class TileRenderSchedulerTest {
         assertFalse(frames.runFrameIfScheduled())
         assertEquals(3, attempts)
 
+        // Panning does not refill the budget: every pan frame used to clear it, re-requesting the tile per frame.
+        repeat(5) {
+            controller.panBy(1f, 0f)
+            scheduler.onViewportTransformed()
+            frames.runFrameIfScheduled()
+            runCurrent()
+        }
+        assertFalse(scheduler.shouldRequestTile(key))
+        assertEquals(3, attempts)
+
         // Returning window to VISIBLE resets failure budget and allows recovery.
         scheduler.onWindowVisible()
         assertTrue(scheduler.shouldRequestTile(key))

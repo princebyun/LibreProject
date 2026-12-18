@@ -2,6 +2,7 @@ package com.libreproject.core.canvas
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import android.view.View
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -161,14 +162,17 @@ fun DocumentTiledSurface(
 
     val inputHostViewHolder = remember(session.sessionId) { arrayOfNulls<LibreInputHostView>(1) }
     val inputController = remember(session.sessionId) {
+        // Bound to this session: a composition the IME finishes after the canvas switched documents
+        // must not land in (or mark as edited) the document that replaced it.
+        val target = SessionInputTarget(session) { latestSession }
         LokInputController(
-            sessionIdProvider = { latestSession.sessionId },
-            viewIdProvider = { latestSession.primaryViewId },
-            isReadOnlyProvider = { latestSession.isReadOnly },
+            sessionIdProvider = { target.sessionId },
+            viewIdProvider = { target.viewId },
+            isReadOnlyProvider = { target.isReadOnly },
             lokEngineGateway = lokEngineGateway,
             scope = scope,
-            onHardwareShortcut = { cmd -> latestOnHardwareShortcut(cmd) },
-            onDocumentEdited = { latestOnDocumentEdited() },
+            onHardwareShortcut = { cmd -> if (target.isCurrent) latestOnHardwareShortcut(cmd) },
+            onDocumentEdited = { if (target.isCurrent) latestOnDocumentEdited() },
             onCompositionStateChanged = { _, _ -> inputHostViewHolder[0]?.onImeCompositionChanged() },
         )
     }
@@ -290,8 +294,10 @@ fun DocumentTiledSurface(
                     .computeTileGrid(latestSession.primaryViewId, includePrefetchRing = false)
                     .mapTo(HashSet()) { it.key }
                 val reclaimed = tileCache.trimForMemoryLevel(level, visibleKeys)
+                val windowVisible = inputHostView.isAttachedToWindow &&
+                    inputHostView.windowVisibility == View.VISIBLE
                 scope.launch {
-                    if (reclaimed > 0) {
+                    if (TileMemoryTrimPolicy.shouldRefillAfterTrim(level, windowVisible, reclaimed)) {
                         tileScheduler.onCacheTrimmed()
                     }
                     lokEngineGateway.trimNativeMemory(level)
@@ -428,8 +434,11 @@ fun DocumentTiledSurface(
                     var endedByLift = false
                     val touchSlop = viewConfiguration.touchSlop
                     val velocityTracker = VelocityTracker()
+                    val pinchZoom = PinchZoomAccumulator()
 
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    // A right-click opens the context menu; dragging with it must not scroll the page.
+                    if (currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
                     velocityTracker.addPointerInputChange(firstDown)
                     try {
                         do {
@@ -455,8 +464,12 @@ fun DocumentTiledSurface(
                                     val centroid = event.calculateCentroid(useCurrent = false)
                                     if (zoomChange != 1f && centroid != Offset.Unspecified) {
                                         tileScheduler.beginZoomGesture()
-                                        latestViewportController.zoomAt(zoomChange, centroid.x, centroid.y)
-                                        zoomChangedDuringGesture = true
+                                        val viewport = latestViewportController
+                                        val zoomed = pinchZoom.apply(
+                                            frameFactor = zoomChange,
+                                            currentZoomMilli = viewport.currentSnapshot().zoomMilli,
+                                        ) { factor -> viewport.zoomAt(factor, centroid.x, centroid.y).zoomMilli }
+                                        if (zoomed) zoomChangedDuringGesture = true
                                     }
                                     if (panChange != Offset.Zero) {
                                         latestViewportController.panBy(panChange.x, panChange.y)
@@ -499,7 +512,10 @@ fun DocumentTiledSurface(
                 val doubleTapSlopPx = 48.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (down.isConsumed) return@awaitEachGesture
+                    // The Main pass reaches this inner detector before the right-click handler above
+                    // consumes the press, so check the button itself: a right-click is never also a tap
+                    // (which would move the cursor and close the context menu it just opened).
+                    if (down.isConsumed || currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
                     // This touch only stopped an inertial glide: not a tap on the document.
                     if (flingState.isFlingStoppingDown(down.uptimeMillis)) return@awaitEachGesture
                     var exceededSlop = false
@@ -584,7 +600,7 @@ fun DocumentTiledSurface(
                 }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (down.isConsumed) return@awaitEachGesture
+                    if (down.isConsumed || currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
                     val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
                     lastTapTracker.reset()
                     lastPoint = longPress.position

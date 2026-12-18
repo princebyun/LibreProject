@@ -1,6 +1,5 @@
 package com.libreproject.core.canvas
 
-import android.hardware.HardwareBuffer
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import com.libreproject.core.lok.LokCallbackEvent
@@ -633,13 +632,6 @@ class LokInputControllerTest {
         override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
         override suspend fun closeSession(sessionId: SessionId) = Unit
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
-        override suspend fun renderTileToHardwareBuffer(
-            sessionId: SessionId,
-            key: TileKey,
-            buffer: HardwareBuffer,
-            isSpeculativePrefetch: Boolean,
-        ): Result<Unit> = Result.success(Unit)
-
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
 
         override suspend fun postUnoCommand(

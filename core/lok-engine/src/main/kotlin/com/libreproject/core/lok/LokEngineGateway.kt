@@ -1,7 +1,6 @@
 package com.libreproject.core.lok
 
 import android.graphics.Bitmap
-import android.hardware.HardwareBuffer
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -141,17 +140,7 @@ interface LokEngineGateway {
 
     suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit>
 
-    suspend fun renderTileToHardwareBuffer(
-        sessionId: SessionId,
-        key: TileKey,
-        buffer: HardwareBuffer,
-        isSpeculativePrefetch: Boolean = false,
-    ): Result<Unit>
-
-    /**
-     * Renders a tile directly into an `ARGB_8888` software [Bitmap]. Used on Android API 26-28
-     * where [Bitmap.wrapHardwareBuffer] (API 29+) is unavailable.
-     */
+    /** Renders a tile into an `ARGB_8888` [Bitmap] (the only tile path: see `TileRenderScheduler`). */
     suspend fun renderTileToBitmap(
         sessionId: SessionId,
         key: TileKey,

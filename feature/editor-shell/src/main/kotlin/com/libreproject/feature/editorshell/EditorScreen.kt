@@ -384,7 +384,7 @@ private fun EditorScreenCompactPreview() {
             onZoomStep = {},
             canvasSlot = {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(text = "HardwareBuffer Tile Viewport Preview")
+                    Text(text = "Tile Viewport Preview")
                 }
             },
         )

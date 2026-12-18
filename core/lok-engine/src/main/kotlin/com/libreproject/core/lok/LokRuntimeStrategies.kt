@@ -2,7 +2,6 @@ package com.libreproject.core.lok
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.hardware.HardwareBuffer
 import com.libreproject.core.model.DocumentFamily
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,16 +22,6 @@ internal interface LokRuntimeStrategy {
         partLineBlocks: Array<String>,
     ) = Unit
 
-    fun paintTileToHardwareBuffer(
-        docHandle: Long,
-        partIndex: Int,
-        tilePosXTwips: Long,
-        tilePosYTwips: Long,
-        tileWidthTwips: Long,
-        tileHeightTwips: Long,
-        buffer: HardwareBuffer,
-    ): Boolean
-
     fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
@@ -49,31 +38,12 @@ internal interface LokRuntimeStrategy {
 }
 
 internal class FullLokRuntimeStrategy(
-    private val paintHardwareBuffer: (Long, Int, Long, Long, Long, Long, HardwareBuffer) -> Boolean,
     private val paintBitmap: (Long, Int, Long, Long, Long, Long, Bitmap) -> Boolean,
     private val queryCommandValues: (Long, String) -> String?,
 ) : LokRuntimeStrategy {
 
     override fun resolveDocumentTarget(filePath: String): String =
         LokRuntimeAssetUnpacker.toLokFileUrl(filePath)
-
-    override fun paintTileToHardwareBuffer(
-        docHandle: Long,
-        partIndex: Int,
-        tilePosXTwips: Long,
-        tilePosYTwips: Long,
-        tileWidthTwips: Long,
-        tileHeightTwips: Long,
-        buffer: HardwareBuffer,
-    ): Boolean = paintHardwareBuffer(
-        docHandle,
-        partIndex,
-        tilePosXTwips,
-        tilePosYTwips,
-        tileWidthTwips,
-        tileHeightTwips,
-        buffer,
-    )
 
     override fun paintTileToBitmap(
         docHandle: Long,
@@ -97,9 +67,7 @@ internal class FullLokRuntimeStrategy(
         queryCommandValues(docHandle, command)
 }
 
-internal class EmbeddedPreviewRuntimeStrategy(
-    private val blitToHardwareBuffer: (Bitmap, HardwareBuffer) -> Boolean,
-) : LokRuntimeStrategy {
+internal class EmbeddedPreviewRuntimeStrategy : LokRuntimeStrategy {
 
     private val embeddedModels = ConcurrentHashMap<Long, EmbeddedPreviewModel>()
     private val embeddedRenderer = EmbeddedPreviewRenderer()
@@ -127,30 +95,6 @@ internal class EmbeddedPreviewRuntimeStrategy(
                 )
             },
         )
-    }
-
-    override fun paintTileToHardwareBuffer(
-        docHandle: Long,
-        partIndex: Int,
-        tilePosXTwips: Long,
-        tilePosYTwips: Long,
-        tileWidthTwips: Long,
-        tileHeightTwips: Long,
-        buffer: HardwareBuffer,
-    ): Boolean {
-        val model = embeddedModels[docHandle] ?: return false
-        val bitmap = embeddedRenderer.renderTile(
-            docHandle = docHandle,
-            model = model,
-            partIndex = partIndex,
-            tileXTwips = tilePosXTwips,
-            tileYTwips = tilePosYTwips,
-            tileWidthTwips = tileWidthTwips,
-            tileHeightTwips = tileHeightTwips,
-            widthPx = buffer.width,
-            heightPx = buffer.height,
-        )
-        return blitToHardwareBuffer(bitmap, buffer)
     }
 
     override fun paintTileToBitmap(

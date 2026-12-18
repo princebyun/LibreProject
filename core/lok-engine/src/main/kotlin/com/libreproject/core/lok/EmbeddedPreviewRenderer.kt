@@ -7,8 +7,8 @@ import android.graphics.Typeface
 
 /**
  * Paints embedded-preview tiles with Android's text stack, so every script the system fonts cover
- * (Hangul, CJK, Arabic, emoji…) is drawn as real glyphs. The finished tile is copied into the
- * tile's HardwareBuffer by the native bridge.
+ * (Hangul, CJK, Arabic, emoji…) is drawn as real glyphs, then copied into the requested tile
+ * Bitmap.
  *
  * Only used from the single LOK command thread; not thread-safe.
  */

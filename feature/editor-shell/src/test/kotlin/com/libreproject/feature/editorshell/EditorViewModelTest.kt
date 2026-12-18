@@ -1,6 +1,5 @@
 package com.libreproject.feature.editorshell
 
-import android.hardware.HardwareBuffer
 import app.cash.turbine.test
 import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.SelectionHandleKind
@@ -2104,7 +2103,6 @@ class EditorViewModelTest {
             closeSessionCount++
         }
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
-        override suspend fun renderTileToHardwareBuffer(sessionId: SessionId, key: TileKey, buffer: HardwareBuffer, isSpeculativePrefetch: Boolean): Result<Unit> = Result.success(Unit)
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
         override suspend fun postUnoCommand(sessionId: SessionId, viewId: ViewId, command: UnoCommand, args: Map<String, UnoArgValue>, notifyWhenFinished: Boolean) {
             if (throwOnNextUno) {

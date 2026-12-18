@@ -41,7 +41,15 @@
       - 썸네일: `InvalidateTiles` 파트를 모아 800ms 후 `thumbnailRevisions[hash]`를 올림(Impress/Draw만) → 슬라이드 정렬기 카드가 이전 이미지를 유지한 채 다시 렌더.
       - 테스트 +7: EditorSessionModelR6Test 2개, EditorViewModelTest 5개(수식 대상 셀·패밀리별 댓글 명령·썸네일 갱신·세션 교체 초기화·이전 세션 해제 — 마지막은 수정 제거 시 실패 확인).
       - 실기기 확인 필요: Calc `.uno:DeleteNote`·Impress `.uno:ReplyToAnnotation`/`.uno:DeleteAnnotation` 실제 동작, 썸네일 갱신 시 깜빡임 여부.
-    - **R6-3 캔버스 입력**: 마우스 우클릭이 탭·롱프레스로도 처리되는 문제 → 메모리 트림 후 백그라운드 재렌더 억제 → 세션 전환 시 조합 중 한글의 새 세션 커밋 → 느린 핀치 누적 배율 → 팬 중 재시도 한도 초기화 → 데드 코드 정리.
+    - **R6-3 캔버스 입력 — ✅ 완료 (2026-12-18, 전체 검증 54 스위트·385 테스트·실패 0, NDK 빌드 성공) → R6 전체 완료**:
+      - 우클릭: Compose Main 패스는 안쪽 감지기가 먼저 받아 우클릭 핸들러의 소비보다 앞섬 → 탭·롱프레스·팬 감지기가 `currentEvent.buttons.isSecondaryPressed`면 건너뜀(컨텍스트 메뉴가 탭에 바로 닫히던 문제).
+      - 메모리 트림: `TileMemoryTrimPolicy.shouldRefillAfterTrim` — 창이 보이고 앱이 실행 중(`< TRIM_MEMORY_UI_HIDDEN`)일 때만 즉시 재렌더. 숨은 창·백그라운드는 `onWindowVisible`에서 복구.
+      - IME: 새 `SessionInputTarget`이 입력 컨트롤러를 생성 시점 세션에 고정 → 문서 전환 후 이전 뷰에서 끝난 조합 글자가 새 문서에 들어가거나 새 문서를 수정됨으로 표시하지 않음.
+      - 핀치: 새 `PinchZoomAccumulator`가 정수 `zoomMilli`에 반영되지 못한 배율을 다음 프레임으로 넘김(느린 핀치가 확대되지 않던 문제), 최소·최대 배율에서는 누적하지 않음.
+      - 타일 재시도: `applyViewportTransform`이 팬 프레임마다 `failedAttempts`를 지우던 것 제거(계속 실패하는 타일을 매 프레임 재요청).
+      - 데드 코드: HardwareBuffer 타일 경로 전부(게이트웨이 `renderTileToHardwareBuffer`, 런타임 전략·브리지 `paintTileToHardwareBuffer`, JNI `nativePaintTileToHardwareBuffer`/`nativeBlitBitmapToHardwareBuffer`/`ScopedHardwareBuffer`, 캐시 `put(HardwareBuffer)`·버퍼 할당, `TileRenderingStrategy`), `LibreInputHostView.startCrossWindowTextDrag`+드래그 그림자, `TileRenderScheduler.updateSession`. 타일은 Bitmap 경로 하나(`HardwareBufferTileCache`는 이름만 유지).
+      - 테스트: +4(SessionInputTarget, PinchZoomAccumulator 2, 트림 재렌더 판정), TileRenderScheduler 재시도 테스트에 팬 프레임 단계 추가, `TileRenderingStrategy` 테스트 1건 삭제.
+      - 미착수(실기기 확인 필요): 도형/텍스트 핸들 드래그 좌표 보정(Calc만 앵커 보정), 아래 기기 우선 항목.
     - 실기기 확인이 먼저인 항목(엔진 `ReadOnly=true` 옵션·`setClientVisibleArea`, Impress `.uno:MovePage`/레이어 인자, 도형 핸들 좌표)은 R6 이후 기기 로그 확인 후 착수.
 
 - **[T4 완료 · T1~T4 전체 완료] 2026-12-18 성능 최적화 — 팬 관성 플링·핀치 줌 타일 요청 보류·에셋 사전 전개·파트 이미지 우선순위 (Windows PC)**

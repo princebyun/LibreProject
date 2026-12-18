@@ -3,7 +3,6 @@ package com.libreproject.core.lok
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
-import android.hardware.HardwareBuffer
 import android.util.Log
 import com.libreproject.core.model.EngineRuntimeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -73,16 +72,6 @@ internal interface LokNativeBackend {
     /** Queries LibreOfficeKit `getCommandValues(command)` JSON payload, or null in embedded preview. */
     fun getCommandValues(docHandle: Long, command: String): String? = null
 
-    fun paintTileToHardwareBuffer(
-        docHandle: Long,
-        partIndex: Int,
-        tilePosXTwips: Long,
-        tilePosYTwips: Long,
-        tileWidthTwips: Long,
-        tileHeightTwips: Long,
-        buffer: HardwareBuffer,
-    ): Boolean
-
     fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
@@ -126,9 +115,8 @@ internal class NativeLokBridge @Inject constructor(
     @Volatile
     private var lastInitDiagnosticMessage: String? = null
 
-    private val embeddedStrategy = EmbeddedPreviewRuntimeStrategy(::nativeBlitBitmapToHardwareBuffer)
+    private val embeddedStrategy = EmbeddedPreviewRuntimeStrategy()
     private val fullStrategy = FullLokRuntimeStrategy(
-        paintHardwareBuffer = ::nativePaintTileToHardwareBuffer,
         paintBitmap = ::nativePaintTileToBitmap,
         queryCommandValues = ::nativeGetCommandValues,
     )
@@ -295,27 +283,6 @@ internal class NativeLokBridge @Inject constructor(
         return activeStrategy.getCommandValues(docHandle, command)
     }
 
-    override fun paintTileToHardwareBuffer(
-        docHandle: Long,
-        partIndex: Int,
-        tilePosXTwips: Long,
-        tilePosYTwips: Long,
-        tileWidthTwips: Long,
-        tileHeightTwips: Long,
-        buffer: HardwareBuffer,
-    ): Boolean {
-        ensureLibraryLoaded()
-        return activeStrategy.paintTileToHardwareBuffer(
-            docHandle,
-            partIndex,
-            tilePosXTwips,
-            tilePosYTwips,
-            tileWidthTwips,
-            tileHeightTwips,
-            buffer,
-        )
-    }
-
     override fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
@@ -434,18 +401,6 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativeGetPartHash(docHandle: Long, partIndex: Int): String?
     private external fun nativeGetCommandValues(docHandle: Long, command: String): String?
     private external fun nativeGetDocumentSize(docHandle: Long): LongArray?
-    private external fun nativeBlitBitmapToHardwareBuffer(bitmap: android.graphics.Bitmap, buffer: HardwareBuffer): Boolean
-
-    private external fun nativePaintTileToHardwareBuffer(
-        docHandle: Long,
-        partIndex: Int,
-        tilePosXTwips: Long,
-        tilePosYTwips: Long,
-        tileWidthTwips: Long,
-        tileHeightTwips: Long,
-        buffer: HardwareBuffer,
-    ): Boolean
-
     private external fun nativePaintTileToBitmap(
         docHandle: Long,
         partIndex: Int,

@@ -185,11 +185,6 @@ internal class TileRenderScheduler(
         onViewportTransformed()
     }
 
-    fun updateSession(updatedSession: DocumentSession) {
-        session = updatedSession
-        failedAttempts.clear()
-    }
-
     fun updateViewportController(updated: ViewportController) {
         if (viewportController === updated) return
         viewportController = updated
@@ -213,7 +208,8 @@ internal class TileRenderScheduler(
     }
 
     private fun applyViewportTransform() {
-        failedAttempts.clear()
+        // Not a reason to retry failed tiles: panning does not change their content, and clearing the
+        // budget here on every pan frame let a tile that keeps failing be requested again each frame.
         val snap = viewportController.currentSnapshot()
         // Keep the 1-tile prefetch ring alive while panning so prefetched tiles are not cancelled every frame.
         val prefetchBounds = viewportController.prefetchDocumentTwipRect(ringTiles = 1)

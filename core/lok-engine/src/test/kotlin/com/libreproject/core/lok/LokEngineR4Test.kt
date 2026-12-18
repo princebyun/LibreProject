@@ -1,6 +1,5 @@
 package com.libreproject.core.lok
 
-import android.hardware.HardwareBuffer
 import app.cash.turbine.test
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
@@ -71,7 +70,6 @@ class LokEngineR4Test {
                 readOnly: Boolean,
             ): Long = 77L
             override fun getCommandValues(docHandle: Long, command: String): String? = valuesByCmd[command]
-            override fun paintTileToHardwareBuffer(docHandle: Long, partIndex: Int, tilePosXTwips: Long, tilePosYTwips: Long, tileWidthTwips: Long, tileHeightTwips: Long, buffer: HardwareBuffer) = true
             override fun setPart(docHandle: Long, partIndex: Int) = Unit
             override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) = Unit
             override fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int) = Unit

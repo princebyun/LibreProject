@@ -1,6 +1,4 @@
 #include <android/bitmap.h>
-#include <android/hardware_buffer.h>
-#include <android/hardware_buffer_jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
 #include <jni.h>
@@ -44,37 +42,6 @@ constexpr jlong kOpenPasswordRequired = -2;
 constexpr jlong kOpenPasswordToModifyRequired = -3;
 constexpr jlong kOpenWrongPassword = -4;
 constexpr jlong kOpenWrongPasswordToModify = -5;
-
-/**
- * RAII owner for AHardwareBuffer acquired from a Java HardwareBuffer.
- * AHardwareBuffer_fromHardwareBuffer returns a non-owning pointer, so acquiring a native reference
- * guarantees the buffer cannot be destroyed underneath us if Kotlin closes it on tile cancellation.
- */
-class ScopedHardwareBuffer {
-public:
-    ScopedHardwareBuffer(JNIEnv* env, jobject jBuffer) {
-        if (jBuffer) {
-            buffer_ = AHardwareBuffer_fromHardwareBuffer(env, jBuffer);
-            if (buffer_) {
-                AHardwareBuffer_acquire(buffer_);
-            }
-        }
-    }
-
-    ~ScopedHardwareBuffer() {
-        if (buffer_) {
-            AHardwareBuffer_release(buffer_);
-        }
-    }
-
-    ScopedHardwareBuffer(const ScopedHardwareBuffer&) = delete;
-    ScopedHardwareBuffer& operator=(const ScopedHardwareBuffer&) = delete;
-
-    AHardwareBuffer* get() const { return buffer_; }
-
-private:
-    AHardwareBuffer* buffer_ = nullptr;
-};
 
 /**
  * One native document. In the embedded preview runtime (no liblo-native-code.so) [lokDoc] stays
@@ -720,11 +687,6 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeGetDocumentSize(
 
 namespace {
 
-/** Tiles are written as 4 bytes per pixel; any other buffer layout would be overrun. */
-bool isFourBytePixelFormat(uint32_t format) {
-    return format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM || format == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
-}
-
 void paintLokTileIntoRgba(
     LibreOfficeKitDocument* doc,
     int partIndex,
@@ -781,72 +743,7 @@ void paintLokTileIntoRgba(
 
 }  // namespace
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToHardwareBuffer(
-    JNIEnv* env,
-    jobject /*thiz*/,
-    jlong docHandle,
-    jint partIndex,
-    jlong tilePosXTwips,
-    jlong tilePosYTwips,
-    jlong tileWidthTwips,
-    jlong tileHeightTwips,
-    jobject jHardwareBuffer) {
-    if (!jHardwareBuffer) return JNI_FALSE;
-
-    std::lock_guard<std::mutex> lock(gRuntimeMutex);
-    auto it = gSessions.find(static_cast<int64_t>(docHandle));
-    if (it == gSessions.end()) return JNI_FALSE;
-    NativeSessionHolder* holder = it->second.get();
-    LibreOfficeKitDocument* doc = holder->lokDoc;
-    // Embedded preview documents are rendered on the Kotlin side (nativeBlitBitmapToHardwareBuffer).
-    const bool hasPaintPartTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile);
-    const bool hasPaintTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintTile);
-    if (!hasPaintPartTile && !hasPaintTile) return JNI_FALSE;
-
-    ScopedHardwareBuffer scopedAhb(env, jHardwareBuffer);
-    AHardwareBuffer* ahb = scopedAhb.get();
-    if (!ahb) return JNI_FALSE;
-
-    AHardwareBuffer_Desc desc{};
-    AHardwareBuffer_describe(ahb, &desc);
-    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width || !isFourBytePixelFormat(desc.format)) {
-        return JNI_FALSE;
-    }
-    activateView(holder);
-
-    void* lockedPixels = nullptr;
-    int lockRes = AHardwareBuffer_lock(
-        ahb,
-        AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
-        -1,
-        nullptr,
-        &lockedPixels);
-    if (lockRes != 0 || !lockedPixels) {
-        LOGE("AHardwareBuffer_lock failed: %d", lockRes);
-        return JNI_FALSE;
-    }
-
-    paintLokTileIntoRgba(
-        doc,
-        static_cast<int>(partIndex),
-        static_cast<int>(tilePosXTwips),
-        static_cast<int>(tilePosYTwips),
-        static_cast<int>(tileWidthTwips),
-        static_cast<int>(tileHeightTwips),
-        static_cast<int>(desc.width),
-        static_cast<int>(desc.height),
-        static_cast<size_t>(desc.stride) * 4,
-        static_cast<unsigned char*>(lockedPixels));
-
-    AHardwareBuffer_unlock(ahb, nullptr);
-    return JNI_TRUE;
-}
-
-/**
- * Software ARGB_8888 Bitmap tile raster path for Android API 26-28 where
- * Bitmap.wrapHardwareBuffer (API 29+) is unavailable.
- */
+/** Paints one tile into an ARGB_8888 Bitmap: the tile path on every API level. */
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToBitmap(
     JNIEnv* env,
@@ -895,54 +792,6 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToBitmap(
         static_cast<size_t>(info.stride),
         static_cast<unsigned char*>(lockedPixels));
 
-    AndroidBitmap_unlockPixels(env, jBitmap);
-    return JNI_TRUE;
-}
-
-/**
- * Copies an ARGB_8888 [jBitmap] (RGBA byte order in memory, like the RGBA_8888 tile buffer) into
- * [jHardwareBuffer], honouring both row strides. Used for tiles the Kotlin side rendered.
- */
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_libreproject_core_lok_NativeLokBridge_nativeBlitBitmapToHardwareBuffer(
-    JNIEnv* env,
-    jobject /*thiz*/,
-    jobject jBitmap,
-    jobject jHardwareBuffer) {
-    if (!jBitmap || !jHardwareBuffer) return JNI_FALSE;
-    AndroidBitmapInfo info{};
-    if (AndroidBitmap_getInfo(env, jBitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
-        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
-        return JNI_FALSE;
-    }
-    ScopedHardwareBuffer scopedAhb(env, jHardwareBuffer);
-    AHardwareBuffer* ahb = scopedAhb.get();
-    if (!ahb) return JNI_FALSE;
-    AHardwareBuffer_Desc desc{};
-    AHardwareBuffer_describe(ahb, &desc);
-    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width || !isFourBytePixelFormat(desc.format)) {
-        return JNI_FALSE;
-    }
-
-    void* srcPixels = nullptr;
-    if (AndroidBitmap_lockPixels(env, jBitmap, &srcPixels) != ANDROID_BITMAP_RESULT_SUCCESS || !srcPixels) {
-        return JNI_FALSE;
-    }
-    void* dstPixels = nullptr;
-    if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &dstPixels) != 0 || !dstPixels) {
-        AndroidBitmap_unlockPixels(env, jBitmap);
-        return JNI_FALSE;
-    }
-    const uint32_t rows = std::min(info.height, desc.height);
-    const size_t rowBytes = static_cast<size_t>(std::min(info.width, desc.width)) * 4;
-    const size_t dstStrideBytes = static_cast<size_t>(desc.stride) * 4;
-    for (uint32_t y = 0; y < rows; ++y) {
-        std::memcpy(
-            static_cast<unsigned char*>(dstPixels) + y * dstStrideBytes,
-            static_cast<const unsigned char*>(srcPixels) + y * static_cast<size_t>(info.stride),
-            rowBytes);
-    }
-    AHardwareBuffer_unlock(ahb, nullptr);
     AndroidBitmap_unlockPixels(env, jBitmap);
     return JNI_TRUE;
 }

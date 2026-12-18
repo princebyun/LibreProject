@@ -1,7 +1,6 @@
 package com.libreproject.core.lok
 
 import android.graphics.Bitmap
-import android.hardware.HardwareBuffer
 import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.common.suspendRunCatching
@@ -312,35 +311,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     _events.tryEmit(LokCallbackEvent.SelectionChanged(sessionId, viewId, cleared))
                 }
         }
-    }
-
-    override suspend fun renderTileToHardwareBuffer(
-        sessionId: SessionId,
-        key: TileKey,
-        buffer: HardwareBuffer,
-        isSpeculativePrefetch: Boolean,
-    ): Result<Unit> = suspendRunCatching {
-        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
-        val priority = if (isSpeculativePrefetch) {
-            LokCommandPriority.P2_BACKGROUND
-        } else {
-            LokCommandPriority.P1_UI_COMMAND
-        }
-        val rendered = dispatcher.execute(
-            priority = priority,
-            tileTag = LokCommandDispatcher.TileTaskTag(sessionId, key),
-        ) {
-            nativeBackend.paintTileToHardwareBuffer(
-                docHandle = record.docHandle,
-                partIndex = key.partIndex,
-                tilePosXTwips = key.tileTwipRect.x.value,
-                tilePosYTwips = key.tileTwipRect.y.value,
-                tileWidthTwips = key.tileTwipRect.width.value,
-                tileHeightTwips = key.tileTwipRect.height.value,
-                buffer = buffer,
-            )
-        }
-        check(rendered) { "Native tile rendering returned false for part=${key.partIndex}" }
     }
 
     override suspend fun renderTileToBitmap(

@@ -1,6 +1,5 @@
 package com.libreproject.core.lok
 
-import android.hardware.HardwareBuffer
 import app.cash.turbine.test
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EngineRuntimeMode
@@ -1092,16 +1091,6 @@ class DefaultLokEngineGatewayTest {
             if (throwOnGetDocumentSize) throw IllegalStateException("Simulated native metadata failure")
             return reportedSize
         }
-
-        override fun paintTileToHardwareBuffer(
-            docHandle: Long,
-            partIndex: Int,
-            tilePosXTwips: Long,
-            tilePosYTwips: Long,
-            tileWidthTwips: Long,
-            tileHeightTwips: Long,
-            buffer: HardwareBuffer,
-        ): Boolean = true
 
         override fun setPart(docHandle: Long, partIndex: Int) {
             commandOrder += "PART:$partIndex"

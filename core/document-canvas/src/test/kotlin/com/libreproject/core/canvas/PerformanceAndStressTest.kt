@@ -171,13 +171,6 @@ class PerformanceAndStressTest {
     }
 
     @Test
-    fun tileRenderingStrategy_usesImmutableNativeHeapBitmapsAcrossAllApiLevels() {
-        for (sdk in listOf(26, 27, 28, 29, 31, 34, 35)) {
-            assertEquals(false, TileRenderingStrategy.usesHardwareBufferTiles(sdk))
-        }
-    }
-
-    @Test
     fun adaptiveTilePool_coversQhdAnd4kGridsWithoutThrashingAndRespectsCeiling() {
         // QHD+ phone (1440x3120): visible 7x14 = 98 tiles, with 1-tile prefetch ring = 9x16 = 144 tiles
         val qhdCap = HardwareBufferTileCache.recommendedCapacityForViewport(1440, 3120, 256)

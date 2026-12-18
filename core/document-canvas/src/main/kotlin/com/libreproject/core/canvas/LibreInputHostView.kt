@@ -1,17 +1,11 @@
 package com.libreproject.core.canvas
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Context
 import android.content.ContextWrapper
-import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.Point
 import android.graphics.Rect
-import android.graphics.RectF
 import android.os.Build
 import android.text.InputType
 import android.view.DragEvent
@@ -113,18 +107,6 @@ internal class LibreInputHostView(
             }
             else -> false
         }
-    }
-
-    fun startCrossWindowTextDrag(selectedText: String): Boolean {
-        if (selectedText.isBlank()) return false
-        val clip = ClipData.newPlainText("LibreSelection", selectedText)
-        val shadow = TextPillDragShadowBuilder(selectedText, resources.displayMetrics.density)
-        return startDragAndDrop(
-            clip,
-            shadow,
-            null,
-            View.DRAG_FLAG_GLOBAL,
-        )
     }
 
     private fun findHostActivity(ctx: Context): Activity? {
@@ -355,40 +337,5 @@ internal class LibreInputHostView(
         lastReportedAnchorKey = null
         dismissMagnifier()
         super.onDetachedFromWindow()
-    }
-}
-
-/** Lightweight pill drag shadow used because [LibreInputHostView] does not draw itself. */
-private class TextPillDragShadowBuilder(
-    rawText: String,
-    density: Float,
-) : View.DragShadowBuilder() {
-    private val previewText = rawText.trim().replace('\n', ' ').let { clean ->
-        if (clean.length > 28) "${clean.take(27)}…" else clean
-    }
-    private val padH = 12f * density
-    private val padV = 8f * density
-    private val cornerRadius = 10f * density
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(230, 32, 36, 40)
-        style = Paint.Style.FILL
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 13f * density
-    }
-    private val shadowWidth = (textPaint.measureText(previewText) + padH * 2f).toInt().coerceAtLeast((64f * density).toInt())
-    private val shadowHeight = ((textPaint.descent() - textPaint.ascent()) + padV * 2f).toInt().coerceAtLeast((32f * density).toInt())
-
-    override fun onProvideShadowMetrics(outShadowSize: Point, outShadowTouchPoint: Point) {
-        outShadowSize.set(shadowWidth, shadowHeight)
-        outShadowTouchPoint.set(shadowWidth / 2, shadowHeight / 2)
-    }
-
-    override fun onDrawShadow(canvas: Canvas) {
-        val rect = RectF(0f, 0f, shadowWidth.toFloat(), shadowHeight.toFloat())
-        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
-        val baseline = shadowHeight * 0.5f - (textPaint.descent() + textPaint.ascent()) * 0.5f
-        canvas.drawText(previewText, padH, baseline, textPaint)
     }
 }
