@@ -6,6 +6,18 @@ package com.libreproject.core.common
  */
 object OfficeFormats {
 
+    /**
+     * [raw] reduced to a plain file name that cannot leave the folder it is joined to: the last
+     * `/` or `\\` segment, no control characters, not `.` or `..`. `null` when nothing usable remains.
+     * For names other apps supply (a content provider's DISPLAY_NAME).
+     */
+    fun safeLeafName(raw: String?): String? = raw
+        ?.substringAfterLast('/')
+        ?.substringAfterLast('\\')
+        ?.filterNot { it.isISOControl() }
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it != "." && it != ".." }
+
     const val MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     const val MIME_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"

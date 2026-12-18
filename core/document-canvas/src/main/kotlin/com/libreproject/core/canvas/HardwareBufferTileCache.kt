@@ -75,9 +75,16 @@ class BoundedTilePool<T>(
     private var trimReclaimedCount: Long = 0L
     private var estimatedBytes: Long = 0L
 
+    /**
+     * Tiles whose area the engine invalidated. They stay drawable until their re-render replaces
+     * them: dropping them at once showed placeholders over the line being typed for 2-3 frames.
+     */
+    private val staleKeys = HashSet<TileKey>()
+
     private val lru = object : LinkedHashMap<TileKey, T>(capacity, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileKey, T>?): Boolean {
             if (size > capacity && eldest != null) {
+                staleKeys.remove(eldest.key)
                 estimatedBytes = (estimatedBytes - bytesPerTile(eldest.key)).coerceAtLeast(0L)
                 evictionCount += 1L
                 onRelease(eldest.value)
@@ -95,6 +102,7 @@ class BoundedTilePool<T>(
         val iterator = lru.entries.iterator()
         while (lru.size > capacity && iterator.hasNext()) {
             val (key, entry) = iterator.next()
+            staleKeys.remove(key)
             estimatedBytes = (estimatedBytes - bytesPerTile(key)).coerceAtLeast(0L)
             evictionCount += 1L
             onRelease(entry)
@@ -105,6 +113,9 @@ class BoundedTilePool<T>(
     }
 
     fun get(key: TileKey): T? = synchronized(lock) { lru[key] }
+
+    /** Cached and not invalidated since: no re-render needed. */
+    fun isFresh(key: TileKey): Boolean = synchronized(lock) { lru.containsKey(key) && key !in staleKeys }
 
     /**
      * Returns cached tiles for [viewId]/[partIndex] at zoom levels other than [currentZoomMilli]
@@ -136,6 +147,7 @@ class BoundedTilePool<T>(
     fun put(key: TileKey, value: T): T {
         synchronized(lock) {
             val previous = lru.put(key, value)
+            staleKeys.remove(key)
             if (previous != null) {
                 onRelease(previous)
             } else {
@@ -145,26 +157,23 @@ class BoundedTilePool<T>(
         return value
     }
 
+    /** Marks the cached tiles of [partIndex] in [dirtyRect] (all of them for `null`) stale; returns how many. */
     fun invalidate(partIndex: Int, dirtyRect: TwipRect?): Int = synchronized(lock) {
-        var removed = 0
-        val iterator = lru.entries.iterator()
-        while (iterator.hasNext()) {
-            val (key, entry) = iterator.next()
+        var marked = 0
+        for (key in lru.keys) {
             if (key.partIndex != partIndex) continue
             if (dirtyRect == null || key.tileTwipRect.intersects(dirtyRect)) {
-                estimatedBytes = (estimatedBytes - bytesPerTile(key)).coerceAtLeast(0L)
-                onRelease(entry)
-                iterator.remove()
-                removed += 1
+                if (staleKeys.add(key)) marked += 1
             }
         }
-        removed
+        marked
     }
 
     fun clearAll(): Int = synchronized(lock) {
         val removed = lru.size
         lru.values.forEach(onRelease)
         lru.clear()
+        staleKeys.clear()
         estimatedBytes = 0L
         removed
     }
@@ -175,6 +184,7 @@ class BoundedTilePool<T>(
         while (iterator.hasNext()) {
             val (key, entry) = iterator.next()
             if (key !in visibleKeys) {
+                staleKeys.remove(key)
                 estimatedBytes = (estimatedBytes - bytesPerTile(key)).coerceAtLeast(0L)
                 onRelease(entry)
                 iterator.remove()
@@ -242,7 +252,10 @@ class HardwareBufferTileCache(
         onRelease = ::releaseCachedTile,
     )
 
+    /** The tile to draw for [key], possibly [stale][isFresh] (still shown until re-rendered). */
     fun get(key: TileKey): CachedTile? = pool.get(key)
+
+    fun isFresh(key: TileKey): Boolean = pool.isFresh(key)
 
     /** Cached tiles from other zoom levels intersecting [bounds] for flicker-free pinch zoom. */
     fun findFallbackTiles(

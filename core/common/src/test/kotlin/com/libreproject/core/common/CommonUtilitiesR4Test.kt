@@ -101,4 +101,15 @@ class CommonUtilitiesR4Test {
         // Unknown name and MIME falls back cleanly.
         assertEquals("odt", OfficeFormats.resolveExtension("NoExt", "application/octet-stream"))
     }
+
+    @Test
+    fun safeLeafName_keepsOnlyAPlainFileNameFromProviderSuppliedNames() {
+        assertEquals("report.docx", OfficeFormats.safeLeafName("report.docx"))
+        assertEquals("x.ttf", OfficeFormats.safeLeafName("../../../files/custom_fonts/x.ttf"))
+        assertEquals("evil.odt", OfficeFormats.safeLeafName("..\\..\\evil.odt"))
+        assertEquals("보고서.hwp", OfficeFormats.safeLeafName("  보고서.hwp\u0000 "))
+        assertEquals(null, OfficeFormats.safeLeafName(".."))
+        assertEquals(null, OfficeFormats.safeLeafName("dir/"))
+        assertEquals(null, OfficeFormats.safeLeafName(null))
+    }
 }

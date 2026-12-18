@@ -70,7 +70,8 @@ internal class SessionCommentStore {
         val author = obj["author"]?.jsonPrimitive?.contentOrNull ?: existing?.author.orEmpty()
         val dateTime = obj["dateTime"]?.jsonPrimitive?.contentOrNull ?: existing?.dateTime.orEmpty()
         val text = obj["text"]?.jsonPrimitive?.contentOrNull ?: existing?.text.orEmpty()
-        val parentRaw = obj["parent"]?.jsonPrimitive?.contentOrNull?.trim()
+        // ".uno:ViewAnnotations" and current engines name it "parentId"; older ones "parent".
+        val parentRaw = (obj["parentId"] ?: obj["parent"])?.jsonPrimitive?.contentOrNull?.trim()
         val parentId = when {
             parentRaw == null -> existing?.parentId
             parentRaw.isEmpty() || parentRaw == "0" -> null

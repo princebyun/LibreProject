@@ -49,6 +49,15 @@ sealed interface SaveOriginOutcome {
     data class ConflictPreserved(val conflict: CloudSyncConflict) : SaveOriginOutcome
 }
 
+/**
+ * A closing write-back found the origin changed outside the app since [WorkingCopyCoordinator]'s
+ * baseline: the origin was left untouched, the local edits kept as [outcome]'s conflict copy, and
+ * the session stays open.
+ */
+class OriginChangedExternallyException(
+    val outcome: SaveOriginOutcome.ConflictPreserved,
+) : IllegalStateException("The original file changed outside the app; local edits were kept as a conflict copy")
+
 data class StagedAuxiliaryFile(
     val displayName: String,
     val localFilePath: String,
@@ -467,12 +476,15 @@ class WorkingCopyCoordinator @Inject constructor(
 
     /**
      * Closes the native session. With [flushToOrigin] the working copy is first written back to the
-     * origin; if that fails the session stays open and the failure is returned.
+     * origin; if that fails the session stays open and the failure is returned. With a
+     * [baselineOriginModifiedMillis] (> 0) an origin changed since then is not overwritten: the
+     * failure is an [OriginChangedExternallyException] carrying the preserved conflict copy.
      */
     suspend fun flushAndCloseSession(
         session: DocumentSession,
         flushToOrigin: Boolean,
         hasUnsavedChanges: Boolean = false,
+        baselineOriginModifiedMillis: Long = 0L,
     ): Result<Unit> = withContext(ioDispatcher) {
         val mutex = sessionMutexes.computeIfAbsent(session.sessionId.value) { Mutex() }
         var closed = false
@@ -482,7 +494,12 @@ class WorkingCopyCoordinator @Inject constructor(
                     val flushed = flushToOrigin && !session.isReadOnly
                     if (flushed) {
                         sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
-                        originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+                        if (baselineOriginModifiedMillis > 0L) {
+                            val outcome = originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
+                            if (outcome is SaveOriginOutcome.ConflictPreserved) throw OriginChangedExternallyException(outcome)
+                        } else {
+                            originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+                        }
                         originSync.refreshRecentFileSize(session)
                     }
                     lokEngineGateway.closeSession(session.sessionId)

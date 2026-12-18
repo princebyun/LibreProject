@@ -8,6 +8,7 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -212,5 +213,43 @@ class PerformanceAndStressTest {
         assertEquals(48, evicted)
         assertEquals(96, pool.metrics().cachedTileCount)
         assertEquals(48, released.size)
+    }
+
+    @Test
+    fun boundedTilePool_invalidatedTilesStayDrawableUntilTheirReRenderReplacesThem() {
+        val released = mutableListOf<Int>()
+        val pool = BoundedTilePool<Int>(onRelease = { released += it })
+        fun key(part: Int, y: Long) = TileKey(
+            viewId = ViewId(0),
+            partIndex = part,
+            zoomMilli = 1000,
+            tileTwipRect = TwipRect(Twip(0L), Twip(y), Twip(3840L), Twip(3840L)),
+            pixelSize = 256,
+        )
+        val typedLine = key(0, 0L)
+        val untouched = key(0, 3840L * 4)
+        val otherPart = key(1, 0L)
+        pool.put(typedLine, 1)
+        pool.put(untouched, 2)
+        pool.put(otherPart, 3)
+
+        assertEquals(1, pool.invalidate(0, TwipRect(Twip(100L), Twip(100L), Twip(500L), Twip(200L))))
+        // Still drawn (no placeholder flash) but due for a re-render.
+        assertEquals(1, pool.get(typedLine))
+        assertFalse(pool.isFresh(typedLine))
+        assertTrue(pool.isFresh(untouched))
+        assertTrue(pool.isFresh(otherPart))
+        assertTrue(released.isEmpty())
+
+        // The fresh render replaces the stale tile.
+        pool.put(typedLine, 4)
+        assertTrue(pool.isFresh(typedLine))
+        assertEquals(listOf(1), released)
+
+        // A whole-part invalidation marks every tile of that part only.
+        assertEquals(2, pool.invalidate(0, null))
+        assertFalse(pool.isFresh(untouched))
+        assertTrue(pool.isFresh(otherPart))
+        assertEquals(3, pool.metrics().cachedTileCount)
     }
 }

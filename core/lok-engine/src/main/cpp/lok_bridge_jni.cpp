@@ -85,6 +85,8 @@ struct NativeSessionHolder {
     int32_t primaryViewId = 0;
     LibreOfficeKitDocument* lokDoc = nullptr;
     bool openedReadOnly = false;
+    /** The LOK view this document was loaded into, or -1 when unknown (embedded preview). */
+    int lokViewId = -1;
 };
 
 std::unordered_map<int64_t, std::unique_ptr<NativeSessionHolder>> gSessions;
@@ -107,6 +109,33 @@ void freeLokString(char* ptr) {
     }
 }
 
+/**
+ * Makes [holder]'s view LibreOffice's current view. LOK keeps one process-wide "current view":
+ * key and mouse events, UNO dispatch (via the desktop's active frame), Calc painting and most
+ * getCommandValues queries act on it, not on the LibreOfficeKitDocument they are called on. With
+ * two documents open (each in its own task), the last loaded one would otherwise receive the other's
+ * input. setView returns early when the view is already current. Caller holds gRuntimeMutex.
+ */
+void activateView(NativeSessionHolder* holder) {
+    if (!holder || holder->lokViewId < 0) return;
+    LibreOfficeKitDocument* doc = holder->lokDoc;
+    if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, setView)) return;
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, getView) && doc->pClass->getView(doc) == holder->lokViewId) return;
+    doc->pClass->setView(doc, holder->lokViewId);
+}
+
+/** The view LOK created for a freshly loaded [doc]: its own view list first, else the current view. */
+int resolveLoadedViewId(LibreOfficeKitDocument* doc) {
+    if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, getViewsCount) && LIBREOFFICEKIT_DOCUMENT_HAS(doc, getViewIds)) {
+        const int count = doc->pClass->getViewsCount(doc);
+        if (count > 0) {
+            std::vector<int> ids(static_cast<size_t>(count), -1);
+            if (doc->pClass->getViewIds(doc, ids.data(), ids.size()) && ids[0] >= 0) return ids[0];
+        }
+    }
+    return LIBREOFFICEKIT_DOCUMENT_HAS(doc, getView) ? doc->pClass->getView(doc) : -1;
+}
+
 /** Looks up [docHandle] under gRuntimeMutex and invokes [fn(NativeSessionHolder*)], or returns [fallback]. */
 template <typename R, typename Fn>
 R withSession(jlong docHandle, R fallback, Fn&& fn) {
@@ -121,6 +150,7 @@ template <typename R, typename Fn>
 R withDoc(jlong docHandle, R fallback, Fn&& fn) {
     return withSession<R>(docHandle, fallback, [&](NativeSessionHolder* holder) -> R {
         if (!holder || !holder->lokDoc) return fallback;
+        activateView(holder);
         return fn(holder->lokDoc);
     });
 }
@@ -130,6 +160,7 @@ void withDocVoid(jlong docHandle, Fn&& fn) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end() || !it->second || !it->second->lokDoc) return;
+    activateView(it->second.get());
     fn(it->second->lokDoc);
 }
 
@@ -554,6 +585,9 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
         if (request.toModify && request.timesAsked > 0 && (!request.hasPassword || request.timesAsked > 1)) {
             holder->openedReadOnly = true;
         }
+        // documentLoad leaves the new document's view current; remember it so later calls can
+        // switch back to it while another document is open.
+        holder->lokViewId = resolveLoadedViewId(holder->lokDoc);
         if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, initializeForRendering)) {
             // Configure a default author so comments and tracked changes record attribution cleanly.
             static constexpr const char* kRenderInitOptions =
@@ -686,6 +720,11 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeGetDocumentSize(
 
 namespace {
 
+/** Tiles are written as 4 bytes per pixel; any other buffer layout would be overrun. */
+bool isFourBytePixelFormat(uint32_t format) {
+    return format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM || format == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+}
+
 void paintLokTileIntoRgba(
     LibreOfficeKitDocument* doc,
     int partIndex,
@@ -771,7 +810,10 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToHardwareBuffer(
 
     AHardwareBuffer_Desc desc{};
     AHardwareBuffer_describe(ahb, &desc);
-    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width) return JNI_FALSE;
+    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width || !isFourBytePixelFormat(desc.format)) {
+        return JNI_FALSE;
+    }
+    activateView(holder);
 
     void* lockedPixels = nullptr;
     int lockRes = AHardwareBuffer_lock(
@@ -822,6 +864,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToBitmap(
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it == gSessions.end()) return JNI_FALSE;
     LibreOfficeKitDocument* doc = it->second->lokDoc;
+    activateView(it->second.get());
     const bool hasPaintPartTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile);
     const bool hasPaintTile = LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintTile);
     if (!hasPaintPartTile && !hasPaintTile) return JNI_FALSE;
@@ -877,7 +920,9 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeBlitBitmapToHardwareBuffer(
     if (!ahb) return JNI_FALSE;
     AHardwareBuffer_Desc desc{};
     AHardwareBuffer_describe(ahb, &desc);
-    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width) return JNI_FALSE;
+    if (desc.width == 0 || desc.height == 0 || desc.stride < desc.width || !isFourBytePixelFormat(desc.format)) {
+        return JNI_FALSE;
+    }
 
     void* srcPixels = nullptr;
     if (AndroidBitmap_lockPixels(env, jBitmap, &srcPixels) != ANDROID_BITMAP_RESULT_SUCCESS || !srcPixels) {
@@ -1029,6 +1074,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSendDialogEvent(
     std::string args = jstringToStdString(env, jArgsJson);
     auto it = gSessions.find(static_cast<int64_t>(docHandle));
     if (it != gSessions.end() && LIBREOFFICEKIT_DOCUMENT_HAS(it->second->lokDoc, sendDialogEvent)) {
+        activateView(it->second.get());
         it->second->lokDoc->pClass->sendDialogEvent(
             it->second->lokDoc,
             static_cast<unsigned long long>(windowId),

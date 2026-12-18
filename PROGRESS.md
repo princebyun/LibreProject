@@ -7,7 +7,31 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [T4 완료 · T1~T4 전체 완료] 2026-12-18 성능 최적화 — 팬 관성 플링·핀치 줌 타일 요청 보류·에셋 사전 전개·파트 이미지 우선순위 (Windows PC)**
+- **★ [R5 완료] 2026-12-18 엔진 정밀 재분석 · 전체 오류 점검 — 다중 문서 뷰 전환·파트 목록 동기화·기존 댓글·타일 깜빡임·보안/충돌 수정 (Windows PC)**
+  - **엔진(LOK) 수정**:
+    1. **다중 문서 뷰 전환** (`lok_bridge_jni.cpp`, `lok_abi.h`): LOK의 "현재 뷰"는 프로세스 전역이라 키/마우스 입력, UNO 디스패치(데스크톱 활성 프레임), Calc 페인트, 대부분의 `getCommandValues`가 호출한 문서가 아니라 **마지막으로 활성화된 뷰**에 적용됨. `documentLaunchMode="intoExisting"`으로 문서마다 별도 작업(분할 화면 동시 표시 가능)이므로, 문서 B를 연 뒤 문서 A로 돌아가면 A의 입력·명령이 B에 들어가거나(같은 Calc끼리) 무시되던 결함. 로드 직후 문서 자신의 뷰 id(`getViewIds` 우선, 없으면 `getView`)를 기록하고, 모든 문서 호출(`withDoc`/`withDocVoid`·타일 페인트·JSDialog 이벤트) 직전에 `activateView`로 `setView`(이미 현재 뷰면 생략). `getViewIds` 슬롯 타입 지정(오프셋 불변, static_assert 유지).
+    2. **타일 버퍼 형식 검사**: `AHardwareBuffer` 형식이 `R8G8B8A8`/`R8G8B8X8`가 아니면 거부(4바이트/픽셀 가정 버퍼 오버런 방지).
+    3. **파트 목록 동기화** (`DefaultLokEngineGateway.kt`, `LokCommandDispatcher.submit`, `LokSessionRecord.partsRefreshQueued`): 기존에는 명시적 시트/슬라이드 명령 9종만 파트 목록을 재조회 → **실행 취소/다시 실행**(Writer 제외)과 엔진 자체 변경(슬라이드 붙여넣기·정렬기 드래그·시트 복사·Writer 페이지 증감)이 반영되지 않아 목록이 어긋남(없는 슬라이드 선택 등). Undo/Redo 후 재조회 + `DOCUMENT_SIZE_CHANGED` 콜백 시 엔진 스레드에 파트 수 점검을 비동기 예약(콜백 스레드는 엔진 스레드를 기다리면 안 됨, 연속 콜백은 1회로 병합, 수가 같으면 이름 조회 생략).
+    4. **문서의 기존 댓글 표시**: `LOK_FEATURE_NO_TILED_ANNOTATIONS`에서는 이후 변경만 콜백으로 오므로, 열 때 `.uno:ViewAnnotations`로 기존 댓글을 1회 조회해 `CommentsUpdated` 방출(이전에는 댓글 패널이 비어 있었음). 댓글 부모 키 `parentId`(현행)·`parent`(구형) 모두 인식.
+  - **캔버스**: **타이핑 시 줄 깜빡임 제거** (`HardwareBufferTileCache.BoundedTilePool`): 무효화가 캐시 타일을 즉시 삭제해 다시 렌더될 2~3프레임 동안 해당 줄이 자리표시자로 깜빡였음(Calc 전체 무효화 시 화면 전체). 삭제 대신 **stale 표시** — 새 타일이 올 때까지 기존 타일을 계속 그리고, `isFresh`가 아니면 스케줄러가 재요청.
+  - **데이터/에디터 수정**:
+    1. **서명 래핑 우회 차단** (`DocumentSecurityInspector`): `CanonicalizationMethod`가 없으면 원문에서 정규식으로 찾은 아무 `SignedInfo`(예: 주석 속 원본)로 서명을 검증하던 폴백 제거 — 다이제스트를 검사한 바로 그 DOM 요소의 정규화 바이트만 검증. 테스트 픽스처를 표준(정규화 서명)으로 바꾸고 래핑 공격 회귀 테스트 추가.
+    2. **외부 표시 이름 경로 이탈 차단** (`OfficeFormats.safeLeafName`, `DocumentOriginConnector`, `WebDavSyncEngine.buildConflictCopyName`): 다른 앱 provider의 `DISPLAY_NAME`(`../../files/custom_fonts/x.ttf` 등)이 충돌 사본 경로로 그대로 쓰여 앱 샌드박스 내 임의 위치에 쓸 수 있던 문제 — 마지막 경로 조각만, 제어 문자·`.`/`..` 제거.
+    3. **Back 종료 시 충돌 검사** (`WorkingCopyCoordinator.flushAndCloseSession(baselineOriginModifiedMillis)`, `OriginChangedExternallyException`, `EditorPersistence.closeDocumentFromBack`): 저장 버튼과 달리 Back 종료의 원본 쓰기는 외부 변경 확인 없이 덮어썼음 → 이제 같은 검사. 외부 변경 시 원본 보존·로컬 편집은 충돌 사본·세션 유지·충돌 비교 화면, 두 번째 Back은 원본을 쓰지 않고 복구 가능 상태로 종료.
+  - **검증**: `DefaultLokEngineGatewayTest` +2(Undo·크기 변경 파트 재조회/중복 억제, 기존 댓글 방출), `PerformanceAndStressTest` +1(stale 유지·교체·파트 한정), `CommonUtilitiesR4Test` +1(`safeLeafName`), `WorkingCopyCoordinatorTest` +1(Back 충돌 시 원본 보존·세션 유지 / 무변경 시 쓰기·종료), `DocumentSecurityHardeningTest` 래핑 공격 검증 추가. `:core:lok-engine:externalNativeBuildDebug`(arm64-v8a·x86_64) 성공. `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **50개 스위트 · 370건 / 실패 0 / 오류 0 / 스킵 0** (`36f1ff4` 대비 +5건). **`main`은 미완성 코드 없음.**
+  - **실기기 확인 필요**: 두 문서를 각각 열고 오가며(분할 화면 포함) 입력·서식·Calc 셀 이동이 각자 문서에만 적용되는지, 슬라이드 삽입 후 실행 취소 시 슬라이드 목록 갱신, 슬라이드 붙여넣기 후 목록, 댓글 있는 문서의 댓글 패널, Writer 타이핑 시 깜빡임 소멸.
+  - **미처리 점검 결과(우선순위순, 근거 확인 후 착수)**:
+    - 엔진: ① 읽기 전용 열기의 `documentLoadWithOptions("ReadOnly=true")` — 26.2.7.3이 이 옵션을 소비하지 않으면 CSV/TXT 가져오기 필터 옵션으로 넘어갈 수 있음(실기기 CSV 읽기 전용 열기로 확인). ② `setClientVisibleArea`/`setClientZoom` 미호출 — Calc 빈 시트의 스크롤 한계(사용 영역+약 50행/20열)와 비 100% 배율 셀 커서 어긋남 여부 실기기 확인. ③ 이벤트 버퍼 `DROP_OLDEST`(512)에서 무효화 유실 시 오래된 타일 잔존 — 오버플로 시 전체 무효화 승격 검토.
+    - 에디터: Save As/사본 편집 후 Activity 재생성 시 원본 재오픈·새 세션 누수(`EditorRoute` `LaunchedEffect(documentUri)`), 세션 교체 중 닫힌 세션이 `uiState.session`에 남음, Calc/Impress 댓글 답글·해결·삭제가 Writer 전용 UNO로 전송, 슬라이드 다중 선택이 인덱스 기반(구조 변경 시 다른 슬라이드 삭제 위험), 수식줄 커밋 대상 셀 미고정, 썸네일이 내용 편집 후 갱신 안 됨(`getPartHash`는 페이지 id), `.uno:MovePage`·레이어 명령 인자 형상 의심(실기기 확인), 인쇄 PDF 복사가 메인 스레드.
+    - 캔버스: 마우스 우클릭이 탭으로도 처리돼 컨텍스트 메뉴가 바로 닫힘, 메모리 트림 직후 백그라운드에서 타일 재렌더, 도형/텍스트 핸들 드래그가 손가락 위치를 그대로 전송(Calc만 앵커 보정), 세션 전환 시 조합 중 한글이 새 세션으로 커밋, 느린 핀치 배율 반올림 손실, 팬/플링 중 재시도 한도 매 프레임 초기화, 데드 코드(HardwareBuffer 경로·`startCrossWindowTextDrag`·`updateSession`).
+    - 데이터: WebDAV `KEY_EXPECTED_ETAG` 미전달로 충돌 검사 무력(원격 덮어씀), 암호 봉인 세션의 평문 저장~재봉인 사이 종료 시 보호 소실, 크래시 루프 격리가 1회 만에 복구본 삭제, Base Studio 재생성 시 미저장 편집 유실, ODB 전체 아카이브 힙 적재, 템플릿·글꼴 가져오기 비원자적 덮어쓰기, Home 초기화 예외로 시작 크래시 가능(DataStore 손상 핸들러 없음), 최근 항목 삭제 시 열린 문서 URI 권한 해제, Android `XmlText` XXE 기능 설정 무시(DTD 거부 필요), PBKDF2 반복 증폭 DoS, ODB SQL 문자열 내 `WHERE` 분리.
+  - **다음 작업 — R6 (실기기 없이 코드로 확정 가능한 항목부터, 묶음 단위 검증·커밋)**:
+    - **R6-1 데이터 안전**: WebDAV ETag 저장·`If-Match` 전달(원격 덮어쓰기 방지) → Home 초기화 예외 처리·DataStore `ReplaceFileCorruptionHandler`(시작 크래시 방지) → `XmlText` DOCTYPE 거부(Android XXE 설정 무시 대응) → 템플릿·글꼴 가져오기 임시 파일 경유 원자 이동·`builtin_` 접두사 거부.
+    - **R6-2 에디터 세션**: Save As/사본 편집 후 Activity 재생성 시 원본 재오픈·세션 누수 → 세션 교체 시 문서별 UI 상태 초기화 → 댓글 답글·해결·삭제 패밀리별 UNO 매핑(미지원 버튼 숨김) → 슬라이드 다중 선택을 `part.hash` 기준으로 → 수식줄 커밋 대상 셀 고정 → 썸네일 파트별 리비전(InvalidateTiles 기반) 갱신.
+    - **R6-3 캔버스 입력**: 마우스 우클릭이 탭·롱프레스로도 처리되는 문제 → 메모리 트림 후 백그라운드 재렌더 억제 → 세션 전환 시 조합 중 한글의 새 세션 커밋 → 느린 핀치 누적 배율 → 팬 중 재시도 한도 초기화 → 데드 코드 정리.
+    - 실기기 확인이 먼저인 항목(엔진 `ReadOnly=true` 옵션·`setClientVisibleArea`, Impress `.uno:MovePage`/레이어 인자, 도형 핸들 좌표)은 R6 이후 기기 로그 확인 후 착수.
+
+- **[T4 완료 · T1~T4 전체 완료] 2026-12-18 성능 최적화 — 팬 관성 플링·핀치 줌 타일 요청 보류·에셋 사전 전개·파트 이미지 우선순위 (Windows PC)**
   - **T4 완료 항목**:
     1. **팬 관성 플링** (`core/document-canvas/ViewportFling.kt` 신규, `DocumentTiledSurface.kt`): 한 손가락 팬을 움직이며 떼면 `VelocityTracker`로 속도를 구해 플랫폼 스플라인 감속(`splineBasedDecay` + `AnimationState.animateDecay`)으로 계속 미끄러짐. 최소 50dp/s, 최대 `viewConfiguration.maximumFlingVelocity`(방향 유지 감속 상한), 두 손가락·줌 제스처·롱프레스 드래그는 플링 없음, 양축 모두 문서 끝에 닿으면 즉시 정지. 최외곽 `PointerEventPass.Initial` 감지기가 새 터치 시 플링을 멈추고, **플링을 멈춘 터치는 탭(커서 이동)으로 처리하지 않음**(`ViewportFlingState`).
     2. **핀치 줌 타일 요청 보류** (`TileRenderScheduler.beginZoomGesture`/`endZoomGesture`): 핀치 중에는 매 프레임 바뀌는 줌마다 정확 배율 타일을 요청·취소하던 엔진 낭비를 없애고, 캔버스는 기존 캐시 타일을 확대·축소해 표시(3패스 합성의 2패스 폴백). 손가락을 **150ms 멈추면**(`DEFAULT_ZOOM_SETTLE_DELAY_MS`) 또는 **떼면** 최종 배율로 취소·요청 1회만 실행. 제스처가 중간에 취소돼도 `finally`에서 보류 해제.
@@ -283,7 +307,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **50개 스위트 · 365건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **50개 스위트 · 370건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
     - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.

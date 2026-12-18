@@ -180,8 +180,9 @@ struct _LibreOfficeKitDocumentClass {
         const int nTilePosY,
         const int nTileWidth,
         const int nTileHeight);
+    /** Ids of this document's views (not every document's): `getViewsCount` entries. */
+    bool (*getViewIds)(LibreOfficeKitDocument* pThis, int* pArray, size_t nSize);
     // Slots declared to keep exact upstream libreoffice-26.2.7.3 offsets.
-    void* getViewIds;
     void* setOutlineState;
     void* paintWindow;
     void* postWindow;

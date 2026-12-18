@@ -300,6 +300,80 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun fullEngineUndoAndSizeChange_refreshTheSlideListTheCommandsThemselvesDoNotName() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.PRESENTATION
+            partNamesByIndex.addAll(listOf("Intro", "Slide 2"))
+            partHashesByIndex.addAll(listOf("h-0", "h-1"))
+            currentPart = 0
+            reportedSize = longArrayOf(15_874L, 8_929L)
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val odp = tempFolder.newFile("undo.odp").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+
+        gateway.events.test {
+            gateway.openSession(
+                sessionId = SessionId("sess-undo"),
+                workingFilePath = odp.absolutePath,
+                displayName = "undo.odp",
+                mimeType = "application/vnd.oasis.opendocument.presentation",
+                originUriRaw = odp.toURI().toString(),
+            ).getOrThrow()
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+
+            // Undo of an inserted slide: the engine has one slide fewer afterwards.
+            fakeBackend.partNamesByIndex.removeAt(1)
+            fakeBackend.partHashesByIndex.removeAt(1)
+            gateway.postUnoCommand(SessionId("sess-undo"), ViewId(0), UnoCommand.UNDO)
+            assertEquals(1, (awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged).parts.size)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // Slides pasted by the engine itself arrive only as a size-change callback.
+            fakeBackend.partNamesByIndex.addAll(listOf("Pasted A", "Pasted B"))
+            fakeBackend.partHashesByIndex.addAll(listOf("h-2", "h-3"))
+            fakeBackend.emitNativeCallback("sess-undo", 0, LokCallbackType.DOCUMENT_SIZE_CHANGED, "15874, 8929")
+            assertTrue(awaitItem() is LokCallbackEvent.DocumentSizeOrPartsChanged) // the size itself
+            val refreshed = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(listOf("Intro", "Pasted A", "Pasted B"), refreshed.parts.map { it.name })
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            // Same count again: no second refresh.
+            fakeBackend.emitNativeCallback("sess-undo", 0, LokCallbackType.DOCUMENT_SIZE_CHANGED, "15874, 8929")
+            assertTrue(awaitItem() is LokCallbackEvent.DocumentSizeOrPartsChanged)
+            gateway.closeSession(SessionId("sess-undo"))
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun fullEngineOpen_reportsCommentsAlreadyInTheDocument() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.TEXT
+            commandValuesResponses[".uno:ViewAnnotations"] =
+                """{"comments":[""" +
+                """{"id":"1","parentId":"0","author":"Kim","text":"Check","resolved":"false","dateTime":"2026-01-02T03:04:05","anchorPos":"10, 20, 30, 40"},""" +
+                """{"id":"2","parentId":"1","author":"Lee","text":"Done","resolved":"true","dateTime":"2026-01-03T03:04:05","anchorPos":"10, 20, 30, 40"}""" +
+                """]}"""
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+
+        gateway.events.test {
+            openTextSession(gateway, "commented").getOrThrow()
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+            val comments = (awaitItem() as LokCallbackEvent.CommentsUpdated).comments
+            assertEquals(listOf("1", "2"), comments.map { it.id })
+            assertNull(comments[0].parentId)
+            assertEquals("1", comments[1].parentId)
+            assertTrue(comments[1].resolved)
+            gateway.closeSession(SessionId("commented"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun selectionEndpointDrags_forwardLokTypesToTheSessionHandle() = runTest {
         val fakeBackend = FakeLokNativeBackend()
         val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())

@@ -5,6 +5,7 @@ import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Native handle and live part/selection state of one open document in [DefaultLokEngineGateway]. */
@@ -24,6 +25,12 @@ internal data class LokSessionRecord(
 ) {
     @Volatile
     private var closed = false
+
+    /** A parts refresh is queued on the engine thread; size-change callbacks do not queue another. */
+    val partsRefreshQueued = AtomicBoolean(false)
+
+    /** `false` once [markClosed] ran: queued follow-up work for this record is skipped. */
+    val isOpen: Boolean get() = !closed
 
     /**
      * The native document handle. Commands queued before the document was closed (background

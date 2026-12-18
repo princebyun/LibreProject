@@ -65,7 +65,8 @@ internal class AndroidTileRenderExecutor(
     private val tileCache: HardwareBufferTileCache,
     private val lokEngineGateway: LokEngineGateway,
 ) : TileRenderExecutor {
-    override fun hasCached(key: TileKey): Boolean = tileCache.get(key) != null
+    // A stale tile stays on screen but still needs its re-render.
+    override fun hasCached(key: TileKey): Boolean = tileCache.isFresh(key)
 
     override fun invalidate(partIndex: Int, dirtyRect: TwipRect?) {
         tileCache.invalidate(partIndex, dirtyRect)
@@ -225,7 +226,7 @@ internal class TileRenderScheduler(
         scheduleDispatchNow()
     }
 
-    /** Drops cached tiles in [dirtyRect] and marks in-flight tiles intersecting it as stale. */
+    /** Marks cached and in-flight tiles intersecting [dirtyRect] stale and requests them again. */
     fun invalidateTiles(partIndex: Int, dirtyRect: TwipRect?) {
         if (!active) return
         executor.invalidate(partIndex, dirtyRect)

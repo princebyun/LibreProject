@@ -86,6 +86,22 @@ class LokCommandDispatcher @Inject constructor() {
     }
 
     /**
+     * Queues [block] without waiting for it: for engine work started from a native callback thread,
+     * which must never block on the engine thread. A failure is logged by nobody; [block] handles it.
+     */
+    fun submit(priority: LokCommandPriority, block: () -> Unit) {
+        queue.offer(
+            QueuedTask(
+                priority = priority,
+                sequence = sequenceGen.getAndIncrement(),
+                tileTag = null,
+                deferred = CompletableDeferred<Unit>(),
+                block = block,
+            ),
+        )
+    }
+
+    /**
      * Drops queued tile render requests for [sessionId] whose zoom differs from [keepZoomMilli]
      * or whose twip rectangle no longer intersects [visibleBounds].
      */

@@ -111,8 +111,9 @@ class AndroidDocumentOriginConnector @Inject constructor(
 
         val providerMime = context.contentResolver.getType(parsed)
         val fallbackExt = OfficeFormats.extensionForMimeType(providerMime) ?: "odt"
-        val resolvedName = row.displayName?.takeIf { it.isNotBlank() }
-            ?: parsed.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        // DISPLAY_NAME comes from whichever app's provider sent the URI: keep only a plain file name.
+        val resolvedName = OfficeFormats.safeLeafName(row.displayName)
+            ?: OfficeFormats.safeLeafName(parsed.lastPathSegment)
             ?: "document.$fallbackExt"
         val resolvedMime = providerMime
             ?: mimeTypeForExtension(OfficeFormats.resolveExtension(resolvedName, null))

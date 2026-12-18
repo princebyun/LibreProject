@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.data.DocumentSecurityInspector
+import com.libreproject.core.data.OriginChangedExternallyException
 import com.libreproject.core.data.SaveOriginOutcome
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentSession
@@ -465,13 +466,19 @@ internal class EditorPersistence(
                     session = session,
                     flushToOrigin = flush,
                     hasUnsavedChanges = unsaved,
+                    // Same external-change check as Save: Back must not overwrite someone else's edit.
+                    baselineOriginModifiedMillis = originBaselineModifiedMillis,
                 )
                     .onSuccess {
                         sessionReleased = true
                         failedExitFlushSequence = null
                         if (flush) editTracker.markOriginSaved(snapshot)
                     }
-                    .onFailure { failedExitFlushSequence = snapshot }
+                    .onFailure { err ->
+                        // A second Back then leaves without writing, keeping the edits recoverable.
+                        failedExitFlushSequence = snapshot
+                        if (err is OriginChangedExternallyException) onConflictPreserved(snapshot, err.outcome)
+                    }
             }
             closeResult
                 .onSuccess {
@@ -486,10 +493,19 @@ internal class EditorPersistence(
                     sideEffects.trySend(EditorSideEffect.FinishDocumentActivity)
                 }
                 .onFailure { err ->
-                    uiState.update { it.copy(isClosing = false, syncStatus = SyncBadgeState.MODIFIED_LOCAL) }
-                    sideEffects.trySend(
-                        EditorSideEffect.ShowError(R.string.editor_error_close_save, err.message),
-                    )
+                    val conflict = err is OriginChangedExternallyException
+                    uiState.update {
+                        it.copy(
+                            isClosing = false,
+                            syncStatus = if (conflict) SyncBadgeState.CONFLICT else SyncBadgeState.MODIFIED_LOCAL,
+                        )
+                    }
+                    // A conflict already opened its comparison screen.
+                    if (!conflict) {
+                        sideEffects.trySend(
+                            EditorSideEffect.ShowError(R.string.editor_error_close_save, err.message),
+                        )
+                    }
                     if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
                 }
         }

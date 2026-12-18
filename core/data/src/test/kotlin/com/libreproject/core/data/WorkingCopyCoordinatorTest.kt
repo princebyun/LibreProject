@@ -454,6 +454,46 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
+    fun flushAndCloseSession_withBaselineNeverOverwritesAnOriginEditedElsewhere() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("shared_close.odt").apply { writeText("v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_close_conflict"), origin, modifiedMillis = 1_000L)
+        val lok = FakeLokGateway()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher)
+        val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/shared_close")).getOrThrow()
+        val session = acquired.session
+        File(session.workingFilePath).writeText("my edits")
+
+        // A colleague saved the origin while it was open here; then Back flushes.
+        connector.modifiedMillis = 5_000L
+        origin.writeText("colleague edit")
+        val result = coordinator.flushAndCloseSession(
+            session,
+            flushToOrigin = true,
+            hasUnsavedChanges = true,
+            baselineOriginModifiedMillis = acquired.originBaselineModifiedMillis,
+        )
+
+        val conflict = result.exceptionOrNull() as OriginChangedExternallyException
+        assertEquals("colleague edit", origin.readText())
+        assertTrue("session stays open for the conflict decision", lok.closedSessions.isEmpty())
+        val copy = File(java.net.URI(conflict.outcome.conflict.conflictCopyUri.raw))
+        assertEquals("my edits", copy.readText())
+
+        // Unchanged origin: the same call writes and closes.
+        connector.modifiedMillis = 1_000L
+        origin.writeText("v1")
+        coordinator.flushAndCloseSession(
+            session,
+            flushToOrigin = true,
+            hasUnsavedChanges = true,
+            baselineOriginModifiedMillis = 1_000L,
+        ).getOrThrow()
+        assertEquals("my edits", origin.readText())
+        assertEquals(listOf(session.sessionId), lok.closedSessions)
+    }
+
+    @Test
     fun flushAndCloseSession_readOnlyRecoveredSessionKeepsItsRecoveryJournal() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("now_locked.odt").apply { writeText("v1") }

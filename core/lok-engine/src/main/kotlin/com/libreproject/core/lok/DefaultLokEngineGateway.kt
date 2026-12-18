@@ -174,7 +174,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
                     (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && nativeBackend.isDocumentReadOnly(handle))
 
-                sessions[sessionId] = LokSessionRecord(
+                val record = LokSessionRecord(
                     nativeHandle = handle,
                     workingFilePath = workingFilePath,
                     family = family,
@@ -183,6 +183,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     currentPartIndex = currentPartIndex,
                     isReadOnly = effectiveReadOnly,
                 )
+                sessions[sessionId] = record
 
                 val defaultContext = when (family) {
                     DocumentFamily.WRITER -> EditingContext.WRITER_TEXT
@@ -194,6 +195,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 }
 
                 _events.tryEmit(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
+                if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+                    emitExistingComments(sessionId, handle, record)
+                }
 
                 DocumentSession(
                     sessionId = sessionId,
@@ -383,47 +387,94 @@ internal class DefaultLokEngineGateway @Inject constructor(
         if (UnoDialogPolicy.opensUnbundledDialog(command, args)) return
         val record = sessions[sessionId] ?: return
         val argsJson = serializeUnoArgs(args)
+        // Undo/Redo can bring back or remove a sheet/slide too; Writer's parts are its pages,
+        // which its own size-change callback already covers.
+        val refreshParts = initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && (
+            command.command in PART_MUTATING_UNO_COMMANDS ||
+                (command.command in UNDO_REDO_UNO_COMMANDS && record.family != DocumentFamily.WRITER)
+            )
         var nativePartsChanged = false
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postUnoCommand(record.docHandle, command.command, argsJson, notifyWhenFinished)
-            if (initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && command.command in PART_MUTATING_UNO_COMMANDS) {
-                val refreshed = queryNativeParts(record.docHandle, record.family)
-                if (refreshed != null) {
-                    val newCurrent = nativeBackend.getCurrentPart(record.docHandle)
-                        .takeIf { it >= 0 }
-                        ?.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
-                        ?: record.currentPartIndex.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
-                    nativeBackend.getDocumentSizeTwips(record.docHandle)
-                        ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-                        ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
-                    synchronized(record.partsLock) {
-                        if (refreshed != record.parts || newCurrent != record.currentPartIndex) {
-                            record.parts = refreshed
-                            record.currentPartIndex = newCurrent
-                            nativePartsChanged = true
-                        }
-                    }
-                }
-            }
+            if (refreshParts) nativePartsChanged = refreshNativeParts(record)
         }
-        if (nativePartsChanged) {
-            _events.tryEmit(
-                LokCallbackEvent.DocumentSizeOrPartsChanged(
-                    sessionId = sessionId,
-                    viewId = viewId,
-                    sizeTwips = record.sizeTwips,
-                    currentPart = record.currentPartIndex,
-                    parts = record.parts,
-                ),
-            )
-            _events.tryEmit(
-                LokCallbackEvent.InvalidateTiles(
-                    sessionId = sessionId,
-                    viewId = viewId,
-                    partIndex = record.currentPartIndex,
-                    dirtyRect = null,
-                ),
-            )
+        if (nativePartsChanged) emitPartsChanged(sessionId, viewId, record)
+    }
+
+    /**
+     * Re-reads the part list, current part and size from the engine (engine thread only). With
+     * [onlyIfCountChanged] it stops after the cheap part count when that still matches.
+     * Returns `true` when [record] changed.
+     */
+    private fun refreshNativeParts(record: LokSessionRecord, onlyIfCountChanged: Boolean = false): Boolean {
+        val docHandle = record.docHandle
+        if (onlyIfCountChanged) {
+            val count = nativeBackend.getPartsCount(docHandle)
+            if (count <= 0 || count == record.parts.size) return false
+        }
+        val refreshed = queryNativeParts(docHandle, record.family) ?: return false
+        val newCurrent = nativeBackend.getCurrentPart(docHandle)
+            .takeIf { it >= 0 }
+            ?.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
+            ?: record.currentPartIndex.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
+        nativeBackend.getDocumentSizeTwips(docHandle)
+            ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+            ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+        synchronized(record.partsLock) {
+            if (refreshed == record.parts && newCurrent == record.currentPartIndex) return false
+            record.parts = refreshed
+            record.currentPartIndex = newCurrent
+            return true
+        }
+    }
+
+    private fun emitPartsChanged(sessionId: SessionId, viewId: ViewId, record: LokSessionRecord) {
+        _events.tryEmit(
+            LokCallbackEvent.DocumentSizeOrPartsChanged(
+                sessionId = sessionId,
+                viewId = viewId,
+                sizeTwips = record.sizeTwips,
+                currentPart = record.currentPartIndex,
+                parts = record.parts,
+            ),
+        )
+        _events.tryEmit(
+            LokCallbackEvent.InvalidateTiles(
+                sessionId = sessionId,
+                viewId = viewId,
+                partIndex = record.currentPartIndex,
+                dirtyRect = null,
+            ),
+        )
+    }
+
+    /**
+     * LibreOffice reports a changed sheet/slide/page count only as a document size change (paste of
+     * slides, slide sorter drag, sheet copies, Writer page breaks). The callback thread must not wait
+     * for the engine thread, so the count is checked there afterwards, once per burst of callbacks.
+     */
+    private fun schedulePartCountCheck(sessionId: SessionId, record: LokSessionRecord) {
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) return
+        if (!record.partsRefreshQueued.compareAndSet(false, true)) return
+        dispatcher.submit(LokCommandPriority.P0_REALTIME) {
+            record.partsRefreshQueued.set(false)
+            if (!record.isOpen) return@submit
+            val changed = runCatching { refreshNativeParts(record, onlyIfCountChanged = true) }.getOrDefault(false)
+            if (changed) emitPartsChanged(sessionId, ViewId(0), record)
+        }
+    }
+
+    /**
+     * Comments already in the document: with LOK_FEATURE_NO_TILED_ANNOTATIONS the engine reports
+     * only later changes through LOK_CALLBACK_COMMENT, so the initial list is asked for once.
+     */
+    private fun emitExistingComments(sessionId: SessionId, docHandle: Long, record: LokSessionRecord) {
+        val payload = runCatching { nativeBackend.getCommandValues(docHandle, VIEW_ANNOTATIONS_COMMAND) }
+            .getOrNull()
+            ?: return
+        val comments = record.commentStore.applyPayload(payload) ?: return
+        if (comments.isNotEmpty()) {
+            _events.tryEmit(LokCallbackEvent.CommentsUpdated(sessionId, ViewId(0), comments))
         }
     }
 
@@ -609,7 +660,11 @@ internal class DefaultLokEngineGateway @Inject constructor(
         callbackType: Int,
         payload: String,
     ) {
-        callbackRouter.route(sessionId, viewId, sessions[sessionId], callbackType, payload)
+        val record = sessions[sessionId]
+        callbackRouter.route(sessionId, viewId, record, callbackType, payload)
+        if (callbackType == LokCallbackType.DOCUMENT_SIZE_CHANGED && record != null) {
+            schedulePartCountCheck(sessionId, record)
+        }
     }
 
     private fun resolveNativeFamily(nativeType: Int, fallback: DocumentFamily): DocumentFamily = when (nativeType) {
@@ -652,6 +707,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
     private companion object {
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
+        const val VIEW_ANNOTATIONS_COMMAND = ".uno:ViewAnnotations"
+
+        val UNDO_REDO_UNO_COMMANDS = setOf(UnoCommand.UNDO.command, UnoCommand.REDO.command)
 
         val PART_MUTATING_UNO_COMMANDS = setOf(
             UnoCommand.CALC_INSERT_SHEET.command,

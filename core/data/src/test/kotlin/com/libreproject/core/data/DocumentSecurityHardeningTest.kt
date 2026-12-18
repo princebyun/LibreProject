@@ -161,6 +161,7 @@ class DocumentSecurityHardeningTest {
         val digestB64 = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(contentBytes))
         val signedInfo = """
             <ds:SignedInfo>
+              <ds:CanonicalizationMethod Algorithm="${XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0}"/>
               <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
               <ds:Reference URI="content.xml">
                 <ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
@@ -169,13 +170,9 @@ class DocumentSecurityHardeningTest {
             </ds:SignedInfo>
         """.trimIndent()
 
-        val sigValue = Signature.getInstance("SHA256withRSA").run {
-            initSign(leafPair.private)
-            update(signedInfo.toByteArray(Charsets.UTF_8))
-            Base64.getEncoder().encodeToString(sign())
-        }
         val leafB64 = Base64.getEncoder().encodeToString(leafCert.encoded)
-        val xmlSig = """
+        // Signed like real XMLDSig: over the canonical form of SignedInfo in its document context.
+        fun signatureXml(sigValue: String) = """
             <?xml version="1.0" encoding="UTF-8"?>
             <document-signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:digitalsignature:1.0"
                 xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
@@ -190,6 +187,17 @@ class DocumentSecurityHardeningTest {
               </ds:Signature>
             </document-signatures>
         """.trimIndent()
+        val unsignedXml = signatureXml("").trim()
+        val signedInfoElement = com.libreproject.core.common.XmlText
+            .parseDocument(unsignedXml.toByteArray(), namespaceAware = true)
+            .getElementsByTagNameNS("http://www.w3.org/2000/09/xmldsig#", "SignedInfo")
+            .item(0) as org.w3c.dom.Element
+        val sigValue = Signature.getInstance("SHA256withRSA").run {
+            initSign(leafPair.private)
+            update(XmlDsigCanonicalizer.canonicalize(signedInfoElement))
+            Base64.getEncoder().encodeToString(sign())
+        }
+        val xmlSig = signatureXml(sigValue)
 
         val signedOdt = writeOdt(
             "real_x509.odt",
@@ -224,6 +232,25 @@ class DocumentSecurityHardeningTest {
             ),
         )
         assertEquals(SignatureState.INVALID, trustedInspector.inspectSecurity(tamperedSigOdt.absolutePath).signatureState)
+
+        // Signature wrapping: the genuine signed SignedInfo parked in a comment, while the real
+        // SignedInfo (no CanonicalizationMethod) points at tampered content. Must never be VALID.
+        val forgedContent = "<office:document-content>Tampered</office:document-content>".toByteArray()
+        val forgedDigest = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(forgedContent))
+        val genuineCanonical = String(XmlDsigCanonicalizer.canonicalize(signedInfoElement), Charsets.UTF_8)
+        val wrappedXml = xmlSig
+            .replace("""<ds:Signature Id="ID_REAL_X509">""", """<!--$genuineCanonical--><ds:Signature Id="ID_REAL_X509">""")
+            .replace("""<ds:CanonicalizationMethod Algorithm="${XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0}"/>""", "")
+            .replace(digestB64, forgedDigest)
+        val wrappedOdt = writeOdt(
+            "wrapped_signature.odt",
+            listOf(
+                OdfPackage.Entry("content.xml", forgedContent),
+                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, wrappedXml.toByteArray()),
+            ),
+        )
+        val wrappedState = trustedInspector.inspectSecurity(wrappedOdt.absolutePath)
+        assertEquals(SignatureState.INVALID, wrappedState.signatureState)
     }
 
     @Test

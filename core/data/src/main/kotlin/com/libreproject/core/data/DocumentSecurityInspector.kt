@@ -135,7 +135,7 @@ class DocumentSecurityInspector private constructor(
                 signatures = emptyList(),
             )
 
-        val evaluation = evaluateDocumentSignatures(doc, signaturesXml, file, entryNames)
+        val evaluation = evaluateDocumentSignatures(doc, file, entryNames)
 
         val signatureState = when {
             evaluation.summaries.isEmpty() -> SignatureState.INVALID
@@ -748,7 +748,6 @@ class DocumentSecurityInspector private constructor(
 
     private fun evaluateDocumentSignatures(
         doc: Document,
-        rawSignaturesXml: String,
         archiveFile: File,
         entryNames: Set<String>,
     ): SignatureDocumentEvaluation {
@@ -836,14 +835,13 @@ class DocumentSecurityInspector private constructor(
         val factory = runCatching { CertificateFactory.getInstance("X.509") }.getOrNull()
         val iso = DateTimeFormatter.ISO_INSTANT
         val anchors = runCatching { trustAnchorsProvider() }.getOrDefault(emptySet())
-        val rawSignedInfoBlocks = RAW_SIGNED_INFO_REGEX.findAll(rawSignaturesXml).map { it.groupValues[1] }.toList()
 
         val x509Summaries = mutableListOf<X509CertificateSummary>()
         val fallbackSummaries = mutableListOf<X509CertificateSummary>()
         var allCryptoVerified = true
         var anyCryptoTampered = false
 
-        parsedPerSignature.forEachIndexed { index, (sigEl, signedInfoEl, _) ->
+        parsedPerSignature.forEach { (sigEl, signedInfoEl, _) ->
             val certElements = findElementsByLocalName(sigEl, "X509Certificate")
             val certs = if (factory != null) {
                 certElements.mapNotNull { el ->
@@ -859,7 +857,7 @@ class DocumentSecurityInspector private constructor(
             if (certs.isEmpty()) {
                 fallbackSummaries += parseLibreSummaries(sigEl)
                 allCryptoVerified = false
-                return@forEachIndexed
+                return@forEach
             }
 
             val leaf = certs.first()
@@ -879,21 +877,10 @@ class DocumentSecurityInspector private constructor(
                     algorithmUri = c14nAlg ?: XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0,
                     inclusivePrefixes = c14nPrefixes,
                 )
-                val verifiedCanonical = verifyCryptographicSignature(leaf, c14nBytes, sigValueRaw, sigMethodAlg)
-                val verified = if (verifiedCanonical) {
-                    true
-                } else if (c14nAlg == null) {
-                    // Legacy signatures omitting <CanonicalizationMethod> may sign exact UTF-8 SignedInfo XML.
-                    val rawFallback = rawSignedInfoBlocks.getOrNull(index)
-                    rawFallback != null && verifyCryptographicSignature(
-                        leaf,
-                        rawFallback.toByteArray(Charsets.UTF_8),
-                        sigValueRaw,
-                        sigMethodAlg,
-                    )
-                } else {
-                    false
-                }
+                // Only the SignedInfo element whose references were digest-checked above may carry the
+                // signature. (Verifying some other SignedInfo text found in the file, e.g. one hidden in
+                // a comment, would let a re-pointed SignedInfo pass as signed.)
+                val verified = verifyCryptographicSignature(leaf, c14nBytes, sigValueRaw, sigMethodAlg)
                 val xadesCertOk = verifyXadesSigningCertificate(sigEl, leaf)
                 if (!verified || !xadesCertOk) anyCryptoTampered = true
                 verified && xadesCertOk
@@ -1239,8 +1226,6 @@ class DocumentSecurityInspector private constructor(
 
         private val STARBASIC_PROC_REGEX =
             Regex("""(?im)^\s*(?:(?:Public|Private|Static|Global)\s+)*(?:Sub|Function)\s+([A-Za-z_][A-Za-z0-9_]*)\b""")
-        private val RAW_SIGNED_INFO_REGEX =
-            Regex("""(<(?:[A-Za-z0-9_-]+:)?SignedInfo\b[^>]*>[\s\S]*?</(?:[A-Za-z0-9_-]+:)?SignedInfo>)""")
         private val SEALED_MANIFEST_ENTRY_REGEX =
             Regex("""[ \t]*<manifest:file-entry\b(?:[^>"']|"[^"]*")*libre:sealed="true"(?:[^>"']|"[^"]*")*(?<!/)>[\s\S]*?</manifest:file-entry>\s*""")
         private val LEGACY_ENCRYPTION_ENTRY_REGEX =
