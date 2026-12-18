@@ -3,6 +3,7 @@ package com.libreproject.core.data.di
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStoreFile
 import androidx.room.Room
 import com.libreproject.core.data.AndroidDocumentOriginConnector
@@ -11,7 +12,9 @@ import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.HttpUrlConnectionWebDavClient
 import com.libreproject.core.data.KeystoreWebDavCredentialStore
 import com.libreproject.core.data.TemplateAndFontVault
+import com.libreproject.core.data.SharedPreferencesWebDavEtagStore
 import com.libreproject.core.data.WebDavCredentialStore
+import com.libreproject.core.data.WebDavEtagStore
 import com.libreproject.core.data.WebDavHttpClient
 import com.libreproject.core.data.WebDavUploadQueue
 import com.libreproject.core.data.WorkManagerWebDavUploadQueue
@@ -45,6 +48,10 @@ abstract class DataBindingsModule {
     abstract fun bindWebDavCredentialStore(impl: KeystoreWebDavCredentialStore): WebDavCredentialStore
 
     @Binds
+    @Singleton
+    abstract fun bindWebDavEtagStore(impl: SharedPreferencesWebDavEtagStore): WebDavEtagStore
+
+    @Binds
     abstract fun bindWebDavUploadQueue(impl: WorkManagerWebDavUploadQueue): WebDavUploadQueue
 
     @Binds
@@ -76,6 +83,9 @@ object DataProvidesModule {
     fun provideUserPreferencesDataStore(@ApplicationContext context: Context): DataStore<UserPreferences> {
         return DataStoreFactory.create(
             serializer = UserPreferencesSerializer,
+            // A corrupt prefs file would otherwise throw on every read and crash the home screen
+            // on each launch: start over from defaults instead.
+            corruptionHandler = ReplaceFileCorruptionHandler { UserPreferences() },
             produceFile = { context.dataStoreFile("libre_user_preferences.json") },
         )
     }

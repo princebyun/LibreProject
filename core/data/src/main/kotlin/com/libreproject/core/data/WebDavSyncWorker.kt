@@ -36,26 +36,28 @@ class WebDavSyncWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val httpClient: WebDavHttpClient,
     private val credentialStore: WebDavCredentialStore,
+    private val etagStore: WebDavEtagStore,
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
         val remoteUrl = inputData.getString(KEY_REMOTE_URL).orEmpty()
         val localPath = inputData.getString(KEY_LOCAL_FILE_PATH).orEmpty()
         val username = inputData.getString(KEY_USERNAME).orEmpty()
+        val accountId = inputData.getString(KEY_ACCOUNT_ID).orEmpty()
         // Read from the Keystore-backed store: WorkManager keeps input data in plain text on disk.
-        val password = inputData.getString(KEY_ACCOUNT_ID)?.let { credentialStore.load(it) }.orEmpty()
-        val expectedEtag = inputData.getString(KEY_EXPECTED_ETAG)
+        val password = accountId.takeIf { it.isNotEmpty() }?.let { credentialStore.load(it) }.orEmpty()
 
         val localFile = File(localPath)
         if (remoteUrl.isBlank() || !localFile.exists()) return Result.failure()
 
-        return WebDavSyncEngine.uploadWithConflictCheck(
+        return WebDavSyncEngine.syncWithStoredBaseline(
             httpClient = httpClient,
+            etagStore = etagStore,
+            accountId = accountId,
             remoteUrl = remoteUrl,
             username = username,
             password = password,
             localFile = localFile,
-            expectedEtag = expectedEtag,
         ).fold(
             onSuccess = { Result.success() },
             onFailure = { err ->
@@ -69,7 +71,6 @@ class WebDavSyncWorker @AssistedInject constructor(
         const val KEY_LOCAL_FILE_PATH = "local_file_path"
         const val KEY_USERNAME = "username"
         const val KEY_ACCOUNT_ID = "account_id"
-        const val KEY_EXPECTED_ETAG = "expected_etag"
         const val MAX_RETRY_ATTEMPTS = 5
     }
 }

@@ -112,4 +112,18 @@ class CommonUtilitiesR4Test {
         assertEquals(null, OfficeFormats.safeLeafName("dir/"))
         assertEquals(null, OfficeFormats.safeLeafName(null))
     }
+
+    @Test
+    fun xmlText_refusesAnyDoctypeBeforeTheParserSeesIt() {
+        // Internal entities need no feature switch to expand: the declaration itself is refused.
+        val laughs = "<?xml version=\"1.0\"?><!DOCTYPE l [<!ENTITY a \"aaaa\"><!ENTITY b \"&a;&a;&a;\">]><l>&b;</l>"
+        assertTrue(XmlText.declaresDoctype(laughs.toByteArray()))
+        assertTrue(runCatching { XmlText.parseDocument(laughs.toByteArray()) }.isFailure)
+        // UTF-16 with BOM is scanned too.
+        assertTrue(XmlText.declaresDoctype(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + "<!doctype x><x/>".toByteArray(Charsets.UTF_16BE)))
+        // Ordinary ODF XML still parses.
+        val odf = "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"/>"
+        assertFalse(XmlText.declaresDoctype(odf.toByteArray()))
+        assertEquals("document-content", XmlText.parseDocument(odf.toByteArray()).documentElement.localName)
+    }
 }

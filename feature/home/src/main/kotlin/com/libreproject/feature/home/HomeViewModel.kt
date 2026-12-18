@@ -19,6 +19,7 @@ import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -238,7 +239,7 @@ class HomeViewModel @Inject constructor(
                         _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(err.message.orEmpty()))
                     }
             }
-            is HomeIntent.DeleteTemplate -> viewModelScope.launch {
+            is HomeIntent.DeleteTemplate -> launchReportingFailure {
                 templateAndFontVault.deleteTemplate(intent.templateId)
                 refreshVaults()
             }
@@ -252,7 +253,7 @@ class HomeViewModel @Inject constructor(
                         _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(err.message.orEmpty()))
                     }
             }
-            is HomeIntent.RemoveCustomFont -> viewModelScope.launch {
+            is HomeIntent.RemoveCustomFont -> launchReportingFailure {
                 templateAndFontVault.removeFont(intent.fontId)
                 refreshVaults()
             }
@@ -296,7 +297,7 @@ class HomeViewModel @Inject constructor(
                 runCatching { credentialStore.remove(intent.accountId) }
                 refreshCredentials()
             }
-            is HomeIntent.TriggerWebDavSync -> viewModelScope.launch { scheduleWebDavSync(intent.account) }
+            is HomeIntent.TriggerWebDavSync -> launchReportingFailure { scheduleWebDavSync(intent.account) }
         }
     }
 
@@ -317,9 +318,24 @@ class HomeViewModel @Inject constructor(
 
     private fun refreshVaults() {
         refreshCredentials()
-        viewModelScope.launch {
+        // Runs from init: a disk error here (full storage while seeding built-in templates) must
+        // become a message, not an uncaught exception that crashes every launch.
+        launchReportingFailure {
             templatesFlow.value = templateAndFontVault.listTemplates()
             customFontsFlow.value = templateAndFontVault.listCustomFonts()
+        }
+    }
+
+    /** [viewModelScope] has no exception handler: report a failure of [block] instead of crashing. */
+    private fun launchReportingFailure(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(failure.message.orEmpty()))
+            }
         }
     }
 

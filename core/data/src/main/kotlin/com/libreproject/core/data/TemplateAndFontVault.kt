@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
@@ -72,17 +73,11 @@ class TemplateAndFontVault @Inject constructor(
             require(ext in SUPPORTED_TEMPLATE_EXTENSIONS) {
                 "Unsupported template format .$ext (expected .ott, .ots, or .otp)"
             }
-            val safeBase = meta.displayName.substringBeforeLast('.')
-                .replace(Regex("[^A-Za-z0-9가-힣._ -]"), "_")
+            val safeBase = vaultSafeName(meta.displayName.substringBeforeLast('.'))
                 .ifBlank { "Template_${System.currentTimeMillis()}" }
-            val dest = File(templatesDirectory(), "${safeBase}.$ext")
-            originConnector.copyToWorkingFile(originUri, dest).getOrThrow()
-            try {
+            val dest = importIntoVault(originUri, File(templatesDirectory(), "${safeBase}.$ext")) { staged ->
                 // Validate archive structure and entry caps before accepting the imported template.
-                BoundedZipReader.listEntryNames(dest, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
-            } catch (err: Throwable) {
-                dest.delete()
-                throw err
+                BoundedZipReader.listEntryNames(staged, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
             }
             DocumentTemplateItem(
                 id = dest.name,
@@ -189,25 +184,21 @@ class TemplateAndFontVault @Inject constructor(
             ?: file.nameWithoutExtension.replace('_', ' ')
 
     suspend fun importFont(originUri: DocumentUri): Result<CustomFontEntry> = withContext(ioDispatcher) {
-        runCatching {
+        suspendRunCatching {
             val meta = originConnector.resolveMetadata(originUri).getOrThrow()
             val ext = meta.displayName.substringAfterLast('.', "").lowercase()
             require(ext in SUPPORTED_FONT_EXTENSIONS) {
                 "Unsupported font format .$ext (expected .ttf, .otf, or .ttc)"
             }
-            val safeName = meta.displayName.replace(Regex("[^A-Za-z0-9가-힣._ -]"), "_")
+            val safeName = vaultSafeName(meta.displayName)
                 .ifBlank { "Font_${UUID.randomUUID()}.$ext" }
-            val dest = File(customFontsDirectory(), safeName)
-            originConnector.copyToWorkingFile(originUri, dest).getOrThrow()
-
-            val header = dest.inputStream().use { stream ->
-                val buf = ByteArray(4)
-                val read = stream.read(buf)
-                if (read == 4) buf else ByteArray(0)
-            }
-            if (!isValidFontHeader(header)) {
-                dest.delete()
-                error("Invalid TrueType/OpenType font header in ${meta.displayName}")
+            val dest = importIntoVault(originUri, File(customFontsDirectory(), safeName)) { staged ->
+                val header = staged.inputStream().use { stream ->
+                    val buf = ByteArray(4)
+                    val read = stream.read(buf)
+                    if (read == 4) buf else ByteArray(0)
+                }
+                check(isValidFontHeader(header)) { "Invalid TrueType/OpenType font header in ${meta.displayName}" }
             }
 
             preferencesStore.addCustomFontPath(dest.absolutePath)
@@ -228,6 +219,29 @@ class TemplateAndFontVault @Inject constructor(
         preferencesStore.removeCustomFontPath(target.absolutePath)
         runCatching { syncEngineFonts() }
         deleted
+    }
+
+    /**
+     * Copies [originUri] into a hidden staging file next to [target], runs [validate] on it, and
+     * only then moves it over [target] in one rename. A failed copy or a rejected file leaves the
+     * vault exactly as it was (an existing file of the same name included).
+     */
+    private fun importIntoVault(originUri: DocumentUri, target: File, validate: (File) -> Unit): File {
+        val staged = File(target.parentFile, ".import-${UUID.randomUUID()}.tmp")
+        try {
+            originConnector.copyToWorkingFile(originUri, staged).getOrThrow()
+            validate(staged)
+            AtomicFiles.replaceAtomically(staged, target)
+            return target
+        } finally {
+            if (staged.exists()) staged.delete()
+        }
+    }
+
+    /** A vault file name from a provider's display name; the built-in prefix stays reserved. */
+    private fun vaultSafeName(raw: String): String {
+        val cleaned = raw.replace(Regex("[^A-Za-z0-9가-힣._ -]"), "_").trimStart('.')
+        return if (cleaned.startsWith(BUILTIN_PREFIX)) "imported_${cleaned.removePrefix(BUILTIN_PREFIX)}" else cleaned
     }
 
     private fun ensureBuiltInTemplatesSeeded() {

@@ -7,9 +7,11 @@ import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import javax.inject.Inject
@@ -88,7 +90,10 @@ object UserPreferencesSerializer : Serializer<UserPreferences> {
 class UserPreferencesStore @Inject constructor(
     private val dataStore: DataStore<UserPreferences>,
 ) {
-    val preferences: Flow<UserPreferences> = dataStore.data
+    /** Falls back to defaults when the file cannot be read (DataStore would otherwise throw to every collector). */
+    val preferences: Flow<UserPreferences> = dataStore.data.catch { failure ->
+        if (failure is IOException) emit(UserPreferences()) else throw failure
+    }
 
     suspend fun setAutoSaveInterval(seconds: Int) {
         dataStore.updateData { it.copy(autoSaveIntervalSeconds = seconds.coerceIn(5, 300)) }

@@ -300,6 +300,17 @@ class HomeViewModelTest {
         }
     }
 
+    @Test
+    fun vaultFailureAtStartup_becomesAnErrorMessageInsteadOfCrashing() = runTest(testDispatcher) {
+        // A plain file where the template folder belongs: seeding the built-in templates throws on init.
+        val viewModel = buildViewModel(FakeRecentDao(emptyList()), prepareStorage = { File(it, "templates_vault").writeText("x") })
+        viewModel.sideEffects.test {
+            advanceUntilIdle()
+            assertTrue(awaitItem() is HomeSideEffect.ShowErrorMessage)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private class InMemoryCredentialStore : WebDavCredentialStore {
         val secrets = linkedMapOf<String, String>()
         override suspend fun save(accountId: String, secret: String) {
@@ -324,8 +335,10 @@ class HomeViewModelTest {
         credentials: WebDavCredentialStore = InMemoryCredentialStore(),
         uploads: WebDavUploadQueue = RecordingUploadQueue(),
         releasedUris: MutableList<DocumentUri> = mutableListOf(),
+        prepareStorage: (appFilesDir: File) -> Unit = {},
     ): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
+        prepareStorage(root.parentFile)
         val connector = object : DocumentOriginConnector {
             override fun workingSessionsRootDir(): File = root
             override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.failure(UnsupportedOperationException())

@@ -139,6 +139,34 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(vault.importFont(DocumentUri(invalidFont.toURI().toString())).isFailure)
     }
 
+    @Test
+    fun vaultImport_rejectedFileKeepsTheExistingOneAndBuiltInPrefixStaysReserved() = runTest(testDispatcher) {
+        val workDir = tempFolder.newFolder("vault_atomic_ws")
+        val vault = TemplateAndFontVault(createFileConnector(workDir), UserPreferencesStore(InMemoryDataStore(UserPreferences())), testDispatcher)
+        val sourceDir = tempFolder.newFolder("vault_atomic_src")
+
+        val goodFont = File(sourceDir, "Same.ttf").apply { writeBytes(byteArrayOf(0, 1, 0, 0, 9, 9)) }
+        val kept = vault.importFont(DocumentUri(goodFont.toURI().toString())).getOrThrow()
+        // A corrupt file with the same name must not replace (or delete) the font already in the vault.
+        val badDir = File(sourceDir, "bad").apply { mkdirs() }
+        val badFont = File(badDir, "Same.ttf").apply { writeText("NOT_A_FONT") }
+        assertTrue(vault.importFont(DocumentUri(badFont.toURI().toString())).isFailure)
+        assertTrue(File(kept.localFilePath).readBytes().contentEquals(byteArrayOf(0, 1, 0, 0, 9, 9)))
+        assertTrue(vault.customFontsDirectory().listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+
+        // A user file named like a built-in becomes an ordinary, deletable template.
+        val spoof = File(sourceDir, "builtin_Business_Report.ott")
+        java.util.zip.ZipOutputStream(spoof.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("mimetype"))
+            zip.write("application/vnd.oasis.opendocument.text-template".toByteArray())
+            zip.closeEntry()
+        }
+        val imported = vault.importTemplate(DocumentUri(spoof.toURI().toString())).getOrThrow()
+        assertFalse(imported.isBuiltIn)
+        assertEquals("imported_Business_Report.ott", imported.id)
+        assertTrue(vault.listTemplates().single { it.id == "builtin_Business_Report.ott" }.isBuiltIn)
+    }
+
     /** A minimal sfnt with only a `name` table holding the given (nameId, platform, language, text) records. */
     private fun syntheticFont(vararg names: List<Any>): ByteArray {
         val strings = names.map { (it[3] as String).toByteArray(if (it[1] == 1) Charsets.ISO_8859_1 else Charsets.UTF_16BE) }
@@ -266,6 +294,62 @@ End Sub</script:module>""".toByteArray(),
     }
 
     @Test
+    fun webDavSyncWithStoredBaseline_neverOverwritesARemoteVersionThisDeviceDoesNotKnow() = runTest(testDispatcher) {
+        val localFile = tempFolder.newFile("Plan.odt").apply { writeText("local") }
+        val remoteUrl = "https://cloud.example.com/dav/Plan.odt"
+        val store = object : WebDavEtagStore {
+            val etags = mutableMapOf<String, String>()
+            override fun etag(accountId: String, remoteUrl: String) = etags["$accountId|$remoteUrl"]
+            override fun remember(accountId: String, remoteUrl: String, etag: String) {
+                etags["$accountId|$remoteUrl"] = etag
+            }
+        }
+        suspend fun sync(http: FakeWebDavClient, now: Long) = WebDavSyncEngine.syncWithStoredBaseline(
+            httpClient = http,
+            etagStore = store,
+            accountId = "acc",
+            remoteUrl = remoteUrl,
+            username = "alice",
+            password = "pw",
+            localFile = localFile,
+            nowEpochMillis = now,
+        ).getOrThrow()
+
+        // A file already on the server that this device never synced: kept, ours goes beside it.
+        val unknown = sync(FakeWebDavClient(remoteEtag = "\"theirs\"", putEtag = "\"copy\""), now = 1L)
+        assertTrue(unknown.uploadedAsConflictCopy)
+        assertTrue(store.etags.isEmpty())
+
+        // New remote file: uploaded in place, and the server's ETag becomes the baseline.
+        val server = FakeWebDavClient(remoteEtag = "", exists = false, putEtag = "\"v1\"")
+        assertFalse(sync(server, now = 2L).uploadedAsConflictCopy)
+        assertEquals("\"v1\"", store.etags["acc|$remoteUrl"])
+
+        // Next sync replaces only that version (sent as If-Match) and moves the baseline on.
+        assertFalse(sync(server, now = 3L).uploadedAsConflictCopy)
+        assertEquals("\"v1\"", server.ifMatchSent.last())
+
+        // Someone else saved on the server meanwhile: conflict copy, baseline unchanged.
+        server.remoteEtag = "\"colleague\""
+        val conflict = sync(server, now = 4L)
+        assertTrue(conflict.uploadedAsConflictCopy)
+        assertEquals("https://cloud.example.com/dav/Plan_conflict_4.odt", conflict.targetUrl)
+        assertEquals("\"v1\"", store.etags["acc|$remoteUrl"])
+    }
+
+    @Test
+    fun userPreferences_unreadableFileFallsBackToDefaultsInsteadOfThrowingToCollectors() = runTest(testDispatcher) {
+        val unreadable = object : DataStore<UserPreferences> {
+            override val data: Flow<UserPreferences> = kotlinx.coroutines.flow.flow {
+                throw java.io.IOException("disk read failed")
+            }
+            override suspend fun updateData(transform: suspend (t: UserPreferences) -> UserPreferences) =
+                transform(UserPreferences())
+        }
+        assertEquals(UserPreferences(), UserPreferencesStore(unreadable).preferences.first())
+    }
+
+    @Test
     fun webDavUrlEncodingAndFailureClassification_handleUnicodePathsAndPermanentHttpErrors() {
         val url = WebDavSyncEngine.buildRemoteUrl(
             baseUrl = "https://cloud.example.com/dav/",
@@ -328,10 +412,22 @@ End Sub</script:module>""".toByteArray(),
         }
     }
 
-    private class FakeWebDavClient(private val remoteEtag: String) : WebDavHttpClient {
+    private class FakeWebDavClient(
+        var remoteEtag: String,
+        var exists: Boolean = true,
+        private val putEtag: String? = "\"etag-uploaded\"",
+    ) : WebDavHttpClient {
         val uploadedUrls = mutableListOf<String>()
+        val ifMatchSent = mutableListOf<String?>()
         override suspend fun headMetadata(url: String, username: String, password: String): Result<RemoteWebDavMetadata> =
-            Result.success(RemoteWebDavMetadata(exists = true, etag = remoteEtag, lastModifiedMillis = 1_000L, contentLength = 10L))
+            Result.success(
+                RemoteWebDavMetadata(
+                    exists = exists,
+                    etag = remoteEtag.takeIf { exists },
+                    lastModifiedMillis = 1_000L,
+                    contentLength = 10L,
+                ),
+            )
 
         override suspend fun uploadFile(
             url: String,
@@ -341,7 +437,12 @@ End Sub</script:module>""".toByteArray(),
             ifMatchEtag: String?,
         ): Result<String?> {
             uploadedUrls += url
-            return Result.success("\"etag-uploaded\"")
+            ifMatchSent += ifMatchEtag
+            if (putEtag != null) {
+                exists = true
+                remoteEtag = putEtag
+            }
+            return Result.success(putEtag)
         }
     }
 }

@@ -26,7 +26,12 @@
     - 캔버스: 마우스 우클릭이 탭으로도 처리돼 컨텍스트 메뉴가 바로 닫힘, 메모리 트림 직후 백그라운드에서 타일 재렌더, 도형/텍스트 핸들 드래그가 손가락 위치를 그대로 전송(Calc만 앵커 보정), 세션 전환 시 조합 중 한글이 새 세션으로 커밋, 느린 핀치 배율 반올림 손실, 팬/플링 중 재시도 한도 매 프레임 초기화, 데드 코드(HardwareBuffer 경로·`startCrossWindowTextDrag`·`updateSession`).
     - 데이터: WebDAV `KEY_EXPECTED_ETAG` 미전달로 충돌 검사 무력(원격 덮어씀), 암호 봉인 세션의 평문 저장~재봉인 사이 종료 시 보호 소실, 크래시 루프 격리가 1회 만에 복구본 삭제, Base Studio 재생성 시 미저장 편집 유실, ODB 전체 아카이브 힙 적재, 템플릿·글꼴 가져오기 비원자적 덮어쓰기, Home 초기화 예외로 시작 크래시 가능(DataStore 손상 핸들러 없음), 최근 항목 삭제 시 열린 문서 URI 권한 해제, Android `XmlText` XXE 기능 설정 무시(DTD 거부 필요), PBKDF2 반복 증폭 DoS, ODB SQL 문자열 내 `WHERE` 분리.
   - **다음 작업 — R6 (실기기 없이 코드로 확정 가능한 항목부터, 묶음 단위 검증·커밋)**:
-    - **R6-1 데이터 안전**: WebDAV ETag 저장·`If-Match` 전달(원격 덮어쓰기 방지) → Home 초기화 예외 처리·DataStore `ReplaceFileCorruptionHandler`(시작 크래시 방지) → `XmlText` DOCTYPE 거부(Android XXE 설정 무시 대응) → 템플릿·글꼴 가져오기 임시 파일 경유 원자 이동·`builtin_` 접두사 거부.
+    - **R6-1 데이터 안전 — ✅ 완료 (2026-12-18, 전체 검증 50 스위트·375 테스트·실패 0)**:
+      - WebDAV: 새 `WebDavEtagStore`(SharedPreferences `webdav_etags`, 키 `계정ID\u0001원격URL`)가 업로드 성공 시 ETag를 기억 → `WebDavSyncEngine.syncWithStoredBaseline`이 그 값을 `If-Match` 기준으로 사용. 기준이 없는데 원격 파일이 이미 있으면 덮어쓰지 않고 충돌 사본으로 올림. 워커는 `KEY_EXPECTED_ETAG` 입력 대신 저장소 사용.
+      - 시작 크래시 방지: DataStore `ReplaceFileCorruptionHandler { UserPreferences() }` + `UserPreferencesStore.preferences`가 `IOException` 시 기본값 방출. `HomeViewModel`의 템플릿·글꼴 목록(init)·삭제·WebDAV 동기화 요청을 `launchReportingFailure`로 감싸 `ShowErrorMessage`로 전환.
+      - `XmlText.parseDocument`: DOCTYPE 선언(UTF-16 BOM 포함)을 파서 이전에 거부 — Android 파서는 기능 스위치를 무시하고 내부 엔티티를 확장함.
+      - `TemplateAndFontVault`: 가져오기를 숨김 임시 파일(`.import-*.tmp`)로 복사·검증 후 원자 이동 → 손상 파일이 같은 이름의 기존 파일을 지우거나 덮지 않음. `builtin_` 접두사는 `imported_`로 바꿔 내장 템플릿 위장·삭제 불가 문제 차단. 글꼴 가져오기도 `suspendRunCatching`.
+      - 테스트 +5: Milestone6(ETag 기준 동기화·설정 읽기 실패 기본값·보관함 원자 가져오기), CommonUtilitiesR4(DOCTYPE), HomeViewModelTest(시작 시 보관함 실패).
     - **R6-2 에디터 세션**: Save As/사본 편집 후 Activity 재생성 시 원본 재오픈·세션 누수 → 세션 교체 시 문서별 UI 상태 초기화 → 댓글 답글·해결·삭제 패밀리별 UNO 매핑(미지원 버튼 숨김) → 슬라이드 다중 선택을 `part.hash` 기준으로 → 수식줄 커밋 대상 셀 고정 → 썸네일 파트별 리비전(InvalidateTiles 기반) 갱신.
     - **R6-3 캔버스 입력**: 마우스 우클릭이 탭·롱프레스로도 처리되는 문제 → 메모리 트림 후 백그라운드 재렌더 억제 → 세션 전환 시 조합 중 한글의 새 세션 커밋 → 느린 핀치 누적 배율 → 팬 중 재시도 한도 초기화 → 데드 코드 정리.
     - 실기기 확인이 먼저인 항목(엔진 `ReadOnly=true` 옵션·`setClientVisibleArea`, Impress `.uno:MovePage`/레이어 인자, 도형 핸들 좌표)은 R6 이후 기기 로그 확인 후 착수.

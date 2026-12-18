@@ -135,8 +135,40 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
 object WebDavSyncEngine {
 
     /**
-     * Checks remote ETag before uploading [localFile] to [remoteUrl]. If the remote ETag diverged
-     * from [expectedEtag], uploads under a timestamped conflict copy URL instead of clobbering the remote original.
+     * Uploads [localFile] to [remoteUrl] against [etagStore]'s baseline for [accountId], and stores
+     * the version it leaves on the server as the next baseline (not after a conflict copy: the
+     * server's original is still someone else's version).
+     */
+    suspend fun syncWithStoredBaseline(
+        httpClient: WebDavHttpClient,
+        etagStore: WebDavEtagStore,
+        accountId: String,
+        remoteUrl: String,
+        username: String,
+        password: String,
+        localFile: File,
+        nowEpochMillis: Long = System.currentTimeMillis(),
+    ): Result<WebDavUploadOutcome> = uploadWithConflictCheck(
+        httpClient = httpClient,
+        remoteUrl = remoteUrl,
+        username = username,
+        password = password,
+        localFile = localFile,
+        expectedEtag = etagStore.etag(accountId, remoteUrl),
+        nowEpochMillis = nowEpochMillis,
+    ).onSuccess { outcome ->
+        if (outcome.uploadedAsConflictCopy) return@onSuccess
+        // Servers may omit the ETag on PUT: read it back so the next upload still has a baseline.
+        val stored = outcome.newEtag
+            ?: httpClient.headMetadata(remoteUrl, username, password).getOrNull()?.etag
+        if (!stored.isNullOrBlank()) etagStore.remember(accountId, remoteUrl, stored)
+    }
+
+    /**
+     * Checks the remote ETag before uploading [localFile] to [remoteUrl]. The original is only
+     * replaced when it is the version this device knows ([expectedEtag], also sent as `If-Match`)
+     * or does not exist yet. A diverged ETag, or an existing remote file with no known baseline,
+     * uploads a timestamped conflict copy beside it instead.
      */
     suspend fun uploadWithConflictCheck(
         httpClient: WebDavHttpClient,
@@ -150,9 +182,10 @@ object WebDavSyncEngine {
         val head = httpClient.headMetadata(remoteUrl, username, password).getOrElse { err ->
             return Result.failure(err)
         }
-        val etagChanged = !expectedEtag.isNullOrBlank() &&
-            !head.etag.isNullOrBlank() &&
-            head.etag != expectedEtag
+        val etagChanged = head.exists && (
+            expectedEtag.isNullOrBlank() ||
+                (!head.etag.isNullOrBlank() && head.etag != expectedEtag)
+            )
 
         val targetUrl = if (etagChanged) {
             buildConflictRemoteUrl(remoteUrl, nowEpochMillis)
