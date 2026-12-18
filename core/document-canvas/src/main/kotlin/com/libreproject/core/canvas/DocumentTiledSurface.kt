@@ -2,6 +2,7 @@ package com.libreproject.core.canvas
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.changedToUp
@@ -42,6 +44,8 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -148,6 +152,11 @@ fun DocumentTiledSurface(
             scope = scope,
             onTilesVisualChanged = { tileRevision.longValue += 1L },
         )
+    }
+
+    val flingState = remember(session.sessionId) { ViewportFlingState() }
+    DisposableEffect(flingState) {
+        onDispose { flingState.cancel() }
     }
 
     val inputHostViewHolder = remember(session.sessionId) { arrayOfNulls<LibreInputHostView>(1) }
@@ -353,6 +362,14 @@ fun DocumentTiledSurface(
             }
             .pointerHoverIcon(activeHoverIcon)
             .pointerInput(session.sessionId) {
+                // Outermost, Initial pass: a finger landing stops an inertial glide before any
+                // detector sees the touch, and that touch is remembered so it is not also a tap.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    flingState.stopForDown(down.uptimeMillis)
+                }
+            }
+            .pointerInput(session.sessionId) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -397,47 +414,82 @@ fun DocumentTiledSurface(
             .pointerInput(session.sessionId) {
                 // Pinch-zoom and pan run purely on ViewportController / Draw-Phase Canvas without pushing
                 // per-frame zoomPercent updates into Compose UiState; notify onZoomChanged once settled.
+                // A one-finger pan that lifts while moving keeps gliding (ViewportFling); during a pinch the
+                // scheduler holds exact-zoom tile requests and the canvas scales cached tiles until it settles.
+                val decay = splineBasedDecay<Offset>(this)
+                val minFlingPx = ViewportFling.MIN_FLING_VELOCITY_DP_PER_S.dp.toPx()
+                val maxFlingPx = viewConfiguration.maximumFlingVelocity
                 awaitEachGesture {
                     var zoomAccum = 1f
                     var panAccum = Offset.Zero
                     var pastTouchSlop = false
                     var zoomChangedDuringGesture = false
+                    var multiTouch = false
+                    var endedByLift = false
                     val touchSlop = viewConfiguration.touchSlop
+                    val velocityTracker = VelocityTracker()
 
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val canceled = event.changes.any { it.isConsumed }
-                        if (!canceled) {
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            if (!pastTouchSlop) {
-                                zoomAccum *= zoomChange
-                                panAccum += panChange
-                                val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                val zoomMotion = abs(1f - zoomAccum) * centroidSize
-                                val panMotion = panAccum.getDistance()
-                                if (zoomMotion > touchSlop || panMotion > touchSlop) {
-                                    pastTouchSlop = true
-                                    lastTapTracker.reset()
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    velocityTracker.addPointerInputChange(firstDown)
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            val canceled = event.changes.any { it.isConsumed }
+                            if (event.changes.count { it.pressed } > 1) multiTouch = true
+                            event.changes.firstOrNull { it.id == firstDown.id }?.let { velocityTracker.addPointerInputChange(it) }
+                            if (!canceled) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (!pastTouchSlop) {
+                                    zoomAccum *= zoomChange
+                                    panAccum += panChange
+                                    val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                    val zoomMotion = abs(1f - zoomAccum) * centroidSize
+                                    val panMotion = panAccum.getDistance()
+                                    if (zoomMotion > touchSlop || panMotion > touchSlop) {
+                                        pastTouchSlop = true
+                                        lastTapTracker.reset()
+                                    }
+                                }
+                                if (pastTouchSlop) {
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    if (zoomChange != 1f && centroid != Offset.Unspecified) {
+                                        tileScheduler.beginZoomGesture()
+                                        latestViewportController.zoomAt(zoomChange, centroid.x, centroid.y)
+                                        zoomChangedDuringGesture = true
+                                    }
+                                    if (panChange != Offset.Zero) {
+                                        latestViewportController.panBy(panChange.x, panChange.y)
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 }
                             }
-                            if (pastTouchSlop) {
-                                val centroid = event.calculateCentroid(useCurrent = false)
-                                if (zoomChange != 1f && centroid != Offset.Unspecified) {
-                                    latestViewportController.zoomAt(zoomChange, centroid.x, centroid.y)
-                                    zoomChangedDuringGesture = true
-                                }
-                                if (panChange != Offset.Zero) {
-                                    latestViewportController.panBy(panChange.x, panChange.y)
-                                }
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        }
-                    } while (!canceled && event.changes.any { it.pressed })
+                            endedByLift = !canceled && event.changes.none { it.pressed }
+                        } while (!canceled && event.changes.any { it.pressed })
+                    } finally {
+                        // Also when the gesture is cancelled midway: never leave tile requests on hold.
+                        tileScheduler.endZoomGesture()
+                    }
 
                     if (zoomChangedDuringGesture) {
                         latestOnZoomChanged(latestViewportController.currentSnapshot().zoomMilli)
+                    }
+                    val fling = if (endedByLift && pastTouchSlop) {
+                        ViewportFling.flingVelocity(
+                            velocity = velocityTracker.calculateVelocity(),
+                            minPxPerS = minFlingPx,
+                            maxPxPerS = maxFlingPx,
+                            multiTouch = multiTouch,
+                            zoomed = zoomChangedDuringGesture,
+                        )
+                    } else {
+                        null
+                    }
+                    if (fling != null) {
+                        flingState.cancel()
+                        flingState.job = scope.launch {
+                            ViewportFling.run({ latestViewportController }, fling, decay)
+                        }
                     }
                 }
             }
@@ -448,6 +500,8 @@ fun DocumentTiledSurface(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (down.isConsumed) return@awaitEachGesture
+                    // This touch only stopped an inertial glide: not a tap on the document.
+                    if (flingState.isFlingStoppingDown(down.uptimeMillis)) return@awaitEachGesture
                     var exceededSlop = false
                     var multiTouch = false
                     var upEventPos = down.position

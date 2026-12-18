@@ -136,6 +136,12 @@ data class TileKey(
 ) {
     companion object {
         const val DEFAULT_TILE_PIXEL_SIZE = 256
+
+        /**
+         * Zoom marker of a whole-part image (slideshow stage, slide thumbnails): not a canvas tile,
+         * so viewport-driven cancellation (stale zoom / offscreen) never drops it.
+         */
+        const val WHOLE_PART_ZOOM_MILLI = 0
     }
 }
 

@@ -7,6 +7,7 @@ import com.libreproject.core.common.DefaultDispatcher
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.lok.LokRuntimeWarmup
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -39,8 +40,14 @@ class LibreApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         if (::workingCopyCoordinator.isInitialized && ::ioDispatcher.isInitialized) {
-            CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+            val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+            ioScope.launch {
                 workingCopyCoordinator.cleanupStaleTempArtifacts()
+            }
+            // Unpack the engine runtime now rather than on the first document open (single flight,
+            // so an ACTION_VIEW open racing this simply waits for the same unpack).
+            ioScope.launch {
+                runCatching { LokRuntimeWarmup.unpackRuntimeAssets(this@LibreApplication) }
             }
         }
     }

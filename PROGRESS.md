@@ -7,7 +7,17 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [T3 완료 · T4 착수 대기] 2026-12-18 미번들 `.ui` 대화상자 명령 전량 제거·네이티브 대화상자·OOXML·SAF 상태 보존 — 묶음 T3 완료 (Windows PC)**
+- **★ [T4 완료 · T1~T4 전체 완료] 2026-12-18 성능 최적화 — 팬 관성 플링·핀치 줌 타일 요청 보류·에셋 사전 전개·파트 이미지 우선순위 (Windows PC)**
+  - **T4 완료 항목**:
+    1. **팬 관성 플링** (`core/document-canvas/ViewportFling.kt` 신규, `DocumentTiledSurface.kt`): 한 손가락 팬을 움직이며 떼면 `VelocityTracker`로 속도를 구해 플랫폼 스플라인 감속(`splineBasedDecay` + `AnimationState.animateDecay`)으로 계속 미끄러짐. 최소 50dp/s, 최대 `viewConfiguration.maximumFlingVelocity`(방향 유지 감속 상한), 두 손가락·줌 제스처·롱프레스 드래그는 플링 없음, 양축 모두 문서 끝에 닿으면 즉시 정지. 최외곽 `PointerEventPass.Initial` 감지기가 새 터치 시 플링을 멈추고, **플링을 멈춘 터치는 탭(커서 이동)으로 처리하지 않음**(`ViewportFlingState`).
+    2. **핀치 줌 타일 요청 보류** (`TileRenderScheduler.beginZoomGesture`/`endZoomGesture`): 핀치 중에는 매 프레임 바뀌는 줌마다 정확 배율 타일을 요청·취소하던 엔진 낭비를 없애고, 캔버스는 기존 캐시 타일을 확대·축소해 표시(3패스 합성의 2패스 폴백). 손가락을 **150ms 멈추면**(`DEFAULT_ZOOM_SETTLE_DELAY_MS`) 또는 **떼면** 최종 배율로 취소·요청 1회만 실행. 제스처가 중간에 취소돼도 `finally`에서 보류 해제.
+    3. **엔진 에셋 사전 전개** (`LokRuntimeAssetUnpacker.kt`, `LokRuntimeWarmup.kt` 신규, `LibreApplication.kt`): 앱 시작 시 IO 스레드에서 `assets/unpack`(UNO `.rdb`·글꼴·`fonts.conf`) 전개 → 첫 문서 열기 지연 감소. `synchronized` 단일 비행 락 + 프로세스 내 완료 기록으로 `ACTION_VIEW`·`NativeLokBridge.initialize`와 동시 진입해도 1회만 전개, 모든 파일을 임시 파일에 쓰고 `fsync` 후 rename하는 원자 교체(`writeAtomically`), 재전개 시작 전 스탬프 삭제(중간 종료 시 다음 실행에서 재전개).
+    4. **파트 이미지 렌더 우선순위** (`PartImageRenderer.kt`, `LokCommandDispatcher.kt`, `TileKey.WHOLE_PART_ZOOM_MILLI`): 슬라이드쇼·썸네일용 전체 파트 이미지(`zoomMilli = 0`)는 캔버스 뷰포트 취소(다른 배율·화면 밖) 대상에서 면제 — 스크롤 중 썸네일·슬라이드쇼 이미지가 취소돼 빈 칸으로 남던 문제 해소. 슬라이드쇼 무대는 `P1_UI_COMMAND`, 썸네일(슬라이드 정렬기·탐색)은 `P2_BACKGROUND`로 분리(`EditorScreen.renderSlideImage` 신설).
+    5. **검증**: `ViewportFlingTest`(+1 스위트, 2건 — 속도 판정·상한, 플링 정지 터치의 탭 제외), `TileRenderSchedulerTest` +1건(핀치 중 요청·취소 0회 → 정지 시 1회 → 해제 시 즉시 1회), `LokRuntimeAssetUnpackerTest` +2건(6스레드 동시 호출 시 1회 전개·임시 파일 잔존 없음, 쓰기 실패 시 기존 파일 보존), `LokCommandDispatcherTest` 전체 파트 이미지 취소 면제 검증 추가. `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **50개 스위트 · 365건 / 실패 0 / 오류 0 / 스킵 0** (`24e9939` 대비 +1 스위트 / +5건). **`main`은 미완성 코드 없음.**
+    6. **실기기 확인 필요(터치·애니메이션·엔진 타이밍이라 JVM 테스트 불가)**: 플링 감속감·끝 정지, 플링 중 터치 시 커서가 움직이지 않는지, 핀치 중 확대 화질(캐시 타일 확대)과 멈춤/떼기 후 선명한 타일 갱신 속도, 앱 첫 실행 직후 문서 열기 시간 단축, 슬라이드 정렬기 스크롤 중 썸네일 표시·슬라이드쇼 전환 지연.
+  - **다음 작업**: T1~T4 계획 전체 완료. 실기기 검증 결과에 따른 후속 수정(사용자 요청 시).
+
+- **[T3 완료] 2026-12-18 미번들 `.ui` 대화상자 명령 전량 제거·네이티브 대화상자·OOXML·SAF 상태 보존 — 묶음 T3 완료 (Windows PC)**
   - **원인 확정**: 프리빌트 캐시 `~/.libre-lok-prebuilt/26.2.7.3/assets/share/config/soffice.cfg`의 `.ui`는 9개뿐(`simpress` 2, `swriter` 4, `svt` 3). 글꼴·단락·페이지·표 속성·정렬·필터·조건부 서식·유효성·차트·전환·애니메이션·서명·매크로 등 데스크톱 대화상자와 사이드바 덱은 어떤 경로로도 열리지 않음 → 메뉴/덱 버튼이 무반응이던 원인.
   - **T3 완료 항목**:
     1. **정책 단일화 (`ARCHITECTURE.md` §3.3 ADR-05 신설, `core/model/UnoDialogPolicy.kt` 신규)**: `ALWAYS_DIALOG`(인자 무관 대화상자 42종) / `DIALOG_WITHOUT_ARGS`(인자 없을 때만 대화상자 — `InsertTable`·`InsertSymbol`·`InsertBookmark`·`Insert`·`Name`·`Protect`·`AssignLayout` 등 18종). 3중 방어 — ① UI 진입점 제거/대체 ② `EditorViewModel.executeUno`가 엔진에 보내지 않고 `ShowError(editor_error_dialog_unavailable)` 안내 ③ `DefaultLokEngineGateway.postUnoCommand` 최종 무음 차단.
@@ -18,7 +28,7 @@
     6. **검증**: 신규 `UnoDialogPolicyTest`(3), `NativeInsertCommandsTest`(6), `OoxmlPackageBuilderTest`(3 — 전 엔트리 XML 정형성·스타일 목록 개수·요소 순서), `LibreMenuCatalogTest.noMenuItemSendsADialogTheBundledEngineCannotBuild`(전 패밀리 메뉴 정책 검사), `DefaultLokEngineGatewayTest` 차단 테스트, `EditorViewModelTest`(대화상자 → ShowError·미전송, 인자 있는 `InsertSymbol`/`AssignLayout` 전송) 갱신. `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon` 통과 — **49개 스위트 · 360건 / 실패 0 / 오류 0 / 스킵 0** (`bf752af` 대비 +3 스위트 / +14건). **`main`은 미완성 코드 없음.**
     7. **실기기 확인 필요(LOK 런타임 동작이라 JVM 테스트 불가)**: `.uno:SetHyperlink` 인자명(`Hyperlink.Text`/`Hyperlink.URL`) 적용 여부, `.uno:InsertBookmark{Bookmark}` 직접 삽입, Impress `AssignLayout` id(0/1/3/19/32/20) 매핑, Impress `.uno:InsertPageField` 슬라이드 번호, `.uno:InsertObjectChart`(유지)가 차트 마법사 없이 삽입되는지, 정책 차단 시 스낵바 안내 표시. 실패 항목이 있으면 `NativeInsertCommands` 인자만 조정하면 됨.
     8. *(정리 여지)* 진입점 제거로 쓰이지 않게 된 문자열 리소스 일부가 남아 있음(빌드·동작 무관, 필요 시 lint `UnusedResources`로 일괄 정리).
-  - **다음 작업**: T4 (사용자 확인 후 진행).
+  - **다음 작업**: T3 완료(위 항목) → T4 완료.
 
 - **[T2 완료] 2026-12-18 태블릿 헤더·메뉴·크롬 UX 재정비 — 묶음 T2 완료 (Windows PC)**
   - **T2 완료 항목**:
@@ -61,7 +71,7 @@
       - `LibreMenuCatalog.kt`·`CalcFunctionWizardSheet`·`DigitalSignatureSheet` 및 추가 감사 7개 파일(`EditorRoute.kt`, `WriterInspectorDecks.kt`, `InPlaceOleContextualBar.kt`, `CalcToolbarStrip.kt`, `CalcDataAndStylesDecks.kt`, `ImpressDrawDeckPanels.kt`, `DrawShapeToolbarStrip.kt`, `StarMathEditorPanel.kt`, `SharedInspectorDecks.kt`)의 미번들 `.ui` 대화상자 UNO 명령 전량 제거 후 실동작 파라미터 UNO + 네이티브 Compose 다이얼로그(표 크기 지정 삽입·하이퍼링크·특수문자·책갈피 등)로 대체.
       - `OoxmlPackageBuilder.kt` ECMA-376 누락 보완(`PPTX_THEME_XML` 스타일 각 3개 이상, `PPTX_SLIDE_MASTER_XML` `<p:txStyles>`, `XLSX_STYLES_XML` `<cellStyles>`).
       - `HomeScreen.kt`(`pendingSafCreate`)·`EditorRoute.kt`(`pendingExportFormat`/`pendingSaveAsFormat`/`pendingEditableCopyFormat`) `rememberSaveable` 전환.
-    - **T4 (성능 최적화 & 최종 검증)**:
+    - ~~**T4 (성능 최적화 & 최종 검증)**~~ **✅ 2026-12-18 완료(위 T4 항목 참조)**:
       - 팬 관성 플링(`VelocityTracker` + `DecayAnimation`) 및 핀치 줌 120fps 폴백 렌더(핀치 정지 시 단일 타일 갱신).
       - `LibreApplication` 백그라운드 에셋 사전 전개 — `LokRuntimeAssetUnpacker.ensureUnpacked()`에 `synchronized` 단일 비행 락 + 임시 파일 원자 교체 필수 동반(`ACTION_VIEW`·`NativeLokBridge.initialize` 동시 진입 손상 방지).
       - `PartImageRenderer.kt` `zoomMilli = 0` 취소 면제 및 썸네일(`P2`)·슬라이드쇼(`P1`) 우선순위 분리.
@@ -273,7 +283,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **49개 스위트 · 360건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **50개 스위트 · 365건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
     - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.

@@ -14,6 +14,13 @@ import com.libreproject.core.model.TwipRect
  * and the external display: the same pixels the editor canvas shows, not a text placeholder.
  */
 internal object PartImageRenderer {
+    /**
+     * Who is waiting for the image. The slideshow stage renders as a visible UI tile (P1); slide
+     * thumbnails yield to the canvas as background work (P2), so scrolling the sorter never delays
+     * the document's own tiles.
+     */
+    enum class Purpose { SLIDESHOW, THUMBNAIL }
+
     const val MIN_PIXELS = 64
     const val MAX_PIXELS = 2048
 
@@ -39,16 +46,17 @@ internal object PartImageRenderer {
         session: DocumentSession,
         partIndex: Int,
         targetWidthPx: Int,
+        purpose: Purpose = Purpose.SLIDESHOW,
     ): ImageBitmap? {
         val plan = plan(session.documentSizeTwips, targetWidthPx) ?: return null
         val key = TileKey(
             viewId = session.primaryViewId,
             partIndex = partIndex,
-            zoomMilli = 0,
+            zoomMilli = TileKey.WHOLE_PART_ZOOM_MILLI,
             tileTwipRect = TwipRect(Twip.ZERO, Twip.ZERO, Twip(plan.squareTwips), Twip(plan.squareTwips)),
             pixelSize = plan.tilePixels,
         )
-        val software = renderViaSoftwareBitmap(gateway, session, key, plan) ?: return null
+        val software = renderViaSoftwareBitmap(gateway, session, key, plan, purpose) ?: return null
 
         val cropped = if (plan.cropWidth == plan.tilePixels && plan.cropHeight == plan.tilePixels) {
             software
@@ -63,9 +71,15 @@ internal object PartImageRenderer {
         session: DocumentSession,
         key: TileKey,
         plan: Plan,
+        purpose: Purpose,
     ): Bitmap? {
         val software = Bitmap.createBitmap(plan.tilePixels, plan.tilePixels, Bitmap.Config.ARGB_8888)
-        val rendered = gateway.renderTileToBitmap(session.sessionId, key, software)
+        val rendered = gateway.renderTileToBitmap(
+            session.sessionId,
+            key,
+            software,
+            isSpeculativePrefetch = purpose == Purpose.THUMBNAIL,
+        )
         // Drop uncommitted Bitmaps without calling recycle() so ART NativeAllocationRegistry frees
         // native pixel memory safely without risking a Use-After-Recycle race with LokNativeCommandThread.
         if (rendered.isFailure) return null

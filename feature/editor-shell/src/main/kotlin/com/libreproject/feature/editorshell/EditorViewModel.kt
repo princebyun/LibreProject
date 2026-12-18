@@ -70,11 +70,18 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    /** The whole slide/page [partIndex] as an image about [widthPx] wide (slideshow); null if unavailable. */
-    suspend fun renderPartImage(partIndex: Int, widthPx: Int): ImageBitmap? {
+    /**
+     * The whole slide/page [partIndex] as an image about [widthPx] wide; null if unavailable.
+     * [purpose] sets its engine priority: slideshow stage ahead of thumbnails.
+     */
+    internal suspend fun renderPartImage(
+        partIndex: Int,
+        widthPx: Int,
+        purpose: PartImageRenderer.Purpose = PartImageRenderer.Purpose.SLIDESHOW,
+    ): ImageBitmap? {
         val session = _uiState.value.session ?: return null
         return try {
-            PartImageRenderer.render(lokEngineGateway, session, partIndex, widthPx)
+            PartImageRenderer.render(lokEngineGateway, session, partIndex, widthPx, purpose)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

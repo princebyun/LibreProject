@@ -8,6 +8,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class LokRuntimeAssetUnpackerTest {
 
@@ -137,5 +141,71 @@ class LokRuntimeAssetUnpackerTest {
         assertTrue(third)
         assertEquals(8, openCount)
         assertEquals("UDK-V2", File(targetRoot, "program/udkapi.rdb").readText())
+    }
+
+    @Test
+    fun unpackDirectoryTree_concurrentCallersUnpackOnce() {
+        val tree = mapOf(
+            "unpack" to arrayOf("program", "etc"),
+            "unpack/program" to arrayOf("sofficerc", "udkapi.rdb", "offapi.rdb"),
+            "unpack/etc" to arrayOf("fonts"),
+            "unpack/etc/fonts" to arrayOf("fonts.conf"),
+        )
+        val payloads = mapOf(
+            "unpack/program/sofficerc" to "[Bootstrap]",
+            "unpack/program/udkapi.rdb" to "UDK".repeat(10_000),
+            "unpack/program/offapi.rdb" to "OFF".repeat(10_000),
+            "unpack/etc/fonts/fonts.conf" to "<fontconfig><dir>/system/fonts</dir></fontconfig>",
+        )
+        val opens = AtomicInteger()
+        val targetRoot = tempFolder.newFolder("raceData")
+        val cacheDir = tempFolder.newFolder("raceCache")
+        val userFontsDir = tempFolder.newFolder("raceFonts")
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(6)
+        try {
+            val results = (1..6).map {
+                pool.submit<Boolean> {
+                    start.await()
+                    LokRuntimeAssetUnpacker.unpackDirectoryTree(
+                        listAssets = { tree[it] ?: emptyArray() },
+                        openAsset = { path ->
+                            opens.incrementAndGet()
+                            ByteArrayInputStream(payloads.getValue(path).toByteArray(Charsets.UTF_8))
+                        },
+                        targetRoot = targetRoot,
+                        fontCacheDir = cacheDir,
+                        userFontsDir = userFontsDir,
+                        stampContent = "race-v1",
+                    )
+                }
+            }
+            start.countDown()
+            assertTrue(results.all { it.get(10, TimeUnit.SECONDS) })
+        } finally {
+            pool.shutdownNow()
+        }
+        // One caller copied the four files; the others waited and took the fast path.
+        assertEquals(4, opens.get())
+        assertEquals("UDK".repeat(10_000), File(targetRoot, "program/udkapi.rdb").readText())
+        assertTrue(targetRoot.walkTopDown().none { it.name.endsWith(".unpack-tmp") })
+    }
+
+    @Test
+    fun writeAtomically_replacesWholeFileOrKeepsThePreviousOne() {
+        val target = tempFolder.newFile("offapi.rdb").apply { writeText("OLD") }
+
+        LokRuntimeAssetUnpacker.writeAtomically(target) { it.write("NEW".toByteArray()) }
+        assertEquals("NEW", target.readText())
+
+        val failure = runCatching {
+            LokRuntimeAssetUnpacker.writeAtomically(target) {
+                it.write("PART".toByteArray())
+                throw java.io.IOException("asset stream broke")
+            }
+        }
+        assertTrue(failure.isFailure)
+        assertEquals("NEW", target.readText())
+        assertFalse(File(target.parentFile, "offapi.rdb.unpack-tmp").exists())
     }
 }

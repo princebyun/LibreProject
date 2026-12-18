@@ -77,7 +77,10 @@ fun EditorScreen(
     /** Bumped by Ctrl+K and the canvas context menu to open the native hyperlink dialog. */
     hyperlinkTrigger: Int = 0,
     onRequestEditAsCopy: () -> Unit = {},
+    /** Slide thumbnails (sorter, navigator): rendered at background priority. */
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
+    /** The slideshow stage and its next-slide preview: rendered ahead of thumbnails. */
+    renderSlideImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = renderPartImage,
     /** Lay the slideshow presenter console beside the slide (wide or short windows). */
     presenterSideBySide: Boolean = widthSizeClass == WindowWidthSizeClass.Expanded,
 ) {
@@ -165,7 +168,7 @@ fun EditorScreen(
             slideAspectRatio = activeSession.documentSizeTwips.let { size ->
                 if (size.isEmpty) 16f / 9f else size.width.value.toFloat() / size.height.value.toFloat()
             },
-            loadSlideImage = renderPartImage,
+            loadSlideImage = renderSlideImage,
         )
         return
     }

@@ -324,7 +324,12 @@ fun EditorRoute(
                 ),
             )
         },
-        renderPartImage = { partIndex, widthPx -> viewModel.renderPartImage(partIndex, widthPx) },
+        renderPartImage = { partIndex, widthPx ->
+            viewModel.renderPartImage(partIndex, widthPx, PartImageRenderer.Purpose.THUMBNAIL)
+        },
+        renderSlideImage = { partIndex, widthPx ->
+            viewModel.renderPartImage(partIndex, widthPx, PartImageRenderer.Purpose.SLIDESHOW)
+        },
         canvasSlot = { session ->
             val density = LocalDensity.current
             var contextMenuAnchor by remember(session.sessionId) { mutableStateOf<DpOffset?>(null) }

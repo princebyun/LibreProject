@@ -100,6 +100,8 @@ class LokCommandDispatcher @Inject constructor() {
             val task = iterator.next()
             val tag = task.tileTag ?: continue
             if (tag.sessionId != sessionId) continue
+            // Whole-part images (slideshow, thumbnails) do not belong to the canvas viewport.
+            if (tag.tileKey.zoomMilli == TileKey.WHOLE_PART_ZOOM_MILLI) continue
 
             val staleZoom = tag.tileKey.zoomMilli != keepZoomMilli
             val offscreen = !visibleBounds.isEmpty && !tag.tileKey.tileTwipRect.intersects(visibleBounds)

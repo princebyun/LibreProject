@@ -98,6 +98,13 @@ class LokCommandDispatcherTest {
         val staleZoomTile = TileKey(ViewId(0), 0, zoomMilli = 500, tileTwipRect = TwipRect(Twip(0), Twip(0), Twip(1000), Twip(1000)))
         val offscreenTile = TileKey(ViewId(0), 0, zoomMilli = 1000, tileTwipRect = TwipRect(Twip(9000), Twip(9000), Twip(1000), Twip(1000)))
         val visibleTile = TileKey(ViewId(0), 0, zoomMilli = 1000, tileTwipRect = TwipRect(Twip(500), Twip(500), Twip(1000), Twip(1000)))
+        // A slideshow/thumbnail image of another slide: neither the canvas zoom nor its viewport applies.
+        val wholePartImage = TileKey(
+            ViewId(0),
+            partIndex = 3,
+            zoomMilli = TileKey.WHOLE_PART_ZOOM_MILLI,
+            tileTwipRect = TwipRect(Twip(0), Twip(0), Twip(20000), Twip(20000)),
+        )
 
         val staleJob = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             dispatcher.execute(LokCommandPriority.P2_BACKGROUND, LokCommandDispatcher.TileTaskTag(sessionId, staleZoomTile)) { "stale" }
@@ -108,6 +115,9 @@ class LokCommandDispatcherTest {
         val visibleJob = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             dispatcher.execute(LokCommandPriority.P2_BACKGROUND, LokCommandDispatcher.TileTaskTag(sessionId, visibleTile)) { "visible" }
         }
+        val wholePartJob = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            dispatcher.execute(LokCommandPriority.P2_BACKGROUND, LokCommandDispatcher.TileTaskTag(sessionId, wholePartImage)) { "slide" }
+        }
 
         val dropped = dispatcher.cancelPendingTiles(sessionId, keepZoomMilli = 1000, visibleBounds = visibleBounds)
         gate.countDown()
@@ -115,6 +125,7 @@ class LokCommandDispatcherTest {
         assertEquals(2, dropped)
         blocker.await()
         assertEquals("visible", visibleJob.await())
+        assertEquals("slide", wholePartJob.await())
         assertTrue(runCatching { staleJob.await() }.exceptionOrNull() is CancellationException)
         assertTrue(runCatching { offscreenJob.await() }.exceptionOrNull() is CancellationException)
     }

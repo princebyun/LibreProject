@@ -8,6 +8,7 @@ import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.TwipRect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -112,6 +113,7 @@ internal class TileRenderScheduler(
     private val frameScheduler: FrameDispatchScheduler = ChoreographerFrameScheduler(),
     private val maxRetries: Int = DEFAULT_MAX_TILE_RETRIES,
     private val retryDelayBaseMs: Long = DEFAULT_RETRY_DELAY_BASE_MS,
+    private val zoomSettleDelayMs: Long = DEFAULT_ZOOM_SETTLE_DELAY_MS,
 ) {
     private val inFlightKeys = ConcurrentHashMap.newKeySet<TileKey>()
     private val retryPendingKeys = ConcurrentHashMap.newKeySet<TileKey>()
@@ -129,6 +131,45 @@ internal class TileRenderScheduler(
 
     private var lastCancelledZoomMilli: Int = -1
     private var lastCancelledPrefetchBounds: TwipRect = TwipRect.EMPTY
+
+    /**
+     * True while fingers pinch. Every pinch frame changes the zoom, so requesting the exact-zoom grid
+     * each frame would only queue work the next frame cancels; instead the compositor shows the
+     * cached tiles scaled (draw pass 2) and the real tiles are requested once the pinch pauses for
+     * [zoomSettleDelayMs] or ends.
+     */
+    @Volatile
+    private var zoomGestureActive = false
+    private var deferredWhileZooming = false
+    private var zoomSettleJob: Job? = null
+
+    val isZoomGestureActive: Boolean
+        get() = zoomGestureActive
+
+    /** The fingers started changing the zoom: hold tile requests until [endZoomGesture] or a pause. */
+    fun beginZoomGesture() {
+        if (!active || zoomGestureActive) return
+        zoomGestureActive = true
+        deferredWhileZooming = false
+    }
+
+    /** The pinch ended: request the tiles for the final zoom in one pass. */
+    fun endZoomGesture() {
+        if (!zoomGestureActive) return
+        zoomGestureActive = false
+        zoomSettleJob?.cancel()
+        zoomSettleJob = null
+        if (deferredWhileZooming) {
+            deferredWhileZooming = false
+            onViewportTransformed()
+        }
+    }
+
+    private fun flushSettledZoom() {
+        if (!active || !zoomGestureActive || !deferredWhileZooming) return
+        deferredWhileZooming = false
+        applyViewportTransform()
+    }
 
     val isDocumentConfigured: Boolean
         get() = documentConfigured
@@ -158,6 +199,19 @@ internal class TileRenderScheduler(
 
     fun onViewportTransformed() {
         if (!active || !documentConfigured) return
+        if (zoomGestureActive) {
+            deferredWhileZooming = true
+            zoomSettleJob?.cancel()
+            zoomSettleJob = scope.launch {
+                delay(zoomSettleDelayMs)
+                flushSettledZoom()
+            }
+            return
+        }
+        applyViewportTransform()
+    }
+
+    private fun applyViewportTransform() {
         failedAttempts.clear()
         val snap = viewportController.currentSnapshot()
         // Keep the 1-tile prefetch ring alive while panning so prefetched tiles are not cancelled every frame.
@@ -167,7 +221,8 @@ internal class TileRenderScheduler(
             lastCancelledPrefetchBounds = prefetchBounds
             cancelPendingTiles(session.sessionId, snap.zoomMilli, prefetchBounds)
         }
-        scheduleDispatch()
+        // Not scheduleDispatch(): a settle pass mid-pinch must dispatch, not be deferred again.
+        scheduleDispatchNow()
     }
 
     /** Drops cached tiles in [dirtyRect] and marks in-flight tiles intersecting it as stale. */
@@ -219,6 +274,15 @@ internal class TileRenderScheduler(
     /** Coalesces bursts of viewport/tile events into a single tile-dispatch pass on the next vsync. */
     fun scheduleDispatch() {
         if (!active || !documentConfigured) return
+        if (zoomGestureActive) {
+            // Invalidations and draw-phase gaps during a pinch are served by the settle/end pass.
+            deferredWhileZooming = true
+            return
+        }
+        scheduleDispatchNow()
+    }
+
+    private fun scheduleDispatchNow() {
         frameScheduler.schedule {
             dispatchMissingTiles()
         }
@@ -226,6 +290,9 @@ internal class TileRenderScheduler(
 
     fun close() {
         active = false
+        zoomGestureActive = false
+        zoomSettleJob?.cancel()
+        zoomSettleJob = null
         frameScheduler.cancel()
         inFlightKeys.clear()
         retryPendingKeys.clear()
@@ -320,5 +387,8 @@ internal class TileRenderScheduler(
     companion object {
         const val DEFAULT_MAX_TILE_RETRIES = 2
         const val DEFAULT_RETRY_DELAY_BASE_MS = 180L
+
+        /** A pinch held still this long gets its exact-zoom tiles without lifting the fingers. */
+        const val DEFAULT_ZOOM_SETTLE_DELAY_MS = 150L
     }
 }

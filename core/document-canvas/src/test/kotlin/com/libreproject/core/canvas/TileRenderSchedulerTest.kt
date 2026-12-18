@@ -353,4 +353,74 @@ class TileRenderSchedulerTest {
         )
         scheduler.close()
     }
+
+    @Test
+    fun pinchZoom_holdsTileRequestsUntilThePinchPausesOrEnds() = runTest {
+        val session = sampleSession()
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        val frames = ManualFrameScheduler()
+        val cancelledAtZoom = mutableListOf<Int>()
+        val executor = FakeTileRenderExecutor { _, _, _ -> TileRenderOutcome.COMMITTED }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, zoom, _ -> cancelledAtZoom += zoom },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+            zoomSettleDelayMs = 150L,
+        )
+        controller.setRevisionListener { scheduler.onViewportTransformed() }
+        controller.updateViewportSize(widthPx = 1080, heightPx = 720, fitWidthIfUnset = true)
+        controller.configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = true, resetScroll = true)
+        scheduler.markDocumentConfigured(session)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        val framesBefore = frames.scheduledCount
+        val cancelsBefore = cancelledAtZoom.size
+        val requestsBefore = executor.requestedKeys.size
+
+        // Pinching: every frame changes the zoom, but nothing is cancelled or requested.
+        scheduler.beginZoomGesture()
+        assertTrue(scheduler.isZoomGestureActive)
+        repeat(6) {
+            controller.zoomAt(1.08f, 540f, 360f)
+            advanceTimeBy(16L)
+            scheduler.scheduleDispatch() // a draw-phase gap mid-pinch is deferred too
+        }
+        runCurrent()
+        assertEquals(framesBefore, frames.scheduledCount)
+        assertEquals(cancelsBefore, cancelledAtZoom.size)
+        assertEquals(requestsBefore, executor.requestedKeys.size)
+
+        // Fingers held still: one settle pass for the zoom they rest at.
+        advanceTimeBy(151L)
+        runCurrent()
+        val settledZoom = controller.currentSnapshot().zoomMilli
+        assertEquals(listOf(settledZoom), cancelledAtZoom.drop(cancelsBefore))
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        val settledRequests = executor.requestedKeys.drop(requestsBefore)
+        assertTrue(settledRequests.isNotEmpty())
+        assertTrue(settledRequests.all { it.zoomMilli == settledZoom })
+
+        // Pinching further, then lifting: the final zoom is requested immediately, without waiting.
+        controller.zoomAt(1.1f, 540f, 360f)
+        runCurrent()
+        val finalZoom = controller.currentSnapshot().zoomMilli
+        assertFalse(frames.runFrameIfScheduled())
+        scheduler.endZoomGesture()
+        assertFalse(scheduler.isZoomGestureActive)
+        assertEquals(finalZoom, cancelledAtZoom.last())
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertTrue(executor.requestedKeys.last().zoomMilli == finalZoom)
+
+        // Ending a pinch that changed nothing since the last pass does not dispatch again.
+        scheduler.beginZoomGesture()
+        scheduler.endZoomGesture()
+        assertFalse(frames.runFrameIfScheduled())
+        scheduler.close()
+    }
 }

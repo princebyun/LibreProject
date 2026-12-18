@@ -3,7 +3,10 @@ package com.libreproject.core.lok
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URI
 import java.security.MessageDigest
 
@@ -14,6 +17,11 @@ import java.security.MessageDigest
  *
  * Files under `assets/program/` and `assets/share/` stay inside the APK and are read directly
  * by `liblo-native-code.so` via `AAssetManager`.
+ *
+ * Safe to call from several threads at once (the application's start-up pre-warm, an
+ * `ACTION_VIEW` open, `NativeLokBridge.initialize`): one caller unpacks while the others wait
+ * and then reuse its result, and every file is written to a temporary sibling and renamed into
+ * place, so the engine never reads a half-written registry or `fonts.conf`.
  */
 internal object LokRuntimeAssetUnpacker {
     private const val TAG = "LokAssetUnpacker"
@@ -23,6 +31,14 @@ internal object LokRuntimeAssetUnpacker {
     const val STAMP_FILE_NAME = ".lok_assets_stamp"
 
     private const val METRIC_ALIAS_MARKER = "<!-- LibreProject metric & CJK aliases -->"
+    private const val TEMP_SUFFIX = ".unpack-tmp"
+
+    /** Serializes every unpack in the process (single flight). */
+    private val unpackLock = Any()
+
+    /** Set once this process has a complete, current unpack: later calls skip the disk checks. */
+    @Volatile
+    private var unpackedInThisProcess = false
 
     private val REQUIRED_UNPACKED_FILES = listOf(
         "program/sofficerc",
@@ -32,6 +48,14 @@ internal object LokRuntimeAssetUnpacker {
     )
 
     fun ensureUnpacked(context: Context): Boolean {
+        if (unpackedInThisProcess) return true
+        return synchronized(unpackLock) {
+            // A package update restarts the process, so a success here stays valid for its lifetime.
+            unpackedInThisProcess || ensureUnpackedLocked(context).also { unpackedInThisProcess = it }
+        }
+    }
+
+    private fun ensureUnpackedLocked(context: Context): Boolean {
         val assetManager = context.assets
         val topEntries = runCatching { assetManager.list(UNPACK_ASSET_ROOT) }.getOrNull()
         if (topEntries.isNullOrEmpty()) {
@@ -61,6 +85,17 @@ internal object LokRuntimeAssetUnpacker {
         fontCacheDir: File,
         userFontsDir: File,
         stampContent: String,
+    ): Boolean = synchronized(unpackLock) {
+        unpackDirectoryTreeLocked(listAssets, openAsset, targetRoot, fontCacheDir, userFontsDir, stampContent)
+    }
+
+    private fun unpackDirectoryTreeLocked(
+        listAssets: (String) -> Array<String>?,
+        openAsset: (String) -> InputStream,
+        targetRoot: File,
+        fontCacheDir: File,
+        userFontsDir: File,
+        stampContent: String,
     ): Boolean {
         val topEntries = listAssets(UNPACK_ASSET_ROOT)
         if (topEntries.isNullOrEmpty()) return false
@@ -75,6 +110,8 @@ internal object LokRuntimeAssetUnpacker {
         if (alreadyCurrent) {
             return true
         }
+        // Re-unpacking: drop the old stamp first so a crash midway is redone on the next start.
+        stampFile.delete()
 
         val bundledFontsDir = File(targetRoot, "user/fonts").apply { mkdirs() }
 
@@ -104,12 +141,10 @@ internal object LokRuntimeAssetUnpacker {
                         bundledFontsDir = bundledFontsDir,
                         userFontsDir = userFontsDir,
                     )
-                    outFile.writeText(rewritten, Charsets.UTF_8)
+                    writeAtomically(outFile) { it.write(rewritten.toByteArray(Charsets.UTF_8)) }
                 } else {
                     openAsset(assetPath).use { input ->
-                        outFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
+                        writeAtomically(outFile) { output -> input.copyTo(output) }
                     }
                 }
                 true
@@ -122,8 +157,30 @@ internal object LokRuntimeAssetUnpacker {
         val copied = copyRecursive(UNPACK_ASSET_ROOT, "")
         if (!copied) return false
 
-        runCatching { stampFile.writeText(stampContent, Charsets.UTF_8) }
+        runCatching { writeAtomically(stampFile) { it.write(stampContent.toByteArray(Charsets.UTF_8)) } }
         return true
+    }
+
+    /**
+     * Writes [target] through a temporary sibling that is synced and then renamed over it, so a
+     * reader sees either the previous file or the complete new one, never a partial write.
+     */
+    internal fun writeAtomically(target: File, write: (OutputStream) -> Unit) {
+        val temp = File(target.parentFile, target.name + TEMP_SUFFIX)
+        try {
+            FileOutputStream(temp).use { output ->
+                write(output)
+                output.flush()
+                output.fd.sync()
+            }
+            // POSIX rename replaces atomically; the delete fallback is only for file systems that refuse.
+            if (!temp.renameTo(target) && !(target.delete() && temp.renameTo(target))) {
+                throw IOException("Could not move ${temp.name} over ${target.name}")
+            }
+        } catch (error: Throwable) {
+            temp.delete()
+            throw error
+        }
     }
 
     /**
