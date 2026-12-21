@@ -7,7 +7,79 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [R7 완료] 2026-12-18 R6 남은 항목 ①~⑨ — 인쇄·이벤트 유실·봉인·복구·URI 권한·Base Studio·ODB·PBKDF2·SQL (Windows PC)**
+- **★ [현재 상태] 2026-12-21 — R5~R7 점검·수정 완료, 실기기 확인 대기 (Windows PC)**
+  - **`main` 최신**: `a95e815`
+    - 로컬과 `origin/main`이 같음.
+    - 브랜치 없음.
+    - 미완성 코드 없음.
+  - **커밋 흐름 (R5 → R7)**:
+
+    | 커밋 | 단계 | 내용 |
+    |---|---|---|
+    | `39d710c` | R5 | 엔진 재분석 |
+    | `4e23faf` | R6-1 | 데이터 안전 |
+    | `0e06db4` | R6-2 | 에디터 세션 |
+    | `2ae434b` | R6-3 | 캔버스 입력 |
+    | `3837583` | R6 | 인수인계 |
+    | `dd6e7c8` | R7 | ①~⑨ |
+    | `a95e815` | R7 | 컴파일 오류 수정 |
+
+  - **검증 기준**: 아래 명령이 **55개 스위트 · 393건 / 실패 0**이면 정상.
+    - 명령: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`
+    - NDK 빌드: `:core:lok-engine:externalNativeBuildDebug`
+    - JNI 마지막 변경: R6-3(HardwareBuffer 경로 제거). NDK 빌드는 그때 성공.
+  - **R5~R7에서 고친 범위**:
+    - **엔진**
+      - 다중 문서 뷰 전환
+      - 파트 목록 동기화
+      - 기존 댓글 표시
+      - 이벤트 버퍼 유실 시 전체 재렌더
+    - **캔버스**
+      - 타일 깜빡임
+      - 우클릭
+      - 메모리 트림
+      - 문서 전환 시 IME 조합
+      - 느린 핀치
+      - 재시도 한도
+      - HardwareBuffer 데드 코드
+    - **에디터**
+      - Save As 후 재생성
+      - 세션 누수와 상태 초기화
+      - 패밀리별 댓글 명령
+      - 슬라이드 선택 ID
+      - 수식 대상 셀
+      - 썸네일 갱신
+      - 인쇄 백그라운드 복사
+      - Back 충돌 검사
+    - **데이터·보안**
+      - WebDAV ETag
+      - 시작 크래시
+      - DOCTYPE 거부
+      - 보관함 원자 가져오기
+      - 서명 래핑과 경로 이탈 차단
+      - 봉인 저장 평문 차단
+      - 복구본 보존
+      - URI 권한 유지
+      - PBKDF2 총량 제한
+    - **Base**
+      - 재생성 시 편집 유지
+      - ODB 스트리밍
+      - SQL 리터럴 키워드 처리
+  - **사고 기록 (`a95e815`)**:
+    - 무슨 일: 전체 검증 이후 `app/.../DocumentWindowRegistry.kt` 끝에 `-` 한 줄이 들어갔고, 이 줄이 R7 커밋에 함께 포함됨. 그 결과 컴파일 오류.
+    - 조치: 즉시 원복해 푸시함.
+    - 교훈: 커밋 직전에 `git status`로 의도하지 않은 파일이 없는지 확인할 것.
+  - **다음 작업 (사용자 요청 시)**:
+    1. 실기기 스모크 테스트. 확인 항목은 아래 R7·R6·R5 섹션의 "실기기 확인 필요"를 모으면 됨.
+    2. 로그 결과에 따라 엔진 항목 처리:
+       - `ReadOnly=true` 로드 옵션
+       - `setClientVisibleArea`/`setClientZoom`
+       - Impress `.uno:MovePage`·레이어 인자
+       - 도형/텍스트 핸들 드래그 좌표
+    3. 필요하면 Base Studio의 프로세스 종료 대비 작업 사본 방식 검토.
+
+- **[R7 완료] 2026-12-18 R6 남은 항목 ①~⑨ — 인쇄·이벤트 유실·봉인·복구·URI 권한·Base Studio·ODB·PBKDF2·SQL (Windows PC)**
+  - **커밋**: `dd6e7c8`(R7 전체) · `a95e815`(검증 이후 섞여 들어간 `DocumentWindowRegistry.kt` 한 줄 원복). 모두 `origin/main` 푸시 완료.
   - **방식**: R6과 같음. 각 항목을 코드에서 먼저 확인하고, 고친 뒤 회귀 테스트를 붙임.
   - **R7-1 엔진·인쇄**:
     - ① 인쇄 (`DocumentPrintAdapter`)
