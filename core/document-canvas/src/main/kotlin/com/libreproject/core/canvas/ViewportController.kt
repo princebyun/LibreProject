@@ -47,7 +47,7 @@ data class ViewportSnapshot(
  */
 class ViewportController(
     private val dpi: Float = TwipConverter.DEFAULT_BASE_DPI,
-    private val tileSizePx: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE,
+    val tileSizePx: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE,
 ) {
     @Volatile
     private var snapshot = ViewportSnapshot(

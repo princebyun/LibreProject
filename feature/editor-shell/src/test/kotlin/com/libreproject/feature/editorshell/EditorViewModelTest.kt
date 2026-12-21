@@ -750,7 +750,13 @@ class EditorViewModelTest {
     @Test
     fun impressDrawSlideshowLayersStarMathAndInPlaceOle_workEndToEnd() = runTest(testDispatcher) {
         val deckFile = tempFolder.newFile("keynote.odp").apply { writeText("slides") }
-        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.IMPRESS,
+            initialParts = listOf(
+                DocumentPart(0, "Slide 1", "h0"),
+                DocumentPart(1, "Slide 2", "h1"),
+            ),
+        )
         val coordinator = createCoordinator(deckFile, fakeLok)
         val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
 
@@ -765,12 +771,13 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.ToggleHideSlide(0))
         viewModel.onIntent(EditorIntent.ToggleMasterView)
         viewModel.onIntent(EditorIntent.ToggleBezierMode)
+        viewModel.onIntent(EditorIntent.ToggleObjectRotateMode)
         viewModel.onIntent(
             EditorIntent.ExecuteUno(UnoCommand.IMPRESS_ASSIGN_LAYOUT, NativeInsertCommands.slideLayoutArgs(19)),
         )
         viewModel.onIntent(
             EditorIntent.DragSelectionHandle(
-                handle = SelectionHandleKind.GRAPHIC_ROTATE,
+                handle = SelectionHandleKind.GRAPHIC_NE,
                 action = LokEngineGateway.TouchAction.UP,
                 xTwip = Twip(2400),
                 yTwip = Twip(1200),
@@ -781,19 +788,59 @@ class EditorViewModelTest {
         assertTrue(viewModel.uiState.value.impressDrawState.isMasterView)
         assertEquals(EditingContext.MASTER_PAGE, viewModel.uiState.value.activeContext)
         assertTrue(viewModel.uiState.value.impressDrawState.isBezierEditMode)
+        assertTrue(viewModel.uiState.value.isGraphicRotateMode)
+        assertEquals(listOf("MOVE:0->1"), fakeLok.movePartLog)
+        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:MovePage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertPage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideMasterPage:") })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ToggleObjectRotateMode:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:AssignLayout:") && it.contains("WhatLayout") })
         assertTrue(fakeLok.touchLog.any { it == "SELECT_GRAPHIC:END:2400,1200" })
 
-        // 2. Draw Layers add, toggle visibility, delete
+        // 2. Draw Layers add (4 args), toggle visibility on active LayerTabBar tab (4 args),
+        //    switch active layer (WhatLayer), guard non-tab visibility, block unbundled DeleteLayer dialog
         viewModel.onIntent(EditorIntent.AddDrawLayer("Annotations"))
+        runCurrent()
         val addedLayer = viewModel.uiState.value.impressDrawState.layers.last()
         assertEquals("Annotations", addedLayer.name)
+        assertEquals(6, addedLayer.tabId)
+        assertEquals(addedLayer.index, viewModel.uiState.value.impressDrawState.engineActiveTabLayerIndex)
+        assertTrue(
+            fakeLok.unoLog.any {
+                it.startsWith(".uno:InsertLayer:") &&
+                    it.contains("LayerName") &&
+                    it.contains("IsVisible") &&
+                    it.contains("IsLocked") &&
+                    it.contains("IsPrintable")
+            },
+        )
         viewModel.onIntent(EditorIntent.ToggleDrawLayerVisibility(addedLayer.index))
+        runCurrent()
         assertFalse(viewModel.uiState.value.impressDrawState.layers.last().isVisible)
+        assertTrue(
+            fakeLok.unoLog.any {
+                it.startsWith(".uno:ModifyLayer:") &&
+                    it.contains("LayerName") &&
+                    it.contains("IsVisible") &&
+                    it.contains("IsLocked") &&
+                    it.contains("IsPrintable")
+            },
+        )
+        // Switching to "Controls" dispatches .uno:SwitchLayer with tab id 4; toggling Controls
+        // visibility does not dispatch ModifyLayer while LayerTabBar is still on Annotations.
+        val modifyCountBefore = fakeLok.unoLog.count { it.startsWith(".uno:ModifyLayer:") }
+        viewModel.onIntent(EditorIntent.SelectDrawLayer(1))
+        viewModel.onIntent(EditorIntent.ToggleDrawLayerVisibility(1))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SwitchLayer:") && it.contains("WhatLayer=UnsignedInt32(value=4)") })
+        assertEquals(modifyCountBefore, fakeLok.unoLog.count { it.startsWith(".uno:ModifyLayer:") })
+        assertTrue(viewModel.uiState.value.impressDrawState.layers.first { it.index == 1 }.isVisible)
+
+        // DeleteLayer opens an unbundled confirmation dialog (ADR-05): never sent, layer remains.
         viewModel.onIntent(EditorIntent.DeleteDrawLayer(addedLayer.index))
-        assertEquals(3, viewModel.uiState.value.impressDrawState.layers.size)
+        runCurrent()
+        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:DeleteLayer:") })
+        assertEquals(4, viewModel.uiState.value.impressDrawState.layers.size)
 
         // 3. Fullscreen Slideshow & External Display Presenter Console (timer, laser/ink mutual exclusion, notes, Back exits)
         viewModel.onIntent(EditorIntent.StartSlideshow)
@@ -1645,7 +1692,7 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.SelectInspectorDeck(InspectorDeckType.TRACK_CHANGES))
         assertEquals(InspectorDeckType.PROPERTIES, viewModel.uiState.value.activeInspectorSheet)
 
-        // Multi-select slides 0, 1, 2 -> batch delete deletes highest-first and preserves at least 1 slide.
+        // Multi-select slides 0, 1, 2 -> batch delete selects highest-first (2, 1) and preserves at least 1 slide.
         viewModel.onIntent(EditorIntent.ToggleSlideSelection(0))
         viewModel.onIntent(EditorIntent.ToggleSlideSelection(1))
         viewModel.onIntent(EditorIntent.ToggleSlideSelection(2))
@@ -1653,8 +1700,8 @@ class EditorViewModelTest {
         runCurrent()
         val deleteUno = fakeLok.unoLog.filter { it.startsWith(".uno:DeletePage:") }
         assertEquals(2, deleteUno.size)
-        assertTrue(deleteUno[0].contains("Int32(value=2)"))
-        assertTrue(deleteUno[1].contains("Int32(value=1)"))
+        assertEquals(listOf(2, 1), fakeLok.selectPartLog)
+        assertEquals(listOf(".uno:DeletePage:{}", ".uno:DeletePage:{}"), deleteUno)
         assertTrue(viewModel.uiState.value.impressDrawState.selectedSlideHashes.isEmpty())
 
         // Opening slideshow reads authentic speaker notes from the ODP working copy.
@@ -2026,6 +2073,93 @@ class EditorViewModelTest {
         assertEquals(150, opening.zoomPercent)
     }
 
+    @Test
+    fun toggleObjectRotateMode_syncsEngineCallbacksDoesNotMarkModifiedAndResetsOnDeselect() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("rotate_writer.odt").apply { writeText("odt") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val coordinator = createCoordinator(docFile, fakeLok)
+        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+
+        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        val graphicBounds = TwipRect(Twip(1000), Twip(2000), Twip(3000), Twip(1500))
+        val pivot = com.libreproject.core.model.TwipPoint(Twip(2500), Twip(2750))
+
+        // Select a graphic (normal move mode).
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.SelectionChanged(
+                session.sessionId,
+                session.primaryViewId,
+                SelectionOverlayState(
+                    graphicSelection = com.libreproject.core.model.GraphicSelectionState(bounds = graphicBounds),
+                ),
+            ),
+        )
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isGraphicRotateMode)
+
+        // Toggle rotate mode: sends .uno:ToggleObjectRotateMode and stays unmodified.
+        viewModel.onIntent(EditorIntent.ToggleObjectRotateMode)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isGraphicRotateMode)
+        assertTrue(viewModel.uiState.value.selectionOverlay.graphicSelection!!.isRotateMode)
+        assertTrue(fakeLok.unoLog.any { it == ".uno:ToggleObjectRotateMode:{}" })
+        assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+
+        // Engine confirms Ref1 pivot via LOK_CALLBACK_GRAPHIC_SELECTION and STATE_CHANGED.
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.SelectionChanged(
+                session.sessionId,
+                session.primaryViewId,
+                SelectionOverlayState(
+                    graphicSelection = com.libreproject.core.model.GraphicSelectionState(
+                        bounds = graphicBounds,
+                        rotationPivot = pivot,
+                        isRotateMode = true,
+                    ),
+                ),
+            ),
+        )
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.UnoStateChanged(session.sessionId, session.primaryViewId, UnoCommand.TOGGLE_OBJECT_ROTATE_MODE, "true"),
+        )
+        runCurrent()
+        assertEquals(pivot, viewModel.uiState.value.selectionOverlay.graphicSelection!!.rotationPivot)
+        assertTrue(viewModel.uiState.value.isGraphicRotateMode)
+
+        // Engine drops Ref1 when exiting rotate mode -> rotates off even before STATE_CHANGED arrives.
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.SelectionChanged(
+                session.sessionId,
+                session.primaryViewId,
+                SelectionOverlayState(
+                    graphicSelection = com.libreproject.core.model.GraphicSelectionState(
+                        bounds = graphicBounds,
+                        rotationPivot = null,
+                        isRotateMode = false,
+                    ),
+                ),
+            ),
+        )
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isGraphicRotateMode)
+        assertFalse(viewModel.uiState.value.selectionOverlay.graphicSelection!!.isRotateMode)
+
+        // Re-enable via STATE_CHANGED (e.g. Writer image bLimitedRotation without Ref1) then Back clears both.
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.UnoStateChanged(session.sessionId, session.primaryViewId, UnoCommand.TOGGLE_OBJECT_ROTATE_MODE, "true"),
+        )
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isGraphicRotateMode)
+        assertTrue(viewModel.uiState.value.selectionOverlay.graphicSelection!!.isRotateMode)
+
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertNull(viewModel.uiState.value.selectionOverlay.graphicSelection)
+        assertFalse(viewModel.uiState.value.isGraphicRotateMode)
+    }
+
     private class TestLokGateway(
         private val failOpen: Boolean = false,
         private val family: DocumentFamily = DocumentFamily.WRITER,
@@ -2104,7 +2238,16 @@ class EditorViewModelTest {
         override suspend fun closeSession(sessionId: SessionId) {
             closeSessionCount++
         }
-        override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
+        val selectPartLog = mutableListOf<Int>()
+        override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> {
+            selectPartLog += partIndex
+            return Result.success(Unit)
+        }
+        val movePartLog = mutableListOf<String>()
+        override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> {
+            movePartLog += "MOVE:$fromIndex->$toIndex"
+            return Result.success(Unit)
+        }
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
         override suspend fun postUnoCommand(sessionId: SessionId, viewId: ViewId, command: UnoCommand, args: Map<String, UnoArgValue>, notifyWhenFinished: Boolean) {
             if (throwOnNextUno) {

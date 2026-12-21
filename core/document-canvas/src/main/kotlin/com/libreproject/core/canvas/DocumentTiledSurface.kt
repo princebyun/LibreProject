@@ -152,6 +152,16 @@ fun DocumentTiledSurface(
             },
             scope = scope,
             onTilesVisualChanged = { tileRevision.longValue += 1L },
+            onClientZoomChanged = { sid, tilePx, tileTwips ->
+                scope.launch {
+                    lokEngineGateway.setClientZoom(sid, tilePx, tilePx, tileTwips, tileTwips)
+                }
+            },
+            onClientVisibleAreaChanged = { sid, visibleRect ->
+                scope.launch {
+                    lokEngineGateway.setClientVisibleArea(sid, visibleRect)
+                }
+            },
         )
     }
 

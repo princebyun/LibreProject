@@ -53,6 +53,8 @@ data class EditorUiState(
     val activePopupJsDialog: JsDialogPayload? = null,
     val activeSidebarJsDialog: JsDialogPayload? = null,
     val isInPlaceOleActive: Boolean = false,
+    /** True while LibreOffice's draw view is in native `.uno:ToggleObjectRotateMode`. */
+    val isGraphicRotateMode: Boolean = false,
     val syncStatus: SyncBadgeState = SyncBadgeState.SAVED,
     val isExporting: Boolean = false,
     val isPrinting: Boolean = false,
@@ -153,6 +155,8 @@ sealed interface EditorIntent {
     data class ToggleCalcSheetProtection(val partIndex: Int) : Calc
     data class DeleteCalcSheet(val partIndex: Int) : Calc
     data object ExitInPlaceOle : EditorIntent
+    /** Toggles LibreOffice's native `.uno:ToggleObjectRotateMode` across Writer, Calc, Impress, and Draw. */
+    data object ToggleObjectRotateMode : EditorIntent
     // Impress, Draw, Slideshow & StarMath intents
     data object AddSlide : Presentation
     data class DuplicateSlide(val partIndex: Int) : Presentation

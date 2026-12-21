@@ -148,6 +148,7 @@
     <string name="editor_menu_item_shape_ungroup">그룹 해제</string>
     <string name="editor_menu_item_shape_front">맨 앞으로 가져오기</string>
     <string name="editor_menu_item_shape_back">맨 뒤로 보내기</string>
+    <string name="editor_menu_item_shape_rotate">도형 회전 모드 전환</string>
     <string name="editor_menu_item_shape_bezier">베지어 점 편집 전환</string>
     <string name="editor_menu_item_tools_spell">맞춤법 검사…</string>
     <string name="editor_menu_item_tools_word_count">단어 수…</string>

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Functions
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RotateRight
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,6 +61,8 @@ fun DrawShapeToolbarStrip(
     onToggleMasterView: () -> Unit,
     onStartSlideshow: () -> Unit,
     modifier: Modifier = Modifier,
+    isGraphicRotateMode: Boolean = false,
+    onToggleRotateMode: () -> Unit = {},
 ) {
     var alignMenuOpen by remember { mutableStateOf(false) }
 
@@ -138,6 +141,13 @@ fun DrawShapeToolbarStrip(
                 onClick = onToggleBezierMode,
                 enabled = !isReadOnly,
                 label = { Text(stringResource(R.string.suite_draw_bezier_points)) },
+            )
+            FilterChip(
+                selected = isGraphicRotateMode,
+                onClick = onToggleRotateMode,
+                enabled = !isReadOnly,
+                leadingIcon = { Icon(Icons.Outlined.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text(stringResource(R.string.suite_draw_rotate_mode)) },
             )
 
             Box {

@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
@@ -234,22 +233,18 @@ private fun ImpressDrawNavigatorDeck(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(text = layer.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        // Full-size (48dp) targets: two 28dp buttons side by side were easy to mis-tap.
-                        IconButton(onClick = { onToggleDrawLayerVisibility(layer.index) }) {
+                        // Visibility modifies LibreOffice's current LayerTabBar tab (SID_MODIFYLAYER);
+                        // only enable on the tab currently held by the engine to avoid editing another layer.
+                        // Delete Layer is omitted because SID_DELETE_LAYER opens an unbundled confirmation dialog.
+                        IconButton(
+                            onClick = { onToggleDrawLayerVisibility(layer.index) },
+                            enabled = !session.isReadOnly && layer.index == state.engineActiveTabLayerIndex,
+                        ) {
                             Icon(
                                 imageVector = if (layer.isVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
                                 contentDescription = stringResource(R.string.suite_draw_toggle_layer_visibility),
                                 modifier = Modifier.size(18.dp),
                             )
-                        }
-                        if (!session.isReadOnly && state.layers.size > 1) {
-                            IconButton(onClick = { onDeleteDrawLayer(layer.index) }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Delete,
-                                    contentDescription = stringResource(R.string.suite_draw_delete_layer),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
                         }
                     }
                 }

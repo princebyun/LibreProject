@@ -128,6 +128,7 @@ fun EditorScreen(
             LibreMenuAction.ToggleHideCurrentSlide -> session?.let { onIntent(EditorIntent.ToggleHideSlide(it.currentPartIndex)) }
             LibreMenuAction.ToggleMasterView -> onIntent(EditorIntent.ToggleMasterView)
             LibreMenuAction.ToggleBezierMode -> onIntent(EditorIntent.ToggleBezierMode)
+            LibreMenuAction.ToggleObjectRotateMode -> onIntent(EditorIntent.ToggleObjectRotateMode)
             LibreMenuAction.StartSlideshow -> onIntent(EditorIntent.StartSlideshow)
             LibreMenuAction.OpenInsertTableDialog -> dialogs.showInsertTableDialog = true
             LibreMenuAction.OpenHyperlinkDialog -> dialogs.showHyperlinkDialog = true

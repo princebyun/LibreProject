@@ -47,6 +47,7 @@ internal sealed interface LibreMenuAction {
     data object ToggleHideCurrentSlide : LibreMenuAction
     data object ToggleMasterView : LibreMenuAction
     data object ToggleBezierMode : LibreMenuAction
+    data object ToggleObjectRotateMode : LibreMenuAction
     data object StartSlideshow : LibreMenuAction
 
     // Native Compose replacements for desktop dialogs the bundled engine has no layout for.
@@ -292,7 +293,8 @@ internal object LibreMenuCatalog {
                 LibreMenuItem(R.string.editor_menu_item_shape_ungroup, LibreMenuAction.Uno(UnoCommand.DRAW_UNGROUP), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_shape_front, LibreMenuAction.Uno(UnoCommand.DRAW_BRING_TO_FRONT), requiresWritable = true, dividerBefore = true),
                 LibreMenuItem(R.string.editor_menu_item_shape_back, LibreMenuAction.Uno(UnoCommand.DRAW_SEND_TO_BACK), requiresWritable = true),
-                LibreMenuItem(R.string.editor_menu_item_shape_bezier, LibreMenuAction.ToggleBezierMode, requiresWritable = true, dividerBefore = true),
+                LibreMenuItem(R.string.editor_menu_item_shape_rotate, LibreMenuAction.ToggleObjectRotateMode, requiresWritable = true, dividerBefore = true),
+                LibreMenuItem(R.string.editor_menu_item_shape_bezier, LibreMenuAction.ToggleBezierMode, requiresWritable = true),
             ),
         )
         else -> null

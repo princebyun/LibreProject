@@ -11,6 +11,8 @@
     <string name="base_action_back">뒤로</string>
     <string name="base_action_save">데이터베이스 저장</string>
     <string name="base_saved_notice">.odb 데이터베이스 변경사항이 저장되었습니다.</string>
+    <string name="base_recovered_notice">비정상 종료 전 저장하지 않았던 데이터베이스 편집 내용을 복구했습니다.</string>
+    <string name="base_recovery_corrupt_notice">이전 복구본을 읽을 수 없어 원본 .odb에서 다시 열었습니다.</string>
     <string name="base_tab_tables">테이블</string>
     <string name="base_tab_queries">SQL 쿼리</string>
     <string name="base_tab_forms">폼</string>

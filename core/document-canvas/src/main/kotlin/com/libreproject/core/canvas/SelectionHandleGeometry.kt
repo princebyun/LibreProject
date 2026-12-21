@@ -1,7 +1,7 @@
 package com.libreproject.core.canvas
 
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
+import com.libreproject.core.model.GraphicHandleRole
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -20,7 +20,6 @@ enum class SelectionHandleKind {
     GRAPHIC_S,
     GRAPHIC_SW,
     GRAPHIC_W,
-    GRAPHIC_ROTATE,
 }
 
 data class ResolvedCalcHandles(
@@ -33,6 +32,9 @@ data class ResolvedGraphicHandles(
     val bounds: ScreenRectPx,
     val knobs: Map<SelectionHandleKind, Offset>,
     val rotationAngleDegrees: Float,
+    val isRotateMode: Boolean = false,
+    /** Screen-space rotation center (`Ref1` or bounding center in limited rotate mode). */
+    val rotationPivot: Offset? = null,
 )
 
 data class ResolvedSelectionHandles(
@@ -95,6 +97,61 @@ fun computeWaterdropGeometry(
     }
 }
 
+data class WaterdropHandleHit(
+    val kind: SelectionHandleKind,
+    /** Exact text-line anchor point (`tipX`, vertical midpoint of selection edge) for 1:1 drag tracking. */
+    val anchorPoint: Offset,
+)
+
+data class GraphicHandleHit(
+    val kind: SelectionHandleKind,
+    /** Exact screen-space handle center so LOK `setGraphicSelection(START)` always hits `SdrView::PickHandle`. */
+    val knobCenter: Offset,
+)
+
+fun hitTestWaterdropHandleTarget(
+    touchXPx: Float,
+    touchYPx: Float,
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+    handleRadiusPx: Float,
+    hitPaddingPx: Float,
+): WaterdropHandleHit? {
+    val resolved = resolveSelectionHandles(overlay, viewportController)
+    val maxDist = handleRadiusPx + hitPaddingPx
+    val maxDistSq = maxDist * maxDist
+
+    val startHit = resolved.startAnchor?.let { anchor ->
+        val geom = computeWaterdropGeometry(anchor, SelectionHandleKind.START, handleRadiusPx)
+        val dx = touchXPx - geom.centerXPx
+        val dy = touchYPx - geom.centerYPx
+        val distSq = dx * dx + dy * dy
+        if (distSq <= maxDistSq) {
+            distSq to WaterdropHandleHit(SelectionHandleKind.START, Offset(geom.tipXPx, anchor.centerY))
+        } else {
+            null
+        }
+    }
+    val endHit = resolved.endAnchor?.let { anchor ->
+        val geom = computeWaterdropGeometry(anchor, SelectionHandleKind.END, handleRadiusPx)
+        val dx = touchXPx - geom.centerXPx
+        val dy = touchYPx - geom.centerYPx
+        val distSq = dx * dx + dy * dy
+        if (distSq <= maxDistSq) {
+            distSq to WaterdropHandleHit(SelectionHandleKind.END, Offset(geom.tipXPx, anchor.centerY))
+        } else {
+            null
+        }
+    }
+
+    return when {
+        startHit != null && endHit != null -> if (startHit.first <= endHit.first) startHit.second else endHit.second
+        startHit != null -> startHit.second
+        endHit != null -> endHit.second
+        else -> null
+    }
+}
+
 fun hitTestWaterdropHandle(
     touchXPx: Float,
     touchYPx: Float,
@@ -102,33 +159,14 @@ fun hitTestWaterdropHandle(
     viewportController: ViewportController,
     handleRadiusPx: Float,
     hitPaddingPx: Float,
-): SelectionHandleKind? {
-    val resolved = resolveSelectionHandles(overlay, viewportController)
-    val maxDist = handleRadiusPx + hitPaddingPx
-    val maxDistSq = maxDist * maxDist
-
-    val startDistSq = resolved.startAnchor?.let { anchor ->
-        val geom = computeWaterdropGeometry(anchor, SelectionHandleKind.START, handleRadiusPx)
-        val dx = touchXPx - geom.centerXPx
-        val dy = touchYPx - geom.centerYPx
-        (dx * dx + dy * dy).takeIf { it <= maxDistSq }
-    }
-    val endDistSq = resolved.endAnchor?.let { anchor ->
-        val geom = computeWaterdropGeometry(anchor, SelectionHandleKind.END, handleRadiusPx)
-        val dx = touchXPx - geom.centerXPx
-        val dy = touchYPx - geom.centerYPx
-        (dx * dx + dy * dy).takeIf { it <= maxDistSq }
-    }
-
-    return when {
-        startDistSq != null && endDistSq != null -> {
-            if (startDistSq <= endDistSq) SelectionHandleKind.START else SelectionHandleKind.END
-        }
-        startDistSq != null -> SelectionHandleKind.START
-        endDistSq != null -> SelectionHandleKind.END
-        else -> null
-    }
-}
+): SelectionHandleKind? = hitTestWaterdropHandleTarget(
+    touchXPx = touchXPx,
+    touchYPx = touchYPx,
+    overlay = overlay,
+    viewportController = viewportController,
+    handleRadiusPx = handleRadiusPx,
+    hitPaddingPx = hitPaddingPx,
+)?.kind
 
 /**
  * Resolves screen-space Calc range-selection & AutoFill handle centers from
@@ -265,6 +303,20 @@ fun evaluateCalcHandleTouchDecision(
 }
 
 /**
+ * Translates any handle drag finger position so the engine starts at the exact [anchorCenter]
+ * (Calc AutoFill/range knob, graphic `SdrHdl` center, or text selection edge anchor) and tracks
+ * 1:1 finger deltas without an initial jump from touch-slop or bulb offset.
+ */
+fun computeAnchoredHandleDragPoint(
+    anchorCenter: Offset,
+    downPosition: Offset,
+    currentPosition: Offset,
+): Offset = Offset(
+    x = (anchorCenter.x + (currentPosition.x - downPosition.x)).coerceAtLeast(0f),
+    y = (anchorCenter.y + (currentPosition.y - downPosition.y)).coerceAtLeast(0f),
+)
+
+/**
  * Translates a Calc handle drag finger position so the engine always receives `DOWN` on the exact
  * [knobCenter] (needed for Calc AutoFill hit detection) and continuous 1:1 deltas from there.
  */
@@ -272,56 +324,95 @@ fun computeCalcHandleDragPoint(
     knobCenter: Offset,
     downPosition: Offset,
     currentPosition: Offset,
-): Offset = Offset(
-    x = (knobCenter.x + (currentPosition.x - downPosition.x)).coerceAtLeast(0f),
-    y = (knobCenter.y + (currentPosition.y - downPosition.y)).coerceAtLeast(0f),
-)
+): Offset = computeAnchoredHandleDragPoint(knobCenter, downPosition, currentPosition)
 
 /**
- * Resolves screen-space coordinates for a selected graphic/shape/OLE bounding box's
- * 8 resize knobs plus its top-center rotation handle stem.
+ * Resolves screen-space coordinates for a selected graphic/shape/OLE's real LibreOffice handles.
+ *
+ * When LibreOffice 26.2 supplies exact `SdrHdl` positions via `LOK_CALLBACK_GRAPHIC_SELECTION`
+ * JSON, only the handles present in the engine's `SdrHdlList` are emitted (for instance, rotated
+ * shapes use their rotated coordinates and Writer images in rotate mode expose only the 4 corners).
+ * Legacy payloads without handle JSON fall back to the 8 bounding-box corners and edge midpoints.
+ *
+ * Rotation uses LibreOffice's native `.uno:ToggleObjectRotateMode` (`SdrDragMode::Rotate`), where
+ * dragging any corner handle rotates around [ResolvedGraphicHandles.rotationPivot]; no synthetic
+ * top-stem handle is emitted because LibreOffice has no handle above the bounding box.
  */
 fun resolveGraphicHandles(
     overlay: SelectionOverlayState,
     viewportController: ViewportController,
-    rotateStemPx: Float,
 ): ResolvedGraphicHandles? {
     val graphic = overlay.graphicSelection ?: return null
     if (graphic.bounds.isEmpty) return null
     val rect = viewportController.documentTwipRectToScreenRect(graphic.bounds)
     if (rect.width <= 0f || rect.height <= 0f) return null
-    val knobs = mapOf(
-        SelectionHandleKind.GRAPHIC_NW to Offset(rect.left, rect.top),
-        SelectionHandleKind.GRAPHIC_N to Offset(rect.centerX, rect.top),
-        SelectionHandleKind.GRAPHIC_NE to Offset(rect.right, rect.top),
-        SelectionHandleKind.GRAPHIC_E to Offset(rect.right, rect.centerY),
-        SelectionHandleKind.GRAPHIC_SE to Offset(rect.right, rect.bottom),
-        SelectionHandleKind.GRAPHIC_S to Offset(rect.centerX, rect.bottom),
-        SelectionHandleKind.GRAPHIC_SW to Offset(rect.left, rect.bottom),
-        SelectionHandleKind.GRAPHIC_W to Offset(rect.left, rect.centerY),
-        SelectionHandleKind.GRAPHIC_ROTATE to Offset(rect.centerX, (rect.top - rotateStemPx).coerceAtLeast(8f)),
-    )
+
+    val knobs = if (graphic.handles.isNotEmpty()) {
+        buildMap(graphic.handles.size) {
+            for ((role, point) in graphic.handles) {
+                val (sx, sy) = viewportController.documentTwipPointToScreenPx(point.x, point.y)
+                put(role.toSelectionHandleKind(), Offset(sx, sy))
+            }
+        }
+    } else {
+        mapOf(
+            SelectionHandleKind.GRAPHIC_NW to Offset(rect.left, rect.top),
+            SelectionHandleKind.GRAPHIC_N to Offset(rect.centerX, rect.top),
+            SelectionHandleKind.GRAPHIC_NE to Offset(rect.right, rect.top),
+            SelectionHandleKind.GRAPHIC_E to Offset(rect.right, rect.centerY),
+            SelectionHandleKind.GRAPHIC_SE to Offset(rect.right, rect.bottom),
+            SelectionHandleKind.GRAPHIC_S to Offset(rect.centerX, rect.bottom),
+            SelectionHandleKind.GRAPHIC_SW to Offset(rect.left, rect.bottom),
+            SelectionHandleKind.GRAPHIC_W to Offset(rect.left, rect.centerY),
+        )
+    }
+
+    val pivot = when {
+        graphic.rotationPivot != null -> {
+            val (px, py) = viewportController.documentTwipPointToScreenPx(
+                graphic.rotationPivot!!.x,
+                graphic.rotationPivot!!.y,
+            )
+            Offset(px, py)
+        }
+        graphic.isRotateMode -> Offset(rect.centerX, rect.centerY)
+        else -> null
+    }
+
     return ResolvedGraphicHandles(
         bounds = rect,
         knobs = knobs,
         rotationAngleDegrees = graphic.rotationAngleHundredths / 100f,
+        isRotateMode = graphic.isRotateMode,
+        rotationPivot = pivot,
     )
 }
 
+private fun GraphicHandleRole.toSelectionHandleKind(): SelectionHandleKind = when (this) {
+    GraphicHandleRole.NW -> SelectionHandleKind.GRAPHIC_NW
+    GraphicHandleRole.N -> SelectionHandleKind.GRAPHIC_N
+    GraphicHandleRole.NE -> SelectionHandleKind.GRAPHIC_NE
+    GraphicHandleRole.E -> SelectionHandleKind.GRAPHIC_E
+    GraphicHandleRole.SE -> SelectionHandleKind.GRAPHIC_SE
+    GraphicHandleRole.S -> SelectionHandleKind.GRAPHIC_S
+    GraphicHandleRole.SW -> SelectionHandleKind.GRAPHIC_SW
+    GraphicHandleRole.W -> SelectionHandleKind.GRAPHIC_W
+}
+
 /**
- * Hit-tests the 8 resize handles and top rotation knob of an active [GraphicSelectionState].
+ * Hit-tests the active resize/rotate/shear handles of a [GraphicSelectionState],
+ * returning both the winning handle kind and its exact screen-space center.
  */
-fun hitTestGraphicHandle(
+fun hitTestGraphicHandleTarget(
     touchXPx: Float,
     touchYPx: Float,
     overlay: SelectionOverlayState,
     viewportController: ViewportController,
-    rotateStemPx: Float,
     hitRadiusPx: Float,
-): SelectionHandleKind? {
-    val resolved = resolveGraphicHandles(overlay, viewportController, rotateStemPx) ?: return null
+): GraphicHandleHit? {
+    val resolved = resolveGraphicHandles(overlay, viewportController) ?: return null
     val maxDistSq = hitRadiusPx * hitRadiusPx
-    var bestKind: SelectionHandleKind? = null
+    var bestHit: GraphicHandleHit? = null
     var bestDistSq = Float.MAX_VALUE
     for ((kind, center) in resolved.knobs) {
         val dx = touchXPx - center.x
@@ -329,8 +420,25 @@ fun hitTestGraphicHandle(
         val distSq = dx * dx + dy * dy
         if (distSq <= maxDistSq && distSq < bestDistSq) {
             bestDistSq = distSq
-            bestKind = kind
+            bestHit = GraphicHandleHit(kind, center)
         }
     }
-    return bestKind
+    return bestHit
 }
+
+/**
+ * Hit-tests the active resize/rotate/shear handles of a [GraphicSelectionState].
+ */
+fun hitTestGraphicHandle(
+    touchXPx: Float,
+    touchYPx: Float,
+    overlay: SelectionOverlayState,
+    viewportController: ViewportController,
+    hitRadiusPx: Float,
+): SelectionHandleKind? = hitTestGraphicHandleTarget(
+    touchXPx = touchXPx,
+    touchYPx = touchYPx,
+    overlay = overlay,
+    viewportController = viewportController,
+    hitRadiusPx = hitRadiusPx,
+)?.kind

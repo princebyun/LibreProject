@@ -5,9 +5,11 @@ import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.GraphicHandleRole
 import com.libreproject.core.model.GraphicSelectionState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipPoint
 import com.libreproject.core.model.TwipRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -184,7 +186,7 @@ class SelectionOverlayHitTestTest {
     }
 
     @Test
-    fun hitTestGraphicHandle_identifiesResizeKnobsAndTopRotationHandle() {
+    fun hitTestGraphicHandle_identifiesResizeKnobsWithoutSyntheticTopStem() {
         val controller = createController()
         val overlay = SelectionOverlayState(
             graphicSelection = GraphicSelectionState(
@@ -193,29 +195,28 @@ class SelectionOverlayHitTestTest {
                 isChartOrOle = true,
             ),
         )
-        val rotateStemPx = 48f
-        val resolved = resolveGraphicHandles(overlay, controller, rotateStemPx)
+        val resolved = resolveGraphicHandles(overlay, controller)
         assertNotNull(resolved)
         assertEquals(45.0f, resolved!!.rotationAngleDegrees, 0.01f)
-        assertEquals(9, resolved.knobs.size)
+        assertEquals(8, resolved.knobs.size)
+        assertNull(resolved.rotationPivot)
 
         val nw = resolved.knobs[SelectionHandleKind.GRAPHIC_NW]!!
         val se = resolved.knobs[SelectionHandleKind.GRAPHIC_SE]!!
-        val rot = resolved.knobs[SelectionHandleKind.GRAPHIC_ROTATE]!!
 
         assertEquals(
             SelectionHandleKind.GRAPHIC_NW,
-            hitTestGraphicHandle(nw.x, nw.y, overlay, controller, rotateStemPx, 20f),
+            hitTestGraphicHandle(nw.x, nw.y, overlay, controller, 20f),
         )
         assertEquals(
             SelectionHandleKind.GRAPHIC_SE,
-            hitTestGraphicHandle(se.x, se.y, overlay, controller, rotateStemPx, 20f),
+            hitTestGraphicHandle(se.x, se.y, overlay, controller, 20f),
         )
-        assertEquals(
-            SelectionHandleKind.GRAPHIC_ROTATE,
-            hitTestGraphicHandle(rot.x, rot.y, overlay, controller, rotateStemPx, 20f),
+        // No synthetic stem handle exists above the shape's top edge (clicking there would deselect).
+        assertNull(
+            hitTestGraphicHandle(resolved.bounds.centerX, resolved.bounds.top - 48f, overlay, controller, 20f),
         )
-        assertNull(hitTestGraphicHandle(950f, 1350f, overlay, controller, rotateStemPx, 20f))
+        assertNull(hitTestGraphicHandle(950f, 1350f, overlay, controller, 20f))
     }
 
     @Test
@@ -355,5 +356,124 @@ class SelectionOverlayHitTestTest {
             Offset(0f, 0f),
             computeCalcHandleDragPoint(knob, fingerDown, Offset(0f, 0f)),
         )
+    }
+
+    @Test
+    fun resolveGraphicHandles_usesExactEngineSubsetAndRotationPivotWhenPresent() {
+        val controller = createController()
+        // 1. Standard rotate mode with Ref1 pivot & exact rotated handle coordinates.
+        val rotateOverlay = SelectionOverlayState(
+            graphicSelection = GraphicSelectionState(
+                bounds = TwipRect(Twip(1440), Twip(2880), Twip(2880), Twip(1440)),
+                rotationAngleHundredths = 3000,
+                handles = mapOf(
+                    GraphicHandleRole.NW to TwipPoint(Twip(1800), Twip(2600)),
+                    GraphicHandleRole.SE to TwipPoint(Twip(4000), Twip(4500)),
+                ),
+                rotationPivot = TwipPoint(Twip(2900), Twip(3550)),
+                isRotateMode = true,
+            ),
+        )
+        val resolved = requireNotNull(resolveGraphicHandles(rotateOverlay, controller))
+        assertTrue(resolved.isRotateMode)
+        assertEquals(setOf(SelectionHandleKind.GRAPHIC_NW, SelectionHandleKind.GRAPHIC_SE), resolved.knobs.keys)
+        val (expectedNwX, expectedNwY) = controller.documentTwipPointToScreenPx(Twip(1800), Twip(2600))
+        val (expectedSeX, expectedSeY) = controller.documentTwipPointToScreenPx(Twip(4000), Twip(4500))
+        val (expectedPivotX, expectedPivotY) = controller.documentTwipPointToScreenPx(Twip(2900), Twip(3550))
+        assertEquals(expectedNwX, resolved.knobs[SelectionHandleKind.GRAPHIC_NW]!!.x, 0.5f)
+        assertEquals(expectedNwY, resolved.knobs[SelectionHandleKind.GRAPHIC_NW]!!.y, 0.5f)
+        assertEquals(expectedSeX, resolved.knobs[SelectionHandleKind.GRAPHIC_SE]!!.x, 0.5f)
+        assertEquals(expectedSeY, resolved.knobs[SelectionHandleKind.GRAPHIC_SE]!!.y, 0.5f)
+        assertEquals(expectedPivotX, resolved.rotationPivot!!.x, 0.5f)
+        assertEquals(expectedPivotY, resolved.rotationPivot!!.y, 0.5f)
+
+        // 2. Writer image limited rotate mode (no Ref1, strictly 4 corners) falls back pivot to center.
+        val limitedOverlay = SelectionOverlayState(
+            graphicSelection = GraphicSelectionState(
+                bounds = TwipRect(Twip(1440), Twip(2880), Twip(2880), Twip(1440)),
+                handles = mapOf(
+                    GraphicHandleRole.NW to TwipPoint(Twip(1440), Twip(2880)),
+                    GraphicHandleRole.NE to TwipPoint(Twip(4320), Twip(2880)),
+                    GraphicHandleRole.SW to TwipPoint(Twip(1440), Twip(4320)),
+                    GraphicHandleRole.SE to TwipPoint(Twip(4320), Twip(4320)),
+                ),
+                rotationPivot = null,
+                isRotateMode = true,
+            ),
+        )
+        val limitedResolved = requireNotNull(resolveGraphicHandles(limitedOverlay, controller))
+        assertTrue(limitedResolved.isRotateMode)
+        assertEquals(4, limitedResolved.knobs.size)
+        assertNull(limitedResolved.knobs[SelectionHandleKind.GRAPHIC_N])
+        assertEquals(limitedResolved.bounds.centerX, limitedResolved.rotationPivot!!.x, 0.5f)
+        assertEquals(limitedResolved.bounds.centerY, limitedResolved.rotationPivot!!.y, 0.5f)
+    }
+
+    @Test
+    fun hitTestGraphicAndWaterdropTargets_anchorDragsAtExactHandleAndCaretWithoutInitialJump() {
+        val controller = createController()
+        val overlay = SelectionOverlayState(
+            textSelectionRects = listOf(TwipRect(Twip(1440), Twip(1440), Twip(2880), Twip(288))),
+            handleStart = TwipRect(Twip(1440), Twip(1440), Twip.ZERO, Twip(288)),
+            handleEnd = TwipRect(Twip(4320), Twip(1440), Twip.ZERO, Twip(288)),
+            graphicSelection = GraphicSelectionState(
+                bounds = TwipRect(Twip(1440), Twip(2880), Twip(2880), Twip(1440)),
+            ),
+        )
+
+        // Graphic handle: thumb lands 18px off-center of SE knob, but anchor stays on exact SE knob.
+        val resolvedGraphic = requireNotNull(resolveGraphicHandles(overlay, controller))
+        val seKnob = resolvedGraphic.knobs[SelectionHandleKind.GRAPHIC_SE]!!
+        val fingerDownGraphic = Offset(seKnob.x + 15f, seKnob.y + 10f)
+        val graphicHit = requireNotNull(
+            hitTestGraphicHandleTarget(
+                touchXPx = fingerDownGraphic.x,
+                touchYPx = fingerDownGraphic.y,
+                overlay = overlay,
+                viewportController = controller,
+                hitRadiusPx = 30f,
+            ),
+        )
+        assertEquals(SelectionHandleKind.GRAPHIC_SE, graphicHit.kind)
+        assertEquals(seKnob, graphicHit.knobCenter)
+        assertEquals(
+            seKnob,
+            computeAnchoredHandleDragPoint(graphicHit.knobCenter, fingerDownGraphic, fingerDownGraphic),
+        )
+        assertEquals(
+            Offset(seKnob.x + 25f, seKnob.y - 12f),
+            computeAnchoredHandleDragPoint(
+                graphicHit.knobCenter,
+                fingerDownGraphic,
+                Offset(fingerDownGraphic.x + 25f, fingerDownGraphic.y - 12f),
+            ),
+        )
+
+        // Waterdrop handle: thumb grabs the slanted bulb below-left of START, but anchor is exact caret center.
+        val resolvedText = resolveSelectionHandles(overlay, controller)
+        val startAnchorRect = requireNotNull(resolvedText.startAnchor)
+        val bulb = computeWaterdropGeometry(startAnchorRect, SelectionHandleKind.START, radiusPx = 20f)
+        val fingerDownText = Offset(bulb.centerXPx - 6f, bulb.centerYPx + 4f)
+        val waterdropHit = requireNotNull(
+            hitTestWaterdropHandleTarget(
+                touchXPx = fingerDownText.x,
+                touchYPx = fingerDownText.y,
+                overlay = overlay,
+                viewportController = controller,
+                handleRadiusPx = 20f,
+                hitPaddingPx = 24f,
+            ),
+        )
+        assertEquals(SelectionHandleKind.START, waterdropHit.kind)
+        assertEquals(startAnchorRect.left, waterdropHit.anchorPoint.x, 0.5f)
+        assertEquals(startAnchorRect.centerY, waterdropHit.anchorPoint.y, 0.5f)
+        // Moving the thumb +18px right moves the engine caret target by exactly +18px right, zero jump.
+        val moved = computeAnchoredHandleDragPoint(
+            waterdropHit.anchorPoint,
+            fingerDownText,
+            Offset(fingerDownText.x + 18f, fingerDownText.y),
+        )
+        assertEquals(startAnchorRect.left + 18f, moved.x, 0.5f)
+        assertEquals(startAnchorRect.centerY, moved.y, 0.5f)
     }
 }

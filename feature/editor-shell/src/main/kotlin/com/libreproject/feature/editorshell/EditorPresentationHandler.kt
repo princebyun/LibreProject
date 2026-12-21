@@ -28,20 +28,9 @@ internal class EditorPresentationHandler(
             is EditorIntent.DeleteSlide -> {
                 val session = editableSession() ?: return
                 if (session.parts.size <= 1) return
-                editUnoOnPart(
-                    intent.partIndex,
-                    UnoCommand.IMPRESS_DELETE_SLIDE,
-                    mapOf("Index" to UnoArgValue.Int32(intent.partIndex)),
-                )
+                editUnoOnPart(intent.partIndex, UnoCommand.IMPRESS_DELETE_SLIDE)
             }
-            is EditorIntent.MoveSlide -> {
-                if (intent.fromIndex == intent.toIndex) return
-                editUnoOnPart(
-                    intent.fromIndex,
-                    UnoCommand.IMPRESS_MOVE_SLIDE,
-                    mapOf("TargetIndex" to UnoArgValue.Int32(intent.toIndex)),
-                )
-            }
+            is EditorIntent.MoveSlide -> moveSlide(intent.fromIndex, intent.toIndex)
             is EditorIntent.ToggleHideSlide -> {
                 val session = editableSession() ?: return
                 val part = session.parts.getOrNull(intent.partIndex) ?: return
@@ -69,10 +58,7 @@ internal class EditorPresentationHandler(
                 updateImpressDraw { it.copy(isBezierEditMode = nextBezier) }
             }
             is EditorIntent.AddDrawLayer -> addDrawLayer(intent.name)
-            is EditorIntent.SelectDrawLayer -> {
-                if (editableSession() == null) return
-                updateImpressDraw { it.copy(activeLayerIndex = intent.index) }
-            }
+            is EditorIntent.SelectDrawLayer -> selectDrawLayer(intent.index)
             is EditorIntent.ToggleDrawLayerVisibility -> toggleDrawLayerVisibility(intent.index)
             is EditorIntent.DeleteDrawLayer -> deleteDrawLayer(intent.index)
             EditorIntent.StartSlideshow -> startSlideshow()
@@ -223,6 +209,16 @@ internal class EditorPresentationHandler(
         markModified()
     }
 
+    private fun moveSlide(fromIndex: Int, toIndex: Int) {
+        val session = editableSession() ?: return
+        if (fromIndex == toIndex) return
+        if (fromIndex !in session.parts.indices || toIndex !in session.parts.indices) return
+        launchEngine {
+            gateway.movePart(session.sessionId, fromIndex, toIndex).getOrThrow()
+        }
+        markModified()
+    }
+
     private fun deleteSelectedSlides() {
         val session = editableSession() ?: return
         val maxDeletable = (session.parts.size - 1).coerceAtLeast(0)
@@ -237,7 +233,6 @@ internal class EditorPresentationHandler(
                     session.sessionId,
                     session.primaryViewId,
                     UnoCommand.IMPRESS_DELETE_SLIDE,
-                    mapOf("Index" to UnoArgValue.Int32(partIndex)),
                 )
             }
         }
@@ -250,53 +245,97 @@ internal class EditorPresentationHandler(
 
     private fun addDrawLayer(name: String) {
         val session = editableSession() ?: return
-        if (name.isBlank()) return
         val clean = name.trim()
+        if (clean.isEmpty()) return
+        val existingLayers = uiState.value.impressDrawState.layers
+        if (existingLayers.any { it.name.equals(clean, ignoreCase = true) || it.internalName.equals(clean, ignoreCase = true) }) {
+            return
+        }
         updateImpressDraw { state ->
             val nextIdx = (state.layers.maxOfOrNull { it.index } ?: -1) + 1
+            // In LibreOffice Draw, standard layers occupy LayerTabBar ids 1 ("layout"), 4 ("controls"),
+            // 5 ("measurelines"), and user layers append from id 6 onward (drviews1.cxx ResetActualLayer).
+            val nextTabId = (state.layers.maxOfOrNull { it.tabId } ?: 5).coerceAtLeast(5) + 1
+            val inserted = DrawLayer(
+                index = nextIdx,
+                name = clean,
+                isVisible = true,
+                isLocked = false,
+                internalName = clean,
+                tabId = nextTabId,
+                isStandard = false,
+            )
+            // SID_INSERTLAYER calls ResetActualLayer(), advancing LayerTabBar's current tab to the new layer.
             state.copy(
-                layers = state.layers + DrawLayer(index = nextIdx, name = clean),
+                layers = state.layers + inserted,
                 activeLayerIndex = nextIdx,
+                engineActiveTabLayerIndex = nextIdx,
             )
         }
-        postUno(session, UnoCommand.DRAW_INSERT_LAYER, mapOf("LayerName" to UnoArgValue.Str(clean)))
+        // SID_INSERTLAYER requires all 4 args (drviews2.cxx: pArgs->Count() != 4 -> Ignore).
+        postUno(
+            session,
+            UnoCommand.DRAW_INSERT_LAYER,
+            mapOf(
+                "LayerName" to UnoArgValue.Str(clean),
+                "IsVisible" to UnoArgValue.Bool(true),
+                "IsLocked" to UnoArgValue.Bool(false),
+                "IsPrintable" to UnoArgValue.Bool(true),
+            ),
+        )
         markModified()
+    }
+
+    private fun selectDrawLayer(index: Int) {
+        val session = editableSession() ?: return
+        val target = uiState.value.impressDrawState.layers.firstOrNull { it.index == index } ?: return
+        updateImpressDraw { it.copy(activeLayerIndex = target.index) }
+        if (target.tabId > 0) {
+            postUno(
+                session,
+                UnoCommand.DRAW_SWITCH_LAYER,
+                mapOf("WhatLayer" to UnoArgValue.UnsignedInt32(target.tabId.toLong())),
+            )
+        }
     }
 
     private fun toggleDrawLayerVisibility(index: Int) {
         val session = editableSession() ?: return
-        val target = uiState.value.impressDrawState.layers.firstOrNull { it.index == index } ?: return
+        val state = uiState.value.impressDrawState
+        val target = state.layers.firstOrNull { it.index == index } ?: return
+        // SID_MODIFYLAYER always edits GetLayerTabControl()->GetCurPageId() and renames it to LayerName
+        // (drviews2.cxx:2682), while SID_SWITCHLAYER does not move GetCurPageId(). Guarding against
+        // non-matching tabs avoids corrupting or renaming a different layer in LibreOffice.
+        if (target.index != state.engineActiveTabLayerIndex) return
         val nextVisible = !target.isVisible
-        updateImpressDraw { state ->
-            state.copy(
-                layers = state.layers.map { layer ->
+        updateImpressDraw { cur ->
+            cur.copy(
+                layers = cur.layers.map { layer ->
                     if (layer.index == index) layer.copy(isVisible = nextVisible) else layer
                 },
             )
         }
+        // SID_MODIFYLAYER requires all 4 args (drviews2.cxx: pArgs->Count() == 4).
         postUno(
             session,
             UnoCommand.DRAW_MODIFY_LAYER,
             mapOf(
-                "LayerName" to UnoArgValue.Str(target.name),
+                "LayerName" to UnoArgValue.Str(target.internalName),
                 "IsVisible" to UnoArgValue.Bool(nextVisible),
+                "IsLocked" to UnoArgValue.Bool(target.isLocked),
+                "IsPrintable" to UnoArgValue.Bool(true),
             ),
         )
         markModified()
     }
 
     private fun deleteDrawLayer(index: Int) {
-        val session = uiState.value.session ?: return
-        val existing = uiState.value.impressDrawState.layers
-        if (session.isReadOnly || existing.size <= 1) return
-        val target = existing.firstOrNull { it.index == index } ?: return
-        updateImpressDraw { state ->
-            val remaining = state.layers.filterNot { it.index == index }
-            val nextActive = if (state.activeLayerIndex == index) remaining.first().index else state.activeLayerIndex
-            state.copy(layers = remaining, activeLayerIndex = nextActive)
-        }
-        postUno(session, UnoCommand.DRAW_DELETE_LAYER, mapOf("LayerName" to UnoArgValue.Str(target.name)))
-        markModified()
+        if (editableSession() == null) return
+        val target = uiState.value.impressDrawState.layers.firstOrNull { it.index == index } ?: return
+        if (target.isStandard) return
+        // DrawViewShell::DeleteActualLayer() always opens a synchronous Yes/No MessageDialog
+        // (unbundled messagedialog.ui) — blocked under ADR-05 (UnoDialogPolicy.ALWAYS_DIALOG).
+        sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable))
     }
 
     private fun startSlideshow() {

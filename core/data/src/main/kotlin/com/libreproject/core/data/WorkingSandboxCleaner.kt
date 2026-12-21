@@ -52,7 +52,15 @@ internal class WorkingSandboxCleaner(
             WorkingCopyCoordinator.PRESERVED_BACKUP_DIR,
             WorkingCopyCoordinator.CONFLICTS_DIR,
         )
+        val staleTempCutoffMs = System.currentTimeMillis() - STALE_ODB_TEMP_GRACE_MS
         rootDir.listFiles().orEmpty().forEach { entry ->
+            if (entry.isFile &&
+                ODB_TEMP_FILE_REGEX.matches(entry.name) &&
+                entry.lastModified() in 1L until staleTempCutoffMs
+            ) {
+                if (entry.delete()) removed += 1
+                return@forEach
+            }
             if (!entry.isDirectory) return@forEach
             if (entry.name in reservedDirs) return@forEach
             if (entry.name in liveSessionIds) return@forEach
@@ -90,5 +98,10 @@ internal class WorkingSandboxCleaner(
                     .onSuccess { backup.delete() }
             }
         }
+    }
+
+    private companion object {
+        const val STALE_ODB_TEMP_GRACE_MS = 60_000L
+        val ODB_TEMP_FILE_REGEX = Regex("""odb_(?:open|base|save)_\d+\.odb""")
     }
 }

@@ -517,12 +517,10 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
             request.hasPassword = true;
         }
         gActivePasswordRequest = &request;
-        if (readOnlyRequested && LIBREOFFICEKIT_HAS(gLokOffice, documentLoadWithOptions)) {
-            holder->lokDoc = gLokOffice->pClass->documentLoadWithOptions(
-                gLokOffice,
-                filePath.c_str(),
-                "ReadOnly=true");
-        } else if (LIBREOFFICEKIT_HAS(gLokOffice, documentLoad)) {
+        // Never pass "ReadOnly=true" to documentLoadWithOptions: lo_documentLoadWithOptions does not
+        // consume a ReadOnly key and forwards unrecognized text verbatim into FilterOptions, which
+        // corrupts CSV/TXT import filters. Read-only mode is applied to the view via setViewReadOnly.
+        if (LIBREOFFICEKIT_HAS(gLokOffice, documentLoad)) {
             holder->lokDoc = gLokOffice->pClass->documentLoad(gLokOffice, filePath.c_str());
         } else {
             holder->lokDoc = gLokOffice->pClass->documentLoadWithOptions(
@@ -560,6 +558,10 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
             static constexpr const char* kRenderInitOptions =
                 R"({".uno:Author":{"type":"string","value":"LibreProject User"}})";
             holder->lokDoc->pClass->initializeForRendering(holder->lokDoc, kRenderInitOptions);
+        }
+        if (holder->openedReadOnly && holder->lokViewId >= 0 &&
+            LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, setViewReadOnly)) {
+            holder->lokDoc->pClass->setViewReadOnly(holder->lokDoc, holder->lokViewId, true);
         }
         if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, registerCallback)) {
             holder->lokDoc->pClass->registerCallback(
@@ -805,6 +807,76 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSetPart(
     withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
         if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, setPart)) {
             doc->pClass->setPart(doc, static_cast<int>(partIndex));
+        }
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSelectPart(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint partIndex,
+    jint selectMode) {
+    withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, selectPart)) {
+            doc->pClass->selectPart(doc, static_cast<int>(partIndex), static_cast<int>(selectMode));
+        }
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeMoveSelectedParts(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint position,
+    jboolean duplicate) {
+    withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, moveSelectedParts)) {
+            doc->pClass->moveSelectedParts(doc, static_cast<int>(position), duplicate == JNI_TRUE);
+        }
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSetClientZoom(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint tilePixelWidth,
+    jint tilePixelHeight,
+    jint tileTwipWidth,
+    jint tileTwipHeight) {
+    withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, setClientZoom)) {
+            doc->pClass->setClientZoom(
+                doc,
+                static_cast<int>(tilePixelWidth),
+                static_cast<int>(tilePixelHeight),
+                static_cast<int>(tileTwipWidth),
+                static_cast<int>(tileTwipHeight));
+        }
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSetClientVisibleArea(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint xTwip,
+    jint yTwip,
+    jint widthTwip,
+    jint heightTwip) {
+    withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, setClientVisibleArea)) {
+            doc->pClass->setClientVisibleArea(
+                doc,
+                static_cast<int>(xTwip),
+                static_cast<int>(yTwip),
+                static_cast<int>(widthTwip),
+                static_cast<int>(heightTwip));
         }
     });
 }

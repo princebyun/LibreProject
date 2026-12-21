@@ -100,6 +100,8 @@ internal fun EditorBottomChrome(
                     onToggleBezierMode = { onIntent(EditorIntent.ToggleBezierMode) },
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
                     onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
+                    isGraphicRotateMode = uiState.isGraphicRotateMode,
+                    onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
                 )
             } else if (!isMath && !readySession.isReadOnly) {
                 HorizontalDivider()

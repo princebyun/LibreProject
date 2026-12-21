@@ -139,6 +139,7 @@ class EditorViewModel @Inject constructor(
                 }
             }
             EditorIntent.ExitInPlaceOle -> exitActiveOleObject()
+            EditorIntent.ToggleObjectRotateMode -> toggleObjectRotateMode()
             is EditorIntent.HandleDesktopShortcut -> handleDesktopShortcut(intent.command)
             is EditorIntent.DispatchJsDialogEvent -> dispatchJsDialogEvent(intent)
             is EditorIntent.DismissJsDialog -> dismissJsDialog(intent.dialogId)
@@ -272,6 +273,7 @@ class EditorViewModel @Inject constructor(
                 }
                 _uiState.update { current ->
                     current.copy(
+                        isGraphicRotateMode = false,
                         selectionOverlay = current.selectionOverlay.copy(
                             textSelectionRects = emptyList(),
                             handleStart = null,
@@ -328,6 +330,32 @@ class EditorViewModel @Inject constructor(
                 }
             }
             else -> Unit
+        }
+    }
+
+    private fun toggleObjectRotateMode() {
+        val session = _uiState.value.session ?: return
+        if (session.isReadOnly) return
+        val nextRotate = !_uiState.value.isGraphicRotateMode
+        host.launchEngine {
+            lokEngineGateway.postUnoCommand(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                command = UnoCommand.TOGGLE_OBJECT_ROTATE_MODE,
+            )
+        }
+        _uiState.update { current ->
+            val graphic = current.selectionOverlay.graphicSelection
+            current.copy(
+                isGraphicRotateMode = nextRotate,
+                selectionOverlay = if (graphic != null) {
+                    current.selectionOverlay.copy(
+                        graphicSelection = graphic.copy(isRotateMode = nextRotate),
+                    )
+                } else {
+                    current.selectionOverlay
+                },
+            )
         }
     }
 
@@ -395,6 +423,7 @@ class EditorViewModel @Inject constructor(
         private val NON_MUTATING_UNO_COMMANDS: Set<String> = READ_ONLY_ALLOWED_UNO_COMMANDS + setOf(
             ".uno:Save",
             ".uno:ToggleObjectBezierMode",
+            ".uno:ToggleObjectRotateMode",
         )
 
         private fun isReadOnlyAllowedUnoCommand(command: UnoCommand): Boolean =

@@ -1,0 +1,581 @@
+package com.libreproject.core.data
+
+import com.libreproject.core.common.AtomicFiles
+import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.suspendRunCatching
+import com.libreproject.core.data.db.RecentDocumentDao
+import com.libreproject.core.data.db.RecentDocumentEntity
+import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.OdbColumnSpec
+import com.libreproject.core.model.OdbDatabaseDocument
+import com.libreproject.core.model.OdbSavedQuery
+import com.libreproject.core.model.OdbTableData
+import com.libreproject.core.model.SessionId
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Lightweight studio-editable working draft persisted atomically under
+ * `working_sessions/<sessionId>/base_draft.json` so Base Studio edits survive OS process death
+ * without copying multi-megabyte embedded Firebird/HSQLDB databases on every checkpoint.
+ */
+data class OdbWorkingDraft(
+    val tables: List<OdbTableData>,
+    val savedQueries: List<OdbSavedQuery>,
+    val selectedTableName: String = "",
+    val sqlDraft: String = "",
+    val selectedFormId: String? = null,
+    val activeFormRecordIndex: Int = 0,
+    val formFieldDraft: List<String>? = null,
+    val selectedReportId: String? = null,
+)
+
+data class AcquiredOdbSession(
+    val sessionId: SessionId,
+    val document: OdbDatabaseDocument,
+    val recoveredDraft: OdbWorkingDraft? = null,
+    val originBaselineModifiedMillis: Long = 0L,
+    val recoveredFromCrash: Boolean = false,
+    /** True when a previously stored recovery draft was unreadable and quarantined before opening origin. */
+    val corruptDraftQuarantined: Boolean = false,
+)
+
+/**
+ * Manages crash-recoverable Base Studio working drafts, Room [SessionJournalDao] entries,
+ * [RecentDocumentDao] registration, and SAF URI grant release.
+ *
+ * Uses the shared `session_journals` table so [WorkingSandboxCleaner], [RecentDocumentsStore.remove],
+ * and Home's pending-recovery indicator automatically coordinate with Base Studio sessions.
+ */
+@Singleton
+class OdbWorkingCopyStore @Inject constructor(
+    private val originConnector: DocumentOriginConnector,
+    private val recentDocumentDao: RecentDocumentDao,
+    private val sessionJournalDao: SessionJournalDao,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** Process-lifetime scope for background `ON_STOP` / `onCleared` checkpoints and cleanups. */
+    private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    /** Pending background checkpoints/releases per origin URI; next open awaits completion. */
+    private val pendingOps = ConcurrentHashMap<String, Job>()
+
+    /** Serializes open, checkpoint, save, and close I/O per origin URI. */
+    private val originMutexes = ConcurrentHashMap<String, Mutex>()
+
+    /** Sessions marked cleanly closed; stale background checkpoints for them become no-ops. */
+    private val closedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private val sandboxCleaner = WorkingSandboxCleaner(originConnector, sessionJournalDao)
+
+    private suspend inline fun <T> withOriginLock(originUri: DocumentUri, action: () -> T): T {
+        val mutex = originMutexes.computeIfAbsent(originUri.raw) { Mutex() }
+        return mutex.withLock { action() }
+    }
+
+    /**
+     * Registers [originUri] in Recent Documents and either recovers an unflushed working draft
+     * left by a killed process or opens a clean journaled Base Studio session.
+     */
+    suspend fun openOrRecoverSession(
+        originUri: DocumentUri,
+        originDocument: OdbDatabaseDocument,
+    ): AcquiredOdbSession = withContext(ioDispatcher) {
+        pendingOps[originUri.raw]?.join()
+        withOriginLock(originUri) {
+            val meta = originConnector.resolveMetadata(originUri).getOrNull()
+            val now = System.currentTimeMillis()
+            val existingPin = runCatching {
+                recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == originUri.raw }?.isPinned
+            }.getOrNull() ?: false
+            runCatching {
+                recentDocumentDao.upsert(
+                    RecentDocumentEntity(
+                        uriRaw = originUri.raw,
+                        displayName = meta?.displayName ?: originDocument.summary.displayName,
+                        mimeType = meta?.mimeType?.takeIf { it.isNotBlank() } ?: OdbDatabaseRepository.ODB_MIME_TYPE,
+                        familyName = DocumentFamily.BASE.name,
+                        lastOpenedEpochMillis = now,
+                        fileSizeBytes = meta?.sizeBytes ?: 0L,
+                        isPinned = existingPin,
+                    ),
+                )
+            }
+
+            val existing = runCatching { sessionJournalDao.findRecoverableByOrigin(originUri.raw) }.getOrNull()
+            var corruptQuarantined = false
+
+            if (existing != null && existing.hasUnflushedChanges) {
+                val draftFile = File(existing.workingFilePath)
+                val owned = isOwnedDraftFile(existing.sessionId, draftFile)
+                if (owned && draftFile.isFile && draftFile.length() in 1L..MAX_DRAFT_BYTES) {
+                    val decoded = runCatching {
+                        val raw = draftFile.readText(Charsets.UTF_8)
+                        val payload = json.decodeFromString(SerializedOdbWorkingDraft.serializer(), raw)
+                        require(payload.version == DRAFT_SCHEMA_VERSION) {
+                            "Unsupported Base draft version: ${payload.version}"
+                        }
+                        payload.toDomain()
+                    }.getOrNull()
+
+                    if (decoded != null) {
+                        val merged = mergeDraftIntoDocument(originDocument, decoded)
+                        sessionJournalDao.updateState(
+                            sessionId = existing.sessionId,
+                            state = WorkingCopyCoordinator.STATE_ACTIVE,
+                            timestamp = now,
+                            unflushed = true,
+                        )
+                        return@withOriginLock AcquiredOdbSession(
+                            sessionId = SessionId(existing.sessionId),
+                            document = merged,
+                            recoveredDraft = decoded,
+                            originBaselineModifiedMillis = existing.originLastModifiedMillis,
+                            recoveredFromCrash = true,
+                        )
+                    }
+                }
+                // Corrupt, oversized, or missing draft file: quarantine if present and open origin cleanly.
+                if (owned && draftFile.isFile) {
+                    quarantineCorruptDraft(existing.sessionId, draftFile)
+                    corruptQuarantined = true
+                }
+                markJournalCleanAndDeleteDir(existing)
+            } else if (existing != null) {
+                markJournalCleanAndDeleteDir(existing)
+            }
+
+            val freshSessionId = SessionId("$BASE_SESSION_PREFIX${UUID.randomUUID()}")
+            val draftFile = draftFileFor(freshSessionId)
+            val baseline = meta?.lastModifiedMillis ?: 0L
+            sessionJournalDao.upsert(
+                SessionJournalEntity(
+                    sessionId = freshSessionId.value,
+                    originUriRaw = originUri.raw,
+                    workingFilePath = draftFile.absolutePath,
+                    displayName = originDocument.summary.displayName,
+                    mimeType = OdbDatabaseRepository.ODB_MIME_TYPE,
+                    state = WorkingCopyCoordinator.STATE_ACTIVE,
+                    originLastModifiedMillis = baseline,
+                    lastCheckpointMillis = now,
+                    hasUnflushedChanges = false,
+                ),
+            )
+            AcquiredOdbSession(
+                sessionId = freshSessionId,
+                document = originDocument,
+                originBaselineModifiedMillis = baseline,
+                recoveredFromCrash = false,
+                corruptDraftQuarantined = corruptQuarantined,
+            )
+        }
+    }
+
+    /**
+     * Atomically writes [draft] to `working_sessions/<sessionId>/base_draft.json` and marks the
+     * Room journal recoverable. Updates the journal before creating the session directory so a
+     * concurrent [WorkingSandboxCleaner] run never treats the new directory as orphaned.
+     */
+    suspend fun checkpointDraft(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+        displayName: String,
+        originBaselineModifiedMillis: Long,
+        draft: OdbWorkingDraft,
+        journalState: String = WorkingCopyCoordinator.STATE_ACTIVE,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        pendingOps[originUri.raw]?.join()
+        withOriginLock(originUri) {
+            suspendRunCatching {
+                if (sessionId.value in closedSessionIds) return@suspendRunCatching
+                writeDraftLocked(
+                    sessionId = sessionId,
+                    originUri = originUri,
+                    displayName = displayName,
+                    originBaselineModifiedMillis = originBaselineModifiedMillis,
+                    draft = draft,
+                    journalState = journalState,
+                )
+            }
+        }
+    }
+
+    /**
+     * Process-scoped checkpoint for `ON_STOP`: completes even if the ViewModel is cleared right
+     * after backgrounding, and serializes ahead of any subsequent reopen of [originUri].
+     */
+    fun checkpointDraftInBackground(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+        displayName: String,
+        originBaselineModifiedMillis: Long,
+        draft: OdbWorkingDraft,
+    ): Job = enqueueBackgroundOp(originUri) {
+        withOriginLock(originUri) {
+            if (sessionId.value in closedSessionIds) return@withOriginLock
+            runCatching {
+                writeDraftLocked(
+                    sessionId = sessionId,
+                    originUri = originUri,
+                    displayName = displayName,
+                    originBaselineModifiedMillis = originBaselineModifiedMillis,
+                    draft = draft,
+                    journalState = WorkingCopyCoordinator.STATE_ACTIVE,
+                )
+            }
+        }
+    }
+
+    /** Clears an existing draft checkpoint when the user reverts all edits back to clean while open. */
+    suspend fun clearDraftWhileOpen(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+    ) = withContext(ioDispatcher) {
+        pendingOps[originUri.raw]?.join()
+        withOriginLock(originUri) {
+            if (sessionId.value in closedSessionIds) return@withOriginLock
+            runCatching {
+                sessionJournalDao.updateState(
+                    sessionId = sessionId.value,
+                    state = WorkingCopyCoordinator.STATE_ACTIVE,
+                    timestamp = System.currentTimeMillis(),
+                    unflushed = false,
+                )
+                sandboxCleaner.deleteSessionDirectoryIfOwned(
+                    sessionId.value,
+                    draftFileFor(sessionId).absolutePath,
+                )
+            }
+        }
+    }
+
+    /**
+     * Records a successful save to the origin `.odb`, refreshing Recent Documents file size and
+     * either clearing the draft (if clean) or immediately re-checkpointing edits made while saving.
+     */
+    suspend fun markSavedToOrigin(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+        displayName: String,
+        remainingUnsavedDraft: OdbWorkingDraft?,
+    ): Long = withContext(ioDispatcher) {
+        pendingOps[originUri.raw]?.join()
+        withOriginLock(originUri) {
+            val meta = originConnector.resolveMetadata(originUri).getOrNull()
+            val newBaseline = meta?.lastModifiedMillis ?: 0L
+            if (meta != null && meta.sizeBytes > 0L) {
+                runCatching { recentDocumentDao.updateFileSize(originUri.raw, meta.sizeBytes) }
+            }
+            if (newBaseline > 0L) {
+                runCatching { sessionJournalDao.updateOriginBaseline(sessionId.value, newBaseline) }
+            }
+            if (sessionId.value in closedSessionIds) return@withOriginLock newBaseline
+            if (remainingUnsavedDraft != null) {
+                runCatching {
+                    writeDraftLocked(
+                        sessionId = sessionId,
+                        originUri = originUri,
+                        displayName = displayName,
+                        originBaselineModifiedMillis = newBaseline,
+                        draft = remainingUnsavedDraft,
+                        journalState = WorkingCopyCoordinator.STATE_ACTIVE,
+                    )
+                }
+            } else {
+                runCatching {
+                    sessionJournalDao.updateState(
+                        sessionId = sessionId.value,
+                        state = WorkingCopyCoordinator.STATE_ACTIVE,
+                        timestamp = System.currentTimeMillis(),
+                        unflushed = false,
+                    )
+                    sandboxCleaner.deleteSessionDirectoryIfOwned(
+                        sessionId.value,
+                        draftFileFor(sessionId).absolutePath,
+                    )
+                }
+            }
+            newBaseline
+        }
+    }
+
+    /** Marks the session cleanly closed, deletes any draft directory, and drops unused URI grants. */
+    suspend fun closeSessionClean(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+    ) = withContext(ioDispatcher) {
+        closedSessionIds.add(sessionId.value)
+        pendingOps[originUri.raw]?.join()
+        withOriginLock(originUri) {
+            closeSessionCleanLocked(sessionId, originUri)
+        }
+    }
+
+    /**
+     * Process-scoped teardown for `BaseStudioViewModel.onCleared()` or clean/discard close:
+     * preserves [unsavedDraft] as `STATE_CLOSED_UNFLUSHED` when dirty, or marks [sessionId]
+     * cleanly closed synchronously and deletes any draft directory on the background I/O scope.
+     */
+    fun releaseSessionInBackground(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+        displayName: String,
+        originBaselineModifiedMillis: Long,
+        unsavedDraft: OdbWorkingDraft?,
+    ): Job {
+        if (unsavedDraft == null) {
+            closedSessionIds.add(sessionId.value)
+        }
+        return enqueueBackgroundOp(originUri) {
+            withOriginLock(originUri) {
+                if (unsavedDraft != null && sessionId.value !in closedSessionIds) {
+                    runCatching {
+                        writeDraftLocked(
+                            sessionId = sessionId,
+                            originUri = originUri,
+                            displayName = displayName,
+                            originBaselineModifiedMillis = originBaselineModifiedMillis,
+                            draft = unsavedDraft,
+                            journalState = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                        )
+                    }
+                } else {
+                    closeSessionCleanLocked(sessionId, originUri)
+                }
+            }
+        }
+    }
+
+    private fun enqueueBackgroundOp(originUri: DocumentUri, block: suspend () -> Unit): Job {
+        val key = originUri.raw
+        val previous = pendingOps[key]
+        val job = backgroundScope.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            block()
+        }
+        pendingOps[key] = job
+        job.invokeOnCompletion { pendingOps.remove(key, job) }
+        job.start()
+        return job
+    }
+
+    private suspend fun writeDraftLocked(
+        sessionId: SessionId,
+        originUri: DocumentUri,
+        displayName: String,
+        originBaselineModifiedMillis: Long,
+        draft: OdbWorkingDraft,
+        journalState: String,
+    ) {
+        val draftFile = draftFileFor(sessionId)
+        val payloadBytes = json.encodeToString(
+            SerializedOdbWorkingDraft.serializer(),
+            draft.toSerialized(),
+        ).toByteArray(Charsets.UTF_8)
+        require(payloadBytes.size <= MAX_DRAFT_BYTES) {
+            "Base working draft exceeded size limit (${payloadBytes.size} bytes)"
+        }
+        val now = System.currentTimeMillis()
+        // Register recoverable journal before mkdirs/write so startup cleanup never races it.
+        sessionJournalDao.upsert(
+            SessionJournalEntity(
+                sessionId = sessionId.value,
+                originUriRaw = originUri.raw,
+                workingFilePath = draftFile.absolutePath,
+                displayName = displayName,
+                mimeType = OdbDatabaseRepository.ODB_MIME_TYPE,
+                state = journalState,
+                originLastModifiedMillis = originBaselineModifiedMillis,
+                lastCheckpointMillis = now,
+                hasUnflushedChanges = true,
+            ),
+        )
+        try {
+            AtomicFiles.writeAtomically(draftFile) { fos ->
+                fos.write(payloadBytes)
+            }
+        } catch (failure: Throwable) {
+            val hasValidDraft = draftFile.isFile && draftFile.length() > 0L
+            runCatching {
+                sessionJournalDao.updateState(
+                    sessionId = sessionId.value,
+                    state = WorkingCopyCoordinator.STATE_ACTIVE,
+                    timestamp = System.currentTimeMillis(),
+                    unflushed = hasValidDraft,
+                )
+            }
+            throw failure
+        }
+    }
+
+    private suspend fun closeSessionCleanLocked(sessionId: SessionId, originUri: DocumentUri) {
+        runCatching {
+            sessionJournalDao.updateState(
+                sessionId = sessionId.value,
+                state = WorkingCopyCoordinator.STATE_CLOSED_CLEAN,
+                timestamp = System.currentTimeMillis(),
+                unflushed = false,
+            )
+            sandboxCleaner.deleteSessionDirectoryIfOwned(
+                sessionId.value,
+                draftFileFor(sessionId).absolutePath,
+            )
+            releasePermissionIfRemovedFromRecents(originUri)
+        }
+    }
+
+    private suspend fun markJournalCleanAndDeleteDir(entry: SessionJournalEntity) {
+        runCatching {
+            sessionJournalDao.updateState(
+                sessionId = entry.sessionId,
+                state = WorkingCopyCoordinator.STATE_CLOSED_CLEAN,
+                timestamp = System.currentTimeMillis(),
+                unflushed = false,
+            )
+            sandboxCleaner.deleteSessionDirectoryIfOwned(entry.sessionId, entry.workingFilePath)
+        }
+    }
+
+    private suspend fun releasePermissionIfRemovedFromRecents(origin: DocumentUri) {
+        val stillRecent = runCatching {
+            recentDocumentDao.observeAll().first().any { it.uriRaw == origin.raw }
+        }.getOrDefault(true)
+        if (!stillRecent && sessionJournalDao.findRecoverableByOrigin(origin.raw) == null) {
+            originConnector.releasePersistableUriPermission(origin)
+        }
+    }
+
+    private fun quarantineCorruptDraft(sessionId: String, draftFile: File) {
+        runCatching {
+            val conflictsDir = File(originConnector.workingSessionsRootDir(), WorkingCopyCoordinator.CONFLICTS_DIR)
+                .apply { mkdirs() }
+            val safeId = sessionId.replace(Regex("""[^A-Za-z0-9._-]"""), "_").take(48)
+            val target = File(conflictsDir, "corrupt_base_${System.currentTimeMillis()}_$safeId.json")
+            AtomicFiles.copyFileAtomically(draftFile, target)
+        }
+    }
+
+    private fun draftFileFor(sessionId: SessionId): File =
+        File(File(originConnector.workingSessionsRootDir(), sessionId.value), DRAFT_FILE_NAME)
+
+    private fun isOwnedDraftFile(sessionId: String, file: File): Boolean {
+        val rootCanonical = runCatching { originConnector.workingSessionsRootDir().canonicalFile }.getOrNull()
+            ?: return false
+        val fileCanonical = runCatching { file.canonicalFile }.getOrNull() ?: return false
+        val parent = fileCanonical.parentFile ?: return false
+        return parent.parentFile == rootCanonical &&
+            parent.name == sessionId &&
+            fileCanonical.name == DRAFT_FILE_NAME
+    }
+
+    private fun mergeDraftIntoDocument(
+        origin: OdbDatabaseDocument,
+        draft: OdbWorkingDraft,
+    ): OdbDatabaseDocument {
+        val tables = draft.tables
+        val queries = draft.savedQueries
+        val refreshedForms = origin.forms.map { form ->
+            val bound = tables.firstOrNull { it.name.equals(form.boundTable, ignoreCase = true) }
+                ?: tables.firstOrNull()
+            if (bound != null) form.copy(fields = bound.columns.map { it.name }) else form
+        }
+        val refreshedReports = origin.reports.map { report ->
+            val bound = tables.firstOrNull { it.name.equals(report.sourceTableOrQuery, ignoreCase = true) }
+                ?: tables.firstOrNull()
+            if (bound != null) report.copy(summaryColumns = bound.columns.map { it.name }) else report
+        }
+        return origin.copy(
+            summary = origin.summary.copy(
+                tableEntries = tables.map { it.name },
+                queryEntries = queries.map { it.name },
+            ),
+            tables = tables,
+            savedQueries = queries,
+            forms = refreshedForms,
+            reports = refreshedReports,
+        )
+    }
+
+    companion object {
+        const val DRAFT_FILE_NAME = "base_draft.json"
+        private const val BASE_SESSION_PREFIX = "base-"
+        private const val DRAFT_SCHEMA_VERSION = 1
+
+        /** Upper bound for reading/writing a JSON working draft (guards against corrupted huge files). */
+        private const val MAX_DRAFT_BYTES = 16L * 1024L * 1024L
+    }
+}
+
+@Serializable
+private data class SerializedOdbSavedQuery(
+    val name: String,
+    val sql: String,
+)
+
+@Serializable
+private data class SerializedOdbWorkingDraft(
+    val version: Int = 1,
+    val tables: List<SerializedOdbTable> = emptyList(),
+    val savedQueries: List<SerializedOdbSavedQuery> = emptyList(),
+    val selectedTableName: String = "",
+    val sqlDraft: String = "",
+    val selectedFormId: String? = null,
+    val activeFormRecordIndex: Int = 0,
+    val formFieldDraft: List<String>? = null,
+    val selectedReportId: String? = null,
+) {
+    fun toDomain(): OdbWorkingDraft = OdbWorkingDraft(
+        tables = tables.map { t ->
+            OdbTableData(
+                name = t.name,
+                columns = t.columns.map { OdbColumnSpec(it.name, it.type, it.isPrimaryKey) },
+                rows = t.rows,
+            )
+        },
+        savedQueries = savedQueries.map { OdbSavedQuery(it.name, it.sql) },
+        selectedTableName = selectedTableName,
+        sqlDraft = sqlDraft,
+        selectedFormId = selectedFormId,
+        activeFormRecordIndex = activeFormRecordIndex.coerceAtLeast(0),
+        formFieldDraft = formFieldDraft,
+        selectedReportId = selectedReportId,
+    )
+}
+
+private fun OdbWorkingDraft.toSerialized(): SerializedOdbWorkingDraft = SerializedOdbWorkingDraft(
+    version = 1,
+    tables = tables.map { t ->
+        SerializedOdbTable(
+            name = t.name,
+            columns = t.columns.map { SerializedOdbColumn(it.name, it.type, it.isPrimaryKey) },
+            rows = t.rows,
+        )
+    },
+    savedQueries = savedQueries.map { SerializedOdbSavedQuery(it.name, it.sql) },
+    selectedTableName = selectedTableName,
+    sqlDraft = sqlDraft,
+    selectedFormId = selectedFormId,
+    activeFormRecordIndex = activeFormRecordIndex.coerceAtLeast(0),
+    formFieldDraft = formFieldDraft,
+    selectedReportId = selectedReportId,
+)

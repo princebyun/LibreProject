@@ -60,13 +60,13 @@ fun SelectionOverlayCanvas(
     val selectionFillColor = primaryColor.copy(alpha = 0.24f)
     val searchHighlightColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
     val graphicBorderColor = MaterialTheme.colorScheme.secondary
+    val graphicRotateColor = MaterialTheme.colorScheme.tertiary
     val surfaceColor = MaterialTheme.colorScheme.surface
 
     val density = LocalDensity.current
     val handleRadiusPx = with(density) { 10.dp.toPx() }
     val handleHitPaddingPx = with(density) { 18.dp.toPx() }
     val calcHandleHitRadiusPx = with(density) { CALC_HANDLE_HIT_RADIUS_DP.dp.toPx() }
-    val graphicRotateStemPx = with(density) { 26.dp.toPx() }
     val caretStrokePx = with(density) { 2.dp.toPx() }
     val minCaretHeightPx = with(density) { 16.dp.toPx() }
 
@@ -124,14 +124,17 @@ fun SelectionOverlayCanvas(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (down.isConsumed) return@awaitEachGesture
 
-                    val graphicHit = hitTestGraphicHandle(
-                        touchXPx = down.position.x,
-                        touchYPx = down.position.y,
-                        overlay = latestOverlay,
-                        viewportController = viewportController,
-                        rotateStemPx = graphicRotateStemPx,
-                        hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
-                    )
+                    val graphicHit = if (!latestIsReadOnly) {
+                        hitTestGraphicHandleTarget(
+                            touchXPx = down.position.x,
+                            touchYPx = down.position.y,
+                            overlay = latestOverlay,
+                            viewportController = viewportController,
+                            hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
+                        )
+                    } else {
+                        null
+                    }
                     val calcHit = if (graphicHit == null) {
                         hitTestCalcHandleTarget(
                             touchXPx = down.position.x,
@@ -144,14 +147,19 @@ fun SelectionOverlayCanvas(
                     } else {
                         null
                     }
-                    val hitKind = graphicHit ?: calcHit?.kind ?: hitTestWaterdropHandle(
-                        touchXPx = down.position.x,
-                        touchYPx = down.position.y,
-                        overlay = latestOverlay,
-                        viewportController = viewportController,
-                        handleRadiusPx = handleRadiusPx,
-                        hitPaddingPx = handleHitPaddingPx,
-                    ) ?: return@awaitEachGesture
+                    val waterdropHit = if (graphicHit == null && calcHit == null) {
+                        hitTestWaterdropHandleTarget(
+                            touchXPx = down.position.x,
+                            touchYPx = down.position.y,
+                            overlay = latestOverlay,
+                            viewportController = viewportController,
+                            handleRadiusPx = handleRadiusPx,
+                            hitPaddingPx = handleHitPaddingPx,
+                        )
+                    } else {
+                        null
+                    }
+                    val hitKind = graphicHit?.kind ?: calcHit?.kind ?: waterdropHit?.kind ?: return@awaitEachGesture
 
                     if (calcHit != null) {
                         // Calc cell handles (Plan B): leave down unconsumed so taps, double-taps,
@@ -230,23 +238,42 @@ fun SelectionOverlayCanvas(
                         return@awaitEachGesture
                     }
 
-                    // Writer waterdrop handles & graphic/shape handles: immediate capture (unchanged).
+                    // Graphic/shape handles & Writer waterdrop handles: immediate capture, anchored
+                    // on the exact handle/caret position so SdrView::PickHandle always hits the exact
+                    // knob and waterdrop grabs never jump by the bulb/touch-padding offset.
                     down.consume()
-                    val verticalLiftPx = if (graphicHit != null) 0f else handleRadiusPx * 1.4f
-
-                    var lastPos = down.position
-                    dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.DOWN, lastPos, verticalLiftPx)
+                    val rawAnchor = graphicHit?.knobCenter ?: waterdropHit!!.anchorPoint
+                    val dragAnchor = Offset(
+                        x = rawAnchor.x.coerceAtLeast(0f),
+                        y = rawAnchor.y.coerceAtLeast(0f),
+                    )
+                    var lastEnginePos = dragAnchor
+                    dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.DOWN, dragAnchor, verticalLiftPx = 0f)
                     try {
                         drag(down.id) { change ->
                             change.consume()
-                            lastPos = change.position
-                            dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.MOVE, lastPos, verticalLiftPx)
+                            lastEnginePos = computeAnchoredHandleDragPoint(
+                                anchorCenter = dragAnchor,
+                                downPosition = down.position,
+                                currentPosition = change.position,
+                            )
+                            dispatchDragPoint(
+                                hitKind,
+                                LokEngineGateway.TouchAction.MOVE,
+                                lastEnginePos,
+                                verticalLiftPx = 0f,
+                            )
                         }
                     } finally {
                         // Lifted, cancelled by the system, or the gesture scope itself was cancelled
                         // (recomposition with new keys, canvas leaving): the engine must always see the
                         // UP, or it keeps the handle grabbed, and the magnifier must not stay on screen.
-                        dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.UP, lastPos, verticalLiftPx)
+                        dispatchDragPoint(
+                            hitKind,
+                            LokEngineGateway.TouchAction.UP,
+                            lastEnginePos,
+                            verticalLiftPx = 0f,
+                        )
                     }
                 }
             },
@@ -364,43 +391,62 @@ fun SelectionOverlayCanvas(
             )
         }
 
-        // 4. Graphic / OLE / Shape bounding frame + 8 resize knobs + top rotation handle
-        resolveGraphicHandles(overlay, viewportController, graphicRotateStemPx)?.let { resolvedGraphic ->
+        // 4. Graphic / OLE / Shape bounding frame + engine-reported resize or rotate/shear handles
+        resolveGraphicHandles(overlay, viewportController)?.let { resolvedGraphic ->
             val rect = resolvedGraphic.bounds
+            val frameColor = if (resolvedGraphic.isRotateMode) graphicRotateColor else graphicBorderColor
             drawRect(
-                color = graphicBorderColor,
+                color = frameColor,
                 topLeft = Offset(rect.left, rect.top),
                 size = Size(rect.width, rect.height),
-                style = Stroke(width = 1.5.dp.toPx()),
+                style = Stroke(
+                    width = 1.5.dp.toPx(),
+                    pathEffect = if (resolvedGraphic.isRotateMode) {
+                        PathEffect.dashPathEffect(floatArrayOf(8f, 5f), 0f)
+                    } else {
+                        null
+                    },
+                ),
             )
-            val topCenter = Offset(rect.centerX, rect.top)
-            val rotateKnob = resolvedGraphic.knobs[SelectionHandleKind.GRAPHIC_ROTATE]
-            if (rotateKnob != null) {
+            // In native rotate mode, show the engine's Ref1 rotation pivot crosshair.
+            resolvedGraphic.rotationPivot?.let { pivot ->
+                val pivotRadius = 6.dp.toPx()
+                val arm = 10.dp.toPx()
+                drawCircle(color = surfaceColor, radius = pivotRadius, center = pivot)
+                drawCircle(
+                    color = graphicRotateColor,
+                    radius = pivotRadius,
+                    center = pivot,
+                    style = Stroke(width = 1.75.dp.toPx()),
+                )
                 drawLine(
-                    color = graphicBorderColor,
-                    start = topCenter,
-                    end = rotateKnob,
+                    color = graphicRotateColor,
+                    start = Offset(pivot.x - arm, pivot.y),
+                    end = Offset(pivot.x + arm, pivot.y),
                     strokeWidth = 1.5.dp.toPx(),
                 )
-                val rotateRadius = 6.dp.toPx()
-                drawCircle(color = surfaceColor, radius = rotateRadius, center = rotateKnob)
-                drawCircle(
-                    color = primaryColor,
-                    radius = rotateRadius,
-                    center = rotateKnob,
-                    style = Stroke(width = 2.dp.toPx()),
+                drawLine(
+                    color = graphicRotateColor,
+                    start = Offset(pivot.x, pivot.y - arm),
+                    end = Offset(pivot.x, pivot.y + arm),
+                    strokeWidth = 1.5.dp.toPx(),
                 )
             }
-            val knobRadius = 4.5.dp.toPx()
+            val resizeKnobRadius = 4.5.dp.toPx()
+            val rotateCornerRadius = 6.dp.toPx()
             for ((kind, knob) in resolvedGraphic.knobs) {
-                if (kind == SelectionHandleKind.GRAPHIC_ROTATE) continue
-                drawCircle(color = surfaceColor, radius = knobRadius, center = knob)
+                val isRotateCorner = resolvedGraphic.isRotateMode && isGraphicCornerHandle(kind)
+                val radius = if (isRotateCorner) rotateCornerRadius else resizeKnobRadius
+                drawCircle(color = surfaceColor, radius = radius, center = knob)
                 drawCircle(
-                    color = graphicBorderColor,
-                    radius = knobRadius,
+                    color = frameColor,
+                    radius = radius,
                     center = knob,
-                    style = Stroke(width = 1.5.dp.toPx()),
+                    style = Stroke(width = if (isRotateCorner) 2.25.dp.toPx() else 1.5.dp.toPx()),
                 )
+                if (isRotateCorner) {
+                    drawCircle(color = frameColor, radius = 2.dp.toPx(), center = knob)
+                }
             }
         }
 
@@ -478,6 +524,14 @@ private fun DrawScope.drawWaterdropHandle(
         center = Offset(cx, cy),
         style = Stroke(width = 1.dp.toPx()),
     )
+}
+
+private fun isGraphicCornerHandle(kind: SelectionHandleKind): Boolean = when (kind) {
+    SelectionHandleKind.GRAPHIC_NW,
+    SelectionHandleKind.GRAPHIC_NE,
+    SelectionHandleKind.GRAPHIC_SW,
+    SelectionHandleKind.GRAPHIC_SE -> true
+    else -> false
 }
 
 private const val CARET_BLINK_INTERVAL_MS = 530L

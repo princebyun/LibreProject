@@ -1,6 +1,8 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.GraphicHandleRole
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipPoint
 import com.libreproject.core.model.TwipRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -195,5 +197,63 @@ class LokSelectionCallbackParserTest {
         assertEquals(1, cursor.column)
         assertEquals(2, cursor.row)
         assertEquals("=SUM(A1:A2)", cursor.formulaText)
+    }
+
+    @Test
+    fun parseGraphicSelection_acceptsLok26TrailingJsonAndExtractsExactHandles() {
+        val payload = """
+            1000, 2000, 3000, 1500, 4500, {"id":"94812","type":1,"OrdNum":0,"isMathObject":true,"handles":{"kinds":{"rectangle":{"1":[{"id":0,"kind":1,"pointer":23,"point":{"x":1200,"y":1800}}],"2":[{"id":1,"kind":2,"pointer":21,"point":{"x":2500,"y":1900}}],"3":[{"id":2,"kind":3,"pointer":24,"point":{"x":3900,"y":2100}}],"4":[{"id":3,"kind":4,"pointer":22,"point":{"x":1100,"y":2750}}],"5":[{"id":4,"kind":5,"pointer":22,"point":{"x":3800,"y":2750}}],"6":[{"id":5,"kind":6,"pointer":24,"point":{"x":1050,"y":3400}}],"7":[{"id":6,"kind":7,"pointer":21,"point":{"x":2500,"y":3500}}],"8":[{"id":7,"kind":8,"pointer":23,"point":{"x":3950,"y":3600}}]}}}}
+        """.trimIndent()
+
+        val parsed = LokSelectionCallbackParser.parseGraphicSelection(payload)
+        assertTrue(parsed is LokSelectionCallbackParser.GraphicParseResult.Graphic)
+        val selection = (parsed as LokSelectionCallbackParser.GraphicParseResult.Graphic).selection
+        assertEquals(TwipRect(Twip(1000), Twip(2000), Twip(3000), Twip(1500)), selection.bounds)
+        assertEquals(4500, selection.rotationAngleHundredths)
+        assertTrue(selection.isChartOrOle)
+        assertEquals(8, selection.handles.size)
+        assertEquals(TwipPoint(Twip(1200), Twip(1800)), selection.handles[GraphicHandleRole.NW])
+        assertEquals(TwipPoint(Twip(3950), Twip(3600)), selection.handles[GraphicHandleRole.SE])
+
+        // Even if the trailing JSON is truncated/malformed, the leading bounds & angle still parse.
+        val truncated = LokSelectionCallbackParser.parseGraphicSelection("100, 200, 300, 400, 0, {\"id\":\"broken")
+        assertTrue(truncated is LokSelectionCallbackParser.GraphicParseResult.Graphic)
+        val fallback = (truncated as LokSelectionCallbackParser.GraphicParseResult.Graphic).selection
+        assertEquals(TwipRect(Twip(100), Twip(200), Twip(300), Twip(400)), fallback.bounds)
+        assertTrue(fallback.handles.isEmpty())
+        assertFalse(fallback.isRotateMode)
+        assertNull(fallback.rotationPivot)
+    }
+
+    @Test
+    fun parseGraphicSelection_detectsRotateModeFromRef1PivotAndLimitedWriterCorners() {
+        // 1. Standard SdrDragMode::Rotate emits SdrHdlKind::Ref1 ("12") in handles.kinds.others.
+        val rotatePayload = """
+            1000, 2000, 3000, 1500, 1500, {"id":"42","handles":{"kinds":{"rectangle":{"1":[{"id":0,"kind":1,"point":{"x":"1000","y":"2000"}}],"3":[{"id":2,"kind":3,"point":{"x":"4000","y":"2000"}}],"6":[{"id":5,"kind":6,"point":{"x":"1000","y":"3500"}}],"8":[{"id":7,"kind":8,"point":{"x":"4000","y":"3500"}}],"2":[{"id":1,"kind":2,"point":{"x":"2500","y":"2000"}}],"4":[{"id":3,"kind":4,"point":{"x":"1000","y":"2750"}}],"5":[{"id":4,"kind":5,"point":{"x":"4000","y":"2750"}}],"7":[{"id":6,"kind":7,"point":{"x":"2500","y":"3500"}}]},"others":{"12":[{"id":0,"kind":12,"point":{"x":"2500","y":"2750"}}]}}}}
+        """.trimIndent()
+        val rotateSelection = (LokSelectionCallbackParser.parseGraphicSelection(rotatePayload) as LokSelectionCallbackParser.GraphicParseResult.Graphic).selection
+        assertTrue(rotateSelection.isRotateMode)
+        assertEquals(TwipPoint(Twip(2500), Twip(2750)), rotateSelection.rotationPivot)
+        assertEquals(8, rotateSelection.handles.size)
+
+        // 2. Writer image (SwGrfNode, bLimitedRotation=true) omits Ref1 and edges, emitting strictly 4 corners.
+        val limitedRotatePayload = """
+            1000, 2000, 3000, 1500, 0, {"id":"99","handles":{"kinds":{"rectangle":{"1":[{"id":0,"kind":1,"point":{"x":1000,"y":2000}}],"3":[{"id":1,"kind":3,"point":{"x":4000,"y":2000}}],"6":[{"id":2,"kind":6,"point":{"x":1000,"y":3500}}],"8":[{"id":3,"kind":8,"point":{"x":4000,"y":3500}}]}}}}
+        """.trimIndent()
+        val limitedSelection = (LokSelectionCallbackParser.parseGraphicSelection(limitedRotatePayload) as LokSelectionCallbackParser.GraphicParseResult.Graphic).selection
+        assertTrue(limitedSelection.isRotateMode)
+        assertNull(limitedSelection.rotationPivot)
+        assertEquals(
+            setOf(GraphicHandleRole.NW, GraphicHandleRole.NE, GraphicHandleRole.SW, GraphicHandleRole.SE),
+            limitedSelection.handles.keys,
+        )
+
+        // 3. Mirror mode emits both Ref1 ("12") and Ref2 ("13") -> must not be misclassified as rotate mode.
+        val mirrorPayload = """
+            1000, 2000, 3000, 1500, 0, {"id":"77","handles":{"kinds":{"rectangle":{"1":[{"id":0,"kind":1,"point":{"x":1000,"y":2000}}],"2":[{"id":1,"kind":2,"point":{"x":2500,"y":2000}}]},"others":{"12":[{"id":0,"kind":12,"point":{"x":2500,"y":1800}}],"13":[{"id":1,"kind":13,"point":{"x":2500,"y":3700}}]}}}}
+        """.trimIndent()
+        val mirrorSelection = (LokSelectionCallbackParser.parseGraphicSelection(mirrorPayload) as LokSelectionCallbackParser.GraphicParseResult.Graphic).selection
+        assertFalse(mirrorSelection.isRotateMode)
+        assertNull(mirrorSelection.rotationPivot)
     }
 }

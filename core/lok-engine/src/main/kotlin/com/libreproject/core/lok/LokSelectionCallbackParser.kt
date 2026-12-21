@@ -1,16 +1,20 @@
 package com.libreproject.core.lok
 
 import com.libreproject.core.model.CellCursorState
+import com.libreproject.core.model.GraphicHandleRole
 import com.libreproject.core.model.GraphicSelectionState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipPoint
 import com.libreproject.core.model.TwipRect
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Pure parser and per-view state reducer for LibreOfficeKit cursor, text selection,
@@ -117,7 +121,11 @@ internal object LokSelectionCallbackParser {
 
     /**
      * Parses `LOK_CALLBACK_GRAPHIC_SELECTION`:
-     * `"x, y, width, height[, rotationAngleHundredths]"` or `"EMPTY"` / `"INVISIBLE"`.
+     * `"x, y, width, height[, rotationAngleHundredths[, {json extra info with handles}]]"`
+     * or `"EMPTY"` / `"INVISIBLE"`.
+     *
+     * LibreOffice 26.2 (`svdmrkv.cxx`) appends a JSON object carrying object metadata and exact
+     * `SdrHdl` coordinates (`handles.kinds.rectangle["1".."8"]`) after the 5th comma.
      */
     fun parseGraphicSelection(payload: String): GraphicParseResult {
         val trimmed = payload.trim()
@@ -127,16 +135,92 @@ internal object LokSelectionCallbackParser {
         ) {
             return GraphicParseResult.Clear
         }
-        val nums = parseLongs(trimmed)
+        val jsonStart = trimmed.indexOf('{')
+        val numericPrefix = if (jsonStart >= 0) {
+            trimmed.substring(0, jsonStart).trimEnd(',', ' ', '\t', '\r', '\n')
+        } else {
+            trimmed
+        }
+        val nums = parseLongs(numericPrefix)
         if (nums.size < 4 || nums[2] <= 0L || nums[3] <= 0L) {
             return GraphicParseResult.Ignored
         }
         val angle = nums.getOrNull(4)?.toInt() ?: 0
         val bounds = TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3]))
+        val extra = if (jsonStart >= 0) parseGraphicSelectionExtra(trimmed.substring(jsonStart)) else null
         return GraphicParseResult.Graphic(
-            GraphicSelectionState(bounds = bounds, rotationAngleHundredths = angle),
+            GraphicSelectionState(
+                bounds = bounds,
+                rotationAngleHundredths = angle,
+                isChartOrOle = extra?.isChartOrOle ?: false,
+                handles = extra?.handles.orEmpty(),
+                rotationPivot = extra?.rotationPivot,
+                isRotateMode = extra?.isRotateMode ?: false,
+            ),
         )
     }
+
+    private data class GraphicSelectionExtra(
+        val isChartOrOle: Boolean,
+        val handles: Map<GraphicHandleRole, TwipPoint>,
+        val rotationPivot: TwipPoint?,
+        val isRotateMode: Boolean,
+    )
+
+    private fun parseGraphicSelectionExtra(rawJson: String): GraphicSelectionExtra? {
+        val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
+        val isMath = (root["isMathObject"] as? JsonPrimitive)?.booleanOrNull == true
+        val handles = LinkedHashMap<GraphicHandleRole, TwipPoint>(8)
+        val kinds = (root["handles"] as? JsonObject)?.get("kinds") as? JsonObject
+        val rectangle = kinds?.get("rectangle") as? JsonObject
+        if (rectangle != null) {
+            for ((kindKey, role) in SDR_RECTANGLE_HANDLE_ROLES) {
+                parseFirstHandlePoint(rectangle[kindKey])?.let { handles[role] = it }
+            }
+        }
+        val others = kinds?.get("others") as? JsonObject
+        // SdrHdlKind::Ref1 = 12 (rotation pivot); Mirror mode also emits Ref2 = 13.
+        val hasRef2 = others?.get(SDR_HDL_KIND_REF2) != null
+        val rotationPivot = if (!hasRef2) parseFirstHandlePoint(others?.get(SDR_HDL_KIND_REF1)) else null
+        // Writer images (SwGrfNode, bLimitedRotation=true in svdmrkv.cxx) omit Ref1 and edge handles
+        // in SdrDragMode::Rotate, emitting strictly the 4 corner handles (1, 3, 6, 8).
+        val isLimitedRotationCornersOnly = handles.keys == ROTATION_CORNER_ROLES
+        return GraphicSelectionExtra(
+            isChartOrOle = isMath,
+            handles = handles,
+            rotationPivot = rotationPivot,
+            isRotateMode = rotationPivot != null || isLimitedRotationCornersOnly,
+        )
+    }
+
+    private fun parseFirstHandlePoint(kindEntry: kotlinx.serialization.json.JsonElement?): TwipPoint? {
+        val arr = kindEntry as? JsonArray ?: return null
+        val first = arr.firstOrNull() as? JsonObject ?: return null
+        val point = first["point"] as? JsonObject ?: return null
+        val x = (point["x"] as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.trim()?.toLongOrNull() }
+        val y = (point["y"] as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.trim()?.toLongOrNull() }
+        return if (x != null && y != null) TwipPoint(Twip(x), Twip(y)) else null
+    }
+
+    // Matches upstream include/svx/svdhdl.hxx SdrHdlKind::UpperLeft (1) .. LowerRight (8), Ref1 (12), Ref2 (13).
+    private const val SDR_HDL_KIND_REF1 = "12"
+    private const val SDR_HDL_KIND_REF2 = "13"
+    private val ROTATION_CORNER_ROLES: Set<GraphicHandleRole> = setOf(
+        GraphicHandleRole.NW,
+        GraphicHandleRole.NE,
+        GraphicHandleRole.SW,
+        GraphicHandleRole.SE,
+    )
+    private val SDR_RECTANGLE_HANDLE_ROLES: List<Pair<String, GraphicHandleRole>> = listOf(
+        "1" to GraphicHandleRole.NW,
+        "2" to GraphicHandleRole.N,
+        "3" to GraphicHandleRole.NE,
+        "4" to GraphicHandleRole.W,
+        "5" to GraphicHandleRole.E,
+        "6" to GraphicHandleRole.SW,
+        "7" to GraphicHandleRole.S,
+        "8" to GraphicHandleRole.SE,
+    )
 
     /**
      * Parses `LOK_CALLBACK_CELL_CURSOR` or `getCommandValues(".uno:CellCursor")`:

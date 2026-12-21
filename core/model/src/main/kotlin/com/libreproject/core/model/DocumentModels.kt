@@ -256,7 +256,6 @@ value class UnoCommand(val command: String) {
         val IMPRESS_RENAME_SLIDE = UnoCommand(".uno:RenamePage")
         val IMPRESS_HIDE_SLIDE = UnoCommand(".uno:HideSlide")
         val IMPRESS_SHOW_SLIDE = UnoCommand(".uno:ShowSlide")
-        val IMPRESS_MOVE_SLIDE = UnoCommand(".uno:MovePage")
         val IMPRESS_SLIDE_MASTER_PAGE = UnoCommand(".uno:SlideMasterPage")
         val IMPRESS_NORMAL_VIEW = UnoCommand(".uno:NormalMultiPaneGUI")
         val IMPRESS_NOTES_MODE = UnoCommand(".uno:NotesMode")
@@ -274,9 +273,11 @@ value class UnoCommand(val command: String) {
         val DRAW_INSERT_CONNECTOR = UnoCommand(".uno:Connector")
         val DRAW_INSERT_BEZIER = UnoCommand(".uno:Bezier_Unfilled")
         val DRAW_TOGGLE_BEZIER_MODE = UnoCommand(".uno:ToggleObjectBezierMode")
+        val TOGGLE_OBJECT_ROTATE_MODE = UnoCommand(".uno:ToggleObjectRotateMode")
         val DRAW_INSERT_LAYER = UnoCommand(".uno:InsertLayer")
         val DRAW_MODIFY_LAYER = UnoCommand(".uno:ModifyLayer")
         val DRAW_DELETE_LAYER = UnoCommand(".uno:DeleteLayer")
+        val DRAW_SWITCH_LAYER = UnoCommand(".uno:SwitchLayer")
         val DRAW_ALIGN_LEFT = UnoCommand(".uno:ObjectAlignLeft")
         val DRAW_ALIGN_CENTER = UnoCommand(".uno:AlignCenter")
         val DRAW_ALIGN_RIGHT = UnoCommand(".uno:ObjectAlignRight")
@@ -382,10 +383,32 @@ data class CellCursorState(
     val formulaText: String,
 )
 
+data class TwipPoint(
+    val x: Twip,
+    val y: Twip,
+)
+
+/** Standard 8-handle SdrHdl positions reported in `LOK_CALLBACK_GRAPHIC_SELECTION` JSON (`handles.kinds.rectangle`). */
+enum class GraphicHandleRole {
+    NW,
+    N,
+    NE,
+    W,
+    E,
+    SW,
+    S,
+    SE,
+}
+
 data class GraphicSelectionState(
     val bounds: TwipRect,
     val rotationAngleHundredths: Int = 0,
     val isChartOrOle: Boolean = false,
+    val handles: Map<GraphicHandleRole, TwipPoint> = emptyMap(),
+    /** Engine-reported `SdrHdlKind::Ref1` rotation pivot point when in `SdrDragMode::Rotate`. */
+    val rotationPivot: TwipPoint? = null,
+    /** True when LibreOffice's draw view is in `SdrDragMode::Rotate` (corner handles rotate). */
+    val isRotateMode: Boolean = rotationPivot != null,
 )
 
 data class RecentDocument(
@@ -675,6 +698,11 @@ data class DrawLayer(
     val name: String,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
+    /** Internal LibreOffice `SdrLayer` name (`"layout"`, `"controls"`, `"measurelines"`, or user name). */
+    val internalName: String = name,
+    /** 1-based `LayerTabBar` page id used by `.uno:SwitchLayer` (`WhatLayer`). */
+    val tabId: Int = 0,
+    val isStandard: Boolean = false,
 )
 
 data class PresentationStrokePoint(
@@ -720,6 +748,13 @@ data class ImpressDrawState(
     val thumbnailRevisions: Map<String, Int> = emptyMap(),
     val layers: List<DrawLayer> = DEFAULT_DRAW_LAYERS,
     val activeLayerIndex: Int = 0,
+    /**
+     * Layer index currently selected in LibreOffice's `LayerTabBar` (`GetCurPageId()`).
+     * `.uno:SwitchLayer` updates the active draw layer without moving `LayerTabBar`'s current tab,
+     * whereas `.uno:ModifyLayer` always modifies `LayerTabBar`'s current tab; tracking this prevents
+     * modifying or renaming the wrong layer.
+     */
+    val engineActiveTabLayerIndex: Int = 0,
     val slideshow: SlideshowState = SlideshowState(),
 ) {
     /** Current positions of the selected slides in [parts]; slides that no longer exist drop out. */
@@ -728,9 +763,9 @@ data class ImpressDrawState(
 
     companion object {
         val DEFAULT_DRAW_LAYERS: List<DrawLayer> = listOf(
-            DrawLayer(0, "Layout", isVisible = true, isLocked = false),
-            DrawLayer(1, "Controls", isVisible = true, isLocked = false),
-            DrawLayer(2, "Dimension Lines", isVisible = true, isLocked = false),
+            DrawLayer(0, "Layout", isVisible = true, isLocked = false, internalName = "layout", tabId = 1, isStandard = true),
+            DrawLayer(1, "Controls", isVisible = true, isLocked = false, internalName = "controls", tabId = 4, isStandard = true),
+            DrawLayer(2, "Dimension Lines", isVisible = true, isLocked = false, internalName = "measurelines", tabId = 5, isStandard = true),
         )
     }
 }

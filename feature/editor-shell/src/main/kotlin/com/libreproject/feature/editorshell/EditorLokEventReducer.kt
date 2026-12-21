@@ -44,8 +44,23 @@ internal object EditorLokEventReducer {
             } else {
                 current.calcState
             }
+            val prevGraphic = current.selectionOverlay.graphicSelection
+            val nextGraphic = event.overlay.graphicSelection
+            val nextRotateMode = when {
+                nextGraphic == null -> false
+                nextGraphic.isRotateMode -> true
+                // Engine dropped Ref1 (left SdrDragMode::Rotate back to SdrDragMode::Move).
+                prevGraphic?.rotationPivot != null && nextGraphic.rotationPivot == null -> false
+                else -> current.isGraphicRotateMode
+            }
+            val reconciledOverlay = if (nextGraphic != null && nextGraphic.isRotateMode != nextRotateMode) {
+                event.overlay.copy(graphicSelection = nextGraphic.copy(isRotateMode = nextRotateMode))
+            } else {
+                event.overlay
+            }
             current.copy(
-                selectionOverlay = event.overlay,
+                selectionOverlay = reconciledOverlay,
+                isGraphicRotateMode = nextRotateMode,
                 searchBarState = nextSearch,
                 calcState = nextCalc,
             )
@@ -136,6 +151,20 @@ internal object EditorLokEventReducer {
                     frozenRowCount = if (boolVal) current.calcState.frozenRowCount else 0,
                 ),
             )
+            UnoCommand.TOGGLE_OBJECT_ROTATE_MODE -> {
+                val activeGraphic = current.selectionOverlay.graphicSelection
+                val effectiveRotate = boolVal || activeGraphic?.rotationPivot != null
+                current.copy(
+                    isGraphicRotateMode = effectiveRotate,
+                    selectionOverlay = if (activeGraphic != null) {
+                        current.selectionOverlay.copy(
+                            graphicSelection = activeGraphic.copy(isRotateMode = effectiveRotate),
+                        )
+                    } else {
+                        current.selectionOverlay
+                    },
+                )
+            }
             else -> current.copy(formattingState = applyFormattingState(current, command, trimmed, boolVal))
         }
     }

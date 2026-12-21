@@ -15,6 +15,7 @@ class UnoDialogPolicyTest {
             UnoCommand.HYPERLINK_DIALOG,
             UnoCommand.CALC_FORMAT_CELL_DIALOG,
             UnoCommand.IMPRESS_SLIDE_TRANSITION,
+            UnoCommand.DRAW_DELETE_LAYER,
             UnoCommand.SIGNATURE_DIALOG,
         ).forEach { command ->
             assertTrue(command.command, UnoDialogPolicy.opensUnbundledDialog(command))
@@ -35,6 +36,30 @@ class UnoDialogPolicyTest {
         assertFalse(UnoDialogPolicy.opensUnbundledDialog(UnoCommand.INSERT_SYMBOL, mapOf("Symbols" to UnoArgValue.Str("§"))))
         assertTrue(UnoDialogPolicy.opensUnbundledDialog(UnoCommand.CALC_PROTECT_SHEET))
         assertFalse(UnoDialogPolicy.opensUnbundledDialog(UnoCommand.CALC_PROTECT_SHEET, mapOf("Protect" to UnoArgValue.Bool(true))))
+        assertTrue(UnoDialogPolicy.opensUnbundledDialog(UnoCommand.DRAW_INSERT_LAYER))
+        assertFalse(
+            UnoDialogPolicy.opensUnbundledDialog(
+                UnoCommand.DRAW_INSERT_LAYER,
+                mapOf(
+                    "LayerName" to UnoArgValue.Str("Notes"),
+                    "IsVisible" to UnoArgValue.Bool(true),
+                    "IsLocked" to UnoArgValue.Bool(false),
+                    "IsPrintable" to UnoArgValue.Bool(true),
+                ),
+            ),
+        )
+        assertTrue(UnoDialogPolicy.opensUnbundledDialog(UnoCommand.DRAW_MODIFY_LAYER))
+        assertFalse(
+            UnoDialogPolicy.opensUnbundledDialog(
+                UnoCommand.DRAW_MODIFY_LAYER,
+                mapOf(
+                    "LayerName" to UnoArgValue.Str("layout"),
+                    "IsVisible" to UnoArgValue.Bool(false),
+                    "IsLocked" to UnoArgValue.Bool(false),
+                    "IsPrintable" to UnoArgValue.Bool(true),
+                ),
+            ),
+        )
     }
 
     @Test

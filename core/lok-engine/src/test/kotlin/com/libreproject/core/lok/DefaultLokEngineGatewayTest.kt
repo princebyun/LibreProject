@@ -1055,11 +1055,163 @@ class DefaultLokEngineGatewayTest {
         gateway.closeSession(session.sessionId)
     }
 
+    @Test
+    fun movePart_selectsSingleSlideMovesUsingAfterSemanticsAndRefreshesParts() = runTest {
+        val sampleFile = tempFolder.newFile("deck.odp").apply { writeText("deck") }
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.PRESENTATION
+            partNamesByIndex += listOf("Slide 1", "Slide 2", "Slide 3")
+            partHashesByIndex += listOf("h0", "h1", "h2")
+            currentPart = 0
+            reportedSize = longArrayOf(15_874L, 8_929L)
+            onMoveSelectedParts = { position, _ ->
+                // Simulate moving Slide 3 (idx 2) before Slide 1 (position = -1) or Slide 1 (idx 0) after Slide 3 (position = 2).
+                val selectedIdx = lastSelectedPartIndex
+                if (selectedIdx in partNamesByIndex.indices) {
+                    val movedName = partNamesByIndex.removeAt(selectedIdx)
+                    val movedHash = partHashesByIndex.removeAt(selectedIdx)
+                    val insertAt = if (position < 0) 0 else position.coerceIn(0, partNamesByIndex.size)
+                    partNamesByIndex.add(insertAt, movedName)
+                    partHashesByIndex.add(insertAt, movedHash)
+                }
+            }
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = gateway.openSession(
+            sessionId = SessionId("s-move"),
+            workingFilePath = sampleFile.absolutePath,
+            displayName = "deck.odp",
+            mimeType = "application/vnd.oasis.opendocument.presentation",
+            originUriRaw = sampleFile.toURI().toString(),
+        ).getOrThrow()
+
+        // Moving later: 0 -> 2 expects moveSelectedParts(position = 2, duplicate = false).
+        gateway.events.test {
+            gateway.movePart(session.sessionId, fromIndex = 0, toIndex = 2).getOrThrow()
+            val partsEvt = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(listOf("Slide 2", "Slide 3", "Slide 1"), partsEvt.parts.map { it.name })
+            assertEquals(2, partsEvt.currentPart)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("MOVE:2:false"), fakeBackend.partMoveCalls)
+        assertEquals(
+            listOf("SELECT:0:0", "SELECT:1:0", "SELECT:2:0", "SELECT:0:1"),
+            fakeBackend.partSelectCalls,
+        )
+
+        // Moving earlier: 2 -> 0 expects moveSelectedParts(position = -1, duplicate = false).
+        fakeBackend.partSelectCalls.clear()
+        fakeBackend.partMoveCalls.clear()
+        gateway.events.test {
+            gateway.movePart(session.sessionId, fromIndex = 2, toIndex = 0).getOrThrow()
+            val partsEvt = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(listOf("Slide 1", "Slide 2", "Slide 3"), partsEvt.parts.map { it.name })
+            assertEquals(0, partsEvt.currentPart)
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("MOVE:-1:false"), fakeBackend.partMoveCalls)
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun setClientZoom_forwardsScaleAndRequeriesCalcCellCursorAndSize() = runTest {
+        val sampleFile = tempFolder.newFile("zoom.ods").apply { writeText("sheet") }
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex += "Sheet1"
+            partHashesByIndex += "s0"
+            currentPart = 0
+            reportedSize = longArrayOf(22_000L, 18_000L)
+            commandValuesResponses[".uno:CellCursor"] = """{"commandValues": "2600, 520, 1280, 256, 2, 2"}"""
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = gateway.openSession(
+            sessionId = SessionId("s-zoom"),
+            workingFilePath = sampleFile.absolutePath,
+            displayName = "zoom.ods",
+            mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+            originUriRaw = sampleFile.toURI().toString(),
+        ).getOrThrow()
+
+        // Seed an active cell cursor at 100% zoom, then simulate zoom-dependent rounding change.
+        fakeBackend.emitNativeCallback(session.sessionId.value, 0, LokCallbackType.CELL_CURSOR, "2560, 512, 1280, 256, 2, 2")
+        fakeBackend.reportedSize = longArrayOf(22_400L, 18_200L)
+
+        gateway.events.test {
+            gateway.setClientZoom(session.sessionId, 256, 256, 1920, 1920)
+            val sizeEvt = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(Twip(22_400L), sizeEvt.sizeTwips.width)
+            val selEvt = awaitItem() as LokCallbackEvent.SelectionChanged
+            assertEquals(Twip(2600L), selEvt.overlay.cellCursor?.bounds?.x)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("ZOOM:256x256->1920x1920"), fakeBackend.clientViewportCalls)
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun setClientVisibleArea_extendsCalcSheetWhenNearEdgeAndSkipsHeadersWhenMidSheet() = runTest {
+        val sampleFile = tempFolder.newFile("scroll.ods").apply { writeText("sheet") }
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex += "Sheet1"
+            partHashesByIndex += "s0"
+            currentPart = 0
+            reportedSize = longArrayOf(20_000L, 15_000L)
+            onGetCommandValues = { cmd ->
+                if (cmd.startsWith(".uno:ViewRowColumnHeaders?")) {
+                    reportedSize = longArrayOf(32_000L, 28_000L)
+                    "{}"
+                } else {
+                    null
+                }
+            }
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = gateway.openSession(
+            sessionId = SessionId("s-vis"),
+            workingFilePath = sampleFile.absolutePath,
+            displayName = "scroll.ods",
+            mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+            originUriRaw = sampleFile.toURI().toString(),
+        ).getOrThrow()
+
+        // Mid-sheet visible area: forwards setClientVisibleArea without querying headers.
+        gateway.setClientVisibleArea(session.sessionId, TwipRect(Twip(0), Twip(0), Twip(4000), Twip(3000)))
+        assertEquals(listOf("VIS:0,0,4000,3000"), fakeBackend.clientViewportCalls)
+        assertTrue(fakeBackend.queriedCommands.none { it.startsWith(".uno:ViewRowColumnHeaders") })
+
+        // Approaching the bottom-right edge triggers ViewRowColumnHeaders and grows document size.
+        gateway.events.test {
+            gateway.setClientVisibleArea(session.sessionId, TwipRect(Twip(15_000), Twip(11_500), Twip(4000), Twip(3000)))
+            val sizeEvt = awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged
+            assertEquals(Twip(32_000L), sizeEvt.sizeTwips.width)
+            assertEquals(Twip(28_000L), sizeEvt.sizeTwips.height)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(
+            fakeBackend.queriedCommands.any {
+                it == ".uno:ViewRowColumnHeaders?x=15000&y=11500&width=4000&height=3000"
+            },
+        )
+        gateway.closeSession(session.sessionId)
+    }
+
     private class FakeLokNativeBackend : LokNativeBackend {
         private var nextHandle = 101L
         val closedHandles = mutableListOf<Long>()
         val trimmedLevels = mutableListOf<Int>()
         val selectionCalls = mutableListOf<String>()
+        val partSelectCalls = mutableListOf<String>()
+        val partMoveCalls = mutableListOf<String>()
+        val clientViewportCalls = mutableListOf<String>()
+        val queriedCommands = mutableListOf<String>()
+        var lastSelectedPartIndex: Int = -1
         val openPasswords = mutableListOf<String?>()
         val openReadOnlyFlags = mutableListOf<Boolean>()
         val commandOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -1082,6 +1234,8 @@ class DefaultLokEngineGatewayTest {
         var onCloseDocument: ((Long) -> Unit)? = null
         var onTrimMemory: ((Int) -> Unit)? = null
         var onSetPart: ((Int) -> Unit)? = null
+        var onMoveSelectedParts: ((Int, Boolean) -> Unit)? = null
+        var onGetCommandValues: ((String) -> String?)? = null
         val commandValuesResponses = mutableMapOf<String, String?>()
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
@@ -1129,10 +1283,33 @@ class DefaultLokEngineGatewayTest {
 
         override fun setPart(docHandle: Long, partIndex: Int) {
             commandOrder += "PART:$partIndex"
+            currentPart = partIndex
             onSetPart?.invoke(partIndex)
         }
-        override fun getCommandValues(docHandle: Long, command: String): String? =
-            commandValuesResponses[command]
+        override fun selectPart(docHandle: Long, partIndex: Int, selectMode: Int) {
+            partSelectCalls += "SELECT:$partIndex:$selectMode"
+            if (selectMode == 1) lastSelectedPartIndex = partIndex
+        }
+        override fun moveSelectedParts(docHandle: Long, position: Int, duplicate: Boolean) {
+            partMoveCalls += "MOVE:$position:$duplicate"
+            onMoveSelectedParts?.invoke(position, duplicate)
+        }
+        override fun setClientZoom(
+            docHandle: Long,
+            tilePixelWidth: Int,
+            tilePixelHeight: Int,
+            tileTwipWidth: Int,
+            tileTwipHeight: Int,
+        ) {
+            clientViewportCalls += "ZOOM:${tilePixelWidth}x${tilePixelHeight}->${tileTwipWidth}x${tileTwipHeight}"
+        }
+        override fun setClientVisibleArea(docHandle: Long, xTwip: Int, yTwip: Int, widthTwip: Int, heightTwip: Int) {
+            clientViewportCalls += "VIS:$xTwip,$yTwip,$widthTwip,$heightTwip"
+        }
+        override fun getCommandValues(docHandle: Long, command: String): String? {
+            queriedCommands += command
+            return onGetCommandValues?.invoke(command) ?: commandValuesResponses[command]
+        }
         override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) {
             commandOrder += "UNO:$command"
         }

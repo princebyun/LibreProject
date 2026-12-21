@@ -6,16 +6,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.DefaultDispatcher
 import com.libreproject.core.data.OdbDatabaseRepository
+import com.libreproject.core.data.OdbWorkingCopyStore
+import com.libreproject.core.data.OdbWorkingDraft
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbDatabaseDocument
 import com.libreproject.core.model.OdbSavedQuery
 import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
+import com.libreproject.core.model.SessionId
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -111,6 +115,8 @@ sealed interface BaseStudioIntent {
     data class AppendFormRecord(val tableName: String, val values: List<String>) : BaseStudioIntent
     data class SelectReport(val reportId: String) : BaseStudioIntent
     data object SaveDatabase : BaseStudioIntent
+    /** Triggered on `ON_STOP` so unsaved Base edits are checkpointed before Android can kill the process. */
+    data object OnAppBackgrounded : BaseStudioIntent
 
     /** Back gesture / toolbar back: closes directly when clean, otherwise asks first. */
     data object RequestClose : BaseStudioIntent
@@ -129,13 +135,19 @@ sealed interface BaseStudioSideEffect {
 @HiltViewModel
 class BaseStudioViewModel @Inject constructor(
     private val repository: OdbDatabaseRepository,
+    private val workingCopyStore: OdbWorkingCopyStore,
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private var sqlJob: Job? = null
+    private var idleCheckpointJob: Job? = null
 
     /** The database this ViewModel holds (or is loading); survives Activity recreation with it. */
     private var requestedUri: DocumentUri? = null
+    private var activeSessionId: SessionId? = null
+    private var originBaselineModifiedMillis: Long = 0L
+    private var lastCheckpointedDraft: OdbWorkingDraft? = null
+    private var sessionClosedCleanly: Boolean = false
 
     private val _uiState = MutableStateFlow<BaseStudioUiState>(BaseStudioUiState.Loading)
     val uiState: StateFlow<BaseStudioUiState> = _uiState.asStateFlow()
@@ -191,8 +203,14 @@ class BaseStudioViewModel @Inject constructor(
                         isDirty = true,
                     )
                 }
+                syncDraftCheckpointSchedule()
             }
-            is BaseStudioIntent.UpdateSqlDraft -> updateLoaded { it.copy(sqlDraft = intent.sql) }
+            is BaseStudioIntent.UpdateSqlDraft -> {
+                updateLoaded { it.copy(sqlDraft = intent.sql) }
+                if ((_uiState.value as? BaseStudioUiState.Loaded)?.hasUnsavedChanges == true) {
+                    syncDraftCheckpointSchedule()
+                }
+            }
             BaseStudioIntent.RunSqlQuery -> {
                 val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
                 executeSqlAsync(
@@ -237,26 +255,36 @@ class BaseStudioViewModel @Inject constructor(
                         isDirty = true,
                     )
                 }
+                syncDraftCheckpointSchedule()
             }
-            is BaseStudioIntent.SelectForm -> updateLoaded {
-                it.copy(selectedFormId = intent.formId, activeFormRecordIndex = 0, formFieldDraft = null)
+            is BaseStudioIntent.SelectForm -> {
+                updateLoaded {
+                    it.copy(selectedFormId = intent.formId, activeFormRecordIndex = 0, formFieldDraft = null)
+                }
+                syncDraftCheckpointSchedule()
             }
-            is BaseStudioIntent.NavigateFormRecord -> updateLoaded {
-                it.copy(activeFormRecordIndex = intent.recordIndex.coerceAtLeast(0), formFieldDraft = null)
+            is BaseStudioIntent.NavigateFormRecord -> {
+                updateLoaded {
+                    it.copy(activeFormRecordIndex = intent.recordIndex.coerceAtLeast(0), formFieldDraft = null)
+                }
+                syncDraftCheckpointSchedule()
             }
-            is BaseStudioIntent.UpdateFormField -> updateLoaded { loaded ->
-                val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) }
-                    ?: return@updateLoaded loaded
-                if (intent.columnIndex !in table.columns.indices) return@updateLoaded loaded
-                val committed = normalizeRow(
-                    table.rows.getOrNull(intent.recordIndex).orEmpty(),
-                    table.columns.size,
-                )
-                val nextDraft = normalizeRow(loaded.formFieldDraft ?: committed, table.columns.size).toMutableList()
-                nextDraft[intent.columnIndex] = intent.value
-                loaded.copy(
-                    formFieldDraft = if (nextDraft == committed) null else nextDraft,
-                )
+            is BaseStudioIntent.UpdateFormField -> {
+                updateLoaded { loaded ->
+                    val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) }
+                        ?: return@updateLoaded loaded
+                    if (intent.columnIndex !in table.columns.indices) return@updateLoaded loaded
+                    val committed = normalizeRow(
+                        table.rows.getOrNull(intent.recordIndex).orEmpty(),
+                        table.columns.size,
+                    )
+                    val nextDraft = normalizeRow(loaded.formFieldDraft ?: committed, table.columns.size).toMutableList()
+                    nextDraft[intent.columnIndex] = intent.value
+                    loaded.copy(
+                        formFieldDraft = if (nextDraft == committed) null else nextDraft,
+                    )
+                }
+                syncDraftCheckpointSchedule()
             }
             is BaseStudioIntent.SaveFormRecord -> {
                 mutateTable(intent.tableName) { table ->
@@ -282,6 +310,7 @@ class BaseStudioViewModel @Inject constructor(
             }
             is BaseStudioIntent.SelectReport -> updateLoaded { it.copy(selectedReportId = intent.reportId) }
             BaseStudioIntent.SaveDatabase -> persistCurrentDatabase(closeOnSuccess = false)
+            BaseStudioIntent.OnAppBackgrounded -> checkpointOnBackground()
             BaseStudioIntent.RequestClose -> requestClose()
             BaseStudioIntent.SaveAndClose -> {
                 updateLoaded { it.copy(showUnsavedChangesDialog = false) }
@@ -289,7 +318,7 @@ class BaseStudioViewModel @Inject constructor(
             }
             BaseStudioIntent.DiscardAndClose -> {
                 updateLoaded { it.copy(showUnsavedChangesDialog = false) }
-                _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+                closeSessionCleanAndFinish()
             }
             BaseStudioIntent.DismissUnsavedChangesDialog -> updateLoaded { it.copy(showUnsavedChangesDialog = false) }
         }
@@ -298,12 +327,32 @@ class BaseStudioViewModel @Inject constructor(
     private fun requestClose() {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded
         when {
-            loaded == null -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+            loaded == null -> closeSessionCleanAndFinish()
             // Leaving now could cancel the write half-way; let it finish first.
             loaded.isSaving -> _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_notice_saving_wait))
             loaded.hasUnsavedChanges -> updateLoaded { it.copy(showUnsavedChangesDialog = true) }
-            else -> _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+            else -> closeSessionCleanAndFinish()
         }
+    }
+
+    private fun closeSessionCleanAndFinish() {
+        idleCheckpointJob?.cancel()
+        idleCheckpointJob = null
+        lastCheckpointedDraft = null
+        sessionClosedCleanly = true
+        val sessionId = activeSessionId
+        val uri = requestedUri
+        if (sessionId != null && uri != null) {
+            val title = (_uiState.value as? BaseStudioUiState.Loaded)?.document?.summary?.displayName.orEmpty()
+            workingCopyStore.releaseSessionInBackground(
+                sessionId = sessionId,
+                originUri = uri,
+                displayName = title,
+                originBaselineModifiedMillis = originBaselineModifiedMillis,
+                unsavedDraft = null,
+            )
+        }
+        _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
     }
 
     private fun loadDatabase(uri: DocumentUri) {
@@ -313,20 +362,54 @@ class BaseStudioViewModel @Inject constructor(
         if (uri == requestedUri && _uiState.value !is BaseStudioUiState.Error) return
         requestedUri = uri
         sqlJob?.cancel()
+        idleCheckpointJob?.cancel()
+        idleCheckpointJob = null
+        sessionClosedCleanly = false
         viewModelScope.launch {
             _uiState.value = BaseStudioUiState.Loading
             repository.openDatabase(uri)
-                .onSuccess { doc ->
-                    val firstTable = doc.tables.firstOrNull()?.name.orEmpty()
-                    val initialSql = doc.savedQueries.firstOrNull()?.sql
-                        ?: if (firstTable.isNotEmpty()) "SELECT * FROM $firstTable" else ""
-                    _uiState.value = BaseStudioUiState.Loaded(
+                .onSuccess { originDoc ->
+                    val acquired = workingCopyStore.openOrRecoverSession(uri, originDoc)
+                    activeSessionId = acquired.sessionId
+                    originBaselineModifiedMillis = acquired.originBaselineModifiedMillis
+                    val doc = acquired.document
+                    val draft = acquired.recoveredDraft
+                    val selectedTable = draft?.selectedTableName
+                        ?.takeIf { name -> doc.tables.any { it.name.equals(name, ignoreCase = true) } }
+                        ?: doc.tables.firstOrNull()?.name.orEmpty()
+                    val initialSql = draft?.sqlDraft?.takeIf { it.isNotEmpty() }
+                        ?: doc.savedQueries.firstOrNull()?.sql
+                        ?: if (selectedTable.isNotEmpty()) "SELECT * FROM $selectedTable" else ""
+                    val selectedFormId = draft?.selectedFormId
+                        ?.takeIf { id -> doc.forms.any { it.id == id } }
+                        ?: doc.forms.firstOrNull()?.id
+                    val selectedReportId = draft?.selectedReportId
+                        ?.takeIf { id -> doc.reports.any { it.id == id } }
+                        ?: doc.reports.firstOrNull()?.id
+                    val recoveredRecordIdx = draft?.activeFormRecordIndex?.coerceAtLeast(0) ?: 0
+                    val recoveredFormDraft = draft?.formFieldDraft
+                    val tablesOrQueriesChanged = acquired.recoveredFromCrash &&
+                        (doc.tables != originDoc.tables || doc.savedQueries != originDoc.savedQueries)
+                    val loadedState = BaseStudioUiState.Loaded(
                         document = doc,
-                        selectedTableName = firstTable,
+                        selectedTableName = selectedTable,
                         sqlDraft = initialSql,
-                        selectedFormId = doc.forms.firstOrNull()?.id,
-                        selectedReportId = doc.reports.firstOrNull()?.id,
+                        selectedFormId = selectedFormId,
+                        activeFormRecordIndex = recoveredRecordIdx,
+                        formFieldDraft = recoveredFormDraft,
+                        selectedReportId = selectedReportId,
+                        isDirty = tablesOrQueriesChanged || (acquired.recoveredFromCrash && recoveredFormDraft == null),
                     )
+                    lastCheckpointedDraft = draft
+                    _uiState.value = loadedState
+                    when {
+                        acquired.recoveredFromCrash -> {
+                            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovered_notice))
+                        }
+                        acquired.corruptDraftQuarantined -> {
+                            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovery_corrupt_notice))
+                        }
+                    }
                 }
                 .onFailure { err ->
                     _uiState.value = BaseStudioUiState.Error(err.message)
@@ -342,27 +425,44 @@ class BaseStudioViewModel @Inject constructor(
             _uiState.value = committedState
         }
         val savedDocument = committedState.document
+        idleCheckpointJob?.cancel()
+        idleCheckpointJob = null
         viewModelScope.launch {
             updateLoaded { it.copy(isSaving = true) }
             repository.saveDatabase(savedDocument)
                 .onSuccess {
                     var stillDirty = false
+                    var remainingDraft: OdbWorkingDraft? = null
                     updateLoaded { current ->
                         // Edits made while the write was running are not in the file: stay dirty.
-                        stillDirty = current.document != savedDocument || current.hasUnsavedFormDraft
-                        current.copy(isSaving = false, isDirty = current.document != savedDocument)
+                        val docChanged = current.document != savedDocument
+                        val nextState = current.copy(isSaving = false, isDirty = docChanged)
+                        stillDirty = nextState.hasUnsavedChanges
+                        remainingDraft = if (stillDirty) nextState.toWorkingDraft() else null
+                        nextState
                     }
+                    val sessionId = activeSessionId
+                    if (sessionId != null) {
+                        originBaselineModifiedMillis = workingCopyStore.markSavedToOrigin(
+                            sessionId = sessionId,
+                            originUri = savedDocument.uri,
+                            displayName = savedDocument.summary.displayName,
+                            remainingUnsavedDraft = remainingDraft,
+                        )
+                    }
+                    lastCheckpointedDraft = remainingDraft
                     _sideEffects.trySend(BaseStudioSideEffect.ShowSavedNotice)
                     if (closeOnSuccess) {
                         if (stillDirty) {
                             updateLoaded { it.copy(showUnsavedChangesDialog = true) }
                         } else {
-                            _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
+                            closeSessionCleanAndFinish()
                         }
                     }
                 }
                 .onFailure { err ->
                     updateLoaded { it.copy(isSaving = false) }
+                    syncDraftCheckpointSchedule()
                     val detail = err.message?.takeIf { it.isNotBlank() }
                     _sideEffects.trySend(
                         if (detail != null) {
@@ -410,6 +510,7 @@ class BaseStudioViewModel @Inject constructor(
                 isDirty = true,
             )
         }
+        syncDraftCheckpointSchedule()
     }
 
     private fun executeSqlAsync(
@@ -423,10 +524,12 @@ class BaseStudioViewModel @Inject constructor(
             val (updatedDoc, result) = withContext(defaultDispatcher) {
                 repository.executeSql(snapshot, sql)
             }
+            var appliedMutation = false
             updateLoaded { current ->
                 if (allowMutation) {
                     val mutated = !result.isError && updatedDoc.tables != snapshot.tables
                     val canApplyMutation = mutated && current.document == snapshot
+                    appliedMutation = canApplyMutation
                     current.copy(
                         document = if (canApplyMutation) updatedDoc else current.document,
                         lastQueryResult = result,
@@ -440,8 +543,102 @@ class BaseStudioViewModel @Inject constructor(
                     )
                 }
             }
+            if (appliedMutation) {
+                syncDraftCheckpointSchedule()
+            }
         }
     }
+
+    private fun syncDraftCheckpointSchedule() {
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+        val sessionId = activeSessionId ?: return
+        val uri = requestedUri ?: return
+        if (!loaded.hasUnsavedChanges) {
+            idleCheckpointJob?.cancel()
+            idleCheckpointJob = null
+            if (lastCheckpointedDraft != null) {
+                lastCheckpointedDraft = null
+                viewModelScope.launch {
+                    workingCopyStore.clearDraftWhileOpen(sessionId, uri)
+                }
+            }
+            return
+        }
+        idleCheckpointJob?.cancel()
+        idleCheckpointJob = viewModelScope.launch {
+            delay(AUTO_CHECKPOINT_IDLE_DELAY_MS)
+            val current = _uiState.value as? BaseStudioUiState.Loaded ?: return@launch
+            if (!current.hasUnsavedChanges || sessionClosedCleanly) return@launch
+            val draft = current.toWorkingDraft()
+            if (draft == lastCheckpointedDraft) return@launch
+            workingCopyStore.checkpointDraft(
+                sessionId = sessionId,
+                originUri = uri,
+                displayName = current.document.summary.displayName,
+                originBaselineModifiedMillis = originBaselineModifiedMillis,
+                draft = draft,
+            ).onSuccess {
+                lastCheckpointedDraft = draft
+            }
+        }
+    }
+
+    private fun checkpointOnBackground() {
+        idleCheckpointJob?.cancel()
+        idleCheckpointJob = null
+        if (sessionClosedCleanly) return
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+        val sessionId = activeSessionId ?: return
+        val uri = requestedUri ?: return
+        if (!loaded.hasUnsavedChanges) return
+        val draft = loaded.toWorkingDraft()
+        if (draft == lastCheckpointedDraft) return
+        lastCheckpointedDraft = draft
+        workingCopyStore.checkpointDraftInBackground(
+            sessionId = sessionId,
+            originUri = uri,
+            displayName = loaded.document.summary.displayName,
+            originBaselineModifiedMillis = originBaselineModifiedMillis,
+            draft = draft,
+        )
+    }
+
+    override fun onCleared() {
+        releaseSessionOnTeardown()
+        super.onCleared()
+    }
+
+    /**
+     * Hands the Base session to [OdbWorkingCopyStore]'s process-scoped teardown instead of blocking
+     * the main thread. Unsaved edits are checkpointed as `STATE_CLOSED_UNFLUSHED` for recovery.
+     */
+    internal fun releaseSessionOnTeardown() {
+        idleCheckpointJob?.cancel()
+        idleCheckpointJob = null
+        if (sessionClosedCleanly) return
+        val sessionId = activeSessionId ?: return
+        val uri = requestedUri ?: return
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded
+        val unsavedDraft = loaded?.takeIf { it.hasUnsavedChanges }?.toWorkingDraft()
+        workingCopyStore.releaseSessionInBackground(
+            sessionId = sessionId,
+            originUri = uri,
+            displayName = loaded?.document?.summary?.displayName.orEmpty(),
+            originBaselineModifiedMillis = originBaselineModifiedMillis,
+            unsavedDraft = unsavedDraft,
+        )
+    }
+
+    private fun BaseStudioUiState.Loaded.toWorkingDraft(): OdbWorkingDraft = OdbWorkingDraft(
+        tables = document.tables,
+        savedQueries = document.savedQueries,
+        selectedTableName = selectedTableName,
+        sqlDraft = sqlDraft,
+        selectedFormId = selectedFormId,
+        activeFormRecordIndex = activeFormRecordIndex,
+        formFieldDraft = formFieldDraft,
+        selectedReportId = selectedReportId,
+    )
 
     private fun updateLoaded(transform: (BaseStudioUiState.Loaded) -> BaseStudioUiState.Loaded) {
         _uiState.update { current ->
@@ -451,6 +648,10 @@ class BaseStudioViewModel @Inject constructor(
 
     private fun normalizeRow(values: List<String>, colCount: Int): List<String> =
         List(colCount) { idx -> values.getOrElse(idx) { "" } }
+
+    companion object {
+        const val AUTO_CHECKPOINT_IDLE_DELAY_MS: Long = 5_000L
+    }
 }
 
 /**

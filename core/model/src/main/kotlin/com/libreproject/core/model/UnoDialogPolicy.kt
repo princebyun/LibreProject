@@ -53,6 +53,9 @@ object UnoDialogPolicy {
         ".uno:FormatLine",
         ".uno:FormatArea",
         ".uno:InsertPageNumber",
+        // DrawViewShell::DeleteActualLayer() always runs a synchronous Yes/No MessageDialog
+        // (unbundled messagedialog.ui) and asserts on standard layers.
+        ".uno:DeleteLayer",
         // StarMath dialogs
         ".uno:ChangeFont",
         ".uno:ChangeFontSize",

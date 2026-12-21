@@ -233,6 +233,9 @@
     <string name="suite_draw_shape_connector">커넥터</string>
     <string name="suite_draw_shape_bezier">베지어</string>
     <string name="suite_draw_bezier_points">점 편집</string>
+    <string name="suite_draw_rotate_mode">회전</string>
+    <string name="suite_graphic_selected_badge">객체 선택됨</string>
+    <string name="suite_graphic_rotate_hint">모서리 핸들을 끌어 회전</string>
     <string name="suite_draw_align_btn">정렬·배분</string>
     <string name="suite_draw_align_left">왼쪽 맞춤</string>
     <string name="suite_draw_align_center">가로 가운데</string>

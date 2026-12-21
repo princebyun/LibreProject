@@ -1,6 +1,7 @@
 package com.libreproject.core.canvas
 
 import android.view.Choreographer
+import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SessionId
@@ -111,10 +112,13 @@ internal class TileRenderScheduler(
     private val cancelPendingTiles: (SessionId, Int, TwipRect) -> Unit,
     private val scope: CoroutineScope,
     private val onTilesVisualChanged: () -> Unit,
+    private val onClientZoomChanged: (SessionId, tilePx: Int, tileTwips: Int) -> Unit = { _, _, _ -> },
+    private val onClientVisibleAreaChanged: (SessionId, TwipRect) -> Unit = { _, _ -> },
     private val frameScheduler: FrameDispatchScheduler = ChoreographerFrameScheduler(),
     private val maxRetries: Int = DEFAULT_MAX_TILE_RETRIES,
     private val retryDelayBaseMs: Long = DEFAULT_RETRY_DELAY_BASE_MS,
     private val zoomSettleDelayMs: Long = DEFAULT_ZOOM_SETTLE_DELAY_MS,
+    private val visibleAreaSyncDelayMs: Long = DEFAULT_VISIBLE_AREA_SYNC_DELAY_MS,
 ) {
     private val inFlightKeys = ConcurrentHashMap.newKeySet<TileKey>()
     private val retryPendingKeys = ConcurrentHashMap.newKeySet<TileKey>()
@@ -132,6 +136,10 @@ internal class TileRenderScheduler(
 
     private var lastCancelledZoomMilli: Int = -1
     private var lastCancelledPrefetchBounds: TwipRect = TwipRect.EMPTY
+    private var lastSentClientZoomTilePx: Int = -1
+    private var lastSentClientZoomTileTwips: Int = -1
+    private var lastSentVisibleArea: TwipRect = TwipRect.EMPTY
+    private var visibleAreaSyncJob: Job? = null
 
     /**
      * True while fingers pinch. Every pinch frame changes the zoom, so requesting the exact-zoom grid
@@ -211,6 +219,9 @@ internal class TileRenderScheduler(
         // Not a reason to retry failed tiles: panning does not change their content, and clearing the
         // budget here on every pan frame let a tile that keeps failing be requested again each frame.
         val snap = viewportController.currentSnapshot()
+        if (snap.viewportWidthPx > 0 && snap.viewportHeightPx > 0) {
+            syncClientZoomAndVisibleArea(snap)
+        }
         // Keep the 1-tile prefetch ring alive while panning so prefetched tiles are not cancelled every frame.
         val prefetchBounds = viewportController.prefetchDocumentTwipRect(ringTiles = 1)
         if (snap.zoomMilli != lastCancelledZoomMilli || prefetchBounds != lastCancelledPrefetchBounds) {
@@ -220,6 +231,38 @@ internal class TileRenderScheduler(
         }
         // Not scheduleDispatch(): a settle pass mid-pinch must dispatch, not be deferred again.
         scheduleDispatchNow()
+    }
+
+    private fun syncClientZoomAndVisibleArea(snap: ViewportSnapshot) {
+        val tilePx = viewportController.tileSizePx.coerceAtLeast(1)
+        val tileTwips = TwipConverter.pxToTwip(tilePx.toDouble(), snap.dpi, snap.zoomMilli)
+            .value
+            .coerceIn(1L, Int.MAX_VALUE.toLong())
+            .toInt()
+        if (tilePx != lastSentClientZoomTilePx || tileTwips != lastSentClientZoomTileTwips) {
+            lastSentClientZoomTilePx = tilePx
+            lastSentClientZoomTileTwips = tileTwips
+            onClientZoomChanged(session.sessionId, tilePx, tileTwips)
+        }
+        val visibleRect = viewportController.visibleDocumentTwipRect()
+        if (visibleRect.isEmpty || visibleRect == lastSentVisibleArea) return
+        if (lastSentVisibleArea.isEmpty || visibleAreaSyncDelayMs <= 0L) {
+            visibleAreaSyncJob?.cancel()
+            visibleAreaSyncJob = null
+            lastSentVisibleArea = visibleRect
+            onClientVisibleAreaChanged(session.sessionId, visibleRect)
+        } else {
+            visibleAreaSyncJob?.cancel()
+            visibleAreaSyncJob = scope.launch {
+                delay(visibleAreaSyncDelayMs)
+                if (!active || !documentConfigured) return@launch
+                val currentVisible = viewportController.visibleDocumentTwipRect()
+                if (!currentVisible.isEmpty && currentVisible != lastSentVisibleArea) {
+                    lastSentVisibleArea = currentVisible
+                    onClientVisibleAreaChanged(session.sessionId, currentVisible)
+                }
+            }
+        }
     }
 
     /** Marks cached and in-flight tiles intersecting [dirtyRect] stale and requests them again. */
@@ -290,6 +333,8 @@ internal class TileRenderScheduler(
         zoomGestureActive = false
         zoomSettleJob?.cancel()
         zoomSettleJob = null
+        visibleAreaSyncJob?.cancel()
+        visibleAreaSyncJob = null
         frameScheduler.cancel()
         inFlightKeys.clear()
         retryPendingKeys.clear()
@@ -387,5 +432,8 @@ internal class TileRenderScheduler(
 
         /** A pinch held still this long gets its exact-zoom tiles without lifting the fingers. */
         const val DEFAULT_ZOOM_SETTLE_DELAY_MS = 150L
+
+        /** Coalesces rapid pan/fling frames before reporting the client visible area to LOK. */
+        const val DEFAULT_VISIBLE_AREA_SYNC_DELAY_MS = 100L
     }
 }

@@ -364,6 +364,141 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
     }
 
+    override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> = runCatching {
+        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
+        val count = record.parts.size
+        require(fromIndex in 0 until count && toIndex in 0 until count) {
+            "Part move out of range: $fromIndex -> $toIndex (count=$count)"
+        }
+        if (fromIndex == toIndex) return@runCatching
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            throw UnsupportedOperationException("Reordering slides requires the full LibreOffice engine")
+        }
+        // SdDrawDocument::MovePages(nTargetPage, ...) inserts AFTER nTargetPage (-1 = before slide 0).
+        val targetPosition = if (toIndex < fromIndex) toIndex - 1 else toIndex
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            for (idx in 0 until count) {
+                nativeBackend.selectPart(record.docHandle, idx, 0)
+            }
+            nativeBackend.selectPart(record.docHandle, fromIndex, 1)
+            nativeBackend.moveSelectedParts(record.docHandle, targetPosition, duplicate = false)
+            nativeBackend.setPart(record.docHandle, toIndex)
+            record.currentPartIndex = toIndex
+            refreshNativeParts(record)
+        }
+        emitPartsChanged(sessionId, ViewId(0), record)
+    }
+
+    override suspend fun setClientZoom(
+        sessionId: SessionId,
+        tilePixelWidth: Int,
+        tilePixelHeight: Int,
+        tileTwipWidth: Int,
+        tileTwipHeight: Int,
+    ) {
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) return
+        if (tilePixelWidth <= 0 || tilePixelHeight <= 0 || tileTwipWidth <= 0 || tileTwipHeight <= 0) return
+        val record = sessions[sessionId] ?: return
+        var sizeChanged = false
+        var refreshedCellCursorPayload: String? = null
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            if (!record.isOpen) return@execute
+            nativeBackend.setClientZoom(
+                docHandle = record.docHandle,
+                tilePixelWidth = tilePixelWidth,
+                tilePixelHeight = tilePixelHeight,
+                tileTwipWidth = tileTwipWidth,
+                tileTwipHeight = tileTwipHeight,
+            )
+            if (record.family == DocumentFamily.CALC) {
+                nativeBackend.getDocumentSizeTwips(record.docHandle)
+                    ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+                    ?.let { dims ->
+                        val nextSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(dims[0]), Twip(dims[1]))
+                        if (nextSize != record.sizeTwips) {
+                            record.sizeTwips = nextSize
+                            sizeChanged = true
+                        }
+                    }
+                if (record.selectionReducers[ViewId(0)]?.currentState()?.cellCursor != null) {
+                    refreshedCellCursorPayload = nativeBackend.getCommandValues(
+                        record.docHandle,
+                        CALC_CELL_CURSOR_COMMAND,
+                    )
+                }
+            }
+        }
+        if (sizeChanged) {
+            emitEvent(
+                LokCallbackEvent.DocumentSizeOrPartsChanged(
+                    sessionId = sessionId,
+                    viewId = ViewId(0),
+                    sizeTwips = record.sizeTwips,
+                    currentPart = record.currentPartIndex,
+                    parts = record.parts,
+                ),
+            )
+        }
+        refreshedCellCursorPayload?.let { payload ->
+            callbackRouter.route(
+                sessionId = sessionId,
+                viewId = ViewId(0),
+                record = record,
+                callbackType = LokCallbackType.CELL_CURSOR,
+                payload = payload,
+            )
+        }
+    }
+
+    override suspend fun setClientVisibleArea(sessionId: SessionId, visibleRect: TwipRect) {
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) return
+        if (visibleRect.width.value <= 0L || visibleRect.height.value <= 0L) return
+        val record = sessions[sessionId] ?: return
+        val x = visibleRect.x.value.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val y = visibleRect.y.value.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val w = visibleRect.width.value.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        val h = visibleRect.height.value.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        var sizeExpanded = false
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            if (!record.isOpen) return@execute
+            nativeBackend.setClientVisibleArea(record.docHandle, x, y, w, h)
+            if (record.family == DocumentFamily.CALC) {
+                val curWidth = record.sizeTwips.width.value
+                val curHeight = record.sizeTwips.height.value
+                val nearRightEdge = x.toLong() + w.toLong() >= (curWidth - w.toLong() / 2L).coerceAtLeast(0L)
+                val nearBottomEdge = y.toLong() + h.toLong() >= (curHeight - h.toLong() / 2L).coerceAtLeast(0L)
+                if (nearRightEdge || nearBottomEdge) {
+                    // Without sc_print_twips_msgs, ScTabView::getRowColumnHeaders is the path that
+                    // calls lcl_ExtendTiledDimension to grow MaxTiledCol/MaxTiledRow past ~20x50.
+                    nativeBackend.getCommandValues(
+                        record.docHandle,
+                        "$VIEW_ROW_COLUMN_HEADERS_COMMAND?x=$x&y=$y&width=$w&height=$h",
+                    )
+                    nativeBackend.getDocumentSizeTwips(record.docHandle)
+                        ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+                        ?.let { dims ->
+                            val nextSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(dims[0]), Twip(dims[1]))
+                            if (nextSize != record.sizeTwips) {
+                                record.sizeTwips = nextSize
+                                sizeExpanded = true
+                            }
+                        }
+                }
+            }
+        }
+        if (sizeExpanded) {
+            emitEvent(
+                LokCallbackEvent.DocumentSizeOrPartsChanged(
+                    sessionId = sessionId,
+                    viewId = ViewId(0),
+                    sizeTwips = record.sizeTwips,
+                    currentPart = record.currentPartIndex,
+                    parts = record.parts,
+                ),
+            )
+        }
+    }
+
     override suspend fun renderTileToBitmap(
         sessionId: SessionId,
         key: TileKey,
@@ -729,6 +864,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private companion object {
         const val EVENT_BUFFER_CAPACITY = 512
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
+        const val VIEW_ROW_COLUMN_HEADERS_COMMAND = ".uno:ViewRowColumnHeaders"
         const val VIEW_ANNOTATIONS_COMMAND = ".uno:ViewAnnotations"
 
         val UNDO_REDO_UNO_COMMANDS = setOf(UnoCommand.UNDO.command, UnoCommand.REDO.command)
@@ -742,7 +878,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
             UnoCommand.IMPRESS_DELETE_SLIDE.command,
             UnoCommand.IMPRESS_DUPLICATE_SLIDE.command,
             UnoCommand.IMPRESS_RENAME_SLIDE.command,
-            UnoCommand.IMPRESS_MOVE_SLIDE.command,
         )
     }
 }

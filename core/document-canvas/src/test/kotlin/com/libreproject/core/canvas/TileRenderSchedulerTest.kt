@@ -433,4 +433,60 @@ class TileRenderSchedulerTest {
         assertFalse(frames.runFrameIfScheduled())
         scheduler.close()
     }
+
+    @Test
+    fun clientZoomAndVisibleArea_syncOnConfigureDebouncedOnPanAndHeldDuringPinch() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(24_000L), Twip(24_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256)
+        val frames = ManualFrameScheduler()
+        val zoomReports = mutableListOf<Pair<Int, Int>>()
+        val visibleReports = mutableListOf<TwipRect>()
+        val executor = FakeTileRenderExecutor { _, _, _ -> TileRenderOutcome.COMMITTED }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            onClientZoomChanged = { _, tilePx, tileTwips -> zoomReports += tilePx to tileTwips },
+            onClientVisibleAreaChanged = { _, rect -> visibleReports += rect },
+            frameScheduler = frames,
+            zoomSettleDelayMs = 150L,
+            visibleAreaSyncDelayMs = 100L,
+        )
+        controller.setRevisionListener { scheduler.onViewportTransformed() }
+        controller.updateViewportSize(widthPx = 512, heightPx = 512, fitWidthIfUnset = false)
+        controller.configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true, initialZoomMilli = 1000)
+
+        // Initial configure reports both zoom (256px = 3840 twips at 96 DPI 100%) and visible area immediately.
+        scheduler.markDocumentConfigured(session)
+        assertEquals(listOf(256 to 3840), zoomReports)
+        assertEquals(1, visibleReports.size)
+
+        // Rapid pan frames coalesce into one visible-area report after debounce, and never resend identical zoom.
+        repeat(4) {
+            controller.panBy(deltaXPx = -64f, deltaYPx = -32f)
+            advanceTimeBy(20L)
+        }
+        runCurrent()
+        assertEquals(1, zoomReports.size)
+        assertEquals(1, visibleReports.size)
+
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(1, zoomReports.size)
+        assertEquals(2, visibleReports.size)
+        assertTrue(visibleReports.last().x.value > 0L)
+
+        // Pinch gesture defers client zoom until the gesture ends, then sends once with the settled tile twips.
+        scheduler.beginZoomGesture()
+        controller.zoomAt(2.0f, 256f, 256f)
+        runCurrent()
+        assertEquals(1, zoomReports.size)
+        scheduler.endZoomGesture()
+        assertEquals(2, zoomReports.size)
+        assertEquals(256 to 1920, zoomReports.last())
+        scheduler.close()
+    }
 }

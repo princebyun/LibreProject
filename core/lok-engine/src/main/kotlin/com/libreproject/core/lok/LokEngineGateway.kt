@@ -146,6 +146,28 @@ interface LokEngineGateway {
 
     suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit>
 
+    /** Moves a slide/page from [fromIndex] to 0-based [toIndex] via LOK `selectPart` + `moveSelectedParts`. */
+    suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> =
+        Result.failure(UnsupportedOperationException("movePart not supported"))
+
+    /**
+     * Synchronizes the engine view's tile pixel-to-twip scale (`setClientZoom`) so Calc cell
+     * cursors/mouse hits and Writer in-place OLE hit-testing match the client's rendered tile zoom.
+     */
+    suspend fun setClientZoom(
+        sessionId: SessionId,
+        tilePixelWidth: Int,
+        tilePixelHeight: Int,
+        tileTwipWidth: Int,
+        tileTwipHeight: Int,
+    ) {}
+
+    /**
+     * Reports the client's currently visible document area in twips (`setClientVisibleArea`),
+     * updating PageUp/PageDown offsets, shape insertion placement, and Calc tiled-area expansion.
+     */
+    suspend fun setClientVisibleArea(sessionId: SessionId, visibleRect: TwipRect) {}
+
     /** Renders a tile into an `ARGB_8888` [Bitmap] (the only tile path: see `TileRenderScheduler`). */
     suspend fun renderTileToBitmap(
         sessionId: SessionId,

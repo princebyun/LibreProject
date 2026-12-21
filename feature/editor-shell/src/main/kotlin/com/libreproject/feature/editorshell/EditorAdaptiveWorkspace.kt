@@ -32,6 +32,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.GraphicSelectionContextualBar
 import com.libreproject.feature.suite.InPlaceOleContextualBar
 import com.libreproject.feature.suite.WriterFormattingBar
 import com.libreproject.feature.suite.calc.CalcFormulaBar
@@ -120,6 +121,8 @@ internal fun EditorAdaptiveWorkspace(
                     onToggleBezierMode = { onIntent(EditorIntent.ToggleBezierMode) },
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
                     onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
+                    isGraphicRotateMode = uiState.isGraphicRotateMode,
+                    onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
                 )
                 HorizontalDivider()
             } else if (!isMath && !session.isReadOnly && showRibbon) {
@@ -147,6 +150,21 @@ internal fun EditorAdaptiveWorkspace(
                 onApplyMathMarkup = { onIntent(EditorIntent.CommitStarMathMarkup(it)) },
                 onExitOleEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
                 onMathCursorChange = { onIntent(EditorIntent.UpdateStarMathCursor(it)) },
+            )
+            HorizontalDivider()
+        }
+
+        val showGraphicRotateBar = !isImpressOrDraw &&
+            !isMath &&
+            !session.isReadOnly &&
+            !showInPlaceOleBar &&
+            !uiState.isInPlaceOleActive &&
+            uiState.selectionOverlay.graphicSelection != null
+        if (showGraphicRotateBar) {
+            GraphicSelectionContextualBar(
+                isRotateMode = uiState.isGraphicRotateMode,
+                isReadOnly = session.isReadOnly,
+                onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
             )
             HorizontalDivider()
         }

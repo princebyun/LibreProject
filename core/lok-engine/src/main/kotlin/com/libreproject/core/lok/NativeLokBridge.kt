@@ -83,6 +83,16 @@ internal interface LokNativeBackend {
     ): Boolean = false
 
     fun setPart(docHandle: Long, partIndex: Int)
+    fun selectPart(docHandle: Long, partIndex: Int, selectMode: Int) {}
+    fun moveSelectedParts(docHandle: Long, position: Int, duplicate: Boolean) {}
+    fun setClientZoom(
+        docHandle: Long,
+        tilePixelWidth: Int,
+        tilePixelHeight: Int,
+        tileTwipWidth: Int,
+        tileTwipHeight: Int,
+    ) {}
+    fun setClientVisibleArea(docHandle: Long, xTwip: Int, yTwip: Int, widthTwip: Int, heightTwip: Int) {}
     fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean)
     fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int)
     fun setTextSelection(docHandle: Long, type: Int, xTwip: Int, yTwip: Int) {}
@@ -309,6 +319,32 @@ internal class NativeLokBridge @Inject constructor(
         nativeSetPart(docHandle, partIndex)
     }
 
+    override fun selectPart(docHandle: Long, partIndex: Int, selectMode: Int) {
+        ensureLibraryLoaded()
+        nativeSelectPart(docHandle, partIndex, selectMode)
+    }
+
+    override fun moveSelectedParts(docHandle: Long, position: Int, duplicate: Boolean) {
+        ensureLibraryLoaded()
+        nativeMoveSelectedParts(docHandle, position, duplicate)
+    }
+
+    override fun setClientZoom(
+        docHandle: Long,
+        tilePixelWidth: Int,
+        tilePixelHeight: Int,
+        tileTwipWidth: Int,
+        tileTwipHeight: Int,
+    ) {
+        ensureLibraryLoaded()
+        nativeSetClientZoom(docHandle, tilePixelWidth, tilePixelHeight, tileTwipWidth, tileTwipHeight)
+    }
+
+    override fun setClientVisibleArea(docHandle: Long, xTwip: Int, yTwip: Int, widthTwip: Int, heightTwip: Int) {
+        ensureLibraryLoaded()
+        nativeSetClientVisibleArea(docHandle, xTwip, yTwip, widthTwip, heightTwip)
+    }
+
     override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) {
         ensureLibraryLoaded()
         nativePostUnoCommand(docHandle, command, argsJson, notifyWhenFinished)
@@ -412,6 +448,22 @@ internal class NativeLokBridge @Inject constructor(
     ): Boolean
 
     private external fun nativeSetPart(docHandle: Long, partIndex: Int)
+    private external fun nativeSelectPart(docHandle: Long, partIndex: Int, selectMode: Int)
+    private external fun nativeMoveSelectedParts(docHandle: Long, position: Int, duplicate: Boolean)
+    private external fun nativeSetClientZoom(
+        docHandle: Long,
+        tilePixelWidth: Int,
+        tilePixelHeight: Int,
+        tileTwipWidth: Int,
+        tileTwipHeight: Int,
+    )
+    private external fun nativeSetClientVisibleArea(
+        docHandle: Long,
+        xTwip: Int,
+        yTwip: Int,
+        widthTwip: Int,
+        heightTwip: Int,
+    )
     private external fun nativePostUnoCommand(
         docHandle: Long,
         command: String,

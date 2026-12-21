@@ -3,13 +3,23 @@ package com.libreproject.feature.basestudio
 import app.cash.turbine.test
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.OdbDatabaseRepository
+import com.libreproject.core.data.OdbWorkingCopyStore
 import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.SampleDocumentCreator
+import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.data.db.RecentDocumentDao
+import com.libreproject.core.data.db.RecentDocumentEntity
+import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -65,9 +75,10 @@ class BaseStudioViewModelTest {
         }
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val repo = OdbDatabaseRepository(connector, testDispatcher)
+        val workingStore = OdbWorkingCopyStore(connector, InMemoryRecentDao(), InMemoryJournalDao(), testDispatcher)
         val odbUri = creator.createNewDocument(DocumentFamily.BASE, "Warehouse").getOrThrow()
 
-        val vm = BaseStudioViewModel(repo, testDispatcher)
+        val vm = BaseStudioViewModel(repo, workingStore, testDispatcher)
         vm.onIntent(BaseStudioIntent.Load(odbUri))
         advanceUntilIdle()
 
@@ -283,7 +294,81 @@ class BaseStudioViewModelTest {
         assertEquals(listOf(listOf("태블릿")), afterQuery.lastQueryResult!!.rows)
     }
 
+    @Test
+    fun processDeathAfterOnAppBackgrounded_recoversTableQuerySqlAndFormDraftInFreshViewModel() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("CrashRecovery")
+
+        // Edit table, save a SQL query, edit SQL draft, and leave an unsubmitted form field draft.
+        vm.onIntent(BaseStudioIntent.AppendFormRecord("ITEMS", listOf("9", "Mechanical Pad", "Accessory", "7", "55000")))
+        vm.onIntent(BaseStudioIntent.UpdateSqlDraft("SELECT NAME FROM ITEMS WHERE QTY < 10"))
+        vm.onIntent(BaseStudioIntent.SaveCurrentQuery("LowQty"))
+        vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 3, columnIndex = 1, value = "Mechanical Pad Pro"))
+
+        // ON_STOP checkpoints immediately without waiting for the 5s idle timer.
+        vm.onIntent(BaseStudioIntent.OnAppBackgrounded)
+        advanceUntilIdle()
+
+        // Simulate Android killing the process: instantiate a brand-new ViewModel with the same disk/DB.
+        val recoveredVm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
+        recoveredVm.sideEffects.test {
+            recoveredVm.onIntent(BaseStudioIntent.Load(odbUri))
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_recovered_notice), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        val state = recoveredVm.uiState.value as BaseStudioUiState.Loaded
+        assertTrue(state.isDirty)
+        assertTrue(state.hasUnsavedFormDraft)
+        assertEquals(4, state.document.tables.first { it.name == "ITEMS" }.rows.size)
+        assertTrue(state.document.savedQueries.any { it.name == "LowQty" })
+        assertEquals("SELECT NAME FROM ITEMS WHERE QTY < 10", state.sqlDraft)
+        assertEquals("Mechanical Pad Pro", state.formFieldDraft?.get(1))
+
+        // Saving clears the recovery draft so reopening a third time starts completely clean.
+        recoveredVm.onIntent(BaseStudioIntent.SaveAndClose)
+        advanceUntilIdle()
+        val afterSaveVm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
+        afterSaveVm.sideEffects.test {
+            afterSaveVm.onIntent(BaseStudioIntent.Load(odbUri))
+            advanceUntilIdle()
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        val cleanState = afterSaveVm.uiState.value as BaseStudioUiState.Loaded
+        assertFalse(cleanState.hasUnsavedChanges)
+        assertEquals("Mechanical Pad Pro", cleanState.document.tables.first { it.name == "ITEMS" }.rows[3][1])
+    }
+
+    @Test
+    fun idleAutoCheckpoint_persistsUnsavedEditsAndDiscardDeletesRecoveryDraft() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("IdleCheckpoint")
+
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("12", "USB Hub", "Accessory", "6", "32000")))
+        // Advance past the 5s idle debounce so the draft is written automatically.
+        advanceTimeBy(BaseStudioViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 100L)
+        advanceUntilIdle()
+
+        // Reopening in a fresh ViewModel recovers the auto-checkpointed row.
+        val recoveredVm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
+        recoveredVm.onIntent(BaseStudioIntent.Load(odbUri))
+        advanceUntilIdle()
+        assertEquals(4, (recoveredVm.uiState.value as BaseStudioUiState.Loaded).activeTable!!.rows.size)
+
+        // Discarding deletes the working draft so a subsequent open returns to the original 3 rows.
+        recoveredVm.onIntent(BaseStudioIntent.DiscardAndClose)
+        advanceUntilIdle()
+
+        val freshVm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
+        freshVm.onIntent(BaseStudioIntent.Load(odbUri))
+        advanceUntilIdle()
+        val freshState = freshVm.uiState.value as BaseStudioUiState.Loaded
+        assertFalse(freshState.hasUnsavedChanges)
+        assertEquals(3, freshState.activeTable!!.rows.size)
+    }
+
     private lateinit var repoFor: OdbDatabaseRepository
+    private lateinit var storeFor: OdbWorkingCopyStore
 
     private suspend fun kotlinx.coroutines.test.TestScope.loadedStudio(title: String): Pair<BaseStudioViewModel, DocumentUri> {
         val workDir = tempFolder.newFolder("base_$title", "working_sessions")
@@ -304,9 +389,66 @@ class BaseStudioViewModelTest {
         }
         val odbUri = SampleDocumentCreator(connector, testDispatcher).createNewDocument(DocumentFamily.BASE, title).getOrThrow()
         repoFor = OdbDatabaseRepository(connector, testDispatcher)
-        val vm = BaseStudioViewModel(repoFor, testDispatcher)
+        storeFor = OdbWorkingCopyStore(connector, InMemoryRecentDao(), InMemoryJournalDao(), testDispatcher)
+        val vm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
         vm.onIntent(BaseStudioIntent.Load(odbUri))
         advanceUntilIdle()
         return vm to odbUri
+    }
+
+    private class InMemoryRecentDao : RecentDocumentDao {
+        private val items = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
+        override fun observeAll(): Flow<List<RecentDocumentEntity>> = items
+        override suspend fun upsert(entity: RecentDocumentEntity) {
+            items.value = items.value.filterNot { it.uriRaw == entity.uriRaw } + entity
+        }
+        override suspend fun setPinned(uriRaw: String, pinned: Boolean) {
+            items.value = items.value.map { if (it.uriRaw == uriRaw) it.copy(isPinned = pinned) else it }
+        }
+        override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) {
+            items.value = items.value.map { if (it.uriRaw == uriRaw) it.copy(fileSizeBytes = fileSizeBytes) else it }
+        }
+        override suspend fun deleteByUri(uriRaw: String) {
+            items.value = items.value.filterNot { it.uriRaw == uriRaw }
+        }
+    }
+
+    private class InMemoryJournalDao : SessionJournalDao {
+        private val entries = MutableStateFlow<Map<String, SessionJournalEntity>>(emptyMap())
+        override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? =
+            entries.value.values
+                .filter { it.originUriRaw == originUriRaw && it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN }
+                .maxByOrNull { it.lastCheckpointMillis }
+
+        override fun observePendingRecoveryUris(): Flow<List<String>> = entries.map { map ->
+            map.values
+                .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
+                .map { it.originUriRaw }
+        }
+
+        override suspend fun findRecoverableSessionIds(): List<String> =
+            entries.value.values
+                .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
+                .map { it.sessionId }
+
+        override suspend fun upsert(entity: SessionJournalEntity) {
+            entries.value = entries.value + (entity.sessionId to entity)
+        }
+
+        override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
+            val cur = entries.value[sessionId] ?: return
+            entries.value = entries.value + (
+                sessionId to cur.copy(state = state, lastCheckpointMillis = timestamp, hasUnflushedChanges = unflushed)
+                )
+        }
+
+        override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) {
+            val cur = entries.value[sessionId] ?: return
+            entries.value = entries.value + (sessionId to cur.copy(originLastModifiedMillis = originModifiedMillis))
+        }
+
+        override suspend fun delete(sessionId: String) {
+            entries.value = entries.value - sessionId
+        }
     }
 }

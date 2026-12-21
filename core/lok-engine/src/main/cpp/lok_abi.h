@@ -202,8 +202,8 @@ struct _LibreOfficeKitDocumentClass {
     void* renderShapeSelection;
     void* postWindowGestureEvent;
     void* createViewWithOptions;
-    void* selectPart;
-    void* moveSelectedParts;
+    void (*selectPart)(LibreOfficeKitDocument* pThis, int nPart, int nSelect);
+    void (*moveSelectedParts)(LibreOfficeKitDocument* pThis, int nPosition, bool bDuplicate);
     void* resizeWindow;
     void* getClipboard;
     void* setClipboard;
@@ -213,6 +213,23 @@ struct _LibreOfficeKitDocumentClass {
         LibreOfficeKitDocument* pThis,
         unsigned long long int nLOKWindowId,
         const char* pArguments);
+    // Slots 58..73 matching upstream libreoffice-26.2.7.3 (verified against desktop_lib ABI test).
+    void* renderFontOrientation;
+    void* paintWindowForView;
+    void* completeFunction;
+    void* setWindowTextSelection;
+    void* sendFormFieldEvent;
+    void* setBlockedCommandList;
+    void* renderSearchResult;
+    void* sendContentControlEvent;
+    void* getSelectionTypeAndText;
+    void* getDataArea;
+    void* getEditMode;
+    void* setViewTimezone;
+    void* setAccessibilityState;
+    void* getA11yFocusedParagraph;
+    void* getA11yCaretPosition;
+    void (*setViewReadOnly)(LibreOfficeKitDocument* pThis, int nId, const bool readOnly);
 };
 
 typedef LibreOfficeKit* (*LokInit2Fn)(const char* pInstallPath, const char* pUserProfileUrl);
@@ -281,5 +298,8 @@ static_assert(offsetof(_LibreOfficeKitClass, sendDialogEvent) == 14 * sizeof(voi
 static_assert(offsetof(_LibreOfficeKitClass, trimMemory) == 18 * sizeof(void*), "Office::trimMemory slot mismatch");
 static_assert(offsetof(_LibreOfficeKitDocumentClass, paintPartTile) == 33 * sizeof(void*), "Document::paintPartTile slot mismatch");
 static_assert(offsetof(_LibreOfficeKitDocumentClass, postWindowExtTextInputEvent) == 41 * sizeof(void*), "Document::postWindowExtTextInputEvent slot mismatch");
+static_assert(offsetof(_LibreOfficeKitDocumentClass, selectPart) == 50 * sizeof(void*), "Document::selectPart slot mismatch");
+static_assert(offsetof(_LibreOfficeKitDocumentClass, moveSelectedParts) == 51 * sizeof(void*), "Document::moveSelectedParts slot mismatch");
 static_assert(offsetof(_LibreOfficeKitDocumentClass, sendDialogEvent) == 57 * sizeof(void*), "Document::sendDialogEvent slot mismatch");
+static_assert(offsetof(_LibreOfficeKitDocumentClass, setViewReadOnly) == 73 * sizeof(void*), "Document::setViewReadOnly slot mismatch");
 #endif
