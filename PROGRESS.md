@@ -7,11 +7,51 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-21 — R5~R7 점검·수정 완료, 실기기 확인 대기 (Windows PC)**
-  - **`main` 최신**: `a95e815`
-    - 로컬과 `origin/main`이 같음.
-    - 브랜치 없음.
-    - 미완성 코드 없음.
+- **★ [현재 상태] 2026-12-22 — R8 + R9 완료 및 `origin/main` 푸시 완료, Release APK 빌드·실기기 스모크 테스트 대기 (Windows PC)**
+  - **기준 코드 커밋**: `51a8fe9` (베이스 `be2ce7f` + R8/R9 39개 파일 반영, 미완성 코드 없음, 워킹 트리 클린).
+  - **검증 기준**: 아래 명령이 **56개 스위트 · 407건 / 실패 0**이면 정상 (`be2ce7f` 393건 대비 +14건: R8 +7, R9 +7).
+    - 명령: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug --no-daemon`
+    - NDK 빌드(`arm64-v8a`·`x86_64`): 성공 (`lok_abi.h` `selectPart`/`moveSelectedParts`/`setViewReadOnly` `static_assert` 통과).
+  - **커밋 흐름 (R8 → R9)**:
+    - `51a8fe9`: R8(엔진 보류 4건: `setViewReadOnly`, `setClientZoom`/`setClientVisibleArea`+Calc 확장, `movePart`+Draw 레이어, LOK 26.2 도형 JSON 파서+앵커 드래그) & R9(네이티브 `.uno:ToggleObjectRotateMode`+`Ref1`/제한 회전, Base Studio 경량 작업 사본 `OdbWorkingCopyStore` 크래시 복구).
+  - **다음 작업 (사용자 요청 시)**:
+    1. 최신 `arm64-v8a` Release APK 빌드 (`powershell -ExecutionPolicy Bypass -File scripts/build-android-apk.ps1 -Release -AbiList arm64-v8a`, 16KB ELF 정렬·v2 서명 검증 및 캐시·데몬 정리).
+    2. 실기기 스모크 테스트 (R8~R9 실기기 확인 항목 점검: CSV/TXT 읽기 전용, Calc 배율·시트 확장, Impress 슬라이드 이동, Draw 레이어, 도형 회전 모드 전환·모서리 드래그 회전·`Ref1` 피벗 표시, Base Studio 백그라운드/강제 종료 후 복구 및 저장/폐기 정리).
+
+- **[R9 완료] 2026-12-22 `GRAPHIC_ROTATE` 네이티브 회전 모드 전환 & Base Studio 프로세스 종료 대비 작업 사본 구현 (Windows PC)**
+  - **1) `GRAPHIC_ROTATE` 가상 상단 스템 제거 → 네이티브 `.uno:ToggleObjectRotateMode` + 정확 핸들/`Ref1` 피벗 전환**:
+    - 원인: LibreOffice 26.2.7.3(`svx/source/svdraw/svdmrkv.cxx`) 기본 드래그 모드(`SdrDragMode::Move`)는 8개 리사이즈 핸들만 생성하며 도형 위 상단 스템 핸들이 없어 기존 `SelectionHandleKind.GRAPHIC_ROTATE` 드래그 시 빈 공간을 클릭해 도형 선택이 해제됨. 반면 `.uno:ToggleObjectRotateMode`(`SID_OBJECT_ROTATE`)는 Writer(도형 `drawsh.cxx` · 이미지 `grfsh.cxx`), Calc(`drawsh5.cxx`), Impress/Draw(`drviewse.cxx`) 4개 앱 모두 지원하며, 회전 모드에서 모서리 핸들 드래그로 코어 네이티브 회전을 수행함.
+    - 수정:
+      - `core:model` (`DocumentModels.kt`): `UnoCommand.TOGGLE_OBJECT_ROTATE_MODE` 추가, `GraphicSelectionState`에 `rotationPivot: TwipPoint?`·`isRotateMode: Boolean` 추가.
+      - `core:lok-engine` (`LokSelectionCallbackParser.kt`): `handles.kinds.others["12"]`(`SdrHdlKind::Ref1`, 거울 모드 `Ref2="13"` 제외) 파싱 및 Writer 이미지 제한 회전(`bLimitedRotation=true` 시 모서리 4핸들 `1,3,6,8` 단독 방출) 감지.
+      - `core:document-canvas` (`SelectionHandleGeometry.kt`, `SelectionOverlayCanvas.kt`): 가상 상단 스템 `GRAPHIC_ROTATE` 제거, 엔진 JSON 핸들이 존재하면 실제 핸들 집합만 투영(Writer 이미지 회전 시 유령 변 핸들 제거), 회전 모드 시 모서리 강조 링 + `Ref1`/중심 피벗 크로스헤어 렌더링, 읽기 전용 모드에서는 도형 핸들 히트 생략.
+      - `feature:suite-editors` & `feature:editor-shell` (`DrawShapeToolbarStrip.kt`, `GraphicSelectionContextualBar.kt`, `LibreMenuCatalog.kt`, `EditorContract.kt`, `EditorLokEventReducer.kt`, `EditorViewModel.kt`, `EditorAdaptiveWorkspace.kt`, `EditorBottomChrome.kt`, `EditorScreen.kt`): Impress/Draw 툴바·Draw 도형 메뉴 + Writer/Calc 도형 선택 컨텍스트 바에 회전 모드 토글 연결, `.uno:ToggleObjectRotateMode`를 비변경 명령(`NON_MUTATING_UNO_COMMANDS`)으로 등록하고 `LOK_CALLBACK_STATE_CHANGED`/`GRAPHIC_SELECTION`/`Back` 선택 해제와 양방향 동기화.
+  - **2) Base Studio 프로세스 종료 대비 경량 작업 사본(`base_draft.json`) 및 Room 저널 통합**:
+    - 원인: 기존 `BaseStudioViewModel`은 Activity 재생성만 메모리로 유지했고, Android 백그라운드 프로세스 종료(`lmkd`) 시 미저장 테이블·쿼리·폼 입력 초안이 유실되며 `.odb` 세션이 최근 문서/복구 저널과 연동되지 않았음.
+    - 수정:
+      - `core:data` (`OdbWorkingCopyStore.kt`, `WorkingSandboxCleaner.kt`): 80+ MiB 내장 Firebird DB를 복사하지 않고 스튜디오 편집 델타(`tables`, `savedQueries`, `selectedTableName`, `sqlDraft`, `selectedFormId`, `activeFormRecordIndex`, `formFieldDraft`, `selectedReportId`)만 `working_sessions/<sessionId>/base_draft.json`에 `AtomicFiles.writeAtomically`로 원자 체크포인트. 기존 Room `SessionJournalDao`(스키마 v1 유지)·`RecentDocumentDao`(`DocumentFamily.BASE`, `isPinned` 보존)와 연동해 `WorkingSandboxCleaner` 복구본 보존, `RecentDocumentsStore.remove()` URI 권한 보호, 홈 `hasPendingRecovery` 배지 표시가 자동 연동됨. 손상/초과 크기 초안은 `conflicts/corrupt_base_*.json`으로 격리 후 원본으로 안전 복구. `WorkingSandboxCleaner`에 60초 경과 미삭제 `odb_(open|base|save)_*.odb` 임시 파일 정리 추가.
+      - `feature:base-studio` (`BaseStudioViewModel.kt`, `BaseStudioScreen.kt`, `strings.xml`): 편집 후 5초 유휴 자동 체크포인트, `LifecycleEventEffect(Lifecycle.Event.ON_STOP)` 즉시 백그라운드 체크포인트, `onCleared()` 프로세스 스코프 비차단 정리(`STATE_CLOSED_UNFLUSHED` / `STATE_CLOSED_CLEAN`), 저장/폐기 시 초안·저널 정리 및 복구·손상 격리 스낵바 안내 추가.
+  - **검증**: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug --no-daemon` — **56개 스위트 · 407건 / 실패 0 / 오류 0 / 스킵 0** (+1 스위트 · +7건: `OdbWorkingCopyStoreTest` +3, `BaseStudioViewModelTest` +2, `LokSelectionCallbackParserTest` +1, `EditorViewModelTest` +1; `SelectionOverlayHitTestTest` 갱신).
+  - **실기기 확인 필요**: Writer(도형/이미지)·Calc·Impress·Draw에서 도형 선택 후 회전 모드 토글 → 모서리 드래그 회전 및 `Ref1` 피벗 표시·회전 해제 확인, Base Studio 테이블/쿼리/폼 편집 후 앱 백그라운드 전환·강제 종료 후 재실행 시 복구 알림 및 데이터 복원·저장/폐기 후 복구 배지 해제 확인.
+
+- **[R8 완료] 2026-12-21 엔진 보류 항목 4건(`libreoffice-26.2.7.3` 업스트림 대조 분석 · 수정) (Windows PC)**
+  - **근거**: `LibreOffice/core` 태그 `libreoffice-26.2.7.3` 원본(`desktop/source/lib/init.cxx`, `include/LibreOfficeKit/LibreOfficeKit.h`, `sc/source/ui/unoobj/docuno.cxx`, `sc/source/ui/view/tabview.cxx`, `sd/sdi/sdraw.sdi`, `sd/source/ui/view/drviews2.cxx`/`drviews3.cxx`/`drviews4.cxx`, `sd/source/ui/unoidl/unomodel.cxx`, `svx/source/svdraw/svdmrkv.cxx`)과 로컬 코드를 대조해 결함을 확정.
+  - **1) `ReadOnly=true` 로드 옵션 (`lok_abi.h`, `lok_bridge_jni.cpp`)**:
+    - 원인: `lo_documentLoadWithOptions`는 `ReadOnly` 키를 소비하지 않고 잔여 문자열을 `FilterOptions`로 그대로 전달해 CSV/TXT 읽기 전용 열기를 오염시킴.
+    - 수정: `documentLoadWithOptions("ReadOnly=true")` 호출 제거(항상 `documentLoad` 사용). `_LibreOfficeKitDocumentClass`에 slot 73 `setViewReadOnly`(`static_assert` 검증) 추가 후, 읽기 전용 또는 수정 암호 거절 시 `initializeForRendering` 직후 `setViewReadOnly(doc, lokViewId, true)` 호출.
+  - **2) `setClientZoom` / `setClientVisibleArea` (`lok_bridge_jni.cpp`, `NativeLokBridge`, `DefaultLokEngineGateway`, `ViewportController`, `TileRenderScheduler`, `DocumentTiledSurface`)**:
+    - 원인: `ScGridWindow::PaintTile`은 타일 렌더 후 `origZoomX/Y`를 복원하므로 `setClientZoom` 미호출 시 비 100% 배율에서 Calc 셀 커서·마우스 히트가 타일과 어긋남. `setClientVisibleArea` 및 `.uno:ViewRowColumnHeaders` 미호출로 빈 Calc 시트가 약 20열×50행에서 스크롤 확장되지 않음.
+    - 수정: `setClientZoom`·`setClientVisibleArea` JNI/게이트웨이 연결. `TileRenderScheduler`가 초기 구성·핀치 확정 시 `setClientZoom`을 1회 동기화(Calc는 크기·`.uno:CellCursor` 재조회로 커서 재정렬), 팬/플링 시 100ms 디바운스로 `setClientVisibleArea` 동기화(Calc 우측/하단 경계 근접 시 `.uno:ViewRowColumnHeaders?x=...&y=...&width=...&height=...`로 `lcl_ExtendTiledDimension` 트리거해 시트 자동 확장).
+  - **3) Impress 슬라이드 이동 & Draw 레이어 (`lok_abi.h`, `lok_bridge_jni.cpp`, `DefaultLokEngineGateway`, `DocumentModels`, `UnoDialogPolicy`, `EditorPresentationHandler`, `ImpressDrawInspectorDecks`)**:
+    - 원인: `.uno:MovePage`는 LibreOffice `sdraw.sdi`에 존재하지 않음. `.uno:InsertLayer`·`.uno:ModifyLayer`는 4인자(`LayerName`, `IsVisible`, `IsLocked`, `IsPrintable`)가 아니면 `rReq.Ignore()`로 전량 무시됨. `.uno:ModifyLayer`는 `LayerTabBar::GetCurPageId()`를 수정/개명하고 `.uno:SwitchLayer`는 `CurPageId`를 옮기지 않음. `.uno:DeleteLayer`는 미번들 `messagedialog.ui` 확인 대화상자를 열고 표준 레이어에서 `assert(false)`.
+    - 수정: LOK `selectPart`(slot 50)·`moveSelectedParts`(slot 51)로 `LokEngineGateway.movePart` 구현(`nPosition = if (to < from) to - 1 else to` — `MovePages` "after" 의미 일치), `.uno:DeletePage` 미사용 `Index` 인자 제거, 죽은 `UnoCommand.IMPRESS_MOVE_SLIDE` 제거. `.uno:InsertLayer`·`.uno:ModifyLayer` 4인자 완비, `SelectDrawLayer`에 `.uno:SwitchLayer(WhatLayer=tabId)` 연결, `ImpressDrawState.engineActiveTabLayerIndex`로 엔진 현재 탭 일치 시에만 `ModifyLayer` 허용(타 레이어 오수정·개명 방지), `.uno:DeleteLayer`를 `UnoDialogPolicy.ALWAYS_DIALOG`에 추가하고 UI 삭제 버튼 제거.
+  - **4) 도형 선택 파서 & 도형/텍스트 핸들 드래그 좌표 (`DocumentModels`, `LokSelectionCallbackParser`, `SelectionHandleGeometry`, `SelectionOverlayCanvas`)**:
+    - 원인: LOK 26.2 `LOK_CALLBACK_GRAPHIC_SELECTION`은 5번째 쉼표 뒤에 `{"id":...,"handles":{"kinds":{"rectangle":...}}}` JSON을 붙이는데 기존 `parseLongs()`가 이를 통째로 `Ignored`로 버렸음. 또한 도형·텍스트 핸들 드래그가 손가락 터치 위치(`down.position`, 최대 28dp 오차)를 그대로 전송해 `SdrView::PickHandle` 빗나감 및 워터드롭 초기 점프 발생.
+    - 수정: `parseGraphicSelection`이 `{` 앞 숫자 접두어와 후행 JSON(`isMathObject`·`SdrHdlKind` 1..8 정확 트윕 좌표)을 함께 파싱하고 `resolveGraphicHandles`가 엔진 핸들 좌표를 우선 투영. 도형 핸들(`GraphicHandleHit.knobCenter`)과 텍스트 워터드롭(`WaterdropHandleHit.anchorPoint` = 캐럿 중심)을 Calc과 동일한 `computeAnchoredHandleDragPoint`(앵커 기준 1:1 델타)로 통일.
+  - **검증**: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug --no-daemon` — **55개 스위트 · 400건 / 실패 0 / 오류 0 / 스킵 0** (+7건: `LokSelectionCallbackParserTest` +1, `DefaultLokEngineGatewayTest` +3, `TileRenderSchedulerTest` +1, `SelectionOverlayHitTestTest` +2; `UnoDialogPolicyTest`·`EditorViewModelTest` 보강).
+  - **실기기 확인 필요**: CSV/TXT 읽기 전용 열기, Calc 50%/150% 배율 셀 커서·탭 정합성 및 50행/20열 너머 스크롤 확장, Impress 슬라이드 순서 이동(앞/뒤), Draw 레이어 추가·전환·표시 토글, Writer/Impress/Calc 도형 선택 프레임 표시 및 8핸들 리사이즈·텍스트 물방울 핸들 점프 소멸. *(참고: `GRAPHIC_ROTATE` 상단 스템 문제는 후속 R9에서 제거 및 `.uno:ToggleObjectRotateMode` 네이티브 전환으로 해결 완료.)*
+
+- **[R5~R7 완료 기준선] 2026-12-21 — R5~R7 점검·수정 완료 (`be2ce7f`, 55개 스위트 · 393건)**
   - **커밋 흐름 (R5 → R7)**:
 
     | 커밋 | 단계 | 내용 |
@@ -23,11 +63,8 @@
     | `3837583` | R6 | 인수인계 |
     | `dd6e7c8` | R7 | ①~⑨ |
     | `a95e815` | R7 | 컴파일 오류 수정 |
+    | `be2ce7f` | R7 | R5~R7 인수인계 |
 
-  - **검증 기준**: 아래 명령이 **55개 스위트 · 393건 / 실패 0**이면 정상.
-    - 명령: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`
-    - NDK 빌드: `:core:lok-engine:externalNativeBuildDebug`
-    - JNI 마지막 변경: R6-3(HardwareBuffer 경로 제거). NDK 빌드는 그때 성공.
   - **R5~R7에서 고친 범위**:
     - **엔진**
       - 다중 문서 뷰 전환
@@ -69,14 +106,6 @@
     - 무슨 일: 전체 검증 이후 `app/.../DocumentWindowRegistry.kt` 끝에 `-` 한 줄이 들어갔고, 이 줄이 R7 커밋에 함께 포함됨. 그 결과 컴파일 오류.
     - 조치: 즉시 원복해 푸시함.
     - 교훈: 커밋 직전에 `git status`로 의도하지 않은 파일이 없는지 확인할 것.
-  - **다음 작업 (사용자 요청 시)**:
-    1. 실기기 스모크 테스트. 확인 항목은 아래 R7·R6·R5 섹션의 "실기기 확인 필요"를 모으면 됨.
-    2. 로그 결과에 따라 엔진 항목 처리:
-       - `ReadOnly=true` 로드 옵션
-       - `setClientVisibleArea`/`setClientZoom`
-       - Impress `.uno:MovePage`·레이어 인자
-       - 도형/텍스트 핸들 드래그 좌표
-    3. 필요하면 Base Studio의 프로세스 종료 대비 작업 사본 방식 검토.
 
 - **[R7 완료] 2026-12-18 R6 남은 항목 ①~⑨ — 인쇄·이벤트 유실·봉인·복구·URI 권한·Base Studio·ODB·PBKDF2·SQL (Windows PC)**
   - **커밋**: `dd6e7c8`(R7 전체) · `a95e815`(검증 이후 섞여 들어간 `DocumentWindowRegistry.kt` 한 줄 원복). 모두 `origin/main` 푸시 완료.
