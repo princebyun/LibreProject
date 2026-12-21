@@ -23,9 +23,15 @@ sealed interface LokCallbackEvent {
     data class InvalidateTiles(
         override val sessionId: SessionId,
         override val viewId: ViewId,
+        /** The part repainted, or [ALL_PARTS]. */
         val partIndex: Int,
         val dirtyRect: TwipRect?,
-    ) : LokCallbackEvent
+    ) : LokCallbackEvent {
+        companion object {
+            /** Every part of the document is stale (events were lost, see `DefaultLokEngineGateway.events`). */
+            const val ALL_PARTS = -1
+        }
+    }
 
     data class UnoStateChanged(
         override val sessionId: SessionId,

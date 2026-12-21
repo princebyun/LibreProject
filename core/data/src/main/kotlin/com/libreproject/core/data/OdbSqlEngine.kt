@@ -86,15 +86,15 @@ object OdbSqlEngine {
             pattern = """^SELECT\s+(.+?)\s+FROM\s+($SQL_IDENTIFIER)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+($SQL_IDENTIFIER)(?:\s+(ASC|DESC))?)?(?:\s+LIMIT\s+(\d+))?$""",
             option = RegexOption.IGNORE_CASE,
         )
-        val match = pattern.matchEntire(sql)
+        val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid SELECT syntax", isError = true)
 
-        val selectColsRaw = match.groupValues[1].trim()
-        val tableName = match.groupValues[2].trim()
-        val whereClause = match.groupValues[3].trim().takeIf { it.isNotEmpty() }
-        val orderColName = match.groupValues[4].trim().takeIf { it.isNotEmpty() }
-        val orderDir = match.groupValues[5].trim().uppercase().ifEmpty { "ASC" }
-        val limit = match.groupValues[6].trim().toIntOrNull()
+        val selectColsRaw = groups[1].trim()
+        val tableName = groups[2].trim()
+        val whereClause = groups[3].trim().takeIf { it.isNotEmpty() }
+        val orderColName = groups[4].trim().takeIf { it.isNotEmpty() }
+        val orderDir = groups[5].trim().uppercase().ifEmpty { "ASC" }
+        val limit = groups[6].trim().toIntOrNull()
 
         val table = tables.firstOrNull { it.name.equals(tableName, ignoreCase = true) }
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Table not found: $tableName", isError = true)
@@ -161,13 +161,13 @@ object OdbSqlEngine {
             pattern = """^INSERT\s+INTO\s+($SQL_IDENTIFIER)\s*(?:\(([^)]+)\))?\s*VALUES\s*\((.+)\)$""",
             option = RegexOption.IGNORE_CASE,
         )
-        val match = pattern.matchEntire(sql)
+        val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid INSERT syntax", isError = true)
 
-        val tableName = match.groupValues[1].trim()
-        val explicitCols = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
+        val tableName = groups[1].trim()
+        val explicitCols = groups[2].trim().takeIf { it.isNotEmpty() }
             ?.split(',')?.map { it.trim() }
-        val values = splitSqlArgs(match.groupValues[3])
+        val values = splitSqlArgs(groups[3])
 
         val tableIdx = tables.indexOfFirst { it.name.equals(tableName, ignoreCase = true) }
         if (tableIdx < 0) {
@@ -207,12 +207,12 @@ object OdbSqlEngine {
             pattern = """^UPDATE\s+($SQL_IDENTIFIER)\s+SET\s+(.+?)(?:\s+WHERE\s+(.+))?$""",
             option = RegexOption.IGNORE_CASE,
         )
-        val match = pattern.matchEntire(sql)
+        val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid UPDATE syntax", isError = true)
 
-        val tableName = match.groupValues[1].trim()
-        val setClause = match.groupValues[2].trim()
-        val whereClause = match.groupValues[3].trim().takeIf { it.isNotEmpty() }
+        val tableName = groups[1].trim()
+        val setClause = groups[2].trim()
+        val whereClause = groups[3].trim().takeIf { it.isNotEmpty() }
 
         val tableIdx = tables.indexOfFirst { it.name.equals(tableName, ignoreCase = true) }
         if (tableIdx < 0) {
@@ -264,11 +264,11 @@ object OdbSqlEngine {
             pattern = """^DELETE\s+FROM\s+($SQL_IDENTIFIER)(?:\s+WHERE\s+(.+))?$""",
             option = RegexOption.IGNORE_CASE,
         )
-        val match = pattern.matchEntire(sql)
+        val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid DELETE syntax", isError = true)
 
-        val tableName = match.groupValues[1].trim()
-        val whereClause = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
+        val tableName = groups[1].trim()
+        val whereClause = groups[2].trim().takeIf { it.isNotEmpty() }
 
         val tableIdx = tables.indexOfFirst { it.name.equals(tableName, ignoreCase = true) }
         if (tableIdx < 0) {
@@ -444,6 +444,47 @@ object OdbSqlEngine {
         }
         return rest.length
     }
+
+    /**
+     * Matches [sql] as a whole with the inside of every '…' and "…" literal blanked out, so a
+     * keyword written inside a string (`SET NOTE = 'see WHERE x'`) never splits a clause, and returns
+     * each group's text from the original [sql] (`""` for a group that did not take part).
+     */
+    private fun Regex.matchOutsideLiterals(sql: String): List<String>? {
+        val match = matchEntire(maskQuotedText(sql)) ?: return null
+        return match.groups.map { group -> group?.range?.let { sql.substring(it.first, it.last + 1) }.orEmpty() }
+    }
+
+    /** [sql] with the characters inside quoted literals replaced; same length, quotes kept. */
+    internal fun maskQuotedText(sql: String): String {
+        val out = StringBuilder(sql.length)
+        var quote: Char? = null
+        var i = 0
+        while (i < sql.length) {
+            val c = sql[i]
+            val open = quote
+            when {
+                open == null -> {
+                    if (c == '\'' || c == '"') quote = c
+                    out.append(c)
+                }
+                c == open && i + 1 < sql.length && sql[i + 1] == open -> {
+                    // A doubled quote is an escaped quote inside the literal.
+                    out.append(LITERAL_MASK).append(LITERAL_MASK)
+                    i++
+                }
+                c == open -> {
+                    quote = null
+                    out.append(c)
+                }
+                else -> out.append(LITERAL_MASK)
+            }
+            i++
+        }
+        return out.toString()
+    }
+
+    private const val LITERAL_MASK = '_'
 
     private val TABLE_PRIMARY_KEY_REGEX = Regex(
         """^(?:CONSTRAINT\s+(?:"[^"]+"|$SQL_IDENTIFIER)\s+)?PRIMARY\s+KEY\s*\((.+)\)$""",

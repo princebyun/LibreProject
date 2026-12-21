@@ -140,6 +140,22 @@ class BaseStudioViewModelTest {
     }
 
     @Test
+    fun loadRepeatedAfterActivityRecreation_keepsUnsavedEditsInsteadOfReloadingTheOrigin() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("Recreate")
+        vm.onIntent(BaseStudioIntent.AppendFormRecord("ITEMS", listOf("9", "Cable", "Accessory", "3", "9000")))
+        vm.onIntent(BaseStudioIntent.UpdateSqlDraft("SELECT NAME FROM ITEMS"))
+
+        // The recreated screen's LaunchedEffect asks for the same database again.
+        vm.onIntent(BaseStudioIntent.Load(odbUri))
+        advanceUntilIdle()
+
+        val state = vm.uiState.value as BaseStudioUiState.Loaded
+        assertTrue(state.isDirty)
+        assertEquals(4, state.document.tables.first { it.name == "ITEMS" }.rows.size)
+        assertEquals("SELECT NAME FROM ITEMS", state.sqlDraft)
+    }
+
+    @Test
     fun discardAndClose_leavesOriginUntouched() = runTest(testDispatcher) {
         val (vm, odbUri) = loadedStudio("Discard")
 

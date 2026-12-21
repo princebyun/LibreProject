@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.OfficeFormats
@@ -24,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,6 +40,11 @@ data class AcquiredDocumentSession(
     val session: DocumentSession,
     val recoveredFromCrash: Boolean,
     val originBaselineModifiedMillis: Long = 0L,
+    /**
+     * A crash-recovery copy with unsaved edits that could not be reopened (it crashed or failed while
+     * opening) was set aside here instead of being deleted; the document opened fresh from its origin.
+     */
+    val quarantinedRecoveryCopy: DocumentUri? = null,
 )
 
 sealed interface SaveOriginOutcome {
@@ -167,11 +174,6 @@ class WorkingCopyCoordinator @Inject constructor(
         recentDocumentDao.setPinned(uri.raw, pinned)
     }
 
-    suspend fun removeRecent(uri: DocumentUri) = withContext(ioDispatcher) {
-        recentDocumentDao.deleteByUri(uri.raw)
-        originConnector.releasePersistableUriPermission(uri)
-    }
-
     suspend fun acquireAndOpenSession(
         originUri: DocumentUri,
         password: String? = null,
@@ -182,10 +184,11 @@ class WorkingCopyCoordinator @Inject constructor(
             pendingReleases[originUri.raw]?.join()
             val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
             var recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
+            var quarantinedCopy: DocumentUri? = null
             // If the previous attempt crashed while still in STATE_OPENING (before reaching STATE_ACTIVE),
             // quarantine that poisoned working copy so the user is never trapped in an infinite crash loop.
             if (recoverable != null && recoverable.state == STATE_OPENING) {
-                quarantineBrokenRecovery(recoverable)
+                quarantinedCopy = quarantineBrokenRecovery(recoverable)
                 recoverable = null
             }
             val recoverableFile = recoverable?.workingFilePath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
@@ -212,7 +215,7 @@ class WorkingCopyCoordinator @Inject constructor(
                     throw failure
                 }
                 // Any non-password failure on a recovered copy falls back cleanly to a fresh copy from origin.
-                quarantineBrokenRecovery(recoverable)
+                quarantinedCopy = quarantineBrokenRecovery(recoverable)
             }
 
             val freshSessionId = SessionId(UUID.randomUUID().toString())
@@ -238,7 +241,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 originBaseline = metadata.lastModifiedMillis,
                 password = password,
                 readOnly = readOnly,
-            )
+            ).copy(quarantinedRecoveryCopy = quarantinedCopy)
         }
     }
 
@@ -371,7 +374,25 @@ class WorkingCopyCoordinator @Inject constructor(
         }
     }
 
-    private suspend fun quarantineBrokenRecovery(entry: SessionJournalEntity) {
+    /**
+     * Retires a recovery copy that crashed or failed while opening, so it is never retried. One crash
+     * is not proof the file is broken (the system may have killed the app), and the copy may hold the
+     * only version of unsaved edits: one with such edits is moved next to the conflict copies instead
+     * of being deleted. Returns where it went, or null when nothing worth keeping was there.
+     */
+    private suspend fun quarantineBrokenRecovery(entry: SessionJournalEntity): DocumentUri? {
+        val preserved = if (entry.hasUnflushedChanges) {
+            val source = File(entry.workingFilePath)
+            runCatching {
+                if (!source.isFile || source.length() == 0L) return@runCatching null
+                val dir = File(originConnector.workingSessionsRootDir(), CONFLICTS_DIR).apply { mkdirs() }
+                val target = File(dir, WebDavSyncEngine.buildConflictCopyName(entry.displayName, System.currentTimeMillis()))
+                AtomicFiles.copyFileAtomically(source, target)
+                DocumentUri(target.toURI().toString())
+            }.getOrNull()
+        } else {
+            null
+        }
         sealingStore.remove(entry.sessionId)
         sessionJournalDao.updateState(
             sessionId = entry.sessionId,
@@ -380,6 +401,7 @@ class WorkingCopyCoordinator @Inject constructor(
             unflushed = false,
         )
         sandboxCleaner.deleteSessionDirectoryIfOwned(entry.sessionId, entry.workingFilePath)
+        return preserved
     }
 
     suspend fun checkpointWorkingCopy(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
@@ -516,6 +538,7 @@ class WorkingCopyCoordinator @Inject constructor(
                     )
                     if (!keepRecoverable) {
                         sandboxCleaner.deleteSessionDirectoryIfOwned(session.sessionId.value, session.workingFilePath)
+                        releasePermissionIfRemovedFromRecents(session.originUri)
                     }
                     closed = true
                 }
@@ -524,6 +547,19 @@ class WorkingCopyCoordinator @Inject constructor(
             if (closed) {
                 sessionMutexes.remove(session.sessionId.value, mutex)
             }
+        }
+    }
+
+    /**
+     * Finishes a recents removal made while this document was open: [RecentDocumentsStore.remove]
+     * keeps the URI permission while a session still needs it, and the last clean close drops it.
+     */
+    private suspend fun releasePermissionIfRemovedFromRecents(origin: DocumentUri) {
+        val stillRecent = runCatching {
+            recentDocumentDao.observeAll().first().any { it.uriRaw == origin.raw }
+        }.getOrDefault(true)
+        if (!stillRecent && sessionJournalDao.findRecoverableByOrigin(origin.raw) == null) {
+            originConnector.releasePersistableUriPermission(origin)
         }
     }
 
@@ -607,5 +643,8 @@ class WorkingCopyCoordinator @Inject constructor(
         internal const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
         internal const val PRESERVED_BACKUP_DIR = "preserved_origin_backups"
         internal const val CONFLICTS_DIR = "conflicts"
+
+        /** Plaintext engine output being sealed into a password-protected working copy. */
+        internal const val SEAL_STAGING_PREFIX = ".seal_staging_"
     }
 }

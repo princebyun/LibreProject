@@ -653,10 +653,12 @@ class WorkingCopyCoordinatorTest {
         val connector = FakeOriginConnector(tempFolder.newFolder("sessions_seal"), sourceFile)
         val lok = FakeLokGateway()
         // The engine always writes the document in plain ODF.
-        lok.onSaveWorkingCopy = { file -> writePlainOdt(file, "v2 edited") }
+        val engineWrites = mutableListOf<File>()
+        lok.onSaveWorkingCopy = { file -> engineWrites += file; writePlainOdt(file, "v2 edited") }
         val inspector = DocumentSecurityInspector(dispatcher)
         val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
         val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
+        val workingFile = File(session.workingFilePath)
 
         coordinator.enablePasswordSealing(session.sessionId, "Pass#2026")
         coordinator.saveToOrigin(session).getOrThrow()
@@ -669,6 +671,13 @@ class WorkingCopyCoordinatorTest {
         // Checkpoints stay sealed too.
         coordinator.checkpointWorkingCopy(session).getOrThrow()
         assertSealedOdf(File(session.workingFilePath))
+
+        // The plaintext engine save never lands on the working copy (a process death between the
+        // save and the reseal would otherwise leave the protected document readable on disk), and
+        // its staging file is gone once sealed.
+        assertEquals(2, engineWrites.size)
+        assertTrue(engineWrites.none { it.canonicalPath == workingFile.canonicalPath })
+        assertTrue(engineWrites.all { it.name.startsWith(WorkingCopyCoordinator.SEAL_STAGING_PREFIX) && !it.exists() })
     }
 
     @Test
@@ -768,6 +777,8 @@ class WorkingCopyCoordinatorTest {
         val conflictFile = File(sessionsDir, "conflicts/doc_conflict_1.odt").apply { parentFile!!.mkdirs(); writeText("keep") }
         val orphanSessionDir = File(sessionsDir, "orphan-session-id").apply { mkdirs(); File(this, "document.odt").writeText("old") }
         val recoverableSessionDir = File(sessionsDir, "recoverable-session-id").apply { mkdirs(); File(this, "document.odt").writeText("unsaved") }
+        // Plaintext left behind by a process death between an engine save and its reseal.
+        val leftoverStaging = File(recoverableSessionDir, "${WorkingCopyCoordinator.SEAL_STAGING_PREFIX}123.odt").apply { writeText("plain") }
 
         val journalDao = InMemoryJournalDao()
         journalDao.upsert(
@@ -798,6 +809,7 @@ class WorkingCopyCoordinatorTest {
         assertEquals("bak", preserved.single().readText())
         assertTrue("Conflict copies must be preserved", conflictFile.exists())
         assertTrue("Recoverable session working copy must be preserved", File(recoverableSessionDir, "document.odt").exists())
+        assertFalse("Unsealed staging plaintext must be purged", leftoverStaging.exists())
     }
 
     @Test
@@ -851,6 +863,10 @@ class WorkingCopyCoordinatorTest {
         assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN, journalDao.entries.getValue("poisoned-session").state)
         assertFalse(journalDao.entries.getValue("poisoned-session").hasUnflushedChanges)
         assertFalse("Poisoned working directory should be deleted", brokenDir.exists())
+        // One crash does not prove the file broken: its unsaved edits are set aside, never deleted.
+        val kept = File(java.net.URI(acquired.quarantinedRecoveryCopy!!.raw))
+        assertEquals("corrupt-sigsegv-bytes", kept.readText())
+        assertEquals(File(sessionsDir, "conflicts").canonicalPath, kept.parentFile.canonicalPath)
     }
 
     @Test
@@ -1288,6 +1304,48 @@ class WorkingCopyCoordinatorTest {
         assertEquals(9_216L, recentDao.observeAll().first().single().fileSizeBytes)
     }
 
+    @Test
+    fun removingAnOpenDocumentFromRecents_keepsItsUriPermissionUntilTheSessionClosesCleanly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("open_while_removed.odt").apply { writeText("body") }
+        val originUri = DocumentUri(origin.toURI().toString())
+        val released = mutableListOf<DocumentUri>()
+        val connector = object : DocumentOriginConnector by FakeOriginConnector(tempFolder.newFolder("sessions_release"), origin) {
+            override fun releasePersistableUriPermission(uri: DocumentUri) {
+                released += uri
+            }
+        }
+        val recentDao = InMemoryRecentDao()
+        val journalDao = InMemoryJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, recentDao, journalDao, FakeLokGateway(), dispatcher)
+        val store = RecentDocumentsStore(recentDao, journalDao, connector, dispatcher)
+        val session = coordinator.acquireAndOpenSession(originUri).getOrThrow().session
+
+        store.remove(originUri)
+        assertTrue("Recents entry removed", recentDao.observeAll().first().isEmpty())
+        assertTrue("An open document must keep the permission it needs to save", released.isEmpty())
+
+        coordinator.flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = false).getOrThrow()
+        assertEquals(listOf(originUri), released)
+    }
+
+    @Test
+    fun closingADocumentStillInRecents_keepsItsUriPermission() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("kept.odt").apply { writeText("body") }
+        val released = mutableListOf<DocumentUri>()
+        val connector = object : DocumentOriginConnector by FakeOriginConnector(tempFolder.newFolder("sessions_keep"), origin) {
+            override fun releasePersistableUriPermission(uri: DocumentUri) {
+                released += uri
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
+
+        coordinator.flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = false).getOrThrow()
+        assertTrue(released.isEmpty())
+    }
+
     private class InMemoryRecentDao : RecentDocumentDao {
         private val flow = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
         override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
@@ -1411,7 +1469,9 @@ class WorkingCopyCoordinatorTest {
             if (writeExportBytes != null && targetPath != null) {
                 File(targetPath).writeText(writeExportBytes)
             }
-            if (targetPath == null) workingPaths[sessionId]?.let { onSaveWorkingCopy?.invoke(File(it)) }
+            // An engine copy save (no export filter) lands in the working file, or in the sealing
+            // staging file when the session is password-sealed.
+            if (exportFormatFilter == null) (targetPath ?: workingPaths[sessionId])?.let { onSaveWorkingCopy?.invoke(File(it)) }
             return Result.success(Unit)
         }
         override suspend fun trimNativeMemory(level: Int) = Unit

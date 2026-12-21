@@ -154,7 +154,8 @@ class BoundedTilePool<T>(
     fun invalidate(partIndex: Int, dirtyRect: TwipRect?): Int = synchronized(lock) {
         var marked = 0
         for (key in lru.keys) {
-            if (key.partIndex != partIndex) continue
+            // A negative part (LokCallbackEvent.InvalidateTiles.ALL_PARTS) marks every part stale.
+            if (partIndex >= 0 && key.partIndex != partIndex) continue
             if (dirtyRect == null || key.tileTwipRect.intersects(dirtyRect)) {
                 if (staleKeys.add(key)) marked += 1
             }

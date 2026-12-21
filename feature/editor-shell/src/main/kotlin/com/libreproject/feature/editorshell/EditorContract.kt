@@ -229,6 +229,9 @@ sealed interface EditorIntent {
 
 sealed interface EditorSideEffect {
     data class ShowRecoveryBanner(val message: String) : EditorSideEffect
+
+    /** The crash-recovery copy could not be reopened; its unsaved edits were kept at [copyUri]. */
+    data class ShowRecoveryQuarantined(val copyUri: DocumentUri) : EditorSideEffect
     data object ShowSavedToast : EditorSideEffect
     data object ShowEncryptedToast : EditorSideEffect
     data object ShowSignedToast : EditorSideEffect

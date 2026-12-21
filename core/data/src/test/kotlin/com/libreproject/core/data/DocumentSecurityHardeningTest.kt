@@ -369,6 +369,51 @@ class DocumentSecurityHardeningTest {
         assertEquals("<office:document-content>Legacy V1 Doc</office:document-content>", restored["content.xml"]!!.bytes.decodeToString())
     }
 
+    @Test
+    fun restorePasswordProtectedArchive_rejectsAManifestThatMultipliesKeyDerivationsPerEntry() = runTest(testDispatcher) {
+        val inspector = DocumentSecurityInspector(testDispatcher)
+        fun manifestEntry(path: String, iv: ByteArray, salt: ByteArray, iterations: Int) = """
+             <manifest:file-entry manifest:full-path="$path" manifest:media-type="text/xml">
+              <manifest:encryption-data manifest:checksum-type="SHA-256">
+               <manifest:algorithm manifest:algorithm-name="AES-256-GCM" manifest:initialisation-vector="${Base64.getEncoder().encodeToString(iv)}"/>
+               <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="$iterations" manifest:salt="${Base64.getEncoder().encodeToString(salt)}"/>
+              </manifest:encryption-data>
+             </manifest:file-entry>"""
+        // content.xml.enc is genuine, so the password check passes; every later entry carries its
+        // own salt at an expensive count, each one a fresh full-cost derivation.
+        val contentIterations = 1_000_000
+        val salt = ByteArray(16) { (it + 1).toByte() }
+        val iv = ByteArray(12) { (it + 10).toByte() }
+        val key = SecretKeySpec(
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(PBEKeySpec("pw".toCharArray(), salt, contentIterations, 256)).encoded,
+            "AES",
+        )
+        val ciphertext = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        }.doFinal("<office:document-content/>".toByteArray())
+        val otherSalt = ByteArray(16) { (it + 99).toByte() }
+        val manifest = """<?xml version="1.0" encoding="UTF-8"?>
+            <manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">
+             <manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="application/vnd.oasis.opendocument.text"/>
+            ${manifestEntry("content.xml.enc", iv, salt, contentIterations)}
+            ${manifestEntry("styles.xml.enc", iv, otherSalt, contentIterations + 1)}
+            </manifest:manifest>"""
+        val crafted = tempFolder.newFile("salt_per_entry.odt")
+        OdfPackage.write(
+            crafted,
+            "application/vnd.oasis.opendocument.text",
+            listOf(
+                OdfPackage.Entry("content.xml.enc", ciphertext, ZipEntry.STORED),
+                OdfPackage.Entry("styles.xml.enc", ByteArray(64) { 7 }, ZipEntry.STORED),
+                OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, manifest.toByteArray()),
+            ),
+        )
+
+        val failure = inspector.restorePasswordProtectedArchive(crafted, "pw").exceptionOrNull()
+        assertTrue("Expected the derivation budget to stop it, got $failure", failure is com.libreproject.core.common.ZipLimitExceededException)
+    }
+
     private fun writeOdt(fileName: String, payloadEntries: List<OdfPackage.Entry>): File {
         val file = tempFolder.newFile(fileName)
         val manifest = OdfPackage.buildManifest("application/vnd.oasis.opendocument.text", payloadEntries.map { it.name })

@@ -71,12 +71,30 @@ internal class SessionSealingStore(
     suspend fun resealWithMaterial(workingFile: File, material: SealingKeyMaterial): Result<Unit> =
         securityInspector.savePasswordProtectedArchive(workingFile, workingFile, material)
 
-    /** Lets the engine write the working copy, then re-encrypts it using cached key material. */
+    /**
+     * Saves the engine's document into the working copy, sealed with the cached key material when the
+     * session is password-protected. The engine writes plaintext to a staging file next to it, which
+     * is sealed straight into the working copy: the working copy itself is never plaintext, so a
+     * process killed mid-save cannot leave (and later recover and save to the origin) an unprotected
+     * document. A staging file left by such a kill is purged at the next start.
+     */
     suspend fun saveEngineCopyAndSeal(session: DocumentSession): Result<Unit> = suspendRunCatching {
-        lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
-        val material = resolveMaterial(session.sessionId.value) ?: return@suspendRunCatching
+        val material = resolveMaterial(session.sessionId.value)
+        if (material == null) {
+            lokEngineGateway.saveWorkingCopy(session.sessionId).getOrThrow()
+            return@suspendRunCatching
+        }
         val workingFile = File(session.workingFilePath)
-        securityInspector.savePasswordProtectedArchive(workingFile, workingFile, material).getOrThrow()
+        val staging = File(
+            workingFile.absoluteFile.parentFile,
+            "${WorkingCopyCoordinator.SEAL_STAGING_PREFIX}${System.nanoTime()}.${workingFile.extension.ifBlank { "tmp" }}",
+        )
+        try {
+            lokEngineGateway.saveWorkingCopy(session.sessionId, targetPath = staging.absolutePath).getOrThrow()
+            securityInspector.savePasswordProtectedArchive(staging, workingFile, material).getOrThrow()
+        } finally {
+            if (staging.exists()) staging.delete()
+        }
     }
 
     /** Re-encrypts an exported OpenDocument copy when its source session is password-sealed. */

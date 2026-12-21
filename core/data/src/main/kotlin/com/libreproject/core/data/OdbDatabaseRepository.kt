@@ -1,8 +1,11 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.XmlText
+import com.libreproject.core.common.ZipLimitExceededException
+import com.libreproject.core.common.ZipReadLimits
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbArchiveSummary
 import com.libreproject.core.model.OdbColumnSpec
@@ -15,8 +18,15 @@ import com.libreproject.core.model.OdbTableData
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,13 +47,18 @@ class OdbDatabaseRepository @Inject constructor(
             val tempFile = File(originConnector.workingSessionsRootDir(), "odb_open_${System.nanoTime()}.odb")
             try {
                 originConnector.copyToWorkingFile(originUri, tempFile).getOrThrow()
-                val entries = OdfPackage.readEntries(tempFile).associate { it.name to it.bytes }
+                // The embedded database (often the bulk of the file) is never decompressed: only
+                // the names and the few small entries the studio shows are read.
+                val entryNames = BoundedZipReader.listEntryNames(tempFile, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
+                val entries = BoundedZipReader.readFilteredEntries(tempFile, ZipReadLimits.PACKAGE_LIMITS) { name ->
+                    name == CONTENT_XML_ENTRY || name == TABLES_JSON_ENTRY || isComponentContent(name)
+                }
 
                 val contentXml = entries[CONTENT_XML_ENTRY]?.toString(Charsets.UTF_8).orEmpty()
                 val engine = when {
-                    entries.keys.any { it.contains("firebird", ignoreCase = true) } ||
+                    entryNames.any { it.contains("firebird", ignoreCase = true) } ||
                         contentXml.contains("firebird", ignoreCase = true) -> "Embedded Firebird"
-                    entries.keys.any { it.contains("hsqldb", ignoreCase = true) || it.startsWith("database/script") } ->
+                    entryNames.any { it.contains("hsqldb", ignoreCase = true) || it.startsWith("database/script") } ->
                         "Legacy HSQLDB (Firebird Migration Ready)"
                     else -> "Embedded Firebird / ODB"
                 }
@@ -169,10 +184,14 @@ class OdbDatabaseRepository @Inject constructor(
             val outFile = File(root, "odb_save_${System.nanoTime()}.odb")
             try {
                 originConnector.copyToWorkingFile(document.uri, baseFile).getOrThrow()
-                // A non-ZIP origin throws here, before anything is written.
-                val baseEntries = OdfPackage.readEntries(baseFile)
-                val merged = mergeIntoArchive(baseEntries, document)
-                OdfPackage.write(outFile, merged.mimeType, merged.entries)
+                // A non-ZIP origin throws here, before anything is written. An empty one is a new package.
+                val baseZip = if (baseFile.length() > 0L) ZipFile(baseFile) else null
+                try {
+                    val merged = mergeIntoArchive(BaseArchive(baseZip), document)
+                    writeMergedArchive(outFile, baseZip, merged)
+                } finally {
+                    baseZip?.close()
+                }
                 originConnector.writeFromWorkingFile(outFile, document.uri).getOrThrow()
             } finally {
                 baseFile.delete()
@@ -181,23 +200,56 @@ class OdbDatabaseRepository @Inject constructor(
         }
     }
 
-    private class MergedArchive(val mimeType: String, val entries: List<OdfPackage.Entry>)
+    /**
+     * The origin archive being saved over, read lazily: entry metadata comes from the central
+     * directory, and only the small entries the studio rewrites are ever decompressed into memory.
+     */
+    private class BaseArchive(private val zip: ZipFile?) {
+        val entries: List<ZipEntry> = buildList {
+            val all = zip?.entries() ?: return@buildList
+            var count = 0
+            while (all.hasMoreElements()) {
+                val entry = all.nextElement()
+                if (++count > ZipReadLimits.PACKAGE_LIMITS.maxEntries) {
+                    throw ZipLimitExceededException("ODB archive exceeded maximum entry count")
+                }
+                if (!entry.isDirectory) add(entry)
+            }
+        }
+        private val byName = entries.associateBy { it.name }
 
-    private fun mergeIntoArchive(base: List<OdfPackage.Entry>, document: OdbDatabaseDocument): MergedArchive {
-        val baseByName = base.associateBy { it.name }
-        val mimeType = baseByName[OdfPackage.MIMETYPE_ENTRY]?.bytes?.toString(Charsets.US_ASCII)?.trim()
+        operator fun contains(name: String) = name in byName
+
+        fun read(name: String): ByteArray? = byName[name]?.let { entry ->
+            zip!!.getInputStream(entry).use {
+                BoundedZipReader.readBoundedStream(it, ZipReadLimits.PACKAGE_LIMITS.maxEntryBytes, entry.name)
+            }
+        }
+    }
+
+    /** One entry of the saved archive: new bytes, or an entry of the origin copied through as is. */
+    private sealed interface MergedEntry {
+        val name: String
+        class Fresh(val entry: OdfPackage.Entry) : MergedEntry { override val name get() = entry.name }
+        class CopiedFromBase(val source: ZipEntry) : MergedEntry { override val name: String get() = source.name }
+    }
+
+    private class MergedArchive(val mimeType: String, val entries: List<MergedEntry>)
+
+    private fun mergeIntoArchive(base: BaseArchive, document: OdbDatabaseDocument): MergedArchive {
+        val mimeType = base.read(OdfPackage.MIMETYPE_ENTRY)?.toString(Charsets.US_ASCII)?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: ODB_MIME_TYPE
-        val hasManifest = OdfPackage.MANIFEST_ENTRY in baseByName
+        val hasManifest = OdfPackage.MANIFEST_ENTRY in base
 
-        val contentXml = baseByName[CONTENT_XML_ENTRY]
-            ?.let { withSavedQueries(it.bytes, document.savedQueries) }
+        val contentXml = base.read(CONTENT_XML_ENTRY)
+            ?.let { withSavedQueries(it, document.savedQueries) }
             ?: freshContentXml(document.savedQueries).toByteArray(Charsets.UTF_8)
         val tablesPayload = serializeTables(document).toByteArray(Charsets.UTF_8)
 
         // Desktop form/report sub-documents are never rewritten; only studio-created ones get a stub.
         val stubs = document.forms
-            .filter { form -> base.none { it.name.startsWith("forms/${form.id}/") } }
+            .filter { form -> base.entries.none { it.name.startsWith("forms/${form.id}/") } }
             .map { form ->
                 OdfPackage.Entry(
                     "forms/${form.id}/content.xml",
@@ -205,7 +257,7 @@ class OdbDatabaseRepository @Inject constructor(
                         .toByteArray(Charsets.UTF_8),
                 )
             } + document.reports
-            .filter { report -> base.none { it.name.startsWith("reports/${report.id}/") } }
+            .filter { report -> base.entries.none { it.name.startsWith("reports/${report.id}/") } }
             .map { report ->
                 OdfPackage.Entry(
                     "reports/${report.id}/content.xml",
@@ -215,30 +267,94 @@ class OdbDatabaseRepository @Inject constructor(
             }
         val studioOwnedPaths = listOf(CONTENT_XML_ENTRY, TABLES_JSON_ENTRY) + stubs.map { it.name }
 
-        val out = mutableListOf<OdfPackage.Entry>()
-        for (entry in base) {
+        val out = mutableListOf<MergedEntry>()
+        fun fresh(name: String, bytes: ByteArray, method: Int = ZipEntry.DEFLATED) {
+            out += MergedEntry.Fresh(OdfPackage.Entry(name, bytes, if (method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED))
+        }
+        for (entry in base.entries) {
             when {
                 entry.name == OdfPackage.MIMETYPE_ENTRY -> Unit // rewritten first, STORED
-                entry.name == CONTENT_XML_ENTRY -> out += OdfPackage.Entry(entry.name, contentXml, entry.method)
-                entry.name == TABLES_JSON_ENTRY -> out += OdfPackage.Entry(entry.name, tablesPayload, entry.method)
+                entry.name == CONTENT_XML_ENTRY -> fresh(entry.name, contentXml, entry.method)
+                entry.name == TABLES_JSON_ENTRY -> fresh(entry.name, tablesPayload, entry.method)
                 entry.name == OdfPackage.MANIFEST_ENTRY -> {
-                    val patched = OdfPackage.withManifestEntries(entry.bytes.toString(Charsets.UTF_8), studioOwnedPaths)
-                    out += OdfPackage.Entry(entry.name, patched.toByteArray(Charsets.UTF_8), entry.method)
+                    val patched = OdfPackage.withManifestEntries(base.read(entry.name)!!.toString(Charsets.UTF_8), studioOwnedPaths)
+                    fresh(entry.name, patched.toByteArray(Charsets.UTF_8), entry.method)
                 }
                 // Earlier builds of this app wrote a fake 23-byte database that desktop LibreOffice rejects.
-                !hasManifest && entry.name == FIREBIRD_DB_ENTRY && entry.bytes.contentEquals(LEGACY_FIREBIRD_PLACEHOLDER) -> Unit
-                else -> out += entry
+                !hasManifest && entry.name == FIREBIRD_DB_ENTRY &&
+                    entry.size == LEGACY_FIREBIRD_PLACEHOLDER.size.toLong() &&
+                    base.read(entry.name)!!.contentEquals(LEGACY_FIREBIRD_PLACEHOLDER) -> Unit
+                else -> out += MergedEntry.CopiedFromBase(entry)
             }
         }
-        if (CONTENT_XML_ENTRY !in baseByName) out += OdfPackage.Entry(CONTENT_XML_ENTRY, contentXml)
-        if (TABLES_JSON_ENTRY !in baseByName) out += OdfPackage.Entry(TABLES_JSON_ENTRY, tablesPayload)
-        out += stubs
+        if (CONTENT_XML_ENTRY !in base) fresh(CONTENT_XML_ENTRY, contentXml)
+        if (TABLES_JSON_ENTRY !in base) fresh(TABLES_JSON_ENTRY, tablesPayload)
+        stubs.forEach { out += MergedEntry.Fresh(it) }
         if (!hasManifest) {
             val manifest = OdfPackage.buildManifest(mimeType, out.map { it.name })
-            out += OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, manifest.toByteArray(Charsets.UTF_8))
+            fresh(OdfPackage.MANIFEST_ENTRY, manifest.toByteArray(Charsets.UTF_8))
         }
         return MergedArchive(mimeType, out)
     }
+
+    /**
+     * Writes [merged] to [target]: `mimetype` first and STORED, new entries from memory, and every
+     * entry kept from [baseZip] streamed straight across (bounded), so an embedded database of any
+     * size never has to fit in the heap.
+     */
+    private fun writeMergedArchive(target: File, baseZip: ZipFile?, merged: MergedArchive) {
+        FileOutputStream(target).use { fos ->
+            val buffered = BufferedOutputStream(fos)
+            val zip = ZipOutputStream(buffered)
+            OdfPackage.putEntry(
+                zip,
+                OdfPackage.Entry(OdfPackage.MIMETYPE_ENTRY, merged.mimeType.toByteArray(Charsets.US_ASCII), ZipEntry.STORED),
+            )
+            var copiedBytes = 0L
+            for (item in merged.entries) {
+                when (item) {
+                    is MergedEntry.Fresh -> OdfPackage.putEntry(zip, item.entry)
+                    is MergedEntry.CopiedFromBase -> {
+                        val source = item.source
+                        val copy = ZipEntry(source.name)
+                        if (source.method == ZipEntry.STORED) {
+                            // A STORED entry needs its size and CRC up front; ZipOutputStream checks
+                            // them against the bytes copied, so a lying header fails the save.
+                            copy.method = ZipEntry.STORED
+                            copy.size = source.size
+                            copy.compressedSize = source.size
+                            copy.crc = source.crc
+                        } else {
+                            copy.method = ZipEntry.DEFLATED
+                        }
+                        zip.putNextEntry(copy)
+                        baseZip!!.getInputStream(source).use { input ->
+                            copiedBytes += copyBounded(input, zip, MAX_COPIED_ARCHIVE_BYTES - copiedBytes, source.name)
+                        }
+                        zip.closeEntry()
+                    }
+                }
+            }
+            zip.finish()
+            buffered.flush()
+            fos.fd.sync()
+        }
+    }
+
+    private fun copyBounded(input: InputStream, output: OutputStream, budget: Long, entryName: String): Long {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) return total
+            total += read
+            if (total > budget) throw ZipLimitExceededException("ODB archive too large to save (at $entryName)")
+            output.write(buffer, 0, read)
+        }
+    }
+
+    private fun isComponentContent(name: String): Boolean =
+        (name.startsWith("forms/") || name.startsWith("reports/")) && name.endsWith("/content.xml")
 
     /**
      * Patches `<db:queries>` surgically in place only when saved queries actually changed,
@@ -398,6 +514,9 @@ class OdbDatabaseRepository @Inject constructor(
         const val ODB_MIME_TYPE = OdfFormats.MIME_ODB
         private const val CONTENT_XML_ENTRY = "content.xml"
         private const val FIREBIRD_DB_ENTRY = "database/firebird.fdb"
+
+        /** Decompressed bytes one save may carry across from the origin (embedded database included). */
+        private const val MAX_COPIED_ARCHIVE_BYTES = 2L * 1024L * 1024L * 1024L
         private val LEGACY_FIREBIRD_PLACEHOLDER = "FIREBIRD_EMBEDDED_STORE".toByteArray(Charsets.UTF_8)
         private val QUERIES_BLOCK_REGEX =
             Regex("""<db:queries(?=[\s/>])[^>]*?(?:/>|>.*?</db:queries>)""", RegexOption.DOT_MATCHES_ALL)

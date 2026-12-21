@@ -168,6 +168,9 @@ internal class EditorSessionController(
         if (acquired.recoveredFromCrash) {
             sideEffects.trySend(EditorSideEffect.ShowRecoveryBanner(enrichedSession.displayName))
         }
+        acquired.quarantinedRecoveryCopy?.let { copy ->
+            sideEffects.trySend(EditorSideEffect.ShowRecoveryQuarantined(copy))
+        }
         bindCallbackCollection(enrichedSession.sessionId)
     }
 
@@ -246,7 +249,8 @@ internal class EditorSessionController(
 
         fun withBumpedThumbnails(state: EditorUiState, dirtyPartIndices: Set<Int>): EditorUiState {
             val parts = state.session?.parts ?: return state
-            val hashes = parts.filter { it.index in dirtyPartIndices }.map { it.hash }
+            val all = dirtyPartIndices.any { it < 0 }
+            val hashes = parts.filter { all || it.index in dirtyPartIndices }.map { it.hash }
             if (hashes.isEmpty()) return state
             val revisions = state.impressDrawState.thumbnailRevisions.toMutableMap()
             for (hash in hashes) revisions[hash] = (revisions[hash] ?: 0) + 1

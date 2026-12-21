@@ -52,6 +52,10 @@ class RecentDocumentsStore @Inject constructor(
 
     suspend fun remove(uri: DocumentUri) = withContext(ioDispatcher) {
         recentDocumentDao.deleteByUri(uri.raw)
-        originConnector.releasePersistableUriPermission(uri)
+        // An open window or a crash-recovery copy still has to write this origin back: releasing
+        // the permission now would make that save fail. The session's clean close releases it.
+        val stillInUse = runCatching { sessionJournalDao.findRecoverableByOrigin(uri.raw) != null }
+            .getOrDefault(true)
+        if (!stillInUse) originConnector.releasePersistableUriPermission(uri)
     }
 }

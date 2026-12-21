@@ -34,3 +34,4 @@ internal class DocumentWindowRegistry {
         val instance = DocumentWindowRegistry()
     }
 }
+-

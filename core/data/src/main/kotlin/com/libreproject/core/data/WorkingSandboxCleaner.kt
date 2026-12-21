@@ -55,7 +55,12 @@ internal class WorkingSandboxCleaner(
         rootDir.listFiles().orEmpty().forEach { entry ->
             if (!entry.isDirectory) return@forEach
             if (entry.name in reservedDirs) return@forEach
-            if (entry.name in recoverableIds || entry.name in liveSessionIds || entry.name in sealedSessionIds) {
+            if (entry.name in liveSessionIds) return@forEach
+            if (entry.name in recoverableIds || entry.name in sealedSessionIds) {
+                // Kept for recovery, but plaintext a killed save left behind while sealing must go.
+                entry.listFiles().orEmpty()
+                    .filter { it.isFile && it.name.startsWith(WorkingCopyCoordinator.SEAL_STAGING_PREFIX) }
+                    .forEach { if (it.delete()) removed += 1 }
                 return@forEach
             }
             if (entry.deleteRecursively()) removed += 1

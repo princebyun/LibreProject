@@ -134,6 +134,9 @@ class BaseStudioViewModel @Inject constructor(
 
     private var sqlJob: Job? = null
 
+    /** The database this ViewModel holds (or is loading); survives Activity recreation with it. */
+    private var requestedUri: DocumentUri? = null
+
     private val _uiState = MutableStateFlow<BaseStudioUiState>(BaseStudioUiState.Loading)
     val uiState: StateFlow<BaseStudioUiState> = _uiState.asStateFlow()
 
@@ -304,6 +307,12 @@ class BaseStudioViewModel @Inject constructor(
     }
 
     private fun loadDatabase(uri: DocumentUri) {
+        // The screen asks again for the same database after every Activity recreation (rotation,
+        // theme change); reloading from the origin would throw away the unsaved edits held here.
+        // Only a failed load is retried.
+        if (uri == requestedUri && _uiState.value !is BaseStudioUiState.Error) return
+        requestedUri = uri
+        sqlJob?.cancel()
         viewModelScope.launch {
             _uiState.value = BaseStudioUiState.Loading
             repository.openDatabase(uri)

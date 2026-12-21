@@ -38,6 +38,41 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun collectorThatFellBehind_getsAFullRepaintInsteadOfSilentlyLosingInvalidations() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val csv = tempFolder.newFile("lag.csv").apply { writeText("A,B\n1,2") }
+        gateway.openSession(
+            sessionId = SessionId("lag"),
+            workingFilePath = csv.absolutePath,
+            displayName = "lag.csv",
+            mimeType = "text/csv",
+            originUriRaw = csv.toURI().toString(),
+        ).getOrThrow()
+
+        // A collector on a dispatcher that does not run while the engine floods callbacks.
+        val slow = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val received = mutableListOf<LokCallbackEvent>()
+        val job = launch(slow, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            gateway.events.collect { received += it }
+        }
+        // The first invalidation is overwritten by the flood (the buffer keeps the newest 512).
+        fakeBackend.emitNativeCallback("lag", 0, LokCallbackType.INVALIDATE_TILES, "0, 0, 100, 100, 0")
+        repeat(600) {
+            fakeBackend.emitNativeCallback("lag", 0, LokCallbackType.INVALIDATE_TILES, "5000, 5000, 10, 10, 0")
+        }
+        testScheduler.runCurrent()
+        job.cancel()
+
+        val resync = received.filterIsInstance<LokCallbackEvent.InvalidateTiles>()
+            .filter { it.partIndex == LokCallbackEvent.InvalidateTiles.ALL_PARTS }
+        assertEquals("one full repaint for the gap", 1, resync.size)
+        assertTrue(received.any { it is LokCallbackEvent.DocumentSizeOrPartsChanged && it.sessionId == SessionId("lag") })
+        assertTrue(received.size <= 512 + 2)
+        gateway.closeSession(SessionId("lag"))
+    }
+
+    @Test
     fun openSessionAndSelectPart_emitsEventsAndUpdatesActivePart() = runTest {
         val fakeBackend = FakeLokNativeBackend()
         val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())

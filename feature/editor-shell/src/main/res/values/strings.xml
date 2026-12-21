@@ -170,6 +170,7 @@
     <string name="editor_password_to_modify_title">편집 암호로 보호된 문서</string>
     <string name="editor_password_wrong">비밀번호가 올바르지 않습니다. 다시 입력해 주세요.</string>
     <string name="editor_recovery_notice">비정상 종료 전 작업 세션에서 자동 복구되었습니다.</string>
+    <string name="editor_recovery_quarantined_notice">이전 복구본을 열 수 없어 원본으로 열었습니다. 저장되지 않았던 편집은 충돌 사본으로 보관했습니다.</string>
     <string name="editor_saved_notice">원본 문서에 저장되었습니다.</string>
     <string name="editor_exported_notice">%1$s 파일로 내보내기를 완료했습니다.</string>
     <string name="editor_sync_saved">저장됨</string>

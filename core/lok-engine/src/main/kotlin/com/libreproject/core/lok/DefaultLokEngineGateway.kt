@@ -24,7 +24,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -39,17 +40,67 @@ internal class DefaultLokEngineGateway @Inject constructor(
 ) : LokEngineGateway {
 
     private val sessions = ConcurrentHashMap<SessionId, LokSessionRecord>()
-    private val _events = MutableSharedFlow<LokCallbackEvent>(
+    /**
+     * Callbacks never wait for a slow collector (the LOK thread must not block), so the oldest
+     * events go when one falls 512 behind. Each event carries a sequence number: a collector that
+     * sees a gap gets a resync instead (see [resyncAfterDroppedEvents]), because a lost tile
+     * invalidation would otherwise leave old content on screen for good.
+     */
+    private class SequencedEvent(val sequence: Long, val event: LokCallbackEvent)
+
+    private val emitLock = Any()
+    private var nextSequence = 0L
+    private val _events = MutableSharedFlow<SequencedEvent>(
         replay = 0,
-        extraBufferCapacity = 512,
+        extraBufferCapacity = EVENT_BUFFER_CAPACITY,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
-    override val events: Flow<LokCallbackEvent> = _events.asSharedFlow()
+    override val events: Flow<LokCallbackEvent> = flow {
+        // Baseline taken once subscribed: events numbered below it may still arrive (emitted while
+        // subscribing) and are no gap; one numbered above the next expected means some were dropped.
+        var lastSequence = -1L
+        _events
+            .onSubscription { lastSequence = synchronized(emitLock) { nextSequence } - 1 }
+            .collect { sequenced ->
+                if (sequenced.sequence > lastSequence + 1) {
+                    resyncAfterDroppedEvents().forEach { emit(it) }
+                }
+                lastSequence = maxOf(lastSequence, sequenced.sequence)
+                emit(sequenced.event)
+            }
+    }
+
+    private fun emitEvent(event: LokCallbackEvent) {
+        synchronized(emitLock) {
+            _events.tryEmit(SequencedEvent(nextSequence++, event))
+        }
+    }
+
+    /** What a collector that missed events needs: every open document's size, parts and a full repaint. */
+    private fun resyncAfterDroppedEvents(): List<LokCallbackEvent> = sessions.entries
+        .filter { it.value.isOpen }
+        .flatMap { (sessionId, record) ->
+            listOf(
+                LokCallbackEvent.DocumentSizeOrPartsChanged(
+                    sessionId = sessionId,
+                    viewId = ViewId(0),
+                    sizeTwips = record.sizeTwips,
+                    currentPart = record.currentPartIndex,
+                    parts = record.parts,
+                ),
+                LokCallbackEvent.InvalidateTiles(
+                    sessionId = sessionId,
+                    viewId = ViewId(0),
+                    partIndex = LokCallbackEvent.InvalidateTiles.ALL_PARTS,
+                    dirtyRect = null,
+                ),
+            )
+        }
 
     override val lastInitDiagnostic: String?
         get() = nativeBackend.lastInitDiagnostic()
 
-    private val callbackRouter = LokNativeCallbackRouter(emit = { _events.tryEmit(it) })
+    private val callbackRouter = LokNativeCallbackRouter(emit = ::emitEvent)
 
     @Volatile
     private var initializedMode: EngineRuntimeMode? = null
@@ -193,7 +244,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     DocumentFamily.BASE -> EditingContext.DEFAULT
                 }
 
-                _events.tryEmit(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
+                emitEvent(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
                 if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
                     emitExistingComments(sessionId, handle, record)
                 }
@@ -277,7 +328,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 }
             }
         }
-        _events.tryEmit(
+        emitEvent(
             LokCallbackEvent.DocumentSizeOrPartsChanged(
                 sessionId = sessionId,
                 viewId = ViewId(0),
@@ -286,7 +337,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 parts = record.parts,
             ),
         )
-        _events.tryEmit(
+        emitEvent(
             LokCallbackEvent.InvalidateTiles(
                 sessionId = sessionId,
                 viewId = ViewId(0),
@@ -308,7 +359,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             record.selectionReducers[viewId]
                 ?.emptyStateIfUnchangedSince(hadNonEmpty, resetMutation)
                 ?.let { cleared ->
-                    _events.tryEmit(LokCallbackEvent.SelectionChanged(sessionId, viewId, cleared))
+                    emitEvent(LokCallbackEvent.SelectionChanged(sessionId, viewId, cleared))
                 }
         }
     }
@@ -399,7 +450,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
     }
 
     private fun emitPartsChanged(sessionId: SessionId, viewId: ViewId, record: LokSessionRecord) {
-        _events.tryEmit(
+        emitEvent(
             LokCallbackEvent.DocumentSizeOrPartsChanged(
                 sessionId = sessionId,
                 viewId = viewId,
@@ -408,7 +459,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 parts = record.parts,
             ),
         )
-        _events.tryEmit(
+        emitEvent(
             LokCallbackEvent.InvalidateTiles(
                 sessionId = sessionId,
                 viewId = viewId,
@@ -444,7 +495,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             ?: return
         val comments = record.commentStore.applyPayload(payload) ?: return
         if (comments.isNotEmpty()) {
-            _events.tryEmit(LokCallbackEvent.CommentsUpdated(sessionId, ViewId(0), comments))
+            emitEvent(LokCallbackEvent.CommentsUpdated(sessionId, ViewId(0), comments))
         }
     }
 
@@ -676,6 +727,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private fun serializeUnoArgs(args: Map<String, UnoArgValue>): String = LokJson.unoArgs(args)
 
     private companion object {
+        const val EVENT_BUFFER_CAPACITY = 512
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
         const val VIEW_ANNOTATIONS_COMMAND = ".uno:ViewAnnotations"
 

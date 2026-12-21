@@ -197,6 +197,9 @@ fun EditorRoute(
             is EditorSideEffect.ShowRecoveryBanner -> {
                 show(context.getString(R.string.editor_recovery_notice))
             }
+            is EditorSideEffect.ShowRecoveryQuarantined -> {
+                show(context.getString(R.string.editor_recovery_quarantined_notice))
+            }
             EditorSideEffect.ShowSavedToast -> {
                 show(context.getString(R.string.editor_saved_notice))
             }

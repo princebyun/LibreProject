@@ -7,7 +7,82 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [R6 완료] 2026-12-18 R5 미처리 점검 결과 정리 — 데이터 안전·에디터 세션·캔버스 입력 (Windows PC)**
+- **★ [R7 완료] 2026-12-18 R6 남은 항목 ①~⑨ — 인쇄·이벤트 유실·봉인·복구·URI 권한·Base Studio·ODB·PBKDF2·SQL (Windows PC)**
+  - **방식**: R6과 같음. 각 항목을 코드에서 먼저 확인하고, 고친 뒤 회귀 테스트를 붙임.
+  - **R7-1 엔진·인쇄**:
+    - ① 인쇄 (`DocumentPrintAdapter`)
+      - `onWrite`의 PDF 복사를 전용 데몬 스레드(`LibrePrintSpool`)에서 실행하고, 콜백도 그 스레드에서 호출.
+      - `onFinish`의 PDF 삭제도 같은 실행기에 넣은 뒤 종료.
+      - 복사 본체는 `copyForPrint`(64KB 버퍼, 취소 확인).
+    - ② 이벤트 유실 (`DefaultLokEngineGateway`)
+      - 내부 버퍼(512, `DROP_OLDEST`)의 이벤트에 일련번호를 붙임.
+      - 구독자가 번호가 빠진 것을 보면, 열린 세션마다 `DocumentSizeOrPartsChanged`와 `InvalidateTiles(ALL_PARTS)`(새 상수 `-1`)를 먼저 받음.
+      - 결과: 무효화가 버려져도 오래된 타일이 남지 않고 전체를 다시 그림.
+      - 타일 풀과 스케줄러는 음수 파트를 "모든 파트"로 처리.
+  - **R7-2 데이터 안전**:
+    - ③ 봉인 저장 (`SessionSealingStore.saveEngineCopyAndSeal`)
+      - 암호가 걸린 세션은 엔진이 작업 파일 대신 같은 폴더의 `.seal_staging_*` 파일에 평문으로 저장함.
+      - 그 파일을 봉인해 작업 파일로 바꾸고, 스테이징 파일은 `finally`에서 삭제.
+      - 결과: 작업 파일은 한 번도 평문이 되지 않음.
+      - 시작 정리(`WorkingSandboxCleaner`)는 복구 대상 폴더에 남은 스테이징 파일도 지움.
+    - ④ 크래시 루프 격리 (`quarantineBrokenRecovery`)
+      - 복구본이 열기 중 크래시(`STATE_OPENING`)하거나 열기에 실패한 경우가 대상.
+      - 미저장 편집이 있으면 삭제하지 않고 `conflicts/`에 충돌 사본 이름으로 복사한 뒤 원본에서 새로 엶.
+      - `AcquiredDocumentSession.quarantinedRecoveryCopy`에 위치를 담고, 에디터가 스낵바로 알림(`editor_recovery_quarantined_notice`).
+    - ⑥ URI 권한
+      - 홈의 최근 항목 삭제(`RecentDocumentsStore.remove`)는 그 원본에 닫히지 않은 저널(열린 세션·복구본)이 있으면 권한을 해제하지 않음.
+      - 세션이 깨끗이 닫힐 때(`flushAndCloseSession`) 최근 목록에 없고 복구본도 없으면 그때 해제.
+      - 호출처가 없던 `WorkingCopyCoordinator.removeRecent`는 삭제.
+  - **R7-3 Base·ODB·보안**:
+    - ⑤ Base Studio
+      - 원인: 재생성 후 화면의 `LaunchedEffect`가 같은 URI로 `Load`를 다시 보내 편집 중인 상태를 원본으로 덮었음.
+      - 수정: 같은 URI면 무시함. 실패 상태일 때만 다시 읽음.
+    - ⑦ ODB 메모리 (`OdbDatabaseRepository`)
+      - 열기: 이름 목록과 필요한 항목(`content.xml`·표 JSON·폼/보고서 `content.xml`)만 읽음.
+      - 저장: 원본 `ZipFile`에서 쓰는 항목만 메모리에 읽음. 나머지(내장 DB 포함)는 스트림으로 복사(STORED는 크기와 CRC 유지, 전체 상한 2 GiB).
+      - 결과: 64 MiB가 넘는 내장 DB도 열고 저장할 수 있음.
+    - ⑧ PBKDF2
+      - 항목당 반복 상한(2,000,000)은 이미 있었음. 하지만 항목마다 다른 솔트를 주면 비용이 항목 수만큼 곱해졌음.
+      - 이제 아카이브 하나의 키 유도 반복 합계를 `MAX_TOTAL_PBKDF2_ITERATIONS`(2,000,000)로 제한(`ZipLimitExceededException`).
+      - 이 앱이 만드는 아카이브는 키가 하나라 영향 없음.
+    - ⑨ ODB SQL
+      - SELECT·INSERT·UPDATE·DELETE 정규식을 문자열 리터럴 안쪽을 가린 사본(`maskQuotedText`, `''` 이스케이프 처리)에 맞춤.
+      - 각 그룹은 원문에서 범위로 꺼냄.
+      - 결과: `'... WHERE ...'`, `'... ORDER BY ...'`, `'a) VALUES (b'`가 절을 나누지 않음.
+  - **테스트 추가·보강**:
+    - 새 스위트 `PrintSpoolCopyTest`.
+    - `DefaultLokEngineGatewayTest`: 뒤처진 수집기가 전체 무효화를 받는지.
+    - `WorkingCopyCoordinatorTest`
+      - 봉인 저장이 작업 파일에 평문을 쓰지 않음.
+      - 정리가 스테이징 파일을 지움.
+      - 격리 시 충돌 사본을 보존함.
+      - 열린 문서는 최근에서 삭제해도 권한이 남고, 닫으면 해제되며, 최근에 남은 문서는 해제되지 않음.
+    - `DocumentSecurityHardeningTest`: 항목별 솔트 증폭 거부.
+    - `OdbSqlEngineTest`: 리터럴 속 절 키워드.
+    - `OdbDatabaseRepositoryTest`: 80 MiB 내장 DB 열기·저장 후 크기, CRC, STORED 유지.
+    - `BaseStudioViewModelTest`: 재생성 후 `Load`가 편집을 유지.
+    - 테스트 가짜 게이트웨이 수정: 내보내기 필터 없이 `targetPath`로 저장하면 문서 본문을 그 경로에 씀(core/data `onSaveWorkingCopy`, 에디터 테스트는 작업 파일 복사).
+  - **검증**
+    - 명령: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`
+    - 결과: **55개 스위트 · 393건 / 실패 0 / 오류 0 / 스킵 0** (R6 대비 +1 스위트 / +8건).
+    - 네이티브(JNI) 변경 없음.
+  - **API 변경**
+    - `LokCallbackEvent.InvalidateTiles.ALL_PARTS`(-1): 이벤트를 받는 쪽은 음수 파트를 전체로 처리해야 함.
+    - `AcquiredDocumentSession.quarantinedRecoveryCopy`, `EditorSideEffect.ShowRecoveryQuarantined`, `WorkingCopyCoordinator.SEAL_STAGING_PREFIX` 신규.
+    - `WorkingCopyCoordinator.removeRecent` 삭제(최근 항목 삭제는 `RecentDocumentsStore.remove`).
+  - **실기기 확인 필요**
+    - 큰 문서 인쇄 시 ANR 없음.
+    - 대량 편집(붙여넣기 등) 직후 화면 잔상 없음.
+    - 암호 문서 저장 직후 앱 강제 종료 후 재실행 시 복구본이 암호를 요구하는지.
+    - 복구본이 열리지 않는 경우 스낵바와 `conflicts/` 사본 생성.
+    - 열린 문서를 홈 최근 목록에서 지운 뒤 저장 성공.
+    - Base Studio 회전 후 편집 유지.
+    - 큰 데스크톱 `.odb` 열기·저장.
+  - **남은 항목**
+    - 실기기 로그 먼저: R6에서 넘어온 엔진 항목(`ReadOnly=true` 로드 옵션, `setClientVisibleArea`/`setClientZoom`, Impress `.uno:MovePage`·레이어 인자, 도형/텍스트 핸들 드래그 좌표).
+    - 이번 범위 밖: Base Studio는 프로세스 종료 시 미저장 편집을 보존하지 않음(문서 전체를 저장 상태에 넣기엔 큼; 필요하면 작업 사본 방식 검토).
+
+- **[R6 완료] 2026-12-18 R5 미처리 점검 결과 정리 — 데이터 안전·에디터 세션·캔버스 입력 (Windows PC)**
   - **커밋**: R6-1 `4e23faf` · R6-2 `0e06db4` · R6-3 `2ae434b` (모두 `origin/main` 푸시 완료, 브랜치 없음). 각 묶음은 지적 사항을 코드에서 먼저 재현·확인한 뒤 수정하고 회귀 테스트를 붙임.
   - **R6-1 데이터 안전 — ✅ 완료 (2026-12-18, 전체 검증 50 스위트·375 테스트·실패 0)**:
     - WebDAV: 새 `WebDavEtagStore`(SharedPreferences `webdav_etags`, 키 `계정ID\u0001원격URL`)가 업로드 성공 시 ETag를 기억 → `WebDavSyncEngine.syncWithStoredBaseline`이 그 값을 `If-Match` 기준으로 사용. 기준이 없는데 원격 파일이 이미 있으면 덮어쓰지 않고 충돌 사본으로 올림. 워커는 `KEY_EXPECTED_ETAG` 입력 대신 저장소 사용.
@@ -345,7 +420,7 @@
   - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
-  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **54개 스위트 · 385건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
+  - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **55개 스위트 · 393건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
     - 실기기 확인 포인트 검증: 빠른 스크롤/키보드 개폐/백그라운드 복귀 시 검은 화면 재발 여부, `.docx`/`.xlsx`/`.pptx` 생성·편집·저장 및 다른 이름으로 저장(`.doc`/`.xls`/`.ppt`/`.odt`/`.ods`/`.odp`/`.pdf`) 호환성, 데스크톱 메뉴바·JSDialog 동작.

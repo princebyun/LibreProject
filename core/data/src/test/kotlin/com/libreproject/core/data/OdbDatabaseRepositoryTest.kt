@@ -102,6 +102,58 @@ class OdbDatabaseRepositoryTest {
     }
 
     @Test
+    fun embeddedDatabaseLargerThanAnInMemoryEntry_opensAndSurvivesSaveByStreaming() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        // Bigger than the 64 MiB a whole-archive in-memory read allows for one entry.
+        val bigSize = 80L * 1024L * 1024L
+        val bigCrc = CRC32()
+        val chunk = ByteArray(1024 * 1024) { (it % 251).toByte() }
+        val storedBytes = Random(7).nextBytes(100_000)
+        val origin = tempFolder.newFile("Big.odb")
+        ZipOutputStream(origin.outputStream().buffered()).use { zip ->
+            val mime = "application/vnd.oasis.opendocument.database".toByteArray()
+            zip.putNextEntry(
+                ZipEntry("mimetype").apply {
+                    method = ZipEntry.STORED
+                    size = mime.size.toLong()
+                    compressedSize = mime.size.toLong()
+                    crc = CRC32().apply { update(mime) }.value
+                },
+            )
+            zip.write(mime); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("content.xml")); zip.write(desktopContentXml.toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("database/firebird.fdb"))
+            repeat((bigSize / chunk.size).toInt()) { zip.write(chunk); bigCrc.update(chunk) }
+            zip.closeEntry()
+            zip.putNextEntry(
+                ZipEntry("database/stored.bin").apply {
+                    method = ZipEntry.STORED
+                    size = storedBytes.size.toLong()
+                    compressedSize = storedBytes.size.toLong()
+                    crc = CRC32().apply { update(storedBytes) }.value
+                },
+            )
+            zip.write(storedBytes); zip.closeEntry()
+            zip.putNextEntry(ZipEntry(OdfPackage.MANIFEST_ENTRY)); zip.write(desktopManifest.toByteArray()); zip.closeEntry()
+        }
+        val repo = OdbDatabaseRepository(fileConnector(tempFolder.newFolder("work_big")), dispatcher)
+        val uri = DocumentUri(origin.toURI().toString())
+
+        val opened = repo.openDatabase(uri).getOrThrow()
+        repo.saveDatabase(opened.copy(savedQueries = opened.savedQueries + OdbSavedQuery("Q", "SELECT 1"))).getOrThrow()
+
+        ZipFile(origin).use { zip ->
+            val big = zip.getEntry("database/firebird.fdb")
+            assertEquals(bigSize, big.size)
+            assertEquals(bigCrc.value, big.crc)
+            val stored = zip.getEntry("database/stored.bin")
+            assertEquals(ZipEntry.STORED, stored.method)
+            assertArrayEquals(storedBytes, zip.read("database/stored.bin"))
+            assertTrue(zip.read("content.xml").decodeToString().contains("db:name=\"Q\""))
+        }
+    }
+
+    @Test
     fun saveWithUnchangedQueries_leavesContentXmlByteIdentical() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = writeDesktopOdb(tempFolder.newFile("Same.odb"))

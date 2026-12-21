@@ -536,8 +536,15 @@ class DocumentSecurityInspector private constructor(
                         ?: error("Missing manifest encryption metadata for $ENCRYPTED_CONTENT_ENTRY")
 
                     val keyCache = HashMap<Pair<String, Int>, SecretKeySpec>()
+                    var derivedIterations = 0L
                     fun resolveKey(desc: EncryptedEntryDescriptor): SecretKeySpec =
                         keyCache.getOrPut(desc.saltB64 to desc.iterationCount) {
+                            // A crafted manifest giving every entry its own salt would multiply the
+                            // per-key cost by the entry count; the whole archive gets one budget.
+                            derivedIterations += desc.iterationCount
+                            if (derivedIterations > MAX_TOTAL_PBKDF2_ITERATIONS) {
+                                throw ZipLimitExceededException("Archive key derivation exceeded $MAX_TOTAL_PBKDF2_ITERATIONS PBKDF2 iterations")
+                            }
                             deriveAes256Key(password, Base64.getDecoder().decode(desc.saltB64), desc.iterationCount)
                         }
 
@@ -1223,6 +1230,9 @@ class DocumentSecurityInspector private constructor(
         private const val LEGACY_PBKDF2_ITERATIONS = 10_000
         private const val MIN_PBKDF2_ITERATIONS = 10_000
         private const val MAX_PBKDF2_ITERATIONS = 2_000_000
+
+        /** Iterations one archive may spend across all of its distinct (salt, count) keys. */
+        internal const val MAX_TOTAL_PBKDF2_ITERATIONS = MAX_PBKDF2_ITERATIONS.toLong()
 
         private val STARBASIC_PROC_REGEX =
             Regex("""(?im)^\s*(?:(?:Public|Private|Static|Global)\s+)*(?:Sub|Function)\s+([A-Za-z_][A-Za-z0-9_]*)\b""")

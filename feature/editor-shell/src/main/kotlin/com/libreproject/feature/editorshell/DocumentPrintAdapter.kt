@@ -12,6 +12,9 @@ import android.print.PrintManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.Executors
 
 /**
  * Android [PrintDocumentAdapter] streaming a prepared PDF working export directly into
@@ -54,32 +57,50 @@ class LibrePdfPrintDocumentAdapter(
             callback.onWriteCancelled()
             return
         }
-        try {
-            FileInputStream(pdfFile).use { input ->
-                FileOutputStream(destination.fileDescriptor).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        if (cancellationSignal?.isCanceled == true) {
-                            callback.onWriteCancelled()
-                            return
-                        }
-                        val bytesRead = input.read(buffer)
-                        if (bytesRead <= 0) break
-                        output.write(buffer, 0, bytesRead)
+        // onWrite runs on the main thread: copying a long document's PDF there freezes the print
+        // dialog (ANR). The framework accepts the result callbacks from any thread.
+        writeExecutor.execute {
+            try {
+                val completed = FileInputStream(pdfFile).use { input ->
+                    FileOutputStream(destination.fileDescriptor).use { output ->
+                        copyForPrint(input, output) { cancellationSignal?.isCanceled == true }
                     }
-                    output.flush()
                 }
+                if (completed) {
+                    callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } else {
+                    callback.onWriteCancelled()
+                }
+            } catch (t: Throwable) {
+                callback.onWriteFailed(t.message ?: "Failed to spool PDF for printing")
             }
-            callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
-        } catch (t: Throwable) {
-            callback.onWriteFailed(t.message ?: "Failed to spool PDF for printing")
         }
     }
 
     override fun onFinish() {
         super.onFinish()
-        // Delete the plaintext print spool PDF as soon as the Android print framework finishes or cancels.
-        runCatching { pdfFile.delete() }
+        // After any write still copying: the plaintext print spool PDF goes as soon as printing ends.
+        writeExecutor.execute { runCatching { pdfFile.delete() } }
+        writeExecutor.shutdown()
+    }
+
+    private val writeExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "LibrePrintSpool").apply { isDaemon = true }
+    }
+
+    internal companion object {
+        /** Copies [input] to [output] until done (`true`) or [isCancelled] (`false`). */
+        fun copyForPrint(input: InputStream, output: OutputStream, isCancelled: () -> Boolean): Boolean {
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                if (isCancelled()) return false
+                val bytesRead = input.read(buffer)
+                if (bytesRead < 0) break
+                output.write(buffer, 0, bytesRead)
+            }
+            output.flush()
+            return true
+        }
     }
 }
 

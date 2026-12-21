@@ -2054,6 +2054,7 @@ class EditorViewModelTest {
         /** When set, the next working-copy saves suspend until it completes (simulates slow native I/O). */
         var saveGate: CompletableDeferred<Unit>? = null
         var lastExportFormat: String? = null
+        private val workingPaths = mutableMapOf<SessionId, String>()
         override val events: Flow<LokCallbackEvent> = eventsFlow
 
         override suspend fun openSession(
@@ -2066,6 +2067,7 @@ class EditorViewModelTest {
             readOnly: Boolean,
         ): Result<DocumentSession> {
             openSessionCount++
+            workingPaths[sessionId] = workingFilePath
             openGate?.await()
             if (failOpen) return Result.failure(IllegalStateException("Corrupted document"))
             if (requireModifyPassword && !readOnly && password.isNullOrEmpty()) {
@@ -2143,7 +2145,11 @@ class EditorViewModelTest {
             saveGate?.await()
             saveWorkingCopyCount++
             lastExportFormat = exportFormatFilter
-            if (targetPath != null) {
+            val workingPath = workingPaths[sessionId]
+            if (targetPath != null && exportFormatFilter == null && workingPath != null) {
+                // An engine copy save into a sealing staging file: the document as loaded.
+                File(workingPath).copyTo(File(targetPath), overwrite = true)
+            } else if (targetPath != null) {
                 val payload = if (exportFormatFilter.equals("pdf", ignoreCase = true)) {
                     "%PDF-1.4\n%%EOF\n"
                 } else {

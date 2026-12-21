@@ -54,6 +54,27 @@ class OdbSqlEngineTest {
     }
 
     @Test
+    fun `clause keywords inside a quoted literal never split the statement`() {
+        // No real WHERE: every row gets the text, none is filtered by the quoted "WHERE ID = 3".
+        val (updated, update) = OdbSqlEngine.execute(tables, "UPDATE ITEMS SET NAME = 'see WHERE ID = 3'")
+        assertFalse(update.message, update.isError)
+        assertEquals(tables.single().rows.size, update.affectedRows)
+        assertTrue(updated.single().rows.all { it[1] == "see WHERE ID = 3" })
+
+        val (_, select) = OdbSqlEngine.execute(tables, "SELECT ID FROM ITEMS WHERE NAME = 'x ORDER BY ID' LIMIT 3")
+        assertFalse(select.message, select.isError)
+        assertTrue(select.rows.isEmpty())
+
+        val (_, delete) = OdbSqlEngine.execute(tables, "DELETE FROM ITEMS WHERE NAME = 'it''s WHERE' OR ID = 2")
+        assertFalse(delete.message, delete.isError)
+        assertEquals(1, delete.affectedRows)
+
+        val (inserted, insert) = OdbSqlEngine.execute(tables, "INSERT INTO ITEMS VALUES ('7', 'a) VALUES (b', '1')")
+        assertFalse(insert.message, insert.isError)
+        assertEquals("a) VALUES (b", inserted.single().rows.last()[1])
+    }
+
+    @Test
     fun `AND inside a quoted literal is text, and doubled quotes are unescaped`() {
         assertEquals(listOf("4"), ids("SELECT ID FROM ITEMS WHERE NAME = 'rock and roll'"))
         assertEquals(listOf("5"), ids("SELECT ID FROM ITEMS WHERE NAME = 'O''Brien'"))

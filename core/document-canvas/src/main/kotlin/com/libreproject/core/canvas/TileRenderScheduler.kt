@@ -376,7 +376,7 @@ internal class TileRenderScheduler(
         if (oldestTracked > sequence + 1) return true // older entries were dropped: assume stale
         return recentInvalidations.any { inv ->
             inv.sequence > sequence &&
-                inv.partIndex == key.partIndex &&
+                (inv.partIndex < 0 || inv.partIndex == key.partIndex) &&
                 (inv.dirtyRect == null || inv.dirtyRect.intersects(key.tileTwipRect))
         }
     }
