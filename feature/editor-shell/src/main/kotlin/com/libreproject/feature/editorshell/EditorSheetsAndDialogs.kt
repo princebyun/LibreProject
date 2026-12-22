@@ -149,11 +149,9 @@ internal fun EditorSheetsAndDialogs(
     }
 
     uiState.activeConflict?.let { conflict ->
-        val family = uiState.session?.family
-        val canCompare = family == DocumentFamily.WRITER || family == DocumentFamily.CALC
         SyncConflictDialog(
             conflict = conflict,
-            canCompare = canCompare,
+            canCompare = uiState.session?.family?.supportsTrackedChanges == true,
             onKeepMine = { onIntent(EditorIntent.ResolveConflictKeepMine) },
             onReloadOrigin = { onIntent(EditorIntent.ResolveConflictReloadOrigin) },
             onCompareNow = { onIntent(EditorIntent.ResolveConflictByCompare) },

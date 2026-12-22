@@ -69,6 +69,13 @@ enum class DocumentFamily {
     DRAW,
     MATH,
     BASE,
+    ;
+
+    /**
+     * Recording, showing and resolving tracked changes, and comparing documents. Calc has its own
+     * commands for these, but they only work through dialogs the bundled engine has no layout for.
+     */
+    val supportsTrackedChanges: Boolean get() = this == WRITER
 }
 
 enum class EditingContext {

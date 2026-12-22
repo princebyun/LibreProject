@@ -187,8 +187,12 @@ fun DrawShapeToolbarStrip(
                     )
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_draw_distribute)) },
-                        onClick = { alignMenuOpen = false; onExecuteUno(UnoCommand.DRAW_DISTRIBUTE, emptyMap()) },
+                        text = { Text(stringResource(R.string.suite_draw_distribute_horizontal)) },
+                        onClick = { alignMenuOpen = false; onExecuteUno(UnoCommand.DRAW_DISTRIBUTE_HORIZONTAL, emptyMap()) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.suite_draw_distribute_vertical)) },
+                        onClick = { alignMenuOpen = false; onExecuteUno(UnoCommand.DRAW_DISTRIBUTE_VERTICAL, emptyMap()) },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.suite_draw_group)) },
@@ -210,7 +214,7 @@ fun DrawShapeToolbarStrip(
             }
 
             AssistChip(
-                onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_STAR_MATH, emptyMap()) },
+                onClick = { onExecuteUno(UnoCommand.IMPRESS_INSERT_MATH, emptyMap()) },
                 enabled = !isReadOnly,
                 leadingIcon = { Icon(Icons.Outlined.Functions, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = { Text(stringResource(R.string.suite_ole_insert_math)) },

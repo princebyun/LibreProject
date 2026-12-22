@@ -55,8 +55,11 @@ internal fun ImpressDrawPropertiesDeck(
                 OutlinedButton(onClick = { onExecuteUno(UnoCommand.DRAW_SEND_TO_BACK, emptyMap()) }, enabled = !isReadOnly) {
                     Text(stringResource(R.string.suite_draw_back))
                 }
-                OutlinedButton(onClick = { onExecuteUno(UnoCommand.DRAW_DISTRIBUTE, emptyMap()) }, enabled = !isReadOnly) {
-                    Text(stringResource(R.string.suite_draw_distribute))
+                OutlinedButton(onClick = { onExecuteUno(UnoCommand.DRAW_DISTRIBUTE_HORIZONTAL, emptyMap()) }, enabled = !isReadOnly) {
+                    Text(stringResource(R.string.suite_draw_distribute_horizontal))
+                }
+                OutlinedButton(onClick = { onExecuteUno(UnoCommand.DRAW_DISTRIBUTE_VERTICAL, emptyMap()) }, enabled = !isReadOnly) {
+                    Text(stringResource(R.string.suite_draw_distribute_vertical))
                 }
             }
         }
@@ -103,7 +106,7 @@ internal fun ImpressDrawPropertiesDeck(
                 modifier = Modifier.padding(top = LibreSpacing.xs),
             ) {
                 FilledTonalButton(
-                    onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_STAR_MATH, emptyMap()) },
+                    onClick = { onExecuteUno(UnoCommand.IMPRESS_INSERT_MATH, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_ole_insert_math)) }
                 FilledTonalButton(

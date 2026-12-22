@@ -28,7 +28,6 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -37,9 +36,8 @@ import com.libreproject.feature.suite.QuickStylePreset
 import com.libreproject.feature.suite.R
 import com.libreproject.feature.suite.SharedCommentsDeck
 import com.libreproject.feature.suite.SharedStylesDeck
-import com.libreproject.feature.suite.SharedTrackChangesDeck
 import com.libreproject.feature.suite.SuiteInspectorScaffold
-import com.libreproject.feature.suite.TrackChangesDeckMode
+import com.libreproject.feature.suite.inspectorDecksFor
 import com.libreproject.feature.suite.inspectorEngineModeItem
 import com.libreproject.feature.suite.inspectorPartsSection
 import com.libreproject.feature.suite.inspectorZoomSection
@@ -68,7 +66,6 @@ fun CalcInspectorDecks(
     activeSidebarJsDialog: JsDialogPayload?,
     comments: List<DocumentComment>,
     selectedCommentId: String?,
-    trackChangesState: TrackChangesState,
     onSelectDeck: (InspectorDeckType) -> Unit,
     onZoomStep: (Int) -> Unit,
     onSelectPart: (Int) -> Unit,
@@ -79,12 +76,12 @@ fun CalcInspectorDecks(
     onReplyComment: (parentId: String, text: String) -> Unit,
     onResolveComment: (String) -> Unit,
     onDeleteComment: (String) -> Unit,
-    onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SuiteInspectorScaffold(
         activeDeck = activeDeck,
         onSelectDeck = onSelectDeck,
+        availableDecks = inspectorDecksFor(session.family),
         modifier = modifier,
     ) { deck ->
         when (deck) {
@@ -98,7 +95,7 @@ fun CalcInspectorDecks(
                 onExecuteUno = onExecuteUno,
                 onSelectFreezeMode = onSelectFreezeMode,
             )
-            InspectorDeckType.PROPERTIES -> CalcDataToolsDeck(
+            InspectorDeckType.PROPERTIES, InspectorDeckType.TRACK_CHANGES -> CalcDataToolsDeck(
                 isReadOnly = session.isReadOnly,
                 calcState = calcState,
                 activeSidebarJsDialog = activeSidebarJsDialog,
@@ -123,13 +120,6 @@ fun CalcInspectorDecks(
                 onReplyComment = onReplyComment,
                 onResolveComment = onResolveComment,
                 onDeleteComment = onDeleteComment,
-            )
-            InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
-                mode = TrackChangesDeckMode.CALC_SUMMARY,
-                isReadOnly = session.isReadOnly,
-                state = trackChangesState,
-                onExecuteUno = onExecuteUno,
-                onRequestCompareDocument = onRequestCompareDocument,
             )
         }
     }
@@ -267,7 +257,6 @@ private fun CalcInspectorDecksPreview() {
             activeSidebarJsDialog = null,
             comments = emptyList(),
             selectedCommentId = null,
-            trackChangesState = TrackChangesState(),
             onSelectDeck = {},
             onZoomStep = {},
             onSelectPart = {},
@@ -278,7 +267,6 @@ private fun CalcInspectorDecksPreview() {
             onReplyComment = { _, _ -> },
             onResolveComment = {},
             onDeleteComment = {},
-            onRequestCompareDocument = {},
         )
     }
 }

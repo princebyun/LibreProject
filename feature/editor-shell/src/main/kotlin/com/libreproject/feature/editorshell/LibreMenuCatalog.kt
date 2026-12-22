@@ -115,10 +115,13 @@ internal object LibreMenuCatalog {
             add(LibreMenuItem(R.string.editor_context_cut, LibreMenuAction.Uno(UnoCommand.CUT), requiresWritable = true, dividerBefore = true))
             add(LibreMenuItem(R.string.editor_context_copy, LibreMenuAction.Uno(UnoCommand.COPY)))
             add(LibreMenuItem(R.string.editor_context_paste, LibreMenuAction.Uno(UnoCommand.PASTE), requiresWritable = true))
-            add(LibreMenuItem(R.string.editor_context_paste_unformatted, LibreMenuAction.Uno(UnoCommand.PASTE_UNFORMATTED), requiresWritable = true))
-            add(LibreMenuItem(R.string.editor_context_select_all, LibreMenuAction.Uno(UnoCommand.SELECT_ALL), dividerBefore = true))
-            add(LibreMenuItem(R.string.editor_context_find, LibreMenuAction.ToggleSearchBar))
-            if (family == DocumentFamily.WRITER || family == DocumentFamily.CALC) {
+            // Math has neither command.
+            if (family != DocumentFamily.MATH) {
+                add(LibreMenuItem(R.string.editor_context_paste_unformatted, LibreMenuAction.Uno(UnoCommand.PASTE_UNFORMATTED), requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_context_select_all, LibreMenuAction.Uno(UnoCommand.SELECT_ALL), dividerBefore = true))
+            }
+            add(LibreMenuItem(R.string.editor_context_find, LibreMenuAction.ToggleSearchBar, dividerBefore = family == DocumentFamily.MATH))
+            if (family.supportsTrackedChanges) {
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_record, LibreMenuAction.Uno(UnoCommand.TRACK_CHANGES), requiresWritable = true, dividerBefore = true))
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_show, LibreMenuAction.Uno(UnoCommand.SHOW_TRACKED_CHANGES)))
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_accept_all, LibreMenuAction.Uno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES), requiresWritable = true))
@@ -174,7 +177,7 @@ internal object LibreMenuCatalog {
                 add(LibreMenuItem(R.string.editor_context_insert_comment, LibreMenuAction.OpenInspector(InspectorDeckType.COMMENTS), requiresWritable = true))
                 add(LibreMenuItem(R.string.editor_menu_item_insert_symbol, LibreMenuAction.OpenSpecialCharacterDialog, requiresWritable = true))
                 add(LibreMenuItem(R.string.editor_menu_item_insert_chart, LibreMenuAction.Uno(UnoCommand.INSERT_OBJECT_CHART), requiresWritable = true, dividerBefore = true))
-                add(LibreMenuItem(R.string.editor_menu_item_insert_math, LibreMenuAction.Uno(UnoCommand.INSERT_OBJECT_STAR_MATH), requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_insert_math, LibreMenuAction.Uno(insertMathCommand(family)), requiresWritable = true))
             }
             when (family) {
                 DocumentFamily.WRITER -> {
@@ -219,7 +222,7 @@ internal object LibreMenuCatalog {
         items = buildList {
             // StarMath font/size/spacing dialogs have no bundled layout: Math has no Format menu.
             if (family == DocumentFamily.MATH) return@buildList
-            add(LibreMenuItem(R.string.editor_menu_item_format_clear, LibreMenuAction.Uno(UnoCommand.RESET_ATTRIBUTES), requiresWritable = true))
+            add(LibreMenuItem(R.string.editor_menu_item_format_clear, LibreMenuAction.Uno(clearFormattingCommand(family)), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_bold, LibreMenuAction.Uno(UnoCommand.BOLD), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_italic, LibreMenuAction.Uno(UnoCommand.ITALIC), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_underline, LibreMenuAction.Uno(UnoCommand.UNDERLINE), requiresWritable = true))
@@ -238,6 +241,16 @@ internal object LibreMenuCatalog {
             }
         },
     )
+
+    private fun insertMathCommand(family: DocumentFamily): UnoCommand = when (family) {
+        DocumentFamily.IMPRESS, DocumentFamily.DRAW -> UnoCommand.IMPRESS_INSERT_MATH
+        else -> UnoCommand.INSERT_OBJECT_STAR_MATH
+    }
+
+    private fun clearFormattingCommand(family: DocumentFamily): UnoCommand = when (family) {
+        DocumentFamily.IMPRESS, DocumentFamily.DRAW -> UnoCommand.IMPRESS_RESET_ATTRIBUTES
+        else -> UnoCommand.RESET_ATTRIBUTES
+    }
 
     private fun domainSection(family: DocumentFamily): LibreMenuSection? = when (family) {
         DocumentFamily.WRITER -> LibreMenuSection(

@@ -12,6 +12,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
+import java.net.URI
 
 /**
  * What the [EditorViewModel] shares with its collaborators: the single UI state, the side-effect
@@ -82,6 +84,13 @@ internal abstract class EditorDomainHandler(
                 args = args,
             )
         }
+    }
+
+    /** [localPath] as the percent-encoded `file://` URL the engine expects. */
+    protected fun toLokFileUrl(localPath: String): String {
+        val normalized = File(localPath).absolutePath.replace('\\', '/')
+        val absolutePath = if (normalized.startsWith("/")) normalized else "/$normalized"
+        return URI("file", "", absolutePath, null).toASCIIString()
     }
 
     /** If the open session is editable, posts [command] and marks the document modified. */

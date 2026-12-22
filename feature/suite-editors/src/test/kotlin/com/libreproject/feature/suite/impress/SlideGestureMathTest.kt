@@ -1,12 +1,11 @@
 package com.libreproject.feature.suite.impress
 
 import android.view.KeyEvent
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.InspectorDeckType
-import com.libreproject.feature.suite.draw.IMPRESS_DRAW_INSPECTOR_DECKS
+import com.libreproject.feature.suite.inspectorDecksFor
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SlideGestureMathTest {
@@ -77,10 +76,11 @@ class SlideGestureMathTest {
     }
 
     @Test
-    fun impressDrawInspectorDecks_excludesUnsupportedTrackChangesTab() {
-        assertFalse(InspectorDeckType.TRACK_CHANGES in IMPRESS_DRAW_INSPECTOR_DECKS)
-        assertTrue(InspectorDeckType.PROPERTIES in IMPRESS_DRAW_INSPECTOR_DECKS)
-        assertTrue(InspectorDeckType.COMMENTS in IMPRESS_DRAW_INSPECTOR_DECKS)
+    fun onlyWriterOffersTheTrackChangesTab() {
+        assertEquals(InspectorDeckType.entries, inspectorDecksFor(DocumentFamily.WRITER))
+        listOf(DocumentFamily.CALC, DocumentFamily.IMPRESS, DocumentFamily.DRAW).forEach { family ->
+            assertEquals(InspectorDeckType.entries - InspectorDeckType.TRACK_CHANGES, inspectorDecksFor(family))
+        }
     }
 
     @Test

@@ -243,7 +243,8 @@
     <string name="suite_draw_align_top">위쪽 맞춤</string>
     <string name="suite_draw_align_middle">세로 가운데</string>
     <string name="suite_draw_align_bottom">아래쪽 맞춤</string>
-    <string name="suite_draw_distribute">균등 배분</string>
+    <string name="suite_draw_distribute_horizontal">가로 간격 균등</string>
+    <string name="suite_draw_distribute_vertical">세로 간격 균등</string>
     <string name="suite_draw_group">그룹화</string>
     <string name="suite_draw_ungroup">그룹 해제</string>
     <string name="suite_draw_front">맨 앞으로</string>

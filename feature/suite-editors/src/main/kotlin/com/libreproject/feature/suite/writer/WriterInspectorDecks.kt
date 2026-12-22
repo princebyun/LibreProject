@@ -45,7 +45,7 @@ import com.libreproject.feature.suite.SharedCommentsDeck
 import com.libreproject.feature.suite.SharedStylesDeck
 import com.libreproject.feature.suite.SharedTrackChangesDeck
 import com.libreproject.feature.suite.SuiteInspectorScaffold
-import com.libreproject.feature.suite.TrackChangesDeckMode
+import com.libreproject.feature.suite.inspectorDecksFor
 import com.libreproject.feature.suite.inspectorEngineModeItem
 import com.libreproject.feature.suite.inspectorPartsSection
 import com.libreproject.feature.suite.inspectorZoomSection
@@ -89,6 +89,7 @@ fun WriterInspectorDecks(
     SuiteInspectorScaffold(
         activeDeck = activeDeck,
         onSelectDeck = onSelectDeck,
+        availableDecks = inspectorDecksFor(session.family),
         modifier = modifier,
     ) { deck ->
         when (deck) {
@@ -126,7 +127,6 @@ fun WriterInspectorDecks(
                 onDeleteComment = onDeleteComment,
             )
             InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
-                mode = TrackChangesDeckMode.FULL,
                 isReadOnly = session.isReadOnly,
                 state = trackChangesState,
                 onExecuteUno = onExecuteUno,

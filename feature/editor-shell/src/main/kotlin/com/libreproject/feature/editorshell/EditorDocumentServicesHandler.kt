@@ -10,8 +10,6 @@ import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.io.File
-import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -206,12 +204,6 @@ internal class EditorDocumentServicesHandler(
                     emitError(R.string.editor_error_drop_image, err.message)
                 }
         }
-    }
-
-    private fun toLokFileUrl(localPath: String): String {
-        val normalized = File(localPath).absolutePath.replace('\\', '/')
-        val absolutePath = if (normalized.startsWith("/")) normalized else "/$normalized"
-        return URI("file", "", absolutePath, null).toASCIIString()
     }
 
     private fun onceOnly(action: () -> Unit): () -> Unit {

@@ -291,7 +291,6 @@ private fun EditorInspectorDeckContent(
             activeSidebarJsDialog = uiState.activeSidebarJsDialog,
             comments = uiState.comments,
             selectedCommentId = uiState.selectedCommentId,
-            trackChangesState = uiState.trackChangesState,
             onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
             onZoomStep = onZoomStep,
             onSelectPart = onSelectPart,
@@ -306,7 +305,6 @@ private fun EditorInspectorDeckContent(
             },
             onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
             onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
-            onRequestCompareDocument = onRequestCompareDocument,
             modifier = modifier,
         )
         isImpressOrDraw -> ImpressDrawInspectorDecks(

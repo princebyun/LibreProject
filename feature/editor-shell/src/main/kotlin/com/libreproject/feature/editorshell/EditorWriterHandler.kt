@@ -121,10 +121,11 @@ internal class EditorWriterHandler(
 
     /**
      * Stages [compareUri] next to the working copy and runs `.uno:CompareDocuments` against it;
-     * [onCompared] runs once the comparison was started.
+     * [onCompared] runs once the comparison was started. Writer only: `NoAcceptDialog` keeps the
+     * engine from opening its Manage Changes dialog, and Calc has no way to turn that dialog off.
      */
     fun compareWithSecondaryDocument(compareUri: DocumentUri, onCompared: () -> Unit = {}) {
-        val session = editableSession() ?: return
+        val session = editableSession()?.takeIf { it.family.supportsTrackedChanges } ?: return
         launchEngine {
             workingCopyCoordinator.stageComparisonFile(compareUri, sessionId = session.sessionId)
                 .onSuccess { staged ->
@@ -132,7 +133,10 @@ internal class EditorWriterHandler(
                         sessionId = session.sessionId,
                         viewId = session.primaryViewId,
                         command = UnoCommand.COMPARE_DOCUMENTS,
-                        args = mapOf("URL" to UnoArgValue.Str("file://${staged.localFilePath}")),
+                        args = mapOf(
+                            "URL" to UnoArgValue.Str(toLokFileUrl(staged.localFilePath)),
+                            "NoAcceptDialog" to UnoArgValue.Bool(true),
+                        ),
                     )
                     uiState.update { current ->
                         current.copy(

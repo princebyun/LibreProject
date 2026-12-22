@@ -50,6 +50,7 @@ import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogSidebarHost
 import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
@@ -64,13 +65,9 @@ internal data class QuickStylePreset(
     val styleName: String,
 )
 
-internal enum class TrackChangesDeckMode {
-    /** Full redline recording, navigation, accept/reject & document comparison (Writer). */
-    FULL,
-
-    /** Recording, visibility, accept/reject all & document comparison (Calc). */
-    CALC_SUMMARY,
-}
+/** The inspector tabs a [family] document offers: Track Changes only where its commands work. */
+internal fun inspectorDecksFor(family: DocumentFamily): List<InspectorDeckType> =
+    InspectorDeckType.entries.filter { it != InspectorDeckType.TRACK_CHANGES || family.supportsTrackedChanges }
 
 @StringRes
 internal fun InspectorDeckType.titleResId(): Int = when (this) {
@@ -90,12 +87,11 @@ internal fun SuiteInspectorScaffold(
     activeDeck: InspectorDeckType,
     onSelectDeck: (InspectorDeckType) -> Unit,
     modifier: Modifier = Modifier,
-    availableDecks: List<InspectorDeckType> = InspectorDeckType.entries,
+    availableDecks: List<InspectorDeckType>,
     content: @Composable (InspectorDeckType) -> Unit,
 ) {
-    val decks = availableDecks.ifEmpty { InspectorDeckType.entries }
-    val effectiveDeck = if (activeDeck in decks) activeDeck else decks.first()
-    val selectedIdx = decks.indexOf(effectiveDeck).coerceAtLeast(0)
+    val effectiveDeck = if (activeDeck in availableDecks) activeDeck else availableDecks.first()
+    val selectedIdx = availableDecks.indexOf(effectiveDeck).coerceAtLeast(0)
 
     Surface(modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -104,7 +100,7 @@ internal fun SuiteInspectorScaffold(
                 edgePadding = LibreSpacing.xs,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                decks.forEach { deck ->
+                availableDecks.forEach { deck ->
                     Tab(
                         selected = deck == effectiveDeck,
                         onClick = { onSelectDeck(deck) },
@@ -436,11 +432,10 @@ internal fun SharedCommentsDeck(
     }
 }
 
-/** Shared Track Changes & Compare Documents deck parameterized by [TrackChangesDeckMode]. */
+/** Writer Track Changes & Compare Documents deck. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SharedTrackChangesDeck(
-    mode: TrackChangesDeckMode,
     isReadOnly: Boolean,
     state: TrackChangesState,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
@@ -490,31 +485,24 @@ internal fun SharedTrackChangesDeck(
                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
             ) {
-                if (mode == TrackChangesDeckMode.FULL) {
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.PREVIOUS_TRACKED_CHANGE, emptyMap()) },
-                    ) { Text(stringResource(R.string.suite_track_prev)) }
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.NEXT_TRACKED_CHANGE, emptyMap()) },
-                    ) { Text(stringResource(R.string.suite_track_next)) }
-                    FilledTonalButton(
-                        onClick = { onExecuteUno(UnoCommand.ACCEPT_TRACKED_CHANGE, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_track_accept)) }
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.REJECT_TRACKED_CHANGE, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_track_reject)) }
-                    Button(
-                        onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_track_accept_all)) }
-                } else {
-                    FilledTonalButton(
-                        onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_track_accept_all)) }
-                }
+                OutlinedButton(
+                    onClick = { onExecuteUno(UnoCommand.PREVIOUS_TRACKED_CHANGE, emptyMap()) },
+                ) { Text(stringResource(R.string.suite_track_prev)) }
+                OutlinedButton(
+                    onClick = { onExecuteUno(UnoCommand.NEXT_TRACKED_CHANGE, emptyMap()) },
+                ) { Text(stringResource(R.string.suite_track_next)) }
+                FilledTonalButton(
+                    onClick = { onExecuteUno(UnoCommand.ACCEPT_TRACKED_CHANGE, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_track_accept)) }
+                OutlinedButton(
+                    onClick = { onExecuteUno(UnoCommand.REJECT_TRACKED_CHANGE, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_track_reject)) }
+                Button(
+                    onClick = { onExecuteUno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_track_accept_all)) }
                 OutlinedButton(
                     onClick = { onExecuteUno(UnoCommand.REJECT_ALL_TRACKED_CHANGES, emptyMap()) },
                     enabled = !isReadOnly,

@@ -480,22 +480,26 @@ fun EditorRoute(
                                 sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE))
                             },
                         )
+                        if (session.family != DocumentFamily.MATH) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.editor_context_paste_unformatted)) },
+                                onClick = {
+                                    contextMenuAnchor = null
+                                    sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE_UNFORMATTED))
+                                },
+                            )
+                        }
+                    }
+                    if (session.family != DocumentFamily.MATH) {
+                        HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.editor_context_paste_unformatted)) },
+                            text = { Text(stringResource(R.string.editor_context_select_all)) },
                             onClick = {
                                 contextMenuAnchor = null
-                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.PASTE_UNFORMATTED))
+                                sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.SELECT_ALL))
                             },
                         )
                     }
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.editor_context_select_all)) },
-                        onClick = {
-                            contextMenuAnchor = null
-                            sendChromeIntent(EditorIntent.ExecuteUno(UnoCommand.SELECT_ALL))
-                        },
-                    )
                     if (!session.isReadOnly) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.editor_context_insert_comment)) },

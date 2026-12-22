@@ -621,7 +621,7 @@ class EditorViewModelTest {
 
         viewModel.onIntent(EditorIntent.CompareWithDocument(DocumentUri(compareFile.toURI().toString())))
         runCurrent()
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:CompareDocuments:") && "file://" in it })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:CompareDocuments:") && "file://" in it && "NoAcceptDialog=Bool(value=true)" in it })
         assertEquals(InspectorDeckType.TRACK_CHANGES, viewModel.uiState.value.activeInspectorSheet)
         assertEquals("main_v2.odt", viewModel.uiState.value.trackChangesState.lastComparedDocumentName)
     }
@@ -1669,6 +1669,23 @@ class EditorViewModelTest {
         ".uno:FreezePanesColumn:{Index=Int32(value=$columns)}",
         ".uno:FreezePanesRow:{Index=Int32(value=$rows)}",
     )
+
+    @Test
+    fun calcNeverComparesDocumentsBecauseItsDialogCannotBeTurnedOff() = runTest(testDispatcher) {
+        val sheetFile = tempFolder.newFile("a.ods").apply { writeText("a") }
+        val otherFile = tempFolder.newFile("b.ods").apply { writeText("b") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(sheetFile, fakeLok)
+
+        viewModel.open(sheetFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.CompareWithDocument(DocumentUri(otherFile.toURI().toString())))
+        viewModel.onIntent(EditorIntent.SelectInspectorDeck(InspectorDeckType.TRACK_CHANGES))
+        runCurrent()
+
+        assertTrue(fakeLok.unoLog.isEmpty())
+        assertEquals(InspectorDeckType.PROPERTIES, viewModel.uiState.value.activeInspectorSheet)
+    }
 
     @Test
     fun impressMultiSelectBatch_speakerNotesFromOdp_andTrackChangesGuard_workCleanly() = runTest(testDispatcher) {

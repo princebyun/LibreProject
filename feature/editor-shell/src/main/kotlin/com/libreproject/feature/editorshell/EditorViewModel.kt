@@ -222,9 +222,7 @@ class EditorViewModel @Inject constructor(
         deck: InspectorDeckType?,
         family: DocumentFamily?,
     ): InspectorDeckType? {
-        if (deck == null) return null
-        val isImpressOrDraw = family == DocumentFamily.IMPRESS || family == DocumentFamily.DRAW
-        return if (isImpressOrDraw && deck == InspectorDeckType.TRACK_CHANGES) {
+        return if (deck == InspectorDeckType.TRACK_CHANGES && family?.supportsTrackedChanges == false) {
             InspectorDeckType.PROPERTIES
         } else {
             deck

@@ -53,16 +53,9 @@ import com.libreproject.feature.suite.SharedCommentsDeck
 import com.libreproject.feature.suite.SharedStylesDeck
 import com.libreproject.feature.suite.SuiteInspectorScaffold
 import com.libreproject.feature.suite.inspectorEngineModeItem
+import com.libreproject.feature.suite.inspectorDecksFor
 import com.libreproject.feature.suite.inspectorPartsSection
 import com.libreproject.feature.suite.inspectorZoomSection
-
-/** Inspector decks supported by Impress and Draw (LibreOffice Impress/Draw has no redline Track Changes). */
-val IMPRESS_DRAW_INSPECTOR_DECKS: List<InspectorDeckType> = listOf(
-    InspectorDeckType.PROPERTIES,
-    InspectorDeckType.STYLES,
-    InspectorDeckType.NAVIGATOR,
-    InspectorDeckType.COMMENTS,
-)
 
 /**
  * Multi-deck Inspector for Impress & Draw hosting Layers/Master view, Slide Transitions,
@@ -97,7 +90,7 @@ fun ImpressDrawInspectorDecks(
     SuiteInspectorScaffold(
         activeDeck = activeDeck,
         onSelectDeck = onSelectDeck,
-        availableDecks = IMPRESS_DRAW_INSPECTOR_DECKS,
+        availableDecks = inspectorDecksFor(session.family),
         modifier = modifier,
     ) { deck ->
         when (deck) {

@@ -142,7 +142,8 @@ value class UnoCommand(val command: String) {
         val DRAW_ALIGN_TOP = UnoCommand(".uno:AlignUp")
         val DRAW_ALIGN_MIDDLE = UnoCommand(".uno:AlignMiddle")
         val DRAW_ALIGN_BOTTOM = UnoCommand(".uno:AlignDown")
-        val DRAW_DISTRIBUTE = UnoCommand(".uno:DistributeSelection")
+        val DRAW_DISTRIBUTE_HORIZONTAL = UnoCommand(".uno:DistributeHorzDistance")
+        val DRAW_DISTRIBUTE_VERTICAL = UnoCommand(".uno:DistributeVertDistance")
         val DRAW_GROUP = UnoCommand(".uno:FormatGroup")
         val DRAW_UNGROUP = UnoCommand(".uno:FormatUngroup")
         val DRAW_BRING_TO_FRONT = UnoCommand(".uno:BringToFront")
@@ -150,7 +151,9 @@ value class UnoCommand(val command: String) {
         val DRAW_TRANSFORM_DIALOG = UnoCommand(".uno:TransformDialog")
 
         // StarMath & in-place OLE table/formula helpers
+        /** Writer and Calc only; Impress and Draw use [IMPRESS_INSERT_MATH]. */
         val INSERT_OBJECT_STAR_MATH = UnoCommand(".uno:InsertObjectStarMath")
+        val IMPRESS_INSERT_MATH = UnoCommand(".uno:InsertMath")
         val MATH_CHANGE_FONT = UnoCommand(".uno:ChangeFont")
         val MATH_CHANGE_FONT_SIZE = UnoCommand(".uno:ChangeFontSize")
         val MATH_CHANGE_DISTANCE = UnoCommand(".uno:ChangeDistance")
@@ -185,7 +188,9 @@ value class UnoCommand(val command: String) {
         val CONTROL_CODES = UnoCommand(".uno:ControlCodes")
         val RULER = UnoCommand(".uno:Ruler")
         val FONT_DIALOG = UnoCommand(".uno:FontDialog")
+        /** Clears direct formatting in Writer and Calc; Impress and Draw use [IMPRESS_RESET_ATTRIBUTES]. */
         val RESET_ATTRIBUTES = UnoCommand(".uno:ResetAttributes")
+        val IMPRESS_RESET_ATTRIBUTES = UnoCommand(".uno:SetDefault")
         val SUPER_SCRIPT = UnoCommand(".uno:SuperScript")
         val SUB_SCRIPT = UnoCommand(".uno:SubScript")
         val INCREMENT_INDENT = UnoCommand(".uno:IncrementIndent")
