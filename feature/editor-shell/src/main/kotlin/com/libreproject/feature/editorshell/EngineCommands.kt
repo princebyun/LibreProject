@@ -1,13 +1,12 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.engineFileUrl
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
-import java.io.File
-import java.net.URI
 
 /** A UNO command together with the arguments it needs. */
 internal data class UnoCall(val command: UnoCommand, val args: Map<String, UnoArgValue>)
@@ -103,22 +102,15 @@ internal object EngineCommands {
 
     fun insertGraphic(localPath: String) = UnoCall(
         UnoCommand.INSERT_GRAPHIC,
-        mapOf("FileName" to UnoArgValue.Str(fileUrl(localPath))),
+        mapOf("FileName" to UnoArgValue.Str(engineFileUrl(localPath))),
     )
 
     /** Writer only: `NoAcceptDialog` keeps the engine from opening its Manage Changes dialog. */
     fun compareWith(localPath: String) = UnoCall(
         UnoCommand.COMPARE_DOCUMENTS,
         mapOf(
-            "URL" to UnoArgValue.Str(fileUrl(localPath)),
+            "URL" to UnoArgValue.Str(engineFileUrl(localPath)),
             "NoAcceptDialog" to UnoArgValue.Bool(true),
         ),
     )
-
-    /** [localPath] as the percent-encoded `file://` URL the engine expects. */
-    private fun fileUrl(localPath: String): String {
-        val normalized = File(localPath).absolutePath.replace('\\', '/')
-        val absolutePath = if (normalized.startsWith("/")) normalized else "/$normalized"
-        return URI("file", "", absolutePath, null).toASCIIString()
-    }
 }

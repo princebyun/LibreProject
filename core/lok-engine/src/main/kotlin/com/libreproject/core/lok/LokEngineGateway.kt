@@ -98,6 +98,21 @@ sealed interface LokCallbackEvent {
         val sheetGeometry: CalcSheetGeometry? = null,
     ) : LokCallbackEvent
 
+    /** A copy or paste did less than the user expects. */
+    data class ClipboardLimited(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val limit: Limit,
+    ) : LokCallbackEvent {
+        enum class Limit {
+            /** Other apps and documents cannot paste what was copied. */
+            COPY_TOO_LARGE,
+
+            /** The clipboard holds nothing this app can paste. */
+            NOTHING_TO_PASTE,
+        }
+    }
+
     data class PasswordRequired(
         override val sessionId: SessionId,
         override val viewId: ViewId,
@@ -307,5 +322,8 @@ interface LokEngineGateway {
     companion object {
         /** Name prefix of the short-lived plaintext file through which an `.odf` is shown (next to the working copy). */
         const val FORMULA_VIEW_PREFIX = ".formula_view_"
+
+        /** Name prefix of images pasted from other apps (next to the working copy); deleted with the session. */
+        const val PASTED_IMAGE_PREFIX = ".pasted_"
     }
 }

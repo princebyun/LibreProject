@@ -1052,6 +1052,58 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSendDialogEvent(
     LOGW("JSDialog event for window %lld not forwarded: engine has no sendDialogEvent slot", static_cast<long long>(windowId));
 }
 
+/** The selection as jMimeType, or null when there is none or it has no such form. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetTextSelection(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jstring jMimeType) {
+    const std::string mimeType = jstringToStdString(env, jMimeType);
+    return withDoc<jstring>(docHandle, nullptr, [&](LibreOfficeKitDocument* doc) -> jstring {
+        if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getTextSelection)) return nullptr;
+        return returnLokOwnedString(env, doc->pClass->getTextSelection(doc, mimeType.c_str(), nullptr));
+    });
+}
+
+/** Puts one content in several text formats on the engine's clipboard of this view. */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSetClipboard(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jobjectArray jMimeTypes,
+    jobjectArray jContents) {
+    const auto toStrings = [env](jobjectArray array) {
+        std::vector<std::string> strings;
+        const jsize count = array ? env->GetArrayLength(array) : 0;
+        strings.reserve(static_cast<size_t>(count));
+        for (jsize i = 0; i < count; ++i) {
+            auto element = static_cast<jstring>(env->GetObjectArrayElement(array, i));
+            strings.push_back(jstringToStdString(env, element));
+            env->DeleteLocalRef(element);
+        }
+        return strings;
+    };
+    const std::vector<std::string> mimeTypes = toStrings(jMimeTypes);
+    const std::vector<std::string> contents = toStrings(jContents);
+    if (mimeTypes.empty() || mimeTypes.size() != contents.size()) return JNI_FALSE;
+    std::vector<const char*> types;
+    std::vector<const char*> streams;
+    std::vector<size_t> sizes;
+    for (size_t i = 0; i < mimeTypes.size(); ++i) {
+        types.push_back(mimeTypes[i].c_str());
+        streams.push_back(contents[i].data());
+        sizes.push_back(contents[i].size());
+    }
+    return withDoc<jboolean>(docHandle, JNI_FALSE, [&](LibreOfficeKitDocument* doc) -> jboolean {
+        if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, setClipboard)) return JNI_FALSE;
+        return doc->pClass->setClipboard(doc, types.size(), types.data(), sizes.data(), streams.data()) != 0
+            ? JNI_TRUE
+            : JNI_FALSE;
+    });
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeSaveAs(
     JNIEnv* env,

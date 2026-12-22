@@ -120,7 +120,11 @@ internal class WorkingSandboxCleaner(
 
     private companion object {
         const val STALE_ODB_TEMP_GRACE_MS = 60_000L
-        val PLAINTEXT_PREFIXES = listOf(WorkingCopyCoordinator.SEAL_STAGING_PREFIX, LokEngineGateway.FORMULA_VIEW_PREFIX)
+        val PLAINTEXT_PREFIXES = listOf(
+            WorkingCopyCoordinator.SEAL_STAGING_PREFIX,
+            LokEngineGateway.FORMULA_VIEW_PREFIX,
+            LokEngineGateway.PASTED_IMAGE_PREFIX,
+        )
         val ODB_TEMP_FILE_REGEX = Regex("""odb_(?:open|base|save)_\d+\.odb""")
     }
 }

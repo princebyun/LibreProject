@@ -206,7 +206,12 @@ struct _LibreOfficeKitDocumentClass {
     void (*moveSelectedParts)(LibreOfficeKitDocument* pThis, int nPosition, bool bDuplicate);
     void* resizeWindow;
     void* getClipboard;
-    void* setClipboard;
+    int (*setClipboard)(
+        LibreOfficeKitDocument* pThis,
+        const size_t nInCount,
+        const char** pInMimeTypes,
+        const size_t* pInSizes,
+        const char** pInStreams);
     void* getSelectionType;
     void* removeTextContext;
     void (*sendDialogEvent)(

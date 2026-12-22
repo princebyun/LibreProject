@@ -287,6 +287,107 @@ class DefaultLokEngineGatewayTest {
         }
     }
 
+    private class FakeSystemClipboard : SystemClipboard {
+        var content: ClipboardContent? = null
+        override suspend fun write(copy: ClipboardCopy, token: String) {
+            val text = copy as? ClipboardCopy.Text
+            content = ClipboardContent(token, text?.text ?: "", text?.html, image = null)
+        }
+        override suspend fun read(): ClipboardContent? = content
+    }
+
+    private suspend fun openForClipboard(
+        backend: FakeLokNativeBackend,
+        clipboard: SystemClipboard,
+        fileName: String,
+    ): Pair<DefaultLokEngineGateway, SessionId> {
+        backend.mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+        val gateway = DefaultLokEngineGateway(dispatcher, backend, EmbeddedDocumentParser(), clipboard)
+        val file = tempFolder.newFile(fileName).apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val id = SessionId(fileName)
+        gateway.openSession(id, file.absolutePath, fileName, "", file.toURI().toString()).getOrThrow()
+        backend.commandOrder.clear()
+        return gateway to id
+    }
+
+    @Test
+    fun copy_reachesOtherAppsAndPastesBackFromTheEngineUntilSomethingElseIsCopied() = runTest {
+        val backend = FakeLokNativeBackend().apply { documentType = LokDocumentType.TEXT }
+        val clipboard = FakeSystemClipboard()
+        val (gateway, id) = openForClipboard(backend, clipboard, "clip.odt")
+
+        // Nothing is selected: what the user copied elsewhere stays.
+        clipboard.content = ClipboardContent(token = null, text = "다른 앱", html = null, image = null)
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.COPY)
+        assertEquals("다른 앱", clipboard.content!!.text)
+
+        backend.selection += mapOf(ClipboardFormats.PLAIN_TEXT to "제목", ClipboardFormats.HTML to "<b>제목</b>")
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.COPY)
+        assertEquals("제목", clipboard.content!!.text)
+        assertEquals("<b>제목</b>", clipboard.content!!.html)
+
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.PASTE)
+        assertTrue("The engine still holds the richer copy", backend.engineClipboard.isEmpty())
+
+        clipboard.content = ClipboardContent(token = null, text = "웹", html = "<i>웹</i>", image = null)
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.PASTE)
+        assertEquals("<i>&#50937;</i>", backend.engineClipboard[ClipboardFormats.HTML])
+        assertEquals("웹", backend.engineClipboard[ClipboardFormats.PLAIN_TEXT])
+
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.PASTE_UNFORMATTED)
+        assertEquals(setOf(ClipboardFormats.PLAIN_TEXT), backend.engineClipboard.keys)
+        assertEquals(
+            listOf("UNO:.uno:Copy", "UNO:.uno:Copy", "UNO:.uno:Paste", "UNO:.uno:Paste", "UNO:.uno:PasteUnformatted"),
+            backend.commandOrder.filter { it.startsWith("UNO:") },
+        )
+    }
+
+    @Test
+    fun paste_fillsCellsWithoutTheEnginesImportDialogAndInsertsImagesFromAFile() = runTest {
+        val backend = FakeLokNativeBackend().apply { documentType = LokDocumentType.SPREADSHEET }
+        val clipboard = FakeSystemClipboard()
+        val (gateway, id) = openForClipboard(backend, clipboard, "clip.ods")
+
+        clipboard.content = ClipboardContent(token = null, text = "a\tb<\r\n1\t2\n", html = null, image = null)
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.PASTE_UNFORMATTED)
+        assertEquals(
+            "<html><body><table><tr><td>a</td><td>b&lt;</td></tr><tr><td>1</td><td>2</td></tr></table></body></html>",
+            backend.engineClipboard[ClipboardFormats.HTML],
+        )
+
+        val image = ClipboardContent.Image("png") { byteArrayOf(1, 2, 3).inputStream() }
+        clipboard.content = ClipboardContent(token = null, text = null, html = null, image = image)
+        gateway.postUnoCommand(id, ViewId(0), UnoCommand.PASTE)
+        val pasted = tempFolder.root.listFiles().orEmpty().single { it.name.startsWith(LokEngineGateway.PASTED_IMAGE_PREFIX) }
+        assertEquals(3L, pasted.length())
+
+        clipboard.content = ClipboardContent(token = null, text = null, html = null, image = null)
+        gateway.events.test {
+            gateway.postUnoCommand(id, ViewId(0), UnoCommand.PASTE)
+            assertEquals(
+                LokCallbackEvent.ClipboardLimited.Limit.NOTHING_TO_PASTE,
+                (awaitItem() as LokCallbackEvent.ClipboardLimited).limit,
+            )
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(
+            listOf("UNO:.uno:Paste", "UNO:.uno:InsertGraphic"),
+            backend.commandOrder.filter { it.startsWith("UNO:") },
+        )
+    }
+
+    @Test
+    fun copyOf_unwrapsAPictureAndDropsWhatAndroidCannotCarry() {
+        val picture = ClipboardFormats.copyOf(null, "<body><img src=\"data:image/png;base64,AQID\"/></body>")
+        assertEquals(listOf<Byte>(1, 2, 3), (picture as ClipboardCopy.PngImage).bytes.toList())
+
+        val long = "a".repeat(ClipboardFormats.MAX_CHARS)
+        assertEquals(ClipboardCopy.Text(long, html = null), ClipboardFormats.copyOf(long, "<b>$long</b>"))
+        assertEquals(ClipboardCopy.TooLarge, ClipboardFormats.copyOf(long + "b", null))
+        assertNull(ClipboardFormats.copyOf("", null))
+        assertEquals("&#128512;", ClipboardFormats.toAsciiHtml("😀"))
+    }
+
     @Test
     fun fullEngineImpressSlideMutation_refreshesNativePartListAndInvalidatesTiles() = runTest {
         val fakeBackend = FakeLokNativeBackend().apply {
@@ -1612,6 +1713,14 @@ class DefaultLokEngineGatewayTest {
         }
         override fun setClientVisibleArea(docHandle: Long, xTwip: Int, yTwip: Int, widthTwip: Int, heightTwip: Int) {
             clientViewportCalls += "VIS:$xTwip,$yTwip,$widthTwip,$heightTwip"
+        }
+        val selection = mutableMapOf<String, String>()
+        val engineClipboard = mutableMapOf<String, String>()
+        override fun getTextSelection(docHandle: Long, mimeType: String): String? = selection[mimeType]
+        override fun setClipboard(docHandle: Long, mimeTypes: Array<String>, contents: Array<String>): Boolean {
+            engineClipboard.clear()
+            engineClipboard += mimeTypes.zip(contents)
+            return true
         }
         override fun getCommandValues(docHandle: Long, command: String): String? {
             queriedCommands += command

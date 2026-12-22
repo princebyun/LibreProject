@@ -3,6 +3,7 @@ package com.libreproject.core.data
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.libreproject.core.common.IoDispatcher
@@ -66,10 +67,14 @@ class ShareOutbox @Inject constructor(
 /** Gives other apps read access to the files in [ShareOutbox], one at a time. */
 class SharedDocumentsProvider : FileProvider()
 
+/** What another app reads [file], which must come from the [ShareOutbox], through. */
+internal fun Context.sharedDocumentUri(file: File): Uri =
+    FileProvider.getUriForFile(this, "$packageName.shared_documents", file)
+
 /** Opens the system's share sheet for [path], a file from the [ShareOutbox]. */
 fun Context.showShareSheet(path: String, needsPassword: Boolean) {
     val file = File(path)
-    val uri = FileProvider.getUriForFile(this, "$packageName.shared_documents", file)
+    val uri = sharedDocumentUri(file)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = OfficeFormats.mimeTypeForExtension(file.extension)
         putExtra(Intent.EXTRA_STREAM, uri)

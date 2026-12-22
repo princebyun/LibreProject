@@ -266,6 +266,30 @@ class LokInputController(
         )
     }
 
+    /** An edit command chosen on the soft keyboard (`android.R.id.copy`, …). */
+    fun onContextMenuAction(id: Int): Boolean {
+        val command = when (id) {
+            android.R.id.copy -> UnoCommand.COPY
+            android.R.id.cut -> UnoCommand.CUT
+            android.R.id.paste -> UnoCommand.PASTE
+            android.R.id.pasteAsPlainText -> UnoCommand.PASTE_UNFORMATTED
+            android.R.id.selectAll -> UnoCommand.SELECT_ALL
+            android.R.id.undo -> UnoCommand.UNDO
+            android.R.id.redo -> UnoCommand.REDO
+            else -> return false
+        }
+        return onShortcut(command)
+    }
+
+    private fun onShortcut(command: UnoCommand): Boolean {
+        if (!LokKeyMapping.isReadOnlyAllowedShortcut(command) && isReadOnlyProvider()) return false
+        onFinishComposingText()
+        if (!LokKeyMapping.isShellOrchestratedOnly(command)) enqueueUno(command)
+        onHardwareShortcut(command)
+        if (!LokKeyMapping.isNonMutatingShortcut(command)) onDocumentEdited()
+        return true
+    }
+
     /**
      * [unicodeChar] is `KeyEvent.getUnicodeChar()`: it carries [KeyCharacterMap.COMBINING_ACCENT] for a
      * dead key. [altSelectsCharacter] means Alt is AltGr for this key and [unicodeChar] is its character.
@@ -308,18 +332,7 @@ class LokInputController(
         // 2. Hardware Ctrl+Key shortcuts (ARCHITECTURE.md Section 7.3)
         if (isCtrlPressed && !isAltPressed) {
             val shortcut = LokKeyMapping.mapCtrlShortcut(androidKeyCode, isShiftPressed)
-            if (shortcut != null) {
-                if (!LokKeyMapping.isReadOnlyAllowedShortcut(shortcut) && isReadOnlyProvider()) return false
-                onFinishComposingText()
-                if (!LokKeyMapping.isShellOrchestratedOnly(shortcut)) {
-                    enqueueUno(shortcut)
-                }
-                onHardwareShortcut(shortcut)
-                if (!LokKeyMapping.isNonMutatingShortcut(shortcut)) {
-                    onDocumentEdited()
-                }
-                return true
-            }
+            if (shortcut != null) return onShortcut(shortcut)
         }
 
         // 3. Special desktop function, backspace & navigation keys

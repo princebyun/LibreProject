@@ -116,6 +116,10 @@ class LokInputConnection(
         return controller.onPerformEditorAction(editorAction)
     }
 
+    override fun performContextMenuAction(id: Int): Boolean {
+        return controller.onContextMenuAction(id)
+    }
+
     override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
         return onRequestCursorUpdates(cursorUpdateMode)
     }

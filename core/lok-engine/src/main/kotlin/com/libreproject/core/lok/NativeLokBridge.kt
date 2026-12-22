@@ -80,6 +80,12 @@ internal interface LokNativeBackend {
     /** Queries LibreOfficeKit `getCommandValues(command)` JSON payload, or null in embedded preview. */
     fun getCommandValues(docHandle: Long, command: String): String? = null
 
+    /** The selection as [mimeType], or null when nothing is selected or it has no such form. */
+    fun getTextSelection(docHandle: Long, mimeType: String): String? = null
+
+    /** Puts the same content in several text formats on the engine's clipboard of this document. */
+    fun setClipboard(docHandle: Long, mimeTypes: Array<String>, contents: Array<String>): Boolean = false
+
     fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
@@ -315,6 +321,16 @@ internal class NativeLokBridge @Inject constructor(
         return activeStrategy.getCommandValues(docHandle, command)
     }
 
+    override fun getTextSelection(docHandle: Long, mimeType: String): String? {
+        ensureLibraryLoaded()
+        return nativeGetTextSelection(docHandle, mimeType)
+    }
+
+    override fun setClipboard(docHandle: Long, mimeTypes: Array<String>, contents: Array<String>): Boolean {
+        ensureLibraryLoaded()
+        return nativeSetClipboard(docHandle, mimeTypes, contents)
+    }
+
     override fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
@@ -465,6 +481,8 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativeGetPartInfo(docHandle: Long, partIndex: Int): String?
     private external fun nativeSetPartMode(docHandle: Long, partMode: Int)
     private external fun nativeGetCommandValues(docHandle: Long, command: String): String?
+    private external fun nativeGetTextSelection(docHandle: Long, mimeType: String): String?
+    private external fun nativeSetClipboard(docHandle: Long, mimeTypes: Array<String>, contents: Array<String>): Boolean
     private external fun nativeGetDocumentSize(docHandle: Long): LongArray?
     private external fun nativePaintTileToBitmap(
         docHandle: Long,

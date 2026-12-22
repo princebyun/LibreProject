@@ -7,6 +7,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStoreFile
 import androidx.room.Room
 import com.libreproject.core.data.AndroidDocumentOriginConnector
+import com.libreproject.core.data.AndroidSystemClipboard
 import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.HttpUrlConnectionWebDavClient
@@ -23,6 +24,7 @@ import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesSerializer
+import com.libreproject.core.lok.SystemClipboard
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -50,6 +52,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindWebDavEtagStore(impl: SharedPreferencesWebDavEtagStore): WebDavEtagStore
+
+    @Binds
+    @Singleton
+    abstract fun bindSystemClipboard(impl: AndroidSystemClipboard): SystemClipboard
 
     @Binds
     abstract fun bindWebDavUploadQueue(impl: WorkManagerWebDavUploadQueue): WebDavUploadQueue

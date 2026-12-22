@@ -247,6 +247,15 @@ internal class EditorSessionController(
     }
 
     private fun handleLokEvent(event: LokCallbackEvent) {
+        if (event is LokCallbackEvent.ClipboardLimited) {
+            host.emitError(
+                when (event.limit) {
+                    LokCallbackEvent.ClipboardLimited.Limit.COPY_TOO_LARGE -> R.string.editor_error_copy_too_large
+                    LokCallbackEvent.ClipboardLimited.Limit.NOTHING_TO_PASTE -> R.string.editor_error_nothing_to_paste
+                },
+            )
+            return
+        }
         when {
             event is LokCallbackEvent.UnoStateChanged && event.command == UnoCommand.MODIFIED_STATUS ->
                 persistence.onEngineModifiedStatus(event.rawStateValue)

@@ -36,6 +36,10 @@ internal data class LokSessionRecord(
     @Volatile
     private var closed = false
 
+    /** Names the copy the engine's own clipboard holds while it is on the system's clipboard too. */
+    @Volatile
+    var clipboardToken: String? = null
+
     /** The [formula] that [docHandle] shows. Engine thread only. */
     var drawnFormula: FormulaDocument? = formula
         private set
