@@ -7,6 +7,7 @@ import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.InspectorDeckType
@@ -37,6 +38,7 @@ class EditorViewModel @Inject constructor(
     val lokEngineGateway: LokEngineGateway,
     securityInspector: DocumentSecurityInspector,
     private val customFontCatalog: CustomFontCatalog = CustomFontCatalog.NONE,
+    appSettings: AppSettingsSource = AppSettingsSource.DEFAULTS,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -84,6 +86,13 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launchReporting(onFailure = {}) {
             val families = customFontCatalog.familyNames()
             _uiState.update { it.copy(customFontFamilies = families) }
+        }
+        // Without them the defaults stay.
+        viewModelScope.launchReporting(onFailure = {}) {
+            appSettings.settings.collect { settings ->
+                persistence.autoSaveDelayMillis = settings.autoSaveSeconds * 1_000L
+                _uiState.update { it.copy(openZoomMilli = settings.openZoomMilli) }
+            }
         }
     }
 

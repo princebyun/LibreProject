@@ -3,10 +3,15 @@ package com.libreproject.core.data.prefs
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
+import com.libreproject.core.lok.EngineUserName
+import com.libreproject.core.model.AppSettings
 import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -50,11 +55,20 @@ data class StoredWebDavAccount(
 data class UserPreferences(
     val autoSaveIntervalSeconds: Int = 15,
     val preferDarkTheme: Boolean? = null,
-    val defaultZoomMilli: Int = 1000,
+    val authorName: String = "",
+    // Not the earlier `defaultZoomMilli`: that was stored without ever being chosen or used.
+    val openZoomMilli: Int? = null,
     val customFontPaths: List<String> = emptyList(),
     val webDavAccounts: List<StoredWebDavAccount> = emptyList(),
     val defaultFormatPreferenceName: String = DocumentFormatPreference.OFFICE_OPEN_XML.name,
 ) {
+    fun settings() = AppSettings(
+        authorName = authorName,
+        darkTheme = preferDarkTheme,
+        autoSaveSeconds = autoSaveIntervalSeconds,
+        openZoomMilli = openZoomMilli,
+    )
+
     fun resolvedDefaultFormatPreference(): DocumentFormatPreference =
         runCatching { DocumentFormatPreference.valueOf(defaultFormatPreferenceName) }
             .getOrDefault(DocumentFormatPreference.OFFICE_OPEN_XML)
@@ -83,18 +97,26 @@ object UserPreferencesSerializer : Serializer<UserPreferences> {
 @Singleton
 class UserPreferencesStore @Inject constructor(
     private val dataStore: DataStore<UserPreferences>,
-) {
+) : AppSettingsSource {
     /** Falls back to defaults when the file cannot be read (DataStore would otherwise throw to every collector). */
     val preferences: Flow<UserPreferences> = dataStore.data.catch { failure ->
         if (failure is IOException) emit(UserPreferences()) else throw failure
     }
 
-    suspend fun setAutoSaveInterval(seconds: Int) {
-        dataStore.updateData { it.copy(autoSaveIntervalSeconds = seconds.coerceIn(5, 300)) }
-    }
+    override val settings: Flow<AppSettings> = preferences.map { it.settings() }.distinctUntilChanged()
 
-    suspend fun setThemeOverride(dark: Boolean?) {
-        dataStore.updateData { it.copy(preferDarkTheme = dark) }
+    /** For [EngineUserName]. */
+    suspend fun engineUserName(): String = preferences.first().authorName.trim().ifEmpty { EngineUserName.DEFAULT }
+
+    suspend fun updateSettings(settings: AppSettings) {
+        dataStore.updateData {
+            it.copy(
+                authorName = settings.authorName,
+                preferDarkTheme = settings.darkTheme,
+                autoSaveIntervalSeconds = settings.autoSaveSeconds.coerceIn(5, 300),
+                openZoomMilli = settings.openZoomMilli,
+            )
+        }
     }
 
     suspend fun addCustomFontPath(path: String) {

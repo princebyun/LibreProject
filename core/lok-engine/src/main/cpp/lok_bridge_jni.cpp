@@ -501,7 +501,8 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
     jstring jFilePath,
     jstring jPassword,
     jboolean jReadOnly,
-    jstring jLoadOptions) {
+    jstring jLoadOptions,
+    jstring jRenderOptions) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
 
     const bool readOnlyRequested = (jReadOnly == JNI_TRUE);
@@ -563,10 +564,9 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
         // switch back to it while another document is open.
         holder->lokViewId = resolveLoadedViewId(holder->lokDoc);
         if (LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, initializeForRendering)) {
-            // Configure a default author so comments and tracked changes record attribution cleanly.
-            static constexpr const char* kRenderInitOptions =
-                R"({".uno:Author":{"type":"string","value":"LibreProject User"}})";
-            holder->lokDoc->pClass->initializeForRendering(holder->lokDoc, kRenderInitOptions);
+            const std::string renderOptions = jstringToStdString(env, jRenderOptions);
+            holder->lokDoc->pClass->initializeForRendering(
+                holder->lokDoc, renderOptions.empty() ? nullptr : renderOptions.c_str());
         }
         if (holder->openedReadOnly && holder->lokViewId >= 0 &&
             LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, setViewReadOnly)) {

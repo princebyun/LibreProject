@@ -22,8 +22,11 @@ import com.libreproject.core.data.WorkManagerWebDavUploadQueue
 import com.libreproject.core.data.db.LibreDatabase
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesSerializer
+import com.libreproject.core.data.prefs.UserPreferencesStore
+import com.libreproject.core.lok.EngineUserName
 import com.libreproject.core.lok.SystemClipboard
 import dagger.Binds
 import dagger.Module
@@ -58,6 +61,9 @@ abstract class DataBindingsModule {
     abstract fun bindSystemClipboard(impl: AndroidSystemClipboard): SystemClipboard
 
     @Binds
+    abstract fun bindAppSettingsSource(impl: UserPreferencesStore): AppSettingsSource
+
+    @Binds
     abstract fun bindWebDavUploadQueue(impl: WorkManagerWebDavUploadQueue): WebDavUploadQueue
 
     @Binds
@@ -77,6 +83,9 @@ object DataProvidesModule {
             "libre_project.db",
         ).fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true).build()
     }
+
+    @Provides
+    fun provideEngineUserName(store: UserPreferencesStore): EngineUserName = EngineUserName(store::engineUserName)
 
     @Provides
     fun provideRecentDocumentDao(db: LibreDatabase): RecentDocumentDao = db.recentDocumentDao()

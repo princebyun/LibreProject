@@ -4,17 +4,20 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.feature.home.HomeRoute
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var appSettings: AppSettingsSource
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,10 +25,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val darkTheme = isSystemInDarkTheme()
-            SyncSystemBarsWithTheme(darkTheme = darkTheme)
             val windowSizeClass = calculateWindowSizeClass(this)
-            LibreTheme(darkTheme = darkTheme) {
+            LibreAppTheme(appSettings) {
                 HomeRoute(
                     widthSizeClass = windowSizeClass.widthSizeClass,
                     onOpenDocument = { uri, family ->

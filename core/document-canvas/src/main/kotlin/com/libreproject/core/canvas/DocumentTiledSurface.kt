@@ -85,6 +85,8 @@ fun DocumentTiledSurface(
     canvasAccessibilityStateDescription: String = "",
     /** Lets the surrounding screen order its commands after typed input and refocus the canvas. */
     canvasInputBridge: CanvasInputBridge? = null,
+    /** Zoom of a newly shown document; `null` fits it to the screen, a sheet starts at 100 %. */
+    openZoomMilli: Int? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -223,13 +225,14 @@ fun DocumentTiledSurface(
         // A newly shown document starts fitted to its real width (pages, slides). Calc starts at 100%:
         // a sheet fitted to the screen shrinks its cells to unreadable sizes on a phone.
         val isNewSession = configuredSessionId[0] != session.sessionId
-        val isCalc = session.family == DocumentFamily.CALC
+        val startZoomMilli = openZoomMilli
+            ?: TwipConverter.ZOOM_100_MILLI.takeIf { session.family == DocumentFamily.CALC }
         viewportController.configureDocument(
             documentSizeTwips = session.documentSizeTwips,
             partIndex = session.currentPartIndex,
-            fitToWidth = isNewSession && !isCalc,
+            fitToWidth = isNewSession && startZoomMilli == null,
             resetScroll = isNewSession,
-            initialZoomMilli = if (isNewSession && isCalc) TwipConverter.ZOOM_100_MILLI else null,
+            initialZoomMilli = startZoomMilli.takeIf { isNewSession },
         )
         configuredSessionId[0] = session.sessionId
         inputHostView.updateSession(session)

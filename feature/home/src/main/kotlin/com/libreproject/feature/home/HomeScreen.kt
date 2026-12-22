@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FontDownload
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -377,6 +378,12 @@ fun HomeScreen(
                             contentDescription = stringResource(R.string.home_action_cloud),
                         )
                     }
+                    IconButton(onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.SETTINGS)) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = stringResource(R.string.home_settings_title),
+                        )
+                    }
                 },
             )
         },
@@ -584,6 +591,11 @@ fun HomeScreen(
             },
             onMoveToDevice = onRequestMoveKeptCopy,
             onDelete = { onRequestDeleteAppDocument(it.uri) },
+            onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
+        )
+        HomeVaultSheet.SETTINGS -> SettingsSheet(
+            settings = uiState.settings,
+            onChange = { onIntent(HomeIntent.UpdateSettings(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
         )
         null -> Unit

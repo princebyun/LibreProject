@@ -42,6 +42,9 @@ internal class EditorPersistence(
     /** `true` once the native session was closed (Back) or handed to background release (onCleared). */
     private var sessionReleased: Boolean = false
 
+    /** How long editing has to pause before a checkpoint. */
+    var autoSaveDelayMillis: Long = EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS
+
     /** What the user chose for the PDF whose target is being picked. */
     private var chosenPdfOptions: PdfExportOptions? = null
 
@@ -126,7 +129,7 @@ internal class EditorPersistence(
     private fun scheduleIdleCheckpoint() {
         idleCheckpointJob?.cancel()
         idleCheckpointJob = scope.launch {
-            delay(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS)
+            delay(autoSaveDelayMillis)
             launchCheckpoint()
         }
     }

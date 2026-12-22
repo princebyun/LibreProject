@@ -249,6 +249,7 @@ fun EditorRoute(
                     session = if (session.family == DocumentFamily.MATH) session.copy(isReadOnly = true) else session,
                     lokEngineGateway = viewModel.lokEngineGateway,
                     viewportController = viewportController,
+                    openZoomMilli = uiState.openZoomMilli,
                     selectionOverlay = uiState.selectionOverlay,
                     comments = uiState.comments,
                     selectedCommentId = uiState.selectedCommentId,

@@ -343,6 +343,15 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun openSession_namesTheUserAsTheAuthor() = runTest {
+        val backend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, backend, EmbeddedDocumentParser(), userName = { "김 \"하나\"" })
+        val csv = tempFolder.newFile("author.csv").apply { writeText("A") }
+        gateway.openSession(SessionId("author"), csv.absolutePath, "author.csv", "text/csv", csv.toURI().toString()).getOrThrow()
+        assertEquals("""{".uno:Author":{"type":"string","value":"김 \"하나\""}}""", backend.lastRenderOptions)
+    }
+
+    @Test
     fun paste_fillsCellsWithoutTheEnginesImportDialogAndInsertsImagesFromAFile() = runTest {
         val backend = FakeLokNativeBackend().apply { documentType = LokDocumentType.SPREADSHEET }
         val clipboard = FakeSystemClipboard()
@@ -1668,7 +1677,9 @@ class DefaultLokEngineGatewayTest {
             password: String?,
             readOnly: Boolean,
             loadOptions: String?,
+            renderOptions: String,
         ): Long {
+            lastRenderOptions = renderOptions
             openPasswords += password
             openReadOnlyFlags += readOnly
             openLoadOptions += loadOptions
@@ -1714,6 +1725,7 @@ class DefaultLokEngineGatewayTest {
         override fun setClientVisibleArea(docHandle: Long, xTwip: Int, yTwip: Int, widthTwip: Int, heightTwip: Int) {
             clientViewportCalls += "VIS:$xTwip,$yTwip,$widthTwip,$heightTwip"
         }
+        var lastRenderOptions = ""
         val selection = mutableMapOf<String, String>()
         val engineClipboard = mutableMapOf<String, String>()
         override fun getTextSelection(docHandle: Long, mimeType: String): String? = selection[mimeType]

@@ -16,6 +16,7 @@ import com.libreproject.core.data.WebDavSyncRequest
 import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.data.prefs.UserPreferencesStore
+import com.libreproject.core.model.AppSettings
 import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
@@ -47,6 +48,7 @@ enum class HomeVaultSheet {
     FONTS,
     CLOUD_ACCOUNTS,
     KEPT_COPIES,
+    SETTINGS,
 }
 
 /** The versions kept of [document]; `null` [versions] while they are being read. */
@@ -74,6 +76,7 @@ data class HomeUiState(
     val keptCopies: List<KeptCopy> = emptyList(),
     val openHistory: DocumentHistory? = null,
     val defaultFormatPreference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
+    val settings: AppSettings = AppSettings(),
 )
 
 sealed interface HomeIntent {
@@ -92,6 +95,7 @@ sealed interface HomeIntent {
         val format: ExportFormat? = null,
     ) : HomeIntent
     data class SetDefaultFormatPreference(val preference: DocumentFormatPreference) : HomeIntent
+    data class UpdateSettings(val settings: AppSettings) : HomeIntent
     data class TogglePin(val uri: DocumentUri, val pinned: Boolean) : HomeIntent
     data class RemoveRecent(val uri: DocumentUri) : HomeIntent
     /** Deletes a document or kept copy that exists only inside the app. */
@@ -185,6 +189,7 @@ class HomeViewModel @Inject constructor(
         val keptCopies: List<KeptCopy>,
         val openHistory: DocumentHistory?,
         val defaultFormatPreference: DocumentFormatPreference,
+        val settings: AppSettings,
     )
 
     private val accountStatusFlow = combine(
@@ -213,6 +218,7 @@ class HomeViewModel @Inject constructor(
             keptCopies = keptCopies,
             openHistory = history,
             defaultFormatPreference = prefs.resolvedDefaultFormatPreference(),
+            settings = prefs.settings(),
         )
     }
 
@@ -242,6 +248,7 @@ class HomeViewModel @Inject constructor(
             keptCopies = vault.keptCopies,
             openHistory = vault.openHistory,
             defaultFormatPreference = vault.defaultFormatPreference,
+            settings = vault.settings,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -280,6 +287,7 @@ class HomeViewModel @Inject constructor(
             is HomeIntent.SetDefaultFormatPreference -> launchReporting {
                 preferencesStore.setDefaultFormatPreference(intent.preference)
             }
+            is HomeIntent.UpdateSettings -> launchReporting { preferencesStore.updateSettings(intent.settings) }
             is HomeIntent.TogglePin -> launchReporting {
                 recentDocumentsStore.togglePin(intent.uri, intent.pinned)
             }

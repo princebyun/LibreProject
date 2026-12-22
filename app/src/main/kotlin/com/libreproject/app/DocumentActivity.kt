@@ -9,18 +9,21 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.feature.basestudio.BaseStudioRoute
 import com.libreproject.feature.editorshell.EditorRoute
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class DocumentActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var appSettings: AppSettingsSource
 
     /** URI this window has claimed in [DocumentWindowRegistry]; `null` until the claim succeeds. */
     private var claimedUri: String? = null
@@ -57,10 +60,8 @@ class DocumentActivity : ComponentActivity() {
         updateWindowTaskLabel(fileName.ifBlank { inferredFamily.name })
 
         setContent {
-            val darkTheme = isSystemInDarkTheme()
-            SyncSystemBarsWithTheme(darkTheme = darkTheme)
             val windowSizeClass = calculateWindowSizeClass(this)
-            LibreTheme(darkTheme = darkTheme) {
+            LibreAppTheme(appSettings) {
                 if (inferredFamily == DocumentFamily.BASE) {
                     BaseStudioRoute(
                         documentUri = documentUri,

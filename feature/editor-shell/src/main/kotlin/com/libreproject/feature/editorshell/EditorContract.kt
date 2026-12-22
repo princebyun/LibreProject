@@ -48,6 +48,8 @@ data class EditorUiState(
     val impressDrawState: ImpressDrawState = ImpressDrawState(),
     val starMathState: StarMathState = StarMathState(),
     val zoomPercent: Int = 100,
+    /** The user's setting for newly opened documents; `null` = fitted. */
+    val openZoomMilli: Int? = null,
     /** Writer only, once the engine reported it. */
     val wordCount: WordCount? = null,
     val activeInspectorSheet: InspectorDeckType? = null,

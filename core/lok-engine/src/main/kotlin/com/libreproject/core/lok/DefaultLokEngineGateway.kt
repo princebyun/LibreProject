@@ -40,6 +40,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private val nativeBackend: LokNativeBackend,
     private val embeddedParser: EmbeddedDocumentParser,
     private val systemClipboard: SystemClipboard = SystemClipboard.None,
+    private val userName: EngineUserName = EngineUserName { EngineUserName.DEFAULT },
 ) : LokEngineGateway {
 
     private val sessions = ConcurrentHashMap<SessionId, LokSessionRecord>()
@@ -120,6 +121,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         } else {
             null
         }
+        val author = userName.engineUserName()
         if (formula != null) formulaSessions.add(sessionId)
         return dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             val runtimeMode = initializedMode ?: nativeBackend.initialize("", "").also {
@@ -158,6 +160,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     password = password,
                     readOnly = readOnly,
                     loadOptions = delimitedText?.loadOptions(),
+                    renderOptions = LokJson.unoArgs(mapOf(".uno:Author" to UnoArgValue.Str(author))),
                 )
             }
             when (handle) {

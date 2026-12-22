@@ -295,6 +295,7 @@ internal class EditorSessionController(
             customFontFamilies = previous.customFontFamilies,
             // Mirrors the viewport, which outlives the document.
             zoomPercent = previous.zoomPercent,
+            openZoomMilli = previous.openZoomMilli,
         )
     }
 }

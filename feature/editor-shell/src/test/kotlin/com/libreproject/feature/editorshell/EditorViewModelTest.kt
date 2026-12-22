@@ -14,6 +14,8 @@ import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.data.testing.MainDispatcherRule
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.data.prefs.AppSettingsSource
+import com.libreproject.core.model.AppSettings
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
@@ -53,6 +55,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
@@ -451,6 +454,32 @@ class EditorViewModelTest {
             assertEquals(savesAfterOriginWrite + 1, fakeLok.saveWorkingCopyCount)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun appSettings_setTheAutoSaveDelayAndTheOpeningZoom() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("settings.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val appSettings = object : AppSettingsSource {
+            override val settings = flowOf(AppSettings(autoSaveSeconds = 60, openZoomMilli = 1250))
+        }
+        val viewModel = EditorViewModel(
+            createCoordinator(sampleFile, fakeLok),
+            fakeLok,
+            DocumentSecurityInspector(testDispatcher),
+            appSettings = appSettings,
+        )
+        viewModel.open(sampleFile)
+        runCurrent()
+        assertEquals(1250, viewModel.uiState.value.openZoomMilli)
+
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        advanceTimeBy(59_000L)
+        runCurrent()
+        assertEquals(0, fakeLok.saveWorkingCopyCount)
+        advanceTimeBy(1_001L)
+        runCurrent()
+        assertEquals(1, fakeLok.saveWorkingCopyCount)
     }
 
     @Test
