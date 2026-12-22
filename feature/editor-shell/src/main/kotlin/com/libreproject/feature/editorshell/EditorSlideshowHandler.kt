@@ -51,6 +51,8 @@ internal class EditorSlideshowHandler(
                     )
                 }
             }
+            EditorIntent.ToggleSlideshowCover -> updateSlideshow { it.copy(isScreenCovered = !it.isScreenCovered) }
+            EditorIntent.ToggleSlideshowPicker -> updateSlideshow { it.copy(isSlidePickerOpen = !it.isSlidePickerOpen) }
             is EditorIntent.SelectSlideshowInkColor -> updateSlideshow { it.copy(activeInkColorHex = intent.colorHex) }
             is EditorIntent.AppendSlideshowInkStroke -> {
                 updateSlideshow { show ->
@@ -107,6 +109,8 @@ internal class EditorSlideshowHandler(
                 isActive = true,
                 currentSlideIndex = startSlideIdx,
                 isTimerRunning = true,
+                isScreenCovered = false,
+                isSlidePickerOpen = false,
                 // An emptied note shows the document's again.
                 editedNotesBySlide = it.editedNotesBySlide.filterValues(String::isNotBlank),
             )
@@ -145,7 +149,7 @@ internal class EditorSlideshowHandler(
         val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
         val bounded = slideIndex.coerceIn(0, (visibleSlides.size - 1).coerceAtLeast(0))
         val targetPart = visibleSlides.getOrNull(bounded)
-        updateSlideshow { it.copy(currentSlideIndex = bounded) }
+        updateSlideshow { it.copy(currentSlideIndex = bounded, isScreenCovered = false, isSlidePickerOpen = false) }
         if (targetPart != null) {
             launchEngine { host.selectPart(session.sessionId, targetPart.index) }
         }

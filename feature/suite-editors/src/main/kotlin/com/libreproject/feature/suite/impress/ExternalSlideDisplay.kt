@@ -26,6 +26,7 @@ internal data class ExternalSlideFrame(
     val slideAspectRatio: Float = 16f / 9f,
     /** Width of the presenter's own stage; ink and laser take the same share of the slide out here. */
     val presenterStageWidthDp: Float = 0f,
+    val isCovered: Boolean = false,
 )
 
 /** Pixels on a slide drawn [slideWidthPx] wide for one dp on the presenter's stage. */
@@ -159,6 +160,10 @@ private class ExternalSlideStageView(
         super.onDraw(canvas)
         canvas.drawColor(SlideshowColorTokens.Stage.toArgb())
         val f = frame ?: return
+        if (f.isCovered) {
+            canvas.drawColor(android.graphics.Color.BLACK)
+            return
+        }
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
 

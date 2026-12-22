@@ -217,6 +217,8 @@ sealed interface EditorIntent {
     data object TickSlideshowTimer : Slideshow
     data object ToggleSlideshowLaser : Slideshow
     data object ToggleSlideshowInk : Slideshow
+    data object ToggleSlideshowCover : Slideshow
+    data object ToggleSlideshowPicker : Slideshow
     data class SelectSlideshowInkColor(val colorHex: String) : Slideshow
     data class AppendSlideshowInkStroke(val slideHash: String, val stroke: PresentationInkStroke) : Slideshow
     data class ClearSlideshowInk(val slideHash: String) : Slideshow

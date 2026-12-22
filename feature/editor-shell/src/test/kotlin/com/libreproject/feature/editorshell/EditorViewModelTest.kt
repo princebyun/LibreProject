@@ -953,6 +953,23 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.AppendSlideshowInkStroke(slideHash, stroke))
         assertEquals(1, viewModel.uiState.value.impressDrawState.slideshow.strokesBySlide[slideHash]?.size)
 
+        // Picking a slide uncovers the screen again
+        viewModel.onIntent(EditorIntent.ToggleSlideshowCover)
+        viewModel.onIntent(EditorIntent.ToggleSlideshowPicker)
+        assertTrue(viewModel.uiState.value.impressDrawState.slideshow.isScreenCovered)
+        viewModel.onIntent(EditorIntent.SlideshowGoToSlide(1))
+        runCurrent()
+        val afterPick = viewModel.uiState.value.impressDrawState.slideshow
+        assertEquals(1, afterPick.currentSlideIndex)
+        assertFalse(afterPick.isScreenCovered || afterPick.isSlidePickerOpen)
+
+        // Back closes the slide picker first
+        viewModel.onIntent(EditorIntent.ToggleSlideshowPicker)
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.impressDrawState.slideshow.isActive)
+        assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isSlidePickerOpen)
+
         // Back exits slideshow first without closing document
         viewModel.onIntent(EditorIntent.RequestNavigateBack)
         runCurrent()

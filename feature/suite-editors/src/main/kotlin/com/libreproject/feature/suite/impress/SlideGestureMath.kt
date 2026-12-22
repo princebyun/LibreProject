@@ -7,6 +7,7 @@ enum class SlideshowRemoteAction {
     NEXT_SLIDE,
     PREVIOUS_SLIDE,
     EXIT_SLIDESHOW,
+    TOGGLE_COVER,
 }
 
 /** Pure gesture & remote-key decisions of the slideshow stage and slide sorter, kept testable off-device. */
@@ -38,6 +39,9 @@ object SlideGestureMath {
             KeyEvent.KEYCODE_DPAD_LEFT,
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DEL -> SlideshowRemoteAction.PREVIOUS_SLIDE
+            // What the "black screen" button of a clicker sends.
+            KeyEvent.KEYCODE_B,
+            KeyEvent.KEYCODE_PERIOD -> SlideshowRemoteAction.TOGGLE_COVER
             else -> null
         }
     }

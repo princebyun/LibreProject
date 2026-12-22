@@ -284,7 +284,8 @@ class EditorViewModel @Inject constructor(
         val state = _uiState.value
         when {
             state.impressDrawState.slideshow.isActive -> {
-                onIntent(EditorIntent.StopSlideshow)
+                val pickingSlide = state.impressDrawState.slideshow.isSlidePickerOpen
+                onIntent(if (pickingSlide) EditorIntent.ToggleSlideshowPicker else EditorIntent.StopSlideshow)
             }
             state.activePopupJsDialog != null -> {
                 dismissJsDialog(state.activePopupJsDialog.dialogId)

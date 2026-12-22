@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,10 +17,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,20 +35,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.designsystem.SlideshowColorTokens
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.SlideshowState
+import com.libreproject.feature.suite.R
 import kotlinx.coroutines.delay
 
 /**
@@ -72,6 +79,8 @@ fun ImpressSlideshowOverlay(
     onUpdateSpeakerNotes: (slideHash: String, String) -> Unit,
     onExternalDisplayChanged: (String?) -> Unit,
     onExitSlideshow: () -> Unit,
+    onToggleCover: () -> Unit,
+    onTogglePicker: () -> Unit,
     modifier: Modifier = Modifier,
     isReadOnly: Boolean = false,
     onEditDocumentNotes: (partIndex: Int) -> Unit = {},
@@ -122,6 +131,7 @@ fun ImpressSlideshowOverlay(
                 slideBitmap = externalImage?.asAndroidBitmap(),
                 slideAspectRatio = aspectRatio,
                 presenterStageWidthDp = stageWidthPx / density,
+                isCovered = state.isScreenCovered,
             )
         },
         onDisplayChanged = onExternalDisplayChanged,
@@ -158,6 +168,7 @@ fun ImpressSlideshowOverlay(
         externalImage,
         aspectRatio,
         stageWidthPx,
+        state.isScreenCovered,
     ) {
         externalOutput.pushFrame()
     }
@@ -178,13 +189,21 @@ fun ImpressSlideshowOverlay(
         runCatching { overlayFocusRequester.requestFocus() }
     }
 
+    val pickerThumbnails = remember { SlideThumbnailCache() }
+
     val onStep: (Int) -> Unit = { step ->
         val target = SlideGestureMath.steppedIndex(slideIdx, step, lastSlideIndex)
-        if (target != slideIdx) onGoToSlide(target)
+        when {
+            // The first press only brings back what was on show.
+            state.isScreenCovered -> onToggleCover()
+            target != slideIdx -> onGoToSlide(target)
+        }
     }
 
     val stage: @Composable () -> Unit = {
-        InteractiveSlideStage(
+        if (state.isScreenCovered) {
+            CoveredStage(aspectRatio, onUncover = onToggleCover)
+        } else InteractiveSlideStage(
             documentTitle = documentTitle,
             slideNumber = slideIdx + 1,
             totalSlides = visibleSlides.size.coerceAtLeast(1),
@@ -235,7 +254,9 @@ fun ImpressSlideshowOverlay(
                     when (action) {
                         SlideshowRemoteAction.NEXT_SLIDE -> onStep(1)
                         SlideshowRemoteAction.PREVIOUS_SLIDE -> onStep(-1)
-                        SlideshowRemoteAction.EXIT_SLIDESHOW -> onExitSlideshow()
+                        SlideshowRemoteAction.EXIT_SLIDESHOW ->
+                            if (state.isSlidePickerOpen) onTogglePicker() else onExitSlideshow()
+                        SlideshowRemoteAction.TOGGLE_COVER -> onToggleCover()
                     }
                 }
                 true
@@ -256,7 +277,16 @@ fun ImpressSlideshowOverlay(
                     .fillMaxWidth()
                     .padding(if (isExpanded) LibreSpacing.md else LibreSpacing.sm),
             ) {
-                if (isExpanded) {
+                if (state.isSlidePickerOpen) {
+                    SlideJumpGrid(
+                        slides = visibleSlides,
+                        currentIndex = slideIdx,
+                        aspectRatio = aspectRatio,
+                        thumbnails = pickerThumbnails,
+                        loadSlideImage = loadSlideImage,
+                        onPick = onGoToSlide,
+                    )
+                } else if (isExpanded) {
                     Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.md)) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                             stage()
@@ -288,7 +318,29 @@ fun ImpressSlideshowOverlay(
                 onToggleInk = onToggleInk,
                 onSelectInkColor = onSelectInkColor,
                 onClearInk = { onClearInk(slideHash) },
+                onToggleCover = onToggleCover,
+                onTogglePicker = onTogglePicker,
                 onStep = onStep,
+            )
+        }
+    }
+}
+
+/** Stands where the slide was while the audience sees black. */
+@Composable
+private fun CoveredStage(aspectRatio: Float, onUncover: () -> Unit) {
+    Surface(
+        onClick = onUncover,
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Black,
+        contentColor = SlideshowColorTokens.OnStageMuted,
+        modifier = Modifier.aspectRatio(aspectRatio),
+    ) {
+        Box(contentAlignment = Alignment.BottomCenter) {
+            Text(
+                text = stringResource(R.string.suite_slideshow_covered),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(LibreSpacing.md),
             )
         }
     }
@@ -325,6 +377,8 @@ private fun ImpressSlideshowOverlayPreview() {
             onUpdateSpeakerNotes = { _, _ -> },
             onExternalDisplayChanged = {},
             onExitSlideshow = {},
+            onToggleCover = {},
+            onTogglePicker = {},
         )
     }
 }

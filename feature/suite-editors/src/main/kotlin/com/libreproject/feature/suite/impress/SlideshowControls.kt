@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PresentToAll
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -27,12 +28,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +59,7 @@ private val PRESENTER_INK_COLORS = listOf(
 )
 
 /** Below this width the tool chips and the slide buttons do not fit on one line. */
-private val LABELLED_TOOLS_MIN_WIDTH = 480.dp
+private val LABELLED_TOOLS_MIN_WIDTH = 600.dp
 
 /** Formats elapsed slideshow seconds cleanly as `MM:SS` or `HH:MM:SS`. */
 fun formatPresentationTimer(elapsedSeconds: Long): String {
@@ -152,6 +156,8 @@ internal fun SlideshowBottomBar(
     onToggleInk: () -> Unit,
     onSelectInkColor: (String) -> Unit,
     onClearInk: () -> Unit,
+    onToggleCover: () -> Unit,
+    onTogglePicker: () -> Unit,
     onStep: (Int) -> Unit,
 ) {
     Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -188,14 +194,27 @@ internal fun SlideshowBottomBar(
                         labelled = labelled,
                         onClick = onToggleInk,
                     )
+                    ToolToggle(
+                        icon = Icons.Outlined.VisibilityOff,
+                        labelRes = R.string.suite_slideshow_cover,
+                        selected = state.isScreenCovered,
+                        labelled = labelled,
+                        onClick = onToggleCover,
+                    )
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = { onStep(-1) }, enabled = slideIndex > 0) {
                         Icon(Icons.Outlined.ChevronLeft, contentDescription = stringResource(R.string.suite_prev_part))
                     }
-                    Text(
-                        text = "${slideIndex + 1} / ${slideCount.coerceAtLeast(1)}",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    val pickLabel = stringResource(R.string.suite_slideshow_pick_slide)
+                    TextButton(
+                        onClick = onTogglePicker,
+                        modifier = Modifier.semantics { onClick(label = pickLabel, action = null) },
+                    ) {
+                        Text(
+                            text = "${slideIndex + 1} / ${slideCount.coerceAtLeast(1)}",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                     IconButton(onClick = { onStep(1) }, enabled = slideIndex < slideCount - 1) {
                         Icon(Icons.Outlined.ChevronRight, contentDescription = stringResource(R.string.suite_next_part))
                     }

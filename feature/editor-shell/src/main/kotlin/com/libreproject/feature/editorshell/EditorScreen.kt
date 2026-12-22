@@ -173,6 +173,8 @@ fun EditorScreen(
             },
             onExternalDisplayChanged = { onIntent(EditorIntent.UpdateExternalDisplayName(it)) },
             onExitSlideshow = { onIntent(EditorIntent.StopSlideshow) },
+            onToggleCover = { onIntent(EditorIntent.ToggleSlideshowCover) },
+            onTogglePicker = { onIntent(EditorIntent.ToggleSlideshowPicker) },
             modifier = modifier,
             isReadOnly = activeSession.isReadOnly,
             onEditDocumentNotes = { partIdx -> onIntent(EditorIntent.EditSlideNotesInDocument(partIdx)) },

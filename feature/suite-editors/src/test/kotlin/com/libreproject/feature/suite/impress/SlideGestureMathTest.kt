@@ -152,7 +152,11 @@ class SlideGestureMathTest {
         assertEquals(SlideshowRemoteAction.PREVIOUS_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DPAD_LEFT, false))
         assertEquals(SlideshowRemoteAction.PREVIOUS_SLIDE, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DEL, false))
 
+        assertEquals(SlideshowRemoteAction.TOGGLE_COVER, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_PERIOD, false))
+        assertEquals(SlideshowRemoteAction.TOGGLE_COVER, SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_B, false))
+
         // Typing keys are yielded back to the speaker notes field while focused
+        assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_B, true))
         assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_SPACE, true))
         assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_ENTER, true))
         assertNull(SlideGestureMath.remoteKeyAction(KeyEvent.KEYCODE_DPAD_RIGHT, true))

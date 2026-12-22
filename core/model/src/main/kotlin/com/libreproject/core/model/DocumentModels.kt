@@ -523,6 +523,10 @@ data class SlideshowState(
     /** Notes typed into the presenter console; they are not written to the document. */
     val editedNotesBySlide: Map<String, String> = emptyMap(),
     val externalDisplayName: String? = null,
+    /** The audience sees black until the next slide change. */
+    val isScreenCovered: Boolean = false,
+    /** The presenter is picking a slide from all of them. */
+    val isSlidePickerOpen: Boolean = false,
 ) {
     fun notesOf(slideHash: String): String =
         editedNotesBySlide[slideHash] ?: documentNotesBySlide[slideHash].orEmpty()
