@@ -115,6 +115,7 @@ sealed interface HomeSideEffect {
     data object AppDocumentInUse : HomeSideEffect
     data class AppDocumentRemovalFailed(val detail: String) : HomeSideEffect
     data class ShowInfoMessage(val label: String) : HomeSideEffect
+    data class DocumentCreationFailed(val detail: String) : HomeSideEffect
     data class ShowErrorMessage(val detail: String) : HomeSideEffect
 }
 
@@ -344,10 +345,14 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /** Runs [block]; a failure becomes a message. */
-    private fun launchReporting(onFinally: () -> Unit = {}, block: suspend () -> Unit) {
+    /** Runs [block]; a failure becomes the message [failed] makes of its detail. */
+    private fun launchReporting(
+        onFinally: () -> Unit = {},
+        failed: (String) -> HomeSideEffect = HomeSideEffect::ShowErrorMessage,
+        block: suspend () -> Unit,
+    ) {
         viewModelScope.launchReporting(
-            onFailure = { _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(it.message.orEmpty())) },
+            onFailure = { _sideEffects.trySend(failed(it.message.orEmpty())) },
             onFinally = onFinally,
         ) { block() }
     }
@@ -356,7 +361,7 @@ class HomeViewModel @Inject constructor(
     private fun launchCreate(family: DocumentFamily, create: suspend () -> Result<DocumentUri>) {
         if (creatingFlow.value) return
         creatingFlow.value = true
-        launchReporting(onFinally = { creatingFlow.value = false }) {
+        launchReporting(onFinally = { creatingFlow.value = false }, failed = HomeSideEffect::DocumentCreationFailed) {
             val uri = create().getOrThrow()
             _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
         }

@@ -3,6 +3,7 @@ package com.libreproject.feature.home
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -15,7 +16,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -28,7 +28,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.libreproject.core.data.WebDavUploadFailure
 import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.designsystem.DocumentFamilyBadge
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CustomFontEntry
@@ -109,7 +109,10 @@ fun TemplatesGallerySheet(
                         trailingContent = if (!tpl.isBuiltIn) {
                             {
                                 IconButton(onClick = { onDeleteTemplate(tpl.id) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = stringResource(R.string.home_templates_delete, tpl.displayName),
+                                    )
                                 }
                             }
                         } else {
@@ -187,7 +190,10 @@ fun CustomFontVaultSheet(
                             },
                             trailingContent = {
                                 IconButton(onClick = { onRemoveFont(font.id) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = stringResource(R.string.home_fonts_delete, font.familyName),
+                                    )
                                 }
                             },
                         )
@@ -219,139 +225,137 @@ fun WebDavAccountsSheet(
     var secretTarget by remember { mutableStateOf<WebDavAccount?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LibreSpacing.md)
-                .padding(bottom = LibreSpacing.lg),
+        // One list for the form and the accounts: with the keyboard up the form alone fills a phone.
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = LibreSpacing.md, end = LibreSpacing.md, bottom = LibreSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
         ) {
-            Text(
-                text = stringResource(R.string.home_cloud_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.home_cloud_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
 
-            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(LibreSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        placeholder = { Text(stringResource(R.string.home_cloud_name_hint)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        placeholder = { Text(stringResource(R.string.home_cloud_url_hint)) },
-                        supportingText = { Text(stringResource(R.string.home_cloud_url_https_only)) },
-                        isError = serverUrl.isNotBlank() && !"https://".startsWith(serverUrl.trim()) && !isWebDavServerUrl(serverUrl),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                    ) {
-                        OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            placeholder = { Text(stringResource(R.string.home_cloud_user_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = remoteRoot,
-                            onValueChange = { remoteRoot = it },
-                            placeholder = { Text(stringResource(R.string.home_cloud_root_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
+                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(LibreSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                        ) {
+                            OutlinedTextField(
+                                value = displayName,
+                                onValueChange = { displayName = it },
+                                placeholder = { Text(stringResource(R.string.home_cloud_name_hint)) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = serverUrl,
+                                onValueChange = { serverUrl = it },
+                                placeholder = { Text(stringResource(R.string.home_cloud_url_hint)) },
+                                supportingText = { Text(stringResource(R.string.home_cloud_url_https_only)) },
+                                isError = serverUrl.isNotBlank() && !"https://".startsWith(serverUrl.trim()) && !isWebDavServerUrl(serverUrl),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                            ) {
+                                OutlinedTextField(
+                                    value = username,
+                                    onValueChange = { username = it },
+                                    placeholder = { Text(stringResource(R.string.home_cloud_user_hint)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = remoteRoot,
+                                    onValueChange = { remoteRoot = it },
+                                    placeholder = { Text(stringResource(R.string.home_cloud_root_hint)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            SecretField(value = secret, onValueChange = { secret = it })
+                            Button(
+                                onClick = {
+                                    onAddAccount(displayName.trim(), serverUrl.trim(), username.trim(), remoteRoot.trim(), secret)
+                                    displayName = ""
+                                    serverUrl = "https://"
+                                    username = ""
+                                    secret = ""
+                                },
+                                enabled = displayName.isNotBlank() && isWebDavServerUrl(serverUrl),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.home_cloud_add_account)) }
+                        }
                     }
-                    SecretField(value = secret, onValueChange = { secret = it })
-                    Button(
-                        onClick = {
-                            onAddAccount(displayName.trim(), serverUrl.trim(), username.trim(), remoteRoot.trim(), secret)
-                            displayName = ""
-                            serverUrl = "https://"
-                            username = ""
-                            secret = ""
-                        },
-                        enabled = displayName.isNotBlank() && isWebDavServerUrl(serverUrl),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.home_cloud_add_account)) }
+
+                    HorizontalDivider()
                 }
             }
 
-            HorizontalDivider()
-
             if (accounts.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.home_cloud_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                item {
+                    Text(
+                        text = stringResource(R.string.home_cloud_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp),
-                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    items(accounts, key = { it.id }) { account ->
-                        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                            ListItem(
-                                headlineContent = { Text(account.displayName) },
-                                supportingContent = {
-                                    Column {
-                                        Text("${account.serverBaseUrl}${account.remoteRootPath}")
-                                        Text(
-                                            text = stringResource(
-                                                if (account.id in accountsWithSecret) {
-                                                    R.string.home_cloud_secret_saved
-                                                } else {
-                                                    R.string.home_cloud_secret_missing
-                                                },
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (account.id in accountsWithSecret) {
-                                                MaterialTheme.colorScheme.primary
+                items(accounts, key = { it.id }) { account ->
+                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = { Text(account.displayName) },
+                            supportingContent = {
+                                Column {
+                                    Text("${account.serverBaseUrl}${account.remoteRootPath}")
+                                    Text(
+                                        text = stringResource(
+                                            if (account.id in accountsWithSecret) {
+                                                R.string.home_cloud_secret_saved
                                             } else {
-                                                MaterialTheme.colorScheme.error
+                                                R.string.home_cloud_secret_missing
                                             },
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (account.id in accountsWithSecret) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        },
+                                    )
+                                    UploadStatusText(account, uploads[account.id])
+                                }
+                            },
+                            trailingContent = {
+                                Row {
+                                    IconButton(onClick = { secretTarget = account }) {
+                                        Icon(
+                                            Icons.Outlined.Key,
+                                            contentDescription = stringResource(R.string.home_cloud_set_secret),
                                         )
-                                        UploadStatusText(account, uploads[account.id])
                                     }
-                                },
-                                trailingContent = {
-                                    Row {
-                                        IconButton(onClick = { secretTarget = account }) {
-                                            Icon(
-                                                Icons.Outlined.Key,
-                                                contentDescription = stringResource(R.string.home_cloud_set_secret),
-                                            )
-                                        }
-                                        IconButton(onClick = { onScheduleSync(account) }) {
-                                            Icon(
-                                                Icons.Outlined.CloudSync,
-                                                contentDescription = stringResource(R.string.home_cloud_sync_now),
-                                            )
-                                        }
-                                        IconButton(onClick = { onRemoveAccount(account.id) }) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = stringResource(R.string.home_cloud_remove_account),
-                                            )
-                                        }
+                                    IconButton(onClick = { onScheduleSync(account) }) {
+                                        Icon(
+                                            Icons.Outlined.CloudSync,
+                                            contentDescription = stringResource(R.string.home_cloud_sync_now),
+                                        )
                                     }
-                                },
-                            )
-                        }
+                                    IconButton(onClick = { onRemoveAccount(account.id) }) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = stringResource(R.string.home_cloud_remove_account),
+                                        )
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -360,22 +364,18 @@ fun WebDavAccountsSheet(
 
     secretTarget?.let { target ->
         var newSecret by remember(target.id) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { secretTarget = null },
-            title = { Text(stringResource(R.string.home_cloud_secret_dialog_title, target.displayName)) },
-            text = { SecretField(value = newSecret, onValueChange = { newSecret = it }) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onSetSecret(target.id, newSecret)
-                        secretTarget = null
-                    },
-                ) { Text(stringResource(R.string.home_cloud_secret_save)) }
+        LibreFormDialog(
+            title = stringResource(R.string.home_cloud_secret_dialog_title, target.displayName),
+            confirmLabel = stringResource(R.string.home_cloud_secret_save),
+            dismissLabel = stringResource(R.string.home_cloud_secret_cancel),
+            onConfirm = {
+                onSetSecret(target.id, newSecret)
+                secretTarget = null
             },
-            dismissButton = {
-                TextButton(onClick = { secretTarget = null }) { Text(stringResource(R.string.home_cloud_secret_cancel)) }
-            },
-        )
+            onDismiss = { secretTarget = null },
+        ) {
+            SecretField(value = newSecret, onValueChange = { newSecret = it })
+        }
     }
 }
 

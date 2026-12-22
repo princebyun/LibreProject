@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -239,8 +241,11 @@ fun HomeRoute(
             is HomeSideEffect.ShowInfoMessage -> {
                 show(context.getString(R.string.home_vault_notice_imported, effect.label))
             }
-            is HomeSideEffect.ShowErrorMessage -> {
+            is HomeSideEffect.DocumentCreationFailed -> {
                 show(context.getString(R.string.home_error_create_failed, effect.detail))
+            }
+            is HomeSideEffect.ShowErrorMessage -> {
+                show(context.getString(R.string.home_error_generic, effect.detail))
             }
         }
     }
@@ -580,7 +585,10 @@ private fun RemoveAppDocumentDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(R.string.home_remove_app_document_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+            ) {
                 Text(
                     text = stringResource(R.string.home_remove_app_document_message, displayName),
                     modifier = Modifier.padding(bottom = LibreSpacing.xs),
@@ -635,7 +643,10 @@ private fun NewDocumentDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = stringResource(R.string.home_new_doc_dialog_title, family.displayLabel())) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+            ) {
                 OutlinedTextField(
                     value = titleInput,
                     onValueChange = { titleInput = it },
