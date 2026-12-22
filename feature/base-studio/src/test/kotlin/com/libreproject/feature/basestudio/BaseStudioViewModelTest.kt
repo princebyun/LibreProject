@@ -2,6 +2,7 @@ package com.libreproject.feature.basestudio
 
 import app.cash.turbine.test
 import com.libreproject.core.data.OdbDatabaseRepository
+import com.libreproject.core.data.OdbSqlEngine
 import com.libreproject.core.data.OdbWorkingCopyStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.db.SessionJournalDao
@@ -316,6 +317,32 @@ class BaseStudioViewModelTest {
         vm.onIntent(BaseStudioIntent.OnAppBackgrounded)
         advanceUntilIdle()
         assertTrue(journal.entries.values.single().hasUnflushedChanges)
+    }
+
+    @Test
+    fun changesEveryRow_onlyForUpdateAndDeleteWithoutWhere() {
+        assertTrue(changesEveryRow(" delete from ITEMS;"))
+        assertTrue(changesEveryRow("UPDATE ITEMS SET NOTE = 'WHERE x'"))
+        assertTrue(changesEveryRow("UPDATE \"WHERE\" SET QTY = '0'"))
+        assertFalse(changesEveryRow("DELETE FROM ITEMS\nWHERE ID = '1'"))
+        assertFalse(changesEveryRow("SELECT * FROM ITEMS"))
+        assertFalse(changesEveryRow("INSERT INTO ITEMS VALUES ('1')"))
+        assertFalse(changesEveryRow(""))
+    }
+
+    @Test
+    fun sqlTemplates_runOnTheColumnsOfTheirOwnTable() {
+        val table = OdbTableData(
+            name = "Order list",
+            columns = listOf(OdbColumnSpec("No", isPrimaryKey = true), OdbColumnSpec("Ship to")),
+            rows = listOf(listOf("1", "Seoul"), listOf("2", "")),
+        )
+        val results = sqlTemplatesFor(table).associate { (label, sql) -> label to OdbSqlEngine.execute(listOf(table), sql) }
+
+        results.forEach { (label, result) -> assertFalse("$label: ${result.second.message}", result.second.isError) }
+        assertEquals(listOf(listOf("1", "Seoul")), results.getValue("WHERE").second.rows)
+        assertEquals(listOf("2", "1"), results.getValue("ORDER BY").second.rows.map { it.first() })
+        assertEquals(3, results.getValue("INSERT").first.single().rows.size)
     }
 
     @Test

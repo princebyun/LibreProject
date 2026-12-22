@@ -1,6 +1,5 @@
 package com.libreproject.feature.basestudio
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -19,7 +17,6 @@ import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 
@@ -166,10 +162,11 @@ internal fun BaseReportsTab(
         state.document.tables.firstOrNull { it.name.equals(rep.sourceTableOrQuery, ignoreCase = true) }
     } ?: state.activeTable
 
+    val gridScroll = rememberScrollState()
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(LibreSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
     ) {
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
@@ -185,7 +182,7 @@ internal fun BaseReportsTab(
 
         if (activeReport != null && sourceTable != null) {
             item {
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                OutlinedCard(modifier = Modifier.fillMaxWidth().padding(vertical = LibreSpacing.sm)) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -213,34 +210,10 @@ internal fun BaseReportsTab(
                                 )
                             }
                         }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
-                        val hScroll = rememberScrollState()
-                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(hScroll)) {
-                            sourceTable.columns.forEach { col ->
-                                Text(
-                                    text = col.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.width(110.dp),
-                                )
-                            }
-                        }
-                        HorizontalDivider()
-                        sourceTable.rows.forEach { row ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(hScroll)
-                                    .padding(vertical = 2.dp),
-                            ) {
-                                row.forEach { cell ->
-                                    Text(text = cell, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(110.dp))
-                                }
-                            }
-                        }
                     }
                 }
             }
+            odbGrid(columns = sourceTable.columns.map { it.name }, rows = sourceTable.rows, scroll = gridScroll)
         }
     }
 }

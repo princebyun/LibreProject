@@ -1,8 +1,6 @@
 package com.libreproject.feature.basestudio
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -23,7 +20,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,9 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.model.OdbColumnSpec
 
@@ -55,6 +51,7 @@ internal fun BaseTablesTab(
     var showCreateTableDialog by remember { mutableStateOf(false) }
     var editingRowIndex by remember { mutableStateOf<Int?>(null) }
     var showAddRowDialog by remember { mutableStateOf(false) }
+    var deletingRow by remember { mutableStateOf<PendingRowDeletion?>(null) }
 
     Column(
         modifier = Modifier
@@ -105,59 +102,31 @@ internal fun BaseTablesTab(
             val hScroll = rememberScrollState()
             OutlinedCard(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Grid Header
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .horizontalScroll(hScroll)
-                            .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        activeTable.columns.forEach { col ->
-                            Text(
-                                text = if (col.isPrimaryKey) "${col.name} (PK)" else col.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(120.dp),
-                            )
-                        }
-                    }
-                    HorizontalDivider()
+                    OdbGridHeader(
+                        labels = activeTable.columns.map { if (it.isPrimaryKey) "${it.name} (PK)" else it.name },
+                        scroll = hScroll,
+                        actionWidth = ODB_GRID_ACTION_WIDTH,
+                    )
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         itemsIndexed(activeTable.rows) { rowIdx, row ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { editingRowIndex = rowIdx }
-                                    .horizontalScroll(hScroll)
-                                    .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                activeTable.columns.forEachIndexed { colIdx, _ ->
-                                    Text(
-                                        text = row.getOrElse(colIdx) { "" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.width(120.dp),
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onIntent(BaseStudioIntent.DeleteTableRow(activeTable.name, rowIdx)) },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Delete,
-                                        contentDescription = stringResource(R.string.base_delete_row),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            HorizontalDivider()
+                            OdbGridRow(
+                                cells = row,
+                                columnCount = activeTable.columns.size,
+                                scroll = hScroll,
+                                modifier = Modifier.clickable { editingRowIndex = rowIdx },
+                                action = {
+                                    IconButton(
+                                        onClick = { deletingRow = PendingRowDeletion(activeTable.name, rowIdx, row) },
+                                        modifier = Modifier.size(ODB_GRID_ACTION_WIDTH),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = stringResource(R.string.base_delete_row),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -188,6 +157,34 @@ internal fun BaseTablesTab(
         )
     }
 
+    deletingRow?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { deletingRow = null },
+            title = { Text(stringResource(R.string.base_delete_row)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.base_delete_row_confirm, pending.row.joinToString(" · ")),
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingRow = null
+                        val rows = state.document.tables.firstOrNull { it.name == pending.tableName }?.rows
+                        if (rows?.getOrNull(pending.rowIndex) == pending.row) {
+                            onIntent(BaseStudioIntent.DeleteTableRow(pending.tableName, pending.rowIndex))
+                        }
+                    },
+                ) { Text(stringResource(R.string.base_delete_confirm), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingRow = null }) { Text(stringResource(R.string.base_dialog_cancel)) }
+            },
+        )
+    }
+
     val editIdx = editingRowIndex
     if (editIdx != null && activeTable != null && editIdx in activeTable.rows.indices) {
         EditRecordDialog(
@@ -210,38 +207,31 @@ private fun CreateTableDialog(
 ) {
     var tableName by remember { mutableStateOf("") }
     var columnsRaw by remember { mutableStateOf("ID, NAME, VALUE") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.base_create_table_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                OutlinedTextField(
-                    value = tableName,
-                    onValueChange = { tableName = it },
-                    placeholder = { Text(stringResource(R.string.base_table_name_hint)) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = columnsRaw,
-                    onValueChange = { columnsRaw = it },
-                    placeholder = { Text(stringResource(R.string.base_table_columns_hint)) },
-                    singleLine = true,
-                )
-            }
+    LibreFormDialog(
+        title = stringResource(R.string.base_create_table_title),
+        confirmLabel = stringResource(R.string.base_dialog_confirm),
+        dismissLabel = stringResource(R.string.base_dialog_cancel),
+        confirmEnabled = tableName.isNotBlank() && columnsRaw.isNotBlank(),
+        onConfirm = {
+            onConfirm(tableName, columnsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() })
         },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val cols = columnsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    onConfirm(tableName, cols)
-                },
-                enabled = tableName.isNotBlank() && columnsRaw.isNotBlank(),
-            ) { Text(stringResource(R.string.base_dialog_confirm)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.base_dialog_cancel)) }
-        },
-    )
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = tableName,
+            onValueChange = { tableName = it },
+            placeholder = { Text(stringResource(R.string.base_table_name_hint)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = columnsRaw,
+            onValueChange = { columnsRaw = it },
+            placeholder = { Text(stringResource(R.string.base_table_columns_hint)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable
@@ -257,28 +247,24 @@ private fun EditRecordDialog(
             columns.indices.forEach { idx -> add(initialValues.getOrElse(idx) { "" }) }
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                columns.forEachIndexed { idx, col ->
-                    OutlinedTextField(
-                        value = values.getOrElse(idx) { "" },
-                        onValueChange = { if (idx < values.size) values[idx] = it },
-                        label = { Text(col.name) },
-                        singleLine = true,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(values.toList()) }) {
-                Text(stringResource(R.string.base_dialog_confirm))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.base_dialog_cancel)) }
-        },
-    )
+    LibreFormDialog(
+        title = title,
+        confirmLabel = stringResource(R.string.base_dialog_confirm),
+        dismissLabel = stringResource(R.string.base_dialog_cancel),
+        onConfirm = { onConfirm(values.toList()) },
+        onDismiss = onDismiss,
+    ) {
+        columns.forEachIndexed { idx, col ->
+            OutlinedTextField(
+                value = values.getOrElse(idx) { "" },
+                onValueChange = { if (idx < values.size) values[idx] = it },
+                label = { Text(col.name) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
+
+/** The row the user asked to delete, with what it held then: the index alone could mean another row by now. */
+private data class PendingRowDeletion(val tableName: String, val rowIndex: Int, val row: List<String>)

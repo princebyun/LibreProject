@@ -1,16 +1,12 @@
 package com.libreproject.feature.basestudio
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -21,11 +17,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,8 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 
 @Composable
@@ -47,21 +41,15 @@ internal fun BaseSqlQueriesTab(
     onIntent: (BaseStudioIntent) -> Unit,
 ) {
     var showSaveQueryDialog by remember { mutableStateOf(false) }
-    val defaultTable = state.activeTable?.name ?: "ITEMS"
-    // One empty literal per column of the active table, so the template runs as-is once filled in.
-    val insertPlaceholders = state.activeTable?.columns?.takeIf { it.isNotEmpty() }
-        ?.joinToString(", ") { "''" } ?: "''"
-    val quickTemplates = listOf(
-        "SELECT *" to "SELECT * FROM $defaultTable",
-        "WHERE" to "SELECT * FROM $defaultTable WHERE QTY > 10",
-        "ORDER BY" to "SELECT * FROM $defaultTable ORDER BY ID DESC LIMIT 10",
-        "INSERT" to "INSERT INTO $defaultTable VALUES ($insertPlaceholders)",
-    )
+    var confirmsWholeTable by remember { mutableStateOf(false) }
+    val quickTemplates = remember(state.activeTable?.name, state.activeTable?.columns) {
+        sqlTemplatesFor(state.activeTable)
+    }
+    val resultScroll = rememberScrollState()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(LibreSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
     ) {
         item {
             Text(
@@ -83,7 +71,10 @@ internal fun BaseSqlQueriesTab(
         }
 
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+                modifier = Modifier.padding(top = LibreSpacing.sm),
+            ) {
                 items(quickTemplates, key = { it.first }) { (label, snippet) ->
                     FilterChip(
                         selected = false,
@@ -109,7 +100,15 @@ internal fun BaseSqlQueriesTab(
                     .padding(top = LibreSpacing.xs),
                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
             ) {
-                Button(onClick = { onIntent(BaseStudioIntent.RunSqlQuery) }) {
+                Button(
+                    onClick = {
+                        if (changesEveryRow(state.sqlDraft)) {
+                            confirmsWholeTable = true
+                        } else {
+                            onIntent(BaseStudioIntent.RunSqlQuery)
+                        }
+                    },
+                ) {
                     Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.base_sql_run), modifier = Modifier.padding(start = LibreSpacing.xxs))
                 }
@@ -124,91 +123,58 @@ internal fun BaseSqlQueriesTab(
 
         state.lastQueryResult?.let { res ->
             item {
-                OutlinedCard(
-                    border = BorderStroke(
-                        1.dp,
-                        if (res.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(LibreSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.base_sql_result_label, res.message.orEmpty()),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = if (res.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        )
-                        if (res.columns.isNotEmpty()) {
-                            val hScroll = rememberScrollState()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(hScroll),
-                            ) {
-                                res.columns.forEach { col ->
-                                    Text(
-                                        text = col,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.width(110.dp),
-                                    )
-                                }
-                            }
-                            HorizontalDivider()
-                            res.rows.forEach { row ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(hScroll)
-                                        .padding(vertical = 2.dp),
-                                ) {
-                                    row.forEach { cell ->
-                                        Text(
-                                            text = cell,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.width(110.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                Text(
+                    text = stringResource(R.string.base_sql_result_label, res.message.orEmpty()),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (res.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = LibreSpacing.sm),
+                )
             }
+            odbGrid(columns = res.columns, rows = res.rows, scroll = resultScroll)
         }
     }
 
-    if (showSaveQueryDialog) {
-        var name by remember { mutableStateOf("") }
+    if (confirmsWholeTable) {
         AlertDialog(
-            onDismissRequest = { showSaveQueryDialog = false },
-            title = { Text(stringResource(R.string.base_sql_save_dialog_title)) },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    placeholder = { Text(stringResource(R.string.base_sql_query_name_hint)) },
-                    singleLine = true,
-                )
-            },
+            onDismissRequest = { confirmsWholeTable = false },
+            title = { Text(stringResource(R.string.base_sql_every_row_title)) },
+            text = { Text(stringResource(R.string.base_sql_every_row_message)) },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
-                        showSaveQueryDialog = false
-                        onIntent(BaseStudioIntent.SaveCurrentQuery(name))
+                        confirmsWholeTable = false
+                        onIntent(BaseStudioIntent.RunSqlQuery)
                     },
-                    enabled = name.isNotBlank(),
-                ) { Text(stringResource(R.string.base_dialog_confirm)) }
+                ) { Text(stringResource(R.string.base_sql_run), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showSaveQueryDialog = false }) {
+                TextButton(onClick = { confirmsWholeTable = false }) {
                     Text(stringResource(R.string.base_dialog_cancel))
                 }
             },
         )
+    }
+
+    if (showSaveQueryDialog) {
+        var name by remember { mutableStateOf("") }
+        LibreFormDialog(
+            title = stringResource(R.string.base_sql_save_dialog_title),
+            confirmLabel = stringResource(R.string.base_dialog_confirm),
+            dismissLabel = stringResource(R.string.base_dialog_cancel),
+            confirmEnabled = name.isNotBlank(),
+            onConfirm = {
+                showSaveQueryDialog = false
+                onIntent(BaseStudioIntent.SaveCurrentQuery(name))
+            },
+            onDismiss = { showSaveQueryDialog = false },
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = { Text(stringResource(R.string.base_sql_query_name_hint)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

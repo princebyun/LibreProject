@@ -1,7 +1,9 @@
 package com.libreproject.feature.basestudio
 
 import com.libreproject.core.data.OdbWorkingDraft
+import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbSavedQuery
+import com.libreproject.core.model.OdbTableData
 
 /** The state with the unsubmitted form fields written into the record they belong to. */
 internal fun commitPendingFormDraft(loaded: BaseStudioUiState.Loaded): BaseStudioUiState.Loaded {
@@ -66,6 +68,37 @@ internal fun sanitizeSqlIdentifier(raw: String): String {
 }
 
 private val SQL_IDENTIFIER_DISALLOWED_REGEX = Regex("[^\\p{L}\\p{N}_]")
+
+/** Ready-to-edit statements about [table], by chip label, using its own columns: they run as they are. */
+internal fun sqlTemplatesFor(table: OdbTableData?): List<Pair<String, String>> {
+    val name = sqlName(table?.name ?: "ITEMS")
+    val columns = table?.columns.orEmpty().ifEmpty { listOf(OdbColumnSpec("ID", isPrimaryKey = true)) }
+    val key = sqlName((columns.firstOrNull { it.isPrimaryKey } ?: columns.first()).name)
+    val filtered = sqlName((columns.firstOrNull { !it.isPrimaryKey } ?: columns.first()).name)
+    return listOf(
+        "SELECT *" to "SELECT * FROM $name",
+        "WHERE" to "SELECT * FROM $name WHERE $filtered <> ''",
+        "ORDER BY" to "SELECT * FROM $name ORDER BY $key DESC LIMIT 10",
+        "INSERT" to "INSERT INTO $name VALUES (${columns.joinToString(", ") { "''" }})",
+    )
+}
+
+/** [name] as SQL reads it back: quoted unless it is a plain identifier. */
+internal fun sqlName(name: String): String =
+    if (PLAIN_SQL_IDENTIFIER_REGEX.matches(name)) name else "\"${name.replace("\"", "\"\"")}\""
+
+private val PLAIN_SQL_IDENTIFIER_REGEX = Regex("[\\p{L}_][\\p{L}\\p{N}_]*")
+
+/** An `UPDATE` or `DELETE` without `WHERE`, which changes or removes every row of its table. */
+internal fun changesEveryRow(sql: String): Boolean {
+    // Quoted text can hold the word WHERE, so it goes first.
+    val words = sql.replace(QUOTED_SQL_REGEX, " ").split(NON_WORD_REGEX).filter { it.isNotEmpty() }
+    val isChange = words.firstOrNull()?.let { it.equals("UPDATE", true) || it.equals("DELETE", true) } == true
+    return isChange && words.none { it.equals("WHERE", ignoreCase = true) }
+}
+
+private val QUOTED_SQL_REGEX = Regex("'[^']*'|\"[^\"]*\"")
+private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}_]+")
 
 /**
  * Returns `true` strictly for a single read-only `SELECT` query (ignoring leading whitespace and
