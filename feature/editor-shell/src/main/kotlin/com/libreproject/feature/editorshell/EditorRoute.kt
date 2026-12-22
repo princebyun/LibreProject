@@ -1,13 +1,6 @@
 package com.libreproject.feature.editorshell
 
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContract
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -25,7 +18,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,25 +40,6 @@ import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.UnoCommand
 
-private data class SafExportRequest(
-    val format: ExportFormat,
-    val suggestedFileName: String,
-)
-
-private class CreateTypedDocumentContract : ActivityResultContract<SafExportRequest, Uri?>() {
-    override fun createIntent(context: Context, input: SafExportRequest): Intent {
-        return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = input.format.mimeType
-            putExtra(Intent.EXTRA_TITLE, input.suggestedFileName)
-        }
-    }
-
-    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
-        return if (resultCode == Activity.RESULT_OK) intent?.data else null
-    }
-}
-
 @Composable
 fun EditorRoute(
     documentUri: DocumentUri,
@@ -80,11 +53,6 @@ fun EditorRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val viewportController = rememberViewportController()
     val context = LocalContext.current
-    // The SAF picker can outlive this Activity (rotation, process death while the system picker is
-    // up): keep the requested format across recreation so the picker result is not dropped.
-    var pendingExportFormat by rememberSaveable { mutableStateOf<ExportFormat?>(null) }
-    var pendingSaveAsFormat by rememberSaveable { mutableStateOf<ExportFormat?>(null) }
-    var pendingEditableCopyFormat by rememberSaveable { mutableStateOf<ExportFormat?>(null) }
     var saveAsTrigger by remember { mutableIntStateOf(0) }
     var hyperlinkTrigger by remember { mutableIntStateOf(0) }
     val canvasInput = rememberCanvasInputBridge()
@@ -105,70 +73,7 @@ fun EditorRoute(
         if (!chromeOverlayOpen) canvasInput.restoreCanvasFocus()
     }
 
-    val exportDocumentLauncher = rememberLauncherForActivityResult(
-        contract = CreateTypedDocumentContract(),
-    ) { targetUri ->
-        val format = pendingExportFormat
-        pendingExportFormat = null
-        if (targetUri != null && format != null) {
-            viewModel.onIntent(
-                EditorIntent.ExportDocument(
-                    format = format,
-                    targetUri = DocumentUri(targetUri.toString()),
-                ),
-            )
-        }
-    }
-
-    val saveAsDocumentLauncher = rememberLauncherForActivityResult(
-        contract = CreateTypedDocumentContract(),
-    ) { targetUri ->
-        val format = pendingSaveAsFormat
-        pendingSaveAsFormat = null
-        if (targetUri != null && format != null) {
-            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { context.contentResolver.takePersistableUriPermission(targetUri, readWriteFlags) }
-            viewModel.onIntent(
-                EditorIntent.SaveAsDocument(
-                    format = format,
-                    targetUri = DocumentUri(targetUri.toString()),
-                ),
-            )
-        }
-    }
-
-    val insertImageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { selectedUri ->
-        if (selectedUri != null) {
-            viewModel.onIntent(EditorIntent.InsertImageFromUri(DocumentUri(selectedUri.toString())))
-        }
-    }
-
-    val editAsCopyLauncher = rememberLauncherForActivityResult(
-        contract = CreateTypedDocumentContract(),
-    ) { targetUri ->
-        val format = pendingEditableCopyFormat
-        pendingEditableCopyFormat = null
-        if (targetUri != null && format != null) {
-            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { context.contentResolver.takePersistableUriPermission(targetUri, readWriteFlags) }
-            viewModel.onIntent(
-                EditorIntent.SaveEditableCopyAndOpen(
-                    format = format,
-                    targetUri = DocumentUri(targetUri.toString()),
-                ),
-            )
-        }
-    }
-
-    val compareDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { selectedUri ->
-        if (selectedUri != null) {
-            viewModel.onIntent(EditorIntent.CompareWithDocument(DocumentUri(selectedUri.toString())))
-        }
-    }
+    val pickers = rememberEditorDocumentPickers(onIntent = viewModel::onIntent)
 
     LaunchedEffect(documentUri) {
         viewModel.onIntent(EditorIntent.OpenDocument(documentUri))
@@ -264,50 +169,20 @@ fun EditorRoute(
         onIntent = sendChromeIntent,
         onRequestExport = { format ->
             val session = uiState.session ?: return@EditorScreen
-            pendingExportFormat = format
-            exportDocumentLauncher.launch(
-                SafExportRequest(
-                    format = format,
-                    suggestedFileName = format.suggestedFileName(session.displayName),
-                ),
-            )
+            pickers.exportDocument(format, session.displayName)
         },
         onRequestSaveAs = { format ->
             val session = uiState.session ?: return@EditorScreen
-            pendingSaveAsFormat = format
-            saveAsDocumentLauncher.launch(
-                SafExportRequest(
-                    format = format,
-                    suggestedFileName = format.suggestedFileName(session.displayName),
-                ),
-            )
+            pickers.saveAsDocument(format, session.displayName)
         },
-        onRequestInsertImage = {
-            insertImageLauncher.launch(arrayOf("image/*"))
-        },
+        onRequestInsertImage = pickers.insertImage,
         onZoomReset = {
             val updated = viewportController.setZoomMilli(1000)
             viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))
         },
         saveAsTrigger = saveAsTrigger,
         hyperlinkTrigger = hyperlinkTrigger,
-        onRequestCompareDocument = {
-            compareDocumentLauncher.launch(
-                arrayOf(
-                    "application/vnd.oasis.opendocument.text",
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    "application/vnd.oasis.opendocument.spreadsheet",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    "application/vnd.oasis.opendocument.presentation",
-                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                    "application/vnd.oasis.opendocument.graphics",
-                    "application/msword",
-                    "application/rtf",
-                    "text/plain",
-                    "*/*",
-                ),
-            )
-        },
+        onRequestCompareDocument = pickers.compareDocument,
         onZoomStep = { deltaMilli ->
             val current = viewportController.currentSnapshot().zoomMilli
             val updated = viewportController.setZoomMilli(current + deltaMilli)
@@ -316,13 +191,7 @@ fun EditorRoute(
         onRequestEditAsCopy = {
             val session = uiState.session ?: return@EditorScreen
             val copyFormat = ExportFormat.editableCopyFor(session.family, session.displayName)
-            pendingEditableCopyFormat = copyFormat
-            editAsCopyLauncher.launch(
-                SafExportRequest(
-                    format = copyFormat,
-                    suggestedFileName = copyFormat.suggestedFileName(session.displayName),
-                ),
-            )
+            pickers.saveEditableCopy(copyFormat, session.displayName)
         },
         renderPartImage = { partIndex, widthPx ->
             viewModel.renderPartImage(partIndex, widthPx, PartImageRenderer.Purpose.THUMBNAIL)
