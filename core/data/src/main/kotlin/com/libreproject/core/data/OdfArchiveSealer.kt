@@ -6,15 +6,12 @@ import com.libreproject.core.common.OdfPackage
 import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.ZipLimitExceededException
 import com.libreproject.core.common.ZipReadLimits
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -55,152 +52,90 @@ internal object OdfArchiveSealer {
     }
 
     /**
-     * Streaming full-package seal using pre-derived [keyMaterial] and unique per-entry random 12-byte
-     * GCM IVs. Reads and writes one entry at a time via [ZipFile] -> [AtomicFiles.replaceAtomically],
-     * avoiding full-archive RAM duplication and repeated PBKDF2 derivation on autosaves.
+     * Seals [sourceFile] into [targetFile] (which may be the same file) using pre-derived
+     * [keyMaterial] and a fresh random 12-byte GCM IV per entry. Holds one entry in memory at a
+     * time and replaces the target atomically. An already sealed source is copied as it is.
      */
     fun seal(sourceFile: File, targetFile: File, keyMaterial: SealingKeyMaterial) {
         require(sourceFile.exists()) { "Source document not found" }
-        val limits = ZipReadLimits.PACKAGE_LIMITS
-
-        val parent = targetFile.absoluteFile.parentFile
-            ?: throw IOException("No parent directory for ${targetFile.absolutePath}")
-        parent.mkdirs()
-        val temp = File(parent, ".${targetFile.name}.${System.nanoTime()}.tmp")
-        var wroteTemp = false
-        try {
-            var alreadySealedNeedsCopy = false
-            ZipFile(sourceFile).use { sourceZip ->
-                val rawEntries = ArrayList<ZipEntry>()
-                val enumEntries = sourceZip.entries()
-                var entryCount = 0
-                while (enumEntries.hasMoreElements()) {
-                    val entry = enumEntries.nextElement()
-                    entryCount += 1
-                    if (entryCount > limits.maxEntries) {
-                        throw ZipLimitExceededException("ZIP archive exceeded maximum entry count (${limits.maxEntries})")
-                    }
-                    if (!entry.isDirectory) {
-                        rawEntries += entry
-                    }
-                }
-
-                val hasPlainContent = rawEntries.any { it.name == OdfPackage.CONTENT_ENTRY }
-                if (!hasPlainContent) {
-                    require(rawEntries.any { it.name == ENCRYPTED_CONTENT_ENTRY }) {
-                        "Only OpenDocument files can be password-protected"
-                    }
-                    alreadySealedNeedsCopy = sourceFile.canonicalPath != targetFile.canonicalPath
-                    return@use
-                }
-
-                val random = SecureRandom()
-                val manifestAdditions = StringBuilder()
-                val originalEntryNames = ArrayList<String>(rawEntries.size)
-                var totalReadBytes = 0L
-                var mimeTypeStr = ""
-                var manifestBytesRaw: ByteArray? = null
-                var manifestMethod = ZipEntry.DEFLATED
-
-                fun readEntryBounded(entry: ZipEntry): ByteArray {
-                    val remaining = (limits.maxTotalBytes - totalReadBytes).coerceAtLeast(0L)
-                    val cap = minOf(limits.maxEntryBytes, remaining)
-                    val bytes = sourceZip.getInputStream(entry).use { stream ->
-                        BoundedZipReader.readBoundedStream(stream, cap, entry.name)
-                    }
-                    totalReadBytes += bytes.size.toLong()
-                    return bytes
-                }
-
-                FileOutputStream(temp).use { fos ->
-                    val buffered = BufferedOutputStream(fos)
-                    val zip = ZipOutputStream(buffered)
-                    try {
-                        // 1. Write `mimetype` first and STORED per ODF packaging rules.
-                        val mimeEntry = rawEntries.firstOrNull { it.name == OdfPackage.MIMETYPE_ENTRY }
-                        if (mimeEntry != null) {
-                            val mimeBytes = readEntryBounded(mimeEntry)
-                            mimeTypeStr = mimeBytes.toString(Charsets.US_ASCII).trim()
-                            OdfPackage.putEntry(zip, OdfPackage.Entry(OdfPackage.MIMETYPE_ENTRY, mimeBytes, ZipEntry.STORED))
-                        }
-
-                        // 2. Stream remaining entries one-by-one; defer META-INF/manifest.xml until the end.
-                        for (entry in rawEntries) {
-                            originalEntryNames += entry.name
-                            if (entry.name == OdfPackage.MIMETYPE_ENTRY) continue
-                            if (entry.name == OdfPackage.MANIFEST_ENTRY) {
-                                manifestBytesRaw = readEntryBounded(entry)
-                                manifestMethod = if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
-                                continue
-                            }
-
-                            val plainBytes = readEntryBounded(entry)
-                            val entryMethod = if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
-                            if (!isSealablePayloadEntry(entry.name)) {
-                                OdfPackage.putEntry(zip, OdfPackage.Entry(entry.name, plainBytes, entryMethod))
-                                continue
-                            }
-
-                            val iv = ByteArray(12).also(random::nextBytes)
-                            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                            cipher.init(Cipher.ENCRYPT_MODE, keyMaterial.key, GCMParameterSpec(128, iv))
-                            cipher.updateAAD(entry.name.toByteArray(Charsets.UTF_8))
-                            val ciphertext = cipher.doFinal(plainBytes)
-
-                            val encName = "${entry.name}$ENCRYPTED_ENTRY_SUFFIX"
-                            val ivB64 = Base64.getEncoder().encodeToString(iv)
-                            val origMethod = if (entryMethod == ZipEntry.STORED) "STORED" else "DEFLATED"
-                            manifestAdditions.append(
-                                """ <manifest:file-entry xmlns:libre="urn:libreproject:encryption:1.0" manifest:full-path="${XmlText.escapeAttr(encName)}" manifest:media-type="${XmlText.escapeAttr(OdfPackage.mediaTypeFor(entry.name))}" libre:sealed="true" libre:orig-method="$origMethod">""",
-                            ).append('\n')
-                            manifestAdditions.append(
-                                """  <manifest:encryption-data manifest:checksum-type="SHA-256" libre:aad="full-path">""",
-                            ).append('\n')
-                            manifestAdditions.append(
-                                """   <manifest:algorithm manifest:algorithm-name="AES-256-GCM" manifest:initialisation-vector="$ivB64"/>""",
-                            ).append('\n')
-                            manifestAdditions.append(
-                                """   <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="${keyMaterial.iterations}" manifest:salt="${keyMaterial.saltB64}"/>""",
-                            ).append('\n')
-                            manifestAdditions.append("""  </manifest:encryption-data>""").append('\n')
-                            manifestAdditions.append(""" </manifest:file-entry>""").append('\n')
-
-                            OdfPackage.putEntry(zip, OdfPackage.Entry(encName, ciphertext, ZipEntry.STORED))
-                        }
-
-                        // 3. Emit updated META-INF/manifest.xml preserving original non-sealed entries.
-                        val baseManifest = manifestBytesRaw?.toString(Charsets.UTF_8)
-                            ?.replace(SEALED_MANIFEST_ENTRY_REGEX, "")
-                            ?.replace(LEGACY_ENCRYPTION_ENTRY_REGEX, "")
-                            ?: OdfPackage.buildManifest(mimeTypeStr, originalEntryNames)
-                        val closing = baseManifest.lastIndexOf("</manifest:manifest>")
-                        require(closing >= 0) { "META-INF/manifest.xml has no closing manifest element" }
-                        val manifestXml = baseManifest.substring(0, closing) + manifestAdditions + baseManifest.substring(closing)
-                        OdfPackage.putEntry(
-                            zip,
-                            OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, manifestXml.toByteArray(Charsets.UTF_8), manifestMethod),
-                        )
-
-                        zip.finish()
-                        buffered.flush()
-                        fos.flush()
-                        fos.fd.sync()
-                        wroteTemp = true
-                    } finally {
-                        runCatching { zip.flush() }
-                    }
-                }
-            }
-            // Replace AFTER sourceZip is closed so Windows/NTFS permits in-place atomic rename.
-            if (alreadySealedNeedsCopy) {
-                AtomicFiles.copyFileAtomically(sourceFile, targetFile)
-            } else if (wroteTemp) {
-                AtomicFiles.replaceAtomically(temp, targetFile)
-            }
-        } finally {
-            if (temp.exists()) runCatching { temp.delete() }
+        val names = BoundedZipReader.listEntryNames(sourceFile, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
+        if (OdfPackage.CONTENT_ENTRY !in names) {
+            require(ENCRYPTED_CONTENT_ENTRY in names) { "Only OpenDocument files can be password-protected" }
+            if (sourceFile.canonicalPath != targetFile.canonicalPath) AtomicFiles.copyFileAtomically(sourceFile, targetFile)
+            return
+        }
+        // The source ZIP is closed before the rename, which NTFS needs for an in-place seal.
+        AtomicFiles.writeAtomically(targetFile) { fos ->
+            ZipFile(sourceFile).use { sourceZip -> writeSealed(fos, sourceZip, keyMaterial) }
         }
     }
+
+    private fun writeSealed(fos: FileOutputStream, sourceZip: ZipFile, keyMaterial: SealingKeyMaterial) {
+        val entries = BoundedZipReader.listEntries(sourceZip)
+        val reader = BoundedZipReader.EntryReader(sourceZip)
+        val mimeType = entries.firstOrNull { it.name == OdfPackage.MIMETYPE_ENTRY }?.let(reader::read)
+        val random = SecureRandom()
+        val manifestAdditions = StringBuilder()
+
+        OdfPackage.writeOdf(fos, mimeType) { out ->
+            for (entry in entries) {
+                // The manifest goes last: it lists what was encrypted and how.
+                if (entry.name == OdfPackage.MIMETYPE_ENTRY || entry.name == OdfPackage.MANIFEST_ENTRY) continue
+                val plainBytes = reader.read(entry)
+                val entryMethod = BoundedZipReader.writableMethod(entry)
+                if (!isSealablePayloadEntry(entry.name)) {
+                    out.put(OdfPackage.Entry(entry.name, plainBytes, entryMethod))
+                    continue
+                }
+
+                val iv = ByteArray(12).also(random::nextBytes)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, keyMaterial.key, GCMParameterSpec(128, iv))
+                cipher.updateAAD(entry.name.toByteArray(Charsets.UTF_8))
+                val encName = "${entry.name}$ENCRYPTED_ENTRY_SUFFIX"
+                manifestAdditions.append(sealedManifestEntry(entry.name, encName, iv, entryMethod, keyMaterial))
+                out.put(OdfPackage.Entry(encName, cipher.doFinal(plainBytes), ZipEntry.STORED))
+            }
+
+            // Keeps the original's entries for everything that was not sealed.
+            val manifestEntry = entries.firstOrNull { it.name == OdfPackage.MANIFEST_ENTRY }
+            val baseManifest = manifestEntry?.let(reader::read)?.toString(Charsets.UTF_8)?.let(::withoutSealedEntries)
+                ?: OdfPackage.buildManifest(
+                    mimeType?.toString(Charsets.US_ASCII)?.trim().orEmpty(),
+                    entries.map { it.name },
+                )
+            val closing = baseManifest.lastIndexOf("</manifest:manifest>")
+            require(closing >= 0) { "META-INF/manifest.xml has no closing manifest element" }
+            val manifestXml = baseManifest.substring(0, closing) + manifestAdditions + baseManifest.substring(closing)
+            out.put(
+                OdfPackage.Entry(
+                    OdfPackage.MANIFEST_ENTRY,
+                    manifestXml.toByteArray(Charsets.UTF_8),
+                    manifestEntry?.let(BoundedZipReader::writableMethod) ?: ZipEntry.DEFLATED,
+                ),
+            )
+        }
+    }
+
+    private fun sealedManifestEntry(
+        plainPath: String,
+        encryptedPath: String,
+        iv: ByteArray,
+        originalMethod: Int,
+        keyMaterial: SealingKeyMaterial,
+    ): String = buildString {
+        val method = if (originalMethod == ZipEntry.STORED) "STORED" else "DEFLATED"
+        val ivB64 = Base64.getEncoder().encodeToString(iv)
+        append(""" <manifest:file-entry xmlns:libre="urn:libreproject:encryption:1.0" manifest:full-path="${XmlText.escapeAttr(encryptedPath)}" manifest:media-type="${XmlText.escapeAttr(OdfPackage.mediaTypeFor(plainPath))}" libre:sealed="true" libre:orig-method="$method">""").append('\n')
+        append("""  <manifest:encryption-data manifest:checksum-type="SHA-256" libre:aad="full-path">""").append('\n')
+        append("""   <manifest:algorithm manifest:algorithm-name="AES-256-GCM" manifest:initialisation-vector="$ivB64"/>""").append('\n')
+        append("""   <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="${keyMaterial.iterations}" manifest:salt="${keyMaterial.saltB64}"/>""").append('\n')
+        append("""  </manifest:encryption-data>""").append('\n')
+        append(""" </manifest:file-entry>""").append('\n')
+    }
+
+    private fun withoutSealedEntries(manifestXml: String): String =
+        manifestXml.replace(SEALED_MANIFEST_ENTRY_REGEX, "").replace(LEGACY_ENCRYPTION_ENTRY_REGEX, "")
 
     /** Whether [file] holds an encrypted content stream and no plain one, judged by entry names only. */
     fun isSealed(file: File): Boolean = runCatching {
@@ -215,170 +150,98 @@ internal object OdfArchiveSealer {
      * [file] is left untouched on any failure.
      */
     fun unseal(file: File, password: String): SealingKeyMaterial {
-        val limits = ZipReadLimits.PACKAGE_LIMITS
+        val keys = ArchiveKeys(password)
+        // Verify the password against content.xml.enc BEFORE creating or mutating any files.
+        val opened = ZipFile(file).use { openSealedContent(it, keys) }
 
-        val parent = file.absoluteFile.parentFile
-            ?: throw IOException("No parent directory for ${file.absolutePath}")
-        parent.mkdirs()
-        val temp = File(parent, ".${file.name}.${System.nanoTime()}.tmp")
-        return try {
-            val material = ZipFile(file).use { sourceZip ->
-                val rawEntries = ArrayList<ZipEntry>()
-                val enumEntries = sourceZip.entries()
-                var entryCount = 0
-                while (enumEntries.hasMoreElements()) {
-                    val entry = enumEntries.nextElement()
-                    entryCount += 1
-                    if (entryCount > limits.maxEntries) {
-                        throw ZipLimitExceededException("ZIP archive exceeded maximum entry count (${limits.maxEntries})")
-                    }
-                    if (!entry.isDirectory) {
-                        rawEntries += entry
-                    }
-                }
+        // The source ZIP is closed before the rename, which NTFS needs for an in-place restore.
+        AtomicFiles.writeAtomically(file) { fos ->
+            ZipFile(file).use { sourceZip -> writeUnsealed(fos, sourceZip, opened, keys) }
+        }
 
-                val manifestEntry = rawEntries.firstOrNull { it.name == OdfPackage.MANIFEST_ENTRY }
-                    ?: error("Missing manifest encryption metadata")
-                val encContentEntry = rawEntries.firstOrNull { it.name == ENCRYPTED_CONTENT_ENTRY }
-                    ?: error("Missing encrypted content stream")
+        val descriptor = opened.contentDescriptor
+        if (descriptor.iterationCount < PBKDF2_ITERATIONS) return deriveKeyMaterial(password)
+        return SealingKeyMaterial(
+            saltB64 = descriptor.saltB64,
+            iterations = descriptor.iterationCount,
+            key = keys.resolve(descriptor),
+        )
+    }
 
-                val manifestBytes = sourceZip.getInputStream(manifestEntry).use {
-                    BoundedZipReader.readBoundedStream(it, limits.maxEntryBytes, manifestEntry.name)
-                }
-                val manifestXml = manifestBytes.toString(Charsets.UTF_8)
-                val descriptors = parseEncryptionDescriptors(manifestXml)
-                val contentDescriptor = descriptors[ENCRYPTED_CONTENT_ENTRY]
-                    ?: error("Missing manifest encryption metadata for $ENCRYPTED_CONTENT_ENTRY")
+    /** What [openSealedContent] read: the encryption metadata and the decrypted `content.xml`. */
+    private class OpenedContent(
+        val manifestXml: String,
+        val descriptors: Map<String, EncryptedEntryDescriptor>,
+        val contentDescriptor: EncryptedEntryDescriptor,
+        val plainContent: ByteArray,
+        val readBytes: Long,
+    )
 
-                val keyCache = HashMap<Pair<String, Int>, SecretKeySpec>()
-                var derivedIterations = 0L
-                fun resolveKey(desc: EncryptedEntryDescriptor): SecretKeySpec =
-                    keyCache.getOrPut(desc.saltB64 to desc.iterationCount) {
-                        // A crafted manifest giving every entry its own salt would multiply the
-                        // per-key cost by the entry count; the whole archive gets one budget.
-                        derivedIterations += desc.iterationCount
-                        if (derivedIterations > MAX_TOTAL_PBKDF2_ITERATIONS) {
-                            throw ZipLimitExceededException("Archive key derivation exceeded $MAX_TOTAL_PBKDF2_ITERATIONS PBKDF2 iterations")
-                        }
-                        deriveAes256Key(password, Base64.getDecoder().decode(desc.saltB64), desc.iterationCount)
-                    }
+    private fun openSealedContent(zip: ZipFile, keys: ArchiveKeys): OpenedContent {
+        val entries = BoundedZipReader.listEntries(zip)
+        val reader = BoundedZipReader.EntryReader(zip)
+        val manifestEntry = entries.firstOrNull { it.name == OdfPackage.MANIFEST_ENTRY }
+            ?: error("Missing manifest encryption metadata")
+        val encContentEntry = entries.firstOrNull { it.name == ENCRYPTED_CONTENT_ENTRY }
+            ?: error("Missing encrypted content stream")
+        val manifestXml = reader.read(manifestEntry).toString(Charsets.UTF_8)
+        val descriptors = parseEncryptionDescriptors(manifestXml)
+        val contentDescriptor = descriptors[ENCRYPTED_CONTENT_ENTRY]
+            ?: error("Missing manifest encryption metadata for $ENCRYPTED_CONTENT_ENTRY")
+        val plainContent = decryptEntryBytes(reader.read(encContentEntry), contentDescriptor, keys.resolve(contentDescriptor))
+        return OpenedContent(manifestXml, descriptors, contentDescriptor, plainContent, reader.totalBytes)
+    }
 
-                // Always verify password against content.xml.enc BEFORE creating or mutating any files.
-                val encContentBytes = sourceZip.getInputStream(encContentEntry).use {
-                    BoundedZipReader.readBoundedStream(it, limits.maxEntryBytes, encContentEntry.name)
-                }
-                val plainContentBytes = decryptEntryBytes(
-                    encContentBytes,
-                    contentDescriptor,
-                    resolveKey(contentDescriptor),
-                )
-
-                var totalReadBytes = manifestBytes.size.toLong() + encContentBytes.size.toLong()
-                fun readEntryBounded(entry: ZipEntry): ByteArray {
-                    val remaining = (limits.maxTotalBytes - totalReadBytes).coerceAtLeast(0L)
-                    val cap = minOf(limits.maxEntryBytes, remaining)
-                    val bytes = sourceZip.getInputStream(entry).use { stream ->
-                        BoundedZipReader.readBoundedStream(stream, cap, entry.name)
-                    }
-                    totalReadBytes += bytes.size.toLong()
-                    return bytes
-                }
-
-                FileOutputStream(temp).use { fos ->
-                    val buffered = BufferedOutputStream(fos)
-                    val zip = ZipOutputStream(buffered)
-                    try {
-                        val mimeEntry = rawEntries.firstOrNull { it.name == OdfPackage.MIMETYPE_ENTRY }
-                        if (mimeEntry != null) {
-                            val mimeBytes = readEntryBounded(mimeEntry)
-                            OdfPackage.putEntry(zip, OdfPackage.Entry(OdfPackage.MIMETYPE_ENTRY, mimeBytes, ZipEntry.STORED))
-                        }
-
-                        for (entry in rawEntries) {
-                            if (entry.name == OdfPackage.MIMETYPE_ENTRY) continue
-                            val descriptor = descriptors[entry.name]
-                            when {
-                                entry.name == ENCRYPTED_CONTENT_ENTRY -> {
-                                    OdfPackage.putEntry(
-                                        zip,
-                                        OdfPackage.Entry(OdfPackage.CONTENT_ENTRY, plainContentBytes, contentDescriptor.originalMethod),
-                                    )
-                                }
-                                descriptor != null -> {
-                                    val cipherBytes = readEntryBounded(entry)
-                                    val plainBytes = decryptEntryBytes(cipherBytes, descriptor, resolveKey(descriptor))
-                                    val restoredName = entry.name.removeSuffix(ENCRYPTED_ENTRY_SUFFIX)
-                                    OdfPackage.putEntry(
-                                        zip,
-                                        OdfPackage.Entry(restoredName, plainBytes, descriptor.originalMethod),
-                                    )
-                                }
-                                entry.name == OdfPackage.MANIFEST_ENTRY -> {
-                                    val cleanedManifest = manifestXml
-                                        .replace(SEALED_MANIFEST_ENTRY_REGEX, "")
-                                        .replace(LEGACY_ENCRYPTION_ENTRY_REGEX, "")
-                                    val method = if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
-                                    OdfPackage.putEntry(
-                                        zip,
-                                        OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, cleanedManifest.toByteArray(Charsets.UTF_8), method),
-                                    )
-                                }
-                                else -> {
-                                    val bytes = readEntryBounded(entry)
-                                    val method = if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
-                                    OdfPackage.putEntry(zip, OdfPackage.Entry(entry.name, bytes, method))
-                                }
-                            }
-                        }
-
-                        zip.finish()
-                        buffered.flush()
-                        fos.flush()
-                        fos.fd.sync()
-                    } finally {
-                        runCatching { zip.flush() }
-                    }
-                }
-
-                if (contentDescriptor.iterationCount >= PBKDF2_ITERATIONS) {
-                    SealingKeyMaterial(
-                        saltB64 = contentDescriptor.saltB64,
-                        iterations = contentDescriptor.iterationCount,
-                        key = resolveKey(contentDescriptor),
+    private fun writeUnsealed(fos: FileOutputStream, sourceZip: ZipFile, opened: OpenedContent, keys: ArchiveKeys) {
+        val entries = BoundedZipReader.listEntries(sourceZip)
+        val reader = BoundedZipReader.EntryReader(sourceZip, alreadyReadBytes = opened.readBytes)
+        val mimeType = entries.firstOrNull { it.name == OdfPackage.MIMETYPE_ENTRY }?.let(reader::read)
+        OdfPackage.writeOdf(fos, mimeType) { out ->
+            for (entry in entries) {
+                if (entry.name == OdfPackage.MIMETYPE_ENTRY) continue
+                val descriptor = opened.descriptors[entry.name]
+                val restored = when {
+                    entry.name == ENCRYPTED_CONTENT_ENTRY ->
+                        OdfPackage.Entry(OdfPackage.CONTENT_ENTRY, opened.plainContent, opened.contentDescriptor.originalMethod)
+                    descriptor != null -> OdfPackage.Entry(
+                        name = descriptor.plainPath,
+                        bytes = decryptEntryBytes(reader.read(entry), descriptor, keys.resolve(descriptor)),
+                        method = descriptor.originalMethod,
                     )
-                } else {
-                    // Upgrade legacy archives (< 600k iterations) seamlessly on the next save.
-                    val freshSalt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                    SealingKeyMaterial(
-                        saltB64 = Base64.getEncoder().encodeToString(freshSalt),
-                        iterations = PBKDF2_ITERATIONS,
-                        key = deriveAes256Key(password, freshSalt, PBKDF2_ITERATIONS),
+                    entry.name == OdfPackage.MANIFEST_ENTRY -> OdfPackage.Entry(
+                        name = OdfPackage.MANIFEST_ENTRY,
+                        bytes = withoutSealedEntries(opened.manifestXml).toByteArray(Charsets.UTF_8),
+                        method = BoundedZipReader.writableMethod(entry),
                     )
+                    else -> OdfPackage.Entry(entry.name, reader.read(entry), BoundedZipReader.writableMethod(entry))
                 }
+                out.put(restored)
             }
-            // Replace AFTER sourceZip is closed so Windows/NTFS permits in-place atomic rename.
-            AtomicFiles.replaceAtomically(temp, file)
-            material
-        } finally {
-            if (temp.exists()) runCatching { temp.delete() }
         }
     }
 
-    /** Verifies [password] and decrypts only `content.xml`. */
-    fun decryptContent(encryptedFile: File, password: String): ByteArray {
-        val entries = BoundedZipReader.readFilteredEntries(
-            encryptedFile,
-            ZipReadLimits.PACKAGE_LIMITS,
-        ) { name -> name == OdfPackage.MANIFEST_ENTRY || name == ENCRYPTED_CONTENT_ENTRY }
-        val manifestXml = entries[OdfPackage.MANIFEST_ENTRY]?.toString(Charsets.UTF_8)
-            ?: error("Missing manifest encryption metadata")
-        val ciphertext = entries[ENCRYPTED_CONTENT_ENTRY]
-            ?: error("Missing encrypted content stream")
-        val descriptor = parseEncryptionDescriptors(manifestXml)[ENCRYPTED_CONTENT_ENTRY]
-            ?: error("Missing manifest encryption metadata for $ENCRYPTED_CONTENT_ENTRY")
-        val key = deriveAes256Key(password, Base64.getDecoder().decode(descriptor.saltB64), descriptor.iterationCount)
-        return decryptEntryBytes(ciphertext, descriptor, key)
+    /**
+     * The keys one archive's entries were encrypted with, each derived once. A crafted manifest
+     * giving every entry its own salt would multiply the per-key cost by the entry count, so the
+     * whole archive gets one budget.
+     */
+    private class ArchiveKeys(private val password: String) {
+        private val cache = HashMap<Pair<String, Int>, SecretKeySpec>()
+        private var derivedIterations = 0L
+
+        fun resolve(descriptor: EncryptedEntryDescriptor): SecretKeySpec =
+            cache.getOrPut(descriptor.saltB64 to descriptor.iterationCount) {
+                derivedIterations += descriptor.iterationCount
+                if (derivedIterations > MAX_TOTAL_PBKDF2_ITERATIONS) {
+                    throw ZipLimitExceededException("Archive key derivation exceeded $MAX_TOTAL_PBKDF2_ITERATIONS PBKDF2 iterations")
+                }
+                deriveAes256Key(password, Base64.getDecoder().decode(descriptor.saltB64), descriptor.iterationCount)
+            }
     }
+
+    /** Verifies [password] and decrypts only `content.xml`. */
+    fun decryptContent(encryptedFile: File, password: String): ByteArray =
+        ZipFile(encryptedFile).use { openSealedContent(it, ArchiveKeys(password)) }.plainContent
 
     private fun decryptEntryBytes(
         ciphertext: ByteArray,

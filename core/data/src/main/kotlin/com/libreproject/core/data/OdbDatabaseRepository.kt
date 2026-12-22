@@ -19,7 +19,6 @@ import com.libreproject.core.model.OdbTableData
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -27,7 +26,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -225,17 +223,7 @@ class OdbDatabaseRepository @Inject constructor(
      * directory, and only the small entries the studio rewrites are ever decompressed into memory.
      */
     private class BaseArchive(private val zip: ZipFile?) {
-        val entries: List<ZipEntry> = buildList {
-            val all = zip?.entries() ?: return@buildList
-            var count = 0
-            while (all.hasMoreElements()) {
-                val entry = all.nextElement()
-                if (++count > ZipReadLimits.PACKAGE_LIMITS.maxEntries) {
-                    throw ZipLimitExceededException("ODB archive exceeded maximum entry count")
-                }
-                if (!entry.isDirectory) add(entry)
-            }
-        }
+        val entries: List<ZipEntry> = zip?.let { BoundedZipReader.listEntries(it) }.orEmpty()
         private val byName = entries.associateBy { it.name }
 
         operator fun contains(name: String) = name in byName
@@ -289,16 +277,16 @@ class OdbDatabaseRepository @Inject constructor(
 
         val out = mutableListOf<MergedEntry>()
         fun fresh(name: String, bytes: ByteArray, method: Int = ZipEntry.DEFLATED) {
-            out += MergedEntry.Fresh(OdfPackage.Entry(name, bytes, if (method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED))
+            out += MergedEntry.Fresh(OdfPackage.Entry(name, bytes, method))
         }
         for (entry in base.entries) {
             when {
                 entry.name == OdfPackage.MIMETYPE_ENTRY -> Unit // rewritten first, STORED
-                entry.name == CONTENT_XML_ENTRY -> fresh(entry.name, contentXml, entry.method)
-                entry.name == TABLES_JSON_ENTRY -> fresh(entry.name, tablesPayload, entry.method)
+                entry.name == CONTENT_XML_ENTRY -> fresh(entry.name, contentXml, BoundedZipReader.writableMethod(entry))
+                entry.name == TABLES_JSON_ENTRY -> fresh(entry.name, tablesPayload, BoundedZipReader.writableMethod(entry))
                 entry.name == OdfPackage.MANIFEST_ENTRY -> {
                     val patched = OdfPackage.withManifestEntries(base.read(entry.name)!!.toString(Charsets.UTF_8), studioOwnedPaths)
-                    fresh(entry.name, patched.toByteArray(Charsets.UTF_8), entry.method)
+                    fresh(entry.name, patched.toByteArray(Charsets.UTF_8), BoundedZipReader.writableMethod(entry))
                 }
                 // Earlier builds of this app wrote a fake 23-byte database that desktop LibreOffice rejects.
                 !hasManifest && entry.name == FIREBIRD_DB_ENTRY &&
@@ -324,39 +312,19 @@ class OdbDatabaseRepository @Inject constructor(
      */
     private fun writeMergedArchive(target: File, baseZip: ZipFile?, merged: MergedArchive) {
         FileOutputStream(target).use { fos ->
-            val buffered = BufferedOutputStream(fos)
-            val zip = ZipOutputStream(buffered)
-            OdfPackage.putEntry(
-                zip,
-                OdfPackage.Entry(OdfPackage.MIMETYPE_ENTRY, merged.mimeType.toByteArray(Charsets.US_ASCII), ZipEntry.STORED),
-            )
-            var copiedBytes = 0L
-            for (item in merged.entries) {
-                when (item) {
-                    is MergedEntry.Fresh -> OdfPackage.putEntry(zip, item.entry)
-                    is MergedEntry.CopiedFromBase -> {
-                        val source = item.source
-                        val copy = ZipEntry(source.name)
-                        if (source.method == ZipEntry.STORED) {
-                            // A STORED entry needs its size and CRC up front; ZipOutputStream checks
-                            // them against the bytes copied, so a lying header fails the save.
-                            copy.method = ZipEntry.STORED
-                            copy.size = source.size
-                            copy.compressedSize = source.size
-                            copy.crc = source.crc
-                        } else {
-                            copy.method = ZipEntry.DEFLATED
+            OdfPackage.writeOdf(fos, merged.mimeType.toByteArray(Charsets.US_ASCII)) { out ->
+                var copiedBytes = 0L
+                for (item in merged.entries) {
+                    when (item) {
+                        is MergedEntry.Fresh -> out.put(item.entry)
+                        is MergedEntry.CopiedFromBase -> out.putCopy(item.source) { sink ->
+                            baseZip!!.getInputStream(item.source).use { input ->
+                                copiedBytes += copyBounded(input, sink, MAX_COPIED_ARCHIVE_BYTES - copiedBytes, item.name)
+                            }
                         }
-                        zip.putNextEntry(copy)
-                        baseZip!!.getInputStream(source).use { input ->
-                            copiedBytes += copyBounded(input, zip, MAX_COPIED_ARCHIVE_BYTES - copiedBytes, source.name)
-                        }
-                        zip.closeEntry()
                     }
                 }
             }
-            zip.finish()
-            buffered.flush()
             fos.fd.sync()
         }
     }

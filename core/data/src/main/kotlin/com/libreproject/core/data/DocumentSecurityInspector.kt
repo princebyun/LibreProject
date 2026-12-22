@@ -228,8 +228,7 @@ class DocumentSecurityInspector private constructor(
 
     /**
      * Streaming full-package seal using pre-derived [keyMaterial] and unique per-entry random 12-byte
-     * GCM IVs. Reads and writes one entry at a time ,
-     * avoiding full-archive RAM duplication and repeated PBKDF2 derivation on autosaves.
+     * GCM IVs, avoiding repeated PBKDF2 derivation on autosaves.
      */
     internal suspend fun savePasswordProtectedArchive(
         sourceFile: File,

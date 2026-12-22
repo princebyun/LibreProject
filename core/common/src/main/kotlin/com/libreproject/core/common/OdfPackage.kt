@@ -4,6 +4,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -66,47 +67,65 @@ object OdfPackage {
         }
     }
 
-    private fun writeToStream(fos: FileOutputStream, mimeType: String, entries: List<Entry>) {
-        val names = HashSet<String>()
+    /**
+     * Streams one ODF package into [fos]: [mimeType] (if any) first and STORED, then whatever
+     * [writeBody] puts. Leaves [fos] open so the caller can `fsync` it before closing.
+     */
+    fun writeOdf(fos: FileOutputStream, mimeType: ByteArray?, writeBody: (Writer) -> Unit) {
         val buffered = BufferedOutputStream(fos)
         val zip = ZipOutputStream(buffered)
         try {
-            putEntry(zip, Entry(MIMETYPE_ENTRY, mimeType.toByteArray(Charsets.US_ASCII), ZipEntry.STORED))
-            names += MIMETYPE_ENTRY
-            for (entry in entries) {
-                if (entry.name == MIMETYPE_ENTRY) continue
-                if (!names.add(entry.name)) throw IOException("Duplicate package entry: ${entry.name}")
-                putEntry(zip, entry)
-            }
+            if (mimeType != null) putEntry(zip, Entry(MIMETYPE_ENTRY, mimeType, ZipEntry.STORED))
+            writeBody(Writer(zip))
             zip.finish()
             buffered.flush()
         } finally {
-            // Do not close fos here so caller can call fos.fd.sync() before closing.
             runCatching { zip.flush() }
         }
     }
 
-    private fun writeEntriesToStream(fos: FileOutputStream, entries: List<Entry>) {
-        val mimetype = entries.firstOrNull { it.name == MIMETYPE_ENTRY }
-        val names = HashSet<String>()
-        val buffered = BufferedOutputStream(fos)
-        val zip = ZipOutputStream(buffered)
-        try {
-            if (mimetype != null) {
-                putEntry(zip, Entry(MIMETYPE_ENTRY, mimetype.bytes, ZipEntry.STORED))
-                names += MIMETYPE_ENTRY
+    /** Adds entries to the package being written by [writeOdf]; every name at most once. */
+    class Writer internal constructor(private val zip: ZipOutputStream) {
+        private val names = hashSetOf(MIMETYPE_ENTRY)
+
+        /** Adds [entry]. A `mimetype` is skipped: [writeOdf] already wrote it as the first entry. */
+        fun put(entry: Entry) {
+            if (entry.name == MIMETYPE_ENTRY) return
+            requireNewName(entry.name)
+            putEntry(zip, entry)
+        }
+
+        /**
+         * Adds a copy of [source] from another package whose bytes [writeBytes] streams across.
+         * A STORED entry declares its size and CRC up front; [ZipOutputStream] checks them against
+         * the bytes written, so a lying header fails the write.
+         */
+        fun putCopy(source: ZipEntry, writeBytes: (OutputStream) -> Unit) {
+            requireNewName(source.name)
+            val copy = ZipEntry(source.name)
+            if (source.method == ZipEntry.STORED) {
+                copy.method = ZipEntry.STORED
+                copy.size = source.size
+                copy.compressedSize = source.size
+                copy.crc = source.crc
+            } else {
+                copy.method = ZipEntry.DEFLATED
             }
-            for (entry in entries) {
-                if (entry.name == MIMETYPE_ENTRY) continue
-                if (!names.add(entry.name)) throw IOException("Duplicate package entry: ${entry.name}")
-                putEntry(zip, entry)
-            }
-            zip.finish()
-            buffered.flush()
-        } finally {
-            runCatching { zip.flush() }
+            zip.putNextEntry(copy)
+            writeBytes(zip)
+            zip.closeEntry()
+        }
+
+        private fun requireNewName(name: String) {
+            if (!names.add(name)) throw IOException("Duplicate package entry: $name")
         }
     }
+
+    private fun writeToStream(fos: FileOutputStream, mimeType: String, entries: List<Entry>) =
+        writeOdf(fos, mimeType.toByteArray(Charsets.US_ASCII)) { out -> entries.forEach(out::put) }
+
+    private fun writeEntriesToStream(fos: FileOutputStream, entries: List<Entry>) =
+        writeOdf(fos, entries.firstOrNull { it.name == MIMETYPE_ENTRY }?.bytes) { out -> entries.forEach(out::put) }
 
     /** A complete manifest for a package whose files are [paths] (`mimetype` and the manifest itself excluded). */
     fun buildManifest(mimeType: String, paths: List<String>): String = buildString {
@@ -152,7 +171,7 @@ object OdfPackage {
         else -> "application/octet-stream"
     }
 
-    fun putEntry(zip: ZipOutputStream, entry: Entry) {
+    private fun putEntry(zip: ZipOutputStream, entry: Entry) {
         val zipEntry = ZipEntry(entry.name)
         if (entry.method == ZipEntry.STORED) {
             zipEntry.method = ZipEntry.STORED

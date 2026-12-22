@@ -91,22 +91,47 @@ object BoundedZipReader {
     fun listEntryNames(file: File, maxEntries: Int = ZipReadLimits.DEFAULT_MAX_ENTRIES): List<String> {
         if (!file.isFile || file.length() == 0L) return emptyList()
         return ZipFile(file).use { zip ->
-            val names = ArrayList<String>()
-            val entries = zip.entries()
-            var count = 0
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                count += 1
-                if (count > maxEntries) {
-                    throw ZipLimitExceededException("ZIP archive exceeded maximum entry count ($maxEntries)")
-                }
-                if (!entry.isDirectory) {
-                    names += entry.name
-                }
-            }
-            names
+            listEntries(zip, maxEntries).map { it.name }
         }
     }
+
+    /** The non-directory entries of an open [zip] in central-directory order, at most [maxEntries]. */
+    fun listEntries(zip: ZipFile, maxEntries: Int = ZipReadLimits.PACKAGE_LIMITS.maxEntries): List<ZipEntry> {
+        val result = ArrayList<ZipEntry>()
+        val entries = zip.entries()
+        var count = 0
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            count += 1
+            if (count > maxEntries) {
+                throw ZipLimitExceededException("ZIP archive exceeded maximum entry count ($maxEntries)")
+            }
+            if (!entry.isDirectory) result += entry
+        }
+        return result
+    }
+
+    /** Reads entries of an open [zip] one at a time, holding [limits] over all of them together. */
+    class EntryReader(
+        private val zip: ZipFile,
+        private val limits: ZipReadLimits = ZipReadLimits.PACKAGE_LIMITS,
+        alreadyReadBytes: Long = 0L,
+    ) {
+        var totalBytes: Long = alreadyReadBytes
+            private set
+
+        fun read(entry: ZipEntry): ByteArray {
+            val remaining = (limits.maxTotalBytes - totalBytes).coerceAtLeast(0L)
+            val cap = minOf(limits.maxEntryBytes, remaining)
+            val bytes = zip.getInputStream(entry).use { readBoundedStream(it, cap, entry.name) }
+            totalBytes += bytes.size.toLong()
+            return bytes
+        }
+    }
+
+    /** The compression method to write a copy of [entry] with: only STORED and DEFLATED are writable. */
+    fun writableMethod(entry: ZipEntry): Int =
+        if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
 
     /**
      * Selectively decompresses ONLY entries whose name satisfies [predicate], enforcing entry-count,
@@ -119,26 +144,8 @@ object BoundedZipReader {
     ): Map<String, ByteArray> {
         if (!file.isFile || file.length() == 0L) return emptyMap()
         return ZipFile(file).use { zip ->
-            val result = linkedMapOf<String, ByteArray>()
-            val entries = zip.entries()
-            var entryCount = 0
-            var totalBytes = 0L
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                entryCount += 1
-                if (entryCount > limits.maxEntries) {
-                    throw ZipLimitExceededException("ZIP archive exceeded maximum entry count (${limits.maxEntries})")
-                }
-                if (entry.isDirectory || !predicate(entry.name)) continue
-                val remaining = (limits.maxTotalBytes - totalBytes).coerceAtLeast(0L)
-                val cap = minOf(limits.maxEntryBytes, remaining)
-                val bytes = zip.getInputStream(entry).use { stream ->
-                    readBoundedStream(stream, cap, entry.name)
-                }
-                totalBytes += bytes.size.toLong()
-                result[entry.name] = bytes
-            }
-            result
+            val reader = EntryReader(zip, limits)
+            listEntries(zip, limits.maxEntries).filter { predicate(it.name) }.associate { it.name to reader.read(it) }
         }
     }
 
@@ -151,27 +158,8 @@ object BoundedZipReader {
     ): List<BoundedZipEntry> {
         if (!file.isFile || file.length() == 0L) return emptyList()
         return ZipFile(file).use { zip ->
-            val result = ArrayList<BoundedZipEntry>()
-            val entries = zip.entries()
-            var entryCount = 0
-            var totalBytes = 0L
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                entryCount += 1
-                if (entryCount > limits.maxEntries) {
-                    throw ZipLimitExceededException("ZIP archive exceeded maximum entry count (${limits.maxEntries})")
-                }
-                if (entry.isDirectory) continue
-                val remaining = (limits.maxTotalBytes - totalBytes).coerceAtLeast(0L)
-                val cap = minOf(limits.maxEntryBytes, remaining)
-                val bytes = zip.getInputStream(entry).use { stream ->
-                    readBoundedStream(stream, cap, entry.name)
-                }
-                totalBytes += bytes.size.toLong()
-                val method = if (entry.method == ZipEntry.STORED) ZipEntry.STORED else ZipEntry.DEFLATED
-                result += BoundedZipEntry(entry.name, bytes, method)
-            }
-            result
+            val reader = EntryReader(zip, limits)
+            listEntries(zip, limits.maxEntries).map { BoundedZipEntry(it.name, reader.read(it), writableMethod(it)) }
         }
     }
 
