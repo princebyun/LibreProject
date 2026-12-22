@@ -7,7 +7,20 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-22 — 권장 작업 순서 1번(준비) 완료: F3·D1. 앱 동작 변경 없음 (Windows PC)**
+- **★ [현재 상태] 2026-12-22 — 권장 작업 순서 2번(데이터 손실 R10-3·7·8·9) 완료, D2·F4 포함 (Windows PC)**
+  - **R10-3 시트 이동·복제**: `.uno:Move`에 `UseCurrentDocument=true`를 보내고 오른쪽 이동 위치를 바로잡음(`EditorCalcHandler.placeSheetBeforeArgs`).
+    - **추가로 찾은 원인**: 엔진은 "현재 문서"를 제목(확장자를 뺀 파일 이름)으로 찾는데(`tabvwshf.cxx` `ExecuteMoveTable`, `objmisc.cxx` `GetTitle`), 작업 파일이 모두 `document.<확장자>`였음. 스프레드시트를 두 개 열면 시트가 다른 문서로 옮겨질 수 있어 작업 파일 이름을 `document-<세션 ID 앞 8자>.<확장자>`로 바꿈. **이름을 다시 고정하지 말 것.**
+    - 이전 버전이 남긴 복구본은 옛 이름 그대로 열림. 그런 복구본 두 개를 동시에 열었을 때만 같은 위험이 남음.
+  - **R10-7 다른 이름으로 저장**: 내보내는 동안 입력을 막고(`isClosing`), 그 사이 편집이 감지되면 한 번 더 내보낸 뒤 전환함. 내보내기가 실패하면 문서를 열어 둔 채 자동 저장을 다시 예약함. 이전 세션 닫기가 실패하면 백그라운드에서 다시 정리함.
+  - **R10-8 Base 폼 입력**: 레코드·폼·탭·표 이동, 표 변경, SQL 실행 전에 입력 중인 값을 해당 레코드에 반영함(`editLoaded`). SQL 실행 중에 데이터가 바뀌면 결과를 적용하지 않고 안내함(이전에는 알림 없이 버려짐).
+  - **R10-9 Base 외부 변경**: 저장 직전에 원본 수정 시각을 비교해, 바뀌었으면 쓰지 않고 "덮어쓰기 / 원본 다시 불러오기 / 취소"를 물음. 복구한 편집을 저장할 때도 같음. 기준 시각은 내용을 읽기 전에 확인한 값을 씀(`OdbDatabaseDocument.originModifiedMillis`). 수정 시각을 알려 주지 않는 저장소에서는 에디터와 같이 검사하지 않음.
+  - **D2**: 저장 완료 처리 4곳을 `acknowledgeOriginSave`로, 다른 이름 저장 2종을 `exportThenSwitch`로 통합.
+  - **F4**: `BaseStudioViewModel.kt`에서 `BaseStudioContract.kt`, `BaseStudioEdits.kt`, `BaseDraftCheckpointer.kt`를 분리.
+  - **검증**: 전체 명령 성공, **56개 스위트 · 416건 / 실패 0**(+9건). 수정 전 코드로 되돌리면 새 테스트 9건과 보강한 기존 테스트 1건이 모두 실패하는 것도 확인함.
+  - **빌드 참고**: `classes.jar`가 사용 중이라는 오류가 반복되면 Gradle 데몬이 파일을 잡고 있는 것임. 자신이 띄운 데몬인지 확인하고 그 PID만 종료할 것.
+  - **다음 작업 (사용자 요청 시)**: [권장 작업 순서] 3번 A1(UNO 계약 테스트) → R10-1·2·5·6·14·15·16. E1(CI)은 승인 대기.
+
+- **[1번 완료] 2026-12-22 — 권장 작업 순서 1번(준비) 완료: F3·D1. 앱 동작 변경 없음 (Windows PC)**
   - **F3 `DocumentModels.kt` 분리**: `UnoCommand`·`UnoArgValue`를 `UnoCommand.kt`로, `DocumentFormatPreference`·`ExportFormat`을 `ExportFormat.kt`로 옮김. 패키지와 코드 내용은 그대로임(892줄 → 554줄). Calc·발표·Base·보안 모델은 아직 옮기지 않음.
   - **D1 테스트 공용화**: `core/data/src/testFixtures/`에 공용 부품 5개 파일을 만들고 `core:data`, `feature:home`, `feature:base-studio`, `feature:editor-shell` 테스트를 전환함. 테스트 코드는 공용 부품을 포함해 약 330줄 줄어듦.
     - `FileOriginConnector`: 실제 파일로 동작하는 원본 연결. `fixedSource`를 주면 모든 URI가 그 파일을 가리킴. 해제한 권한은 `releasedUris`에 남음
@@ -18,12 +31,11 @@
     - 일부러 남긴 fake: 시각을 조작하는 `ClockedOriginConnector`, 고의로 실패하는 DataStore·DAO, 호출을 기록하는 `EditorViewModelTest`의 connector·DAO, 읽기를 거부하는 홈 connector, 엔진 게이트웨이 fake
   - **검증**: `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug` 성공. **56개 스위트 · 407건 / 실패 0**이고 테스트 이름 목록도 작업 전과 같음.
   - **줄 번호**: 리포트의 `DocumentModels.kt`와 위 테스트 파일들의 줄 번호는 더 이상 맞지 않음. 이름으로 찾을 것.
-  - **다음 작업 (사용자 요청 시)**: [권장 작업 순서] 2번 데이터 손실 R10-3·7·8·9 (D2, F4와 함께). E1(CI)은 승인 대기.
 
 - **[전체 분석 완료] 2026-12-22 — 프로젝트 전체 분석 완료(제미나이 시작 → 클로드 완료 및 재분석). 코드 수정은 아직 없음 (Windows PC)**
   - **한눈에 보기**
     - 코드는 `51a8fe9` 그대로임(56개 스위트 · 407건). 이후 커밋은 `PROGRESS.md`·`GEMINI.md`만 바꿨고 빌드·테스트는 실행하지 않음.
-    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. D1·F3만 완료, 나머지는 미수정 상태.
+    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. D1·D2·F3·F4와 R10-3·7·8·9 완료, 나머지는 미수정 상태.
     - 다음에 할 일은 리포트의 **[권장 작업 순서]** 1번부터임.
   - **경위**: 제미나이가 08:19에 전체 분석(중복·추상화, 오류·취약점, 리팩토링·고도화, 기능 아이디어)을 시작했으나 08:29~08:33에 개인 사용량 한도 소진(`RESOURCE_EXHAUSTED 429`)으로 중단됨. 같은 날 클로드(Claude Code)가 이어받아 끝냄.
 
@@ -53,7 +65,7 @@
     - 실기기 테스트는 사용자가 직접 진행함(`GEMINI.md` 4절 5항). 보고·계획·인수인계서에 넣지 말고, 아래 과거 기록에 남은 실기기 확인 항목도 옮기지 말 것.
   - **다음 작업 (사용자 요청 시)**
     1. ~~준비: D1(테스트 공용화), F3(`UnoCommand` 분리)~~ ✅ 완료
-    2. 데이터 손실 수정: R10-3·7·8·9
+    2. ~~데이터 손실 수정: R10-3·7·8·9~~ ✅ 완료
     3. 엔진 명령 정리: A1(계약 테스트)과 R10 나머지
     4. 이후는 [권장 작업 순서] 4번부터. 사용자가 정할 내용은 리포트의 [사용자 결정이 필요한 항목] 참조.
 
@@ -598,13 +610,13 @@
 |---|---|---|---|---|---|
 | 1 | 높음 | `LokJson.kt:32, 41` | `"double"`·`"unsigned long"`은 원본 `JsonToPropertyValues`에 없는 타입이라 값이 비어 전달됨. 글꼴 크기(`WriterFormattingBar.kt:298`), 열 너비·행 높이(`EditorCalcHandler.kt:216, 220`), Draw 레이어 전환(`EditorPresentationHandler.kt:297`)에 영향 | `Float64`→`"float"`, `UnsignedInt32`→`"long"` | 확정 ◎ |
 | 2 | 높음 | `EditorCalcHandler.kt:216` | 열 너비 인자가 `Width`인데 원본 이름은 `ColumnWidth`. 1번만 고쳐서는 동작하지 않음 | 이름 변경, `EditorViewModelTest.kt:697`도 수정 | 확정 ◎ |
-| 3 | 높음 | `EditorCalcHandler.kt:79-101` | 시트 이동·복제가 `DocName=""`만 보내 엔진이 "새 문서로"로 해석. 이동은 새 문서로 옮긴 뒤 **원본 시트를 삭제하는 경로**. 오른쪽 이동 인덱스도 하나 모자람 | `UseCurrentDocument=true` 추가. 이동 `Index = if (to > from) to + 2 else to + 1`, 복제 `+2`는 유지 | 확정 ◎ (실제 소실은 추정) |
+| 3 | 높음 | `EditorCalcHandler.kt:79-101` | 시트 이동·복제가 `DocName=""`만 보내 엔진이 "새 문서로"로 해석. 이동은 새 문서로 옮긴 뒤 **원본 시트를 삭제하는 경로**. 오른쪽 이동 인덱스도 하나 모자람 | `UseCurrentDocument=true` 추가. 이동 `Index = if (to > from) to + 2 else to + 1`, 복제 `+2`는 유지 | ✅ 수정 완료 (2026-12-22) |
 | 4 | 높음 | `EditorPresentationHandler.kt:393-420` | StarMath "적용"이 `COMMITTED`만 보내는데 원본은 이 단계의 텍스트를 버림. 화면은 적용된 것처럼 표시. 기존 수식을 읽지 않아 다른 수식을 열어도 이전 내용이 남음 | 수식 창을 대상으로 하는 경로를 따로 설계하고 기존 마크업을 읽어 채움. **`COMPOSING`만 추가하지 말 것**: 포커스가 본문이면 `SelectAll` 뒤 본문 전체가 바뀔 수 있음(추정) | 확정 ◎ |
 | 5 | 중간 | `EditorCalcHandler.kt:227-280`, `DocumentModels.kt:223-224` | `.uno:FreezePanesFirstRow`/`FirstColumn`은 원본에 없음. UI만 "고정됨"이 되고, 이어서 "해제"를 누르면 오히려 고정됨. 1행에서는 `coerceAtLeast(1)` 때문에 행 수도 틀림 | `FreezePanesRow`/`FreezePanesColumn`(`Index`) 사용, 엔진 상태로 동기화, `EditorViewModelTest.kt:1627-1630` 수정 | 확정 ◎ |
 | 6 | 중간 | `EditorDocumentServicesHandler.kt:53-61` | `.uno:RunMacro`는 인자가 없고 선택 대화상자를 여는 명령. 지정한 매크로가 실행되지 않는데 "실행됨"으로 안내 | 스크립트 URL 실행 경로로 교체, `UnoDialogPolicy.ALWAYS_DIALOG`에 추가 | 확정 ◎ |
-| 7 | 중간 | `EditorPersistence.kt:383-398, 415-435` | "다른 이름으로 저장" 중에 입력한 내용이 `hasUnsavedChanges=false`로 닫히며 사라짐 | 내보내기 전후 `editTracker.snapshot()` 비교 또는 입력 차단 | 확정 ◎ |
-| 8 | 높음 | `BaseStudioViewModel.kt:260-271, 300-310` | Base 폼에 입력하고 "레코드 저장" 없이 레코드·폼을 바꾸면 초안이 경고 없이 사라짐. 표 변경·SQL 실행도 같음 | 해당 인텐트 앞에서 `commitPendingFormDraft` 호출 | 확정 ◎ |
-| 9 | 높음 | `BaseStudioViewModel.kt:420-432`, `OdbDatabaseRepository.kt:180-201` | 원본 수정 시각을 기록만 하고 비교하지 않아, 다른 곳에서 바뀐 `.odb`의 표·쿼리를 덮어씀 | 에디터처럼 저장·복구 전에 충돌 검사 | 확정 ◎ |
+| 7 | 중간 | `EditorPersistence.kt:383-398, 415-435` | "다른 이름으로 저장" 중에 입력한 내용이 `hasUnsavedChanges=false`로 닫히며 사라짐 | 내보내기 전후 `editTracker.snapshot()` 비교 또는 입력 차단 | ✅ 수정 완료 (2026-12-22) |
+| 8 | 높음 | `BaseStudioViewModel.kt:260-271, 300-310` | Base 폼에 입력하고 "레코드 저장" 없이 레코드·폼을 바꾸면 초안이 경고 없이 사라짐. 표 변경·SQL 실행도 같음 | 해당 인텐트 앞에서 `commitPendingFormDraft` 호출 | ✅ 수정 완료 (2026-12-22) |
+| 9 | 높음 | `BaseStudioViewModel.kt:420-432`, `OdbDatabaseRepository.kt:180-201` | 원본 수정 시각을 기록만 하고 비교하지 않아, 다른 곳에서 바뀐 `.odb`의 표·쿼리를 덮어씀 | 에디터처럼 저장·복구 전에 충돌 검사 | ✅ 수정 완료 (2026-12-22) |
 | 10 | 높음 | `HomeScreen.kt:431, 701`, `RecentDocumentsStore.kt:53` | 앱에서 만든 문서(`local_documents/`)를 최근 목록에서 제거하면 파일은 남지만 앱에서 다시 열 방법이 없음 | 내부 문서 목록 제공, 또는 제거 전 내보내기·삭제 확인 | 확정 ◎ |
 | 11 | 높음 | `DocumentActivity.kt:89-109` | A를 연 창에서 B로 다른 이름 저장한 뒤 홈에서 A를 열면, 같은 창으로 인텐트가 되돌아와 `onNewIntent`가 반복될 수 있음 | 전달 인텐트에 `FLAG_ACTIVITY_MULTIPLE_TASK` 추가 | 경로 확정, 증상 추정 |
 | 12 | 중간 | `DocumentActivity.kt:127-133` | 다른 이름 저장 대상이 다른 창에서 열려 있어도 `claim` 결과를 무시해 두 창이 같은 원본에 씀 | 저장 전 레지스트리 확인 후 거절 | 확정 ◎ |
@@ -708,7 +720,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | # | 우선 | 중복 내용 | 합칠 곳 | 함께 할 결함 | 합치면 안 되는 차이 |
 |---|---|---|---|---|---|
 | D1 ✅ | 높음 | **(완료 2026-12-22)** 테스트 fake: connector 12, RecentDocumentDao 5, SessionJournalDao 5, DataStore 4. DER 인증서 빌더 2. `EditorViewModelTest`의 준비 코드 50곳 이상 | `core:data` 테스트 공용 패키지 → `testFixtures`, `EditorFixture`. 테스트 약 -450줄 | 모든 수정의 준비 작업 | 시각 조작·고의 실패·호출 기록용 fake는 유지 |
-| D2 | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
+| D2 ✅ | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
 | D3 | 중간 | 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
 | D4 | 중간 | 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
 | D5 | 중간 | ODF ZIP 쓰기 **5곳**, 항목 열거 6곳, 제한 읽기 2곳 | `OdfPackage.writeOdf`, `BoundedZipReader.listEntries` | F1 직후 | OOXML은 `mimetype` 항목이 없어야 함. `.odb`의 스트리밍 복사 유지 |
@@ -729,7 +741,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | F1 | 높음 | `DocumentSecurityInspector.kt`(1,256줄) | `OdfArchiveSealer`, `OdfSignatureVerifier`, `StarBasicMacroScanner`(주입하지 않는 `internal object`) | R12-1·3·17 앞 |
 | F2 | 높음 | `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
 | F3 ✅ | 중간 | **(1차 완료 2026-12-22, `UnoCommand`·`ExportFormat`만)** `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
-| F4 | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
+| F4 ✅ | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
 | F5 | 중간 | `EditorRoute.kt`(468줄 함수) | `EditorDocumentPickers`, `EditorCanvasHost` | R10-13과 함께 |
 | F6 | 중간 | `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
 | F7 | 중간 | `DefaultLokEngineGateway.kt`(883줄) | 파일은 유지. `loadDocument`(142줄)를 둘로 나누고 이벤트 순번 처리만 `LokEventStream`으로 이동 | R11-1·4 앞 |
@@ -801,7 +813,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 ### 권장 작업 순서 (R10~R14·E·N 통합)
 
 1. **준비**: ✅ D1(테스트 공용화), ✅ F3(`UnoCommand` 분리), E1(CI, 승인 대기)
-2. **데이터 손실 먼저**: R10-3·7·8·9 (D2, F4와 함께)
+2. **데이터 손실 먼저**: ✅ R10-3·7·8·9 (D2, F4와 함께)
 3. **엔진 명령 정리**: A1 → R10-1·2·5·6·14·15·16 → R10-4·17 → A2, 이어서 나머지 R10
 4. **효과가 큰 작은 기능**: N1, N2, E2, E3, E4
 5. **R11**: F2·F6·F7·D4 → A3
