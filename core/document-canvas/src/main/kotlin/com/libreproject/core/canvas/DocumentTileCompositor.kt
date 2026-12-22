@@ -13,8 +13,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.designsystem.DocumentCanvasColors
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.TwipRect
 import kotlin.math.roundToInt
 
 /**
@@ -51,51 +53,52 @@ internal fun DocumentTilesCanvas(
         val snapshot = viewportController.currentSnapshot()
         if (snapshot.viewportWidthPx <= 0 || snapshot.viewportHeightPx <= 0) return@Canvas
 
+        var needsTileDispatch = false
+        val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = false)
+        val panes = snapshot.panes()
         val hasInsets = snapshot.contentInsetLeftPx > 0f || snapshot.contentInsetTopPx > 0f
-        if (hasInsets) {
-            clipRect(
-                left = snapshot.contentInsetLeftPx,
-                top = snapshot.contentInsetTopPx,
-                right = size.width,
-                bottom = size.height,
-            ) {
-                drawThreePassDocumentTiles(
+        for ((index, pane) in panes.withIndex()) {
+            val panePlacements = if (panes.size == 1) placements else placements.filter { it.paneIndex == index }
+            val drawPane: DrawScope.() -> Unit = {
+                val missing = drawThreePassDocumentTiles(
                     session = session,
                     snapshot = snapshot,
-                    viewportController = viewportController,
+                    pane = pane,
+                    placements = panePlacements,
                     tileCache = tileCache,
                     tileScheduler = tileScheduler,
                     canvasColors = canvasColors,
                     exactPlacements = scratchExactPlacements,
                     exactTiles = scratchExactTiles,
                 )
+                if (missing) needsTileDispatch = true
             }
-        } else {
-            drawThreePassDocumentTiles(
-                session = session,
-                snapshot = snapshot,
-                viewportController = viewportController,
-                tileCache = tileCache,
-                tileScheduler = tileScheduler,
-                canvasColors = canvasColors,
-                exactPlacements = scratchExactPlacements,
-                exactTiles = scratchExactTiles,
-            )
+            if (hasInsets || panes.size > 1) {
+                clipRect(left = pane.left, top = pane.top, right = pane.right, bottom = pane.bottom, block = drawPane)
+            } else {
+                drawPane()
+            }
+        }
+
+        // Self-heal if the OS evicted tiles (e.g. TRIM_MEMORY_BACKGROUND) and resumed straight into draw.
+        if (needsTileDispatch) {
+            tileScheduler.scheduleDispatch()
         }
     }
 }
 
+/** Draws one pane; `true` when a tile it shows is missing and should be requested. */
 private fun DrawScope.drawThreePassDocumentTiles(
     session: DocumentSession,
     snapshot: ViewportSnapshot,
-    viewportController: ViewportController,
+    pane: ViewportPane,
+    placements: List<TilePlacement>,
     tileCache: HardwareBufferTileCache,
     tileScheduler: TileRenderScheduler,
     canvasColors: DocumentCanvasColors,
     exactPlacements: ArrayList<TilePlacement>,
     exactTiles: ArrayList<HardwareBufferTileCache.CachedTile>,
-) {
-    val placements = viewportController.computeTileGrid(session.primaryViewId, includePrefetchRing = false)
+): Boolean {
     exactPlacements.clear()
     exactTiles.clear()
     var hasMissingVisible = false
@@ -124,7 +127,7 @@ private fun DrawScope.drawThreePassDocumentTiles(
 
     // Pass 2: draw prior-zoom cached tiles scaled into place so pinch-zoom never flickers placeholders.
     if (hasMissingVisible) {
-        val visibleBounds = viewportController.visibleDocumentTwipRect()
+        val visibleBounds = snapshot.documentRectOf(pane)
         val fallbacks = tileCache.findFallbackTiles(
             viewId = session.primaryViewId,
             partIndex = snapshot.partIndex,
@@ -132,7 +135,7 @@ private fun DrawScope.drawThreePassDocumentTiles(
             currentZoomMilli = snapshot.zoomMilli,
         )
         if (fallbacks.isNotEmpty()) {
-            val docRect = viewportController.documentTwipRectToScreenRect(snapshot.documentSizeTwips)
+            val docRect = snapshot.screenRectIn(pane, snapshot.documentSizeTwips)
             clipRect(
                 left = docRect.left,
                 top = docRect.top,
@@ -143,7 +146,7 @@ private fun DrawScope.drawThreePassDocumentTiles(
                     val fallback = fallbacks[i]
                     val image = fallback.imageBitmap ?: continue
                     if (fallback.bitmap?.isRecycled == true) continue
-                    val mapped = viewportController.documentTwipRectToScreenRect(fallback.key.tileTwipRect)
+                    val mapped = snapshot.screenRectIn(pane, fallback.key.tileTwipRect)
                     val dstLeft = mapped.left.roundToInt()
                     val dstTop = mapped.top.roundToInt()
                     val dstW = mapped.right.roundToInt() - dstLeft
@@ -176,8 +179,17 @@ private fun DrawScope.drawThreePassDocumentTiles(
         )
     }
 
-    // Self-heal if the OS evicted tiles (e.g. TRIM_MEMORY_BACKGROUND) and resumed straight into draw.
-    if (needsTileDispatch) {
-        tileScheduler.scheduleDispatch()
-    }
+    return needsTileDispatch
+}
+
+/** Where [rect] lies when all of the document scrolls with [pane]; the caller clips to the pane. */
+private fun ViewportSnapshot.screenRectIn(pane: ViewportPane, rect: TwipRect): ScreenRectPx {
+    val left = TwipConverter.twipToPx(rect.x, dpi, zoomMilli) - pane.scrollXPx + contentInsetLeftPx
+    val top = TwipConverter.twipToPx(rect.y, dpi, zoomMilli) - pane.scrollYPx + contentInsetTopPx
+    return ScreenRectPx(
+        left = left,
+        top = top,
+        right = left + TwipConverter.twipToPx(rect.width, dpi, zoomMilli),
+        bottom = top + TwipConverter.twipToPx(rect.height, dpi, zoomMilli),
+    )
 }

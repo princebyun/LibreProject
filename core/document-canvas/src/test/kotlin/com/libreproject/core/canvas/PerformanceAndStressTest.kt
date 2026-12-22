@@ -64,23 +64,13 @@ class PerformanceAndStressTest {
         val customRows = (0 until 50).associate { i -> (i * 1999) to (420L + (i % 5) * 40L) }
         val customCols = (0 until 30).associate { i -> (i * 15) to (1800L + (i % 4) * 120L) }
         val calcState = CalcSpreadsheetState(
-            columnWidthsTwips = customCols,
-            rowHeightsTwips = customRows,
-        )
-
-        val row99999Start = computeCalcHeaderStartTwip(
-            index = 99_999,
-            defaultSizeTwips = CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS,
-            customSizesTwips = customRows,
-        )
-        val totalHeight = row99999Start + calcState.rowHeightTwips(99_999)
-        val totalWidth = computeCalcHeaderStartTwip(
-            index = 500,
-            defaultSizeTwips = CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS,
-            customSizesTwips = customCols,
+            sheetGeometry = sheetGeometry(customCols, customRows),
         )
 
         val controller = ViewportController(dpi = 96f)
+        val layout = CalcSheetLayout(calcState.sheetGeometry).at(controller)
+        val totalHeight = layout.rows.startTwipOf(100_000)
+        val totalWidth = layout.columns.startTwipOf(500)
         controller.configureDocument(
             documentSizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(totalWidth), Twip(totalHeight)),
             partIndex = 0,

@@ -63,6 +63,7 @@ fun DocumentTiledSurface(
     comments: List<DocumentComment> = emptyList(),
     selectedCommentId: String? = null,
     onCommentPinClick: (DocumentComment) -> Unit = {},
+    showCommentPins: Boolean = true,
     calcState: CalcSpreadsheetState? = null,
     onCalcHeaderResize: (CalcHeaderAxis, Int, Twip) -> Unit = { _, _, _ -> },
     onCalcHeaderTap: (CalcHeaderAxis, Int) -> Unit = { _, _ -> },
@@ -193,6 +194,19 @@ fun DocumentTiledSurface(
         viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
     }
 
+    val calcSheetGeometry = calcState?.sheetGeometry
+    val calcSheetLayout = remember(session.sessionId, calcSheetGeometry) { CalcSheetLayout(calcSheetGeometry) }
+    val applyFrozenPanes by rememberUpdatedState {
+        if (calcState != null) {
+            calcSheetLayout.applyFrozenPanes(calcState, viewportController)
+        } else {
+            viewportController.setFrozenArea(Twip.ZERO, Twip.ZERO)
+        }
+    }
+    LaunchedEffect(viewportController, calcSheetLayout, calcState?.frozenColumnCount, calcState?.frozenRowCount) {
+        applyFrozenPanes()
+    }
+
     // The controller outlives sessions (it belongs to the editor route), so a session it has not shown
     // yet starts at the top-left; later size reports and read-only changes keep the scroll position.
     val configuredSessionId = remember { arrayOfNulls<SessionId>(1) }
@@ -256,6 +270,8 @@ fun DocumentTiledSurface(
         // Every viewport change reaches both Compose draw layers and the tile scheduler here,
         // whoever made it: gestures, toolbar/keyboard zoom, keeping the caret in view, size reports, DPI shifts.
         viewportController.setRevisionListener {
+            // Rounded cell sizes differ per zoom, and so does the frozen area.
+            applyFrozenPanes()
             viewportRevision.longValue += 1L
             tileScheduler.onViewportTransformed()
             inputHostView.notifyViewportChanged()
@@ -408,6 +424,7 @@ fun DocumentTiledSurface(
         if (session.family == DocumentFamily.CALC && calcState != null) {
             CalcHeadersOverlay(
                 calcState = calcState,
+                sheetLayout = calcSheetLayout,
                 selectionOverlay = selectionOverlay,
                 viewportController = viewportController,
                 viewportRevisionProvider = { viewportRevision.longValue },
@@ -420,14 +437,20 @@ fun DocumentTiledSurface(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (comments.isNotEmpty()) {
+        // Notes pages and master slides have no comments of their own.
+        val pinnedComments = remember(comments, session.parts, session.currentPartIndex, showCommentPins) {
+            val part = session.parts.getOrNull(session.currentPartIndex)
+            if (showCommentPins) comments.filter { it.isOn(part) } else emptyList()
+        }
+        if (pinnedComments.isNotEmpty()) {
             CommentPinsOverlay(
-                comments = comments,
+                comments = pinnedComments,
                 selectedCommentId = selectedCommentId,
                 viewportController = viewportController,
                 viewportRevisionProvider = { viewportRevision.longValue },
                 onCommentPinClick = onCommentPinClick,
                 modifier = Modifier.fillMaxSize(),
+                cellRectOf = { calcSheetLayout.cellRect(it, viewportController) },
             )
         }
     }

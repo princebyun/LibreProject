@@ -7,6 +7,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
@@ -391,8 +392,8 @@ class DefaultLokEngineGatewayTest {
             documentType = LokDocumentType.TEXT
             commandValuesResponses[".uno:ViewAnnotations"] =
                 """{"comments":[""" +
-                """{"id":"1","parentId":"0","author":"Kim","text":"Check","resolved":"false","dateTime":"2026-01-02T03:04:05","anchorPos":"10, 20, 30, 40"},""" +
-                """{"id":"2","parentId":"1","author":"Lee","text":"Done","resolved":"true","dateTime":"2026-01-03T03:04:05","anchorPos":"10, 20, 30, 40"}""" +
+                """{"id":"1","parentId":"0","author":"Kim","html":"<p>Check</p>","resolved":"false","dateTime":"2026-01-02T03:04:05","anchorPos":"10, 20, 30, 40"},""" +
+                """{"id":"2","parentId":"1","author":"Lee","html":"<p>Done</p>","resolved":"true","dateTime":"2026-01-03T03:04:05","anchorPos":"10, 20, 30, 40"}""" +
                 """]}"""
         }
         val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
@@ -402,10 +403,135 @@ class DefaultLokEngineGatewayTest {
             assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
             val comments = (awaitItem() as LokCallbackEvent.CommentsUpdated).comments
             assertEquals(listOf("1", "2"), comments.map { it.id })
+            assertEquals(listOf("Check", "Done"), comments.map { it.text })
             assertNull(comments[0].parentId)
             assertEquals("1", comments[1].parentId)
             assertTrue(comments[1].resolved)
             gateway.closeSession(SessionId("commented"))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun slideViews_areWhatTheEngineReportsAndAlwaysChangeByWayOfTheSlides() = runTest {
+        val slides = listOf("Intro", "End")
+        var hidden = false
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.PRESENTATION
+            partNamesByIndex.addAll(slides)
+            partHashesByIndex.addAll(listOf("h-0", "h-1"))
+            currentPart = 0
+            reportedSize = longArrayOf(15_874L, 8_929L)
+            var engineMode = 0
+            onGetPartInfo = { index ->
+                val visible = if (hidden && index == 1 && engineMode == 0) 0 else 1
+                """{"visible":"$visible","mode":"$engineMode","hash":"id-$index"}"""
+            }
+            onSetPartMode = { engineMode = if (it == 1) 2 else 0 }
+            onPostUno = { command ->
+                fun show(mode: Int, names: List<String>) {
+                    engineMode = mode
+                    partNamesByIndex.clear()
+                    partNamesByIndex.addAll(names)
+                }
+                when (command) {
+                    ".uno:SlideMasterPage" -> show(1, listOf("Default"))
+                    ".uno:NormalMultiPaneGUI" -> show(0, slides)
+                    ".uno:HideSlide" -> hidden = true
+                }
+            }
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val odp = tempFolder.newFile("views.odp").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val id = SessionId("sess-views")
+
+        gateway.events.test {
+            suspend fun nextParts() = (awaitItem() as LokCallbackEvent.DocumentSizeOrPartsChanged)
+                .also { assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles) }
+            val session = gateway.openSession(
+                sessionId = id,
+                workingFilePath = odp.absolutePath,
+                displayName = "views.odp",
+                mimeType = "application/vnd.oasis.opendocument.presentation",
+                originUriRaw = odp.toURI().toString(),
+            ).getOrThrow()
+            assertEquals(listOf("id-0", "id-1"), session.parts.map { it.pageId })
+            assertTrue(awaitItem() is LokCallbackEvent.ContextChanged)
+
+            gateway.postUnoCommand(id, ViewId(0), UnoCommand.IMPRESS_HIDE_SLIDE)
+            assertEquals(listOf(true, false), nextParts().parts.map { it.isVisible })
+
+            gateway.setSlideViewMode(id, SlideViewMode.MASTER).getOrThrow()
+            val masters = nextParts()
+            assertEquals(SlideViewMode.MASTER, masters.slideViewMode)
+            assertEquals(listOf("Default"), masters.parts.map { it.name })
+
+            fakeBackend.commandOrder.clear()
+            gateway.setSlideViewMode(id, SlideViewMode.NOTES).getOrThrow()
+            val notes = nextParts()
+            assertEquals(SlideViewMode.NOTES, notes.slideViewMode)
+            assertEquals("the hidden slide is still known", listOf(true, false), notes.parts.map { it.isVisible })
+            assertEquals(
+                listOf("UNO:.uno:NormalMultiPaneGUI", "PARTMODE:1"),
+                fakeBackend.commandOrder.filter { it.startsWith("UNO") || it.startsWith("PARTMODE") },
+            )
+
+            gateway.setSlideViewMode(id, SlideViewMode.NORMAL).getOrThrow()
+            assertEquals(SlideViewMode.NORMAL, nextParts().slideViewMode)
+            gateway.closeSession(id)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun sheetSizesAndProtection_areReadOnOpeningAndAgainAfterEditsAndSheetSwitches() = runTest {
+        fun geometry(width: Int) =
+            """{"columns":{"sizes":"$width:16383","hidden":"0:16383"},"rows":{"sizes":"256:1048575","hidden":"0:1048575"}}"""
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex.addAll(listOf("Sheet1", "Sheet2"))
+            partHashesByIndex.addAll(listOf("h-0", "h-1"))
+            currentPart = 0
+            reportedSize = longArrayOf(20_000L, 20_000L)
+            onGetPartInfo = { index -> """{"visible":"1","protected":"$index"}""" }
+            commandValuesResponses[SheetGeometryParser.COMMAND] = geometry(1280)
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val ods = tempFolder.newFile("sizes.ods").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val id = SessionId("sess-sizes")
+
+        gateway.events.test {
+            suspend fun nextWidth(): Long? {
+                while (true) {
+                    val event = awaitItem()
+                    if (event is LokCallbackEvent.DocumentSizeOrPartsChanged) return event.sheetGeometry?.columns?.first()?.sizeTwips
+                }
+            }
+            val session = gateway.openSession(
+                sessionId = id,
+                workingFilePath = ods.absolutePath,
+                displayName = "sizes.ods",
+                mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+                originUriRaw = ods.toURI().toString(),
+            ).getOrThrow()
+            assertEquals(listOf(false, true), session.parts.map { it.isProtected })
+            assertEquals(1280L, nextWidth())
+
+            fakeBackend.commandValuesResponses[SheetGeometryParser.COMMAND] = geometry(2000)
+            gateway.postUnoCommand(id, ViewId(0), UnoCommand.CALC_COLUMN_WIDTH, mapOf("ColumnWidth" to UnoArgValue.UnsignedInt32(3528)))
+            assertEquals(2000L, nextWidth())
+
+            // Changed by the engine itself (a row height fitted to its text): only a header callback tells.
+            fakeBackend.commandValuesResponses[SheetGeometryParser.COMMAND] = geometry(2400)
+            fakeBackend.emitNativeCallback("sess-sizes", 0, LokCallbackType.INVALIDATE_HEADER, "column")
+            assertEquals(2400L, nextWidth())
+
+            fakeBackend.commandValuesResponses[SheetGeometryParser.COMMAND] = null
+            gateway.selectPart(id, 1).getOrThrow()
+            assertNull("never the sizes of the sheet before", nextWidth())
+            gateway.closeSession(id)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -1410,7 +1536,11 @@ class DefaultLokEngineGatewayTest {
         var onSetPart: ((Int) -> Unit)? = null
         var onMoveSelectedParts: ((Int, Boolean) -> Unit)? = null
         var onGetCommandValues: ((String) -> String?)? = null
-        val commandValuesResponses = mutableMapOf<String, String?>()
+        var onGetPartInfo: ((Int) -> String?)? = null
+        var onSetPartMode: ((Int) -> Unit)? = null
+        var onPostUno: ((String) -> Unit)? = null
+        val commandValuesResponses: MutableMap<String, String?> =
+            java.util.Collections.synchronizedMap(mutableMapOf<String, String?>())
         private var cb: ((String, Int, Int, String) -> Unit)? = null
 
         fun emitNativeCallback(sessionId: String, viewId: Int, callbackType: Int, payload: String) {
@@ -1489,6 +1619,12 @@ class DefaultLokEngineGatewayTest {
         }
         override fun postUnoCommand(docHandle: Long, command: String, argsJson: String, notifyWhenFinished: Boolean) {
             commandOrder += "UNO:$command"
+            onPostUno?.invoke(command)
+        }
+        override fun getPartInfo(docHandle: Long, partIndex: Int): String? = onGetPartInfo?.invoke(partIndex)
+        override fun setPartMode(docHandle: Long, partMode: Int) {
+            commandOrder += "PARTMODE:$partMode"
+            onSetPartMode?.invoke(partMode)
         }
         override fun postMouseEvent(docHandle: Long, type: Int, xTwip: Int, yTwip: Int, count: Int, buttons: Int, modifier: Int) {
             commandOrder += "MOUSE:$type"

@@ -62,7 +62,7 @@ class EditorViewModel @Inject constructor(
     private val markModified: () -> Unit = persistence::markModifiedAndScheduleCheckpoint
     private val canvas = EditorCanvasInputHandler(host, markModified)
     private val writer = EditorWriterHandler(host, markModified, workingCopyCoordinator)
-    private val calc = EditorCalcHandler(host, markModified)
+    private val calc = EditorCalcHandler(host, markModified, workingCopyCoordinator)
     private val presentation = EditorPresentationHandler(host, markModified)
     private val slideshow = EditorSlideshowHandler(host, markModified, workingCopyCoordinator)
     private val formula = EditorMathHandler(host, markModified)

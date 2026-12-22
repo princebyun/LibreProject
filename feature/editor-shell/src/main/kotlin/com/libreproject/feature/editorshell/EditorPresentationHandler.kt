@@ -3,13 +3,13 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DrawLayer
-import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ImpressDrawState
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.update
 
-/** Impress/Draw slides, master view and layers. */
+/** Impress/Draw slides, slide views and layers. */
 internal class EditorPresentationHandler(
     host: EditorHost,
     markModified: () -> Unit,
@@ -17,16 +17,22 @@ internal class EditorPresentationHandler(
 
     fun handle(intent: EditorIntent.Presentation) {
         when (intent) {
-            EditorIntent.AddSlide -> editUno(UnoCommand.IMPRESS_INSERT_SLIDE)
-            is EditorIntent.DuplicateSlide -> editUnoOnPart(intent.partIndex, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
+            EditorIntent.AddSlide -> {
+                if (sessionShowingSlides() == null) return
+                editUno(UnoCommand.IMPRESS_INSERT_SLIDE)
+            }
+            is EditorIntent.DuplicateSlide -> {
+                if (sessionShowingSlides() == null) return
+                editUnoOnPart(intent.partIndex, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
+            }
             is EditorIntent.DeleteSlide -> {
-                val session = editableSession() ?: return
+                val session = sessionShowingSlides() ?: return
                 if (session.parts.size <= 1) return
                 editUnoOnPart(intent.partIndex, UnoCommand.IMPRESS_DELETE_SLIDE)
             }
             is EditorIntent.MoveSlide -> moveSlide(intent.fromIndex, intent.toIndex)
             is EditorIntent.ToggleHideSlide -> {
-                val session = editableSession() ?: return
+                val session = sessionShowingSlides() ?: return
                 val part = session.parts.getOrNull(intent.partIndex) ?: return
                 val command = if (part.isVisible) UnoCommand.IMPRESS_HIDE_SLIDE else UnoCommand.IMPRESS_SHOW_SLIDE
                 editUnoOnPart(intent.partIndex, command)
@@ -44,7 +50,11 @@ internal class EditorPresentationHandler(
             EditorIntent.ClearSlideSelection -> {
                 updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
             }
-            EditorIntent.ToggleMasterView -> toggleMasterView()
+            is EditorIntent.SetSlideViewMode -> showSlidesAs(intent.mode)
+            EditorIntent.ToggleMasterView -> {
+                val showsSlides = uiState.value.impressDrawState.viewMode == SlideViewMode.NORMAL
+                showSlidesAs(if (showsSlides) SlideViewMode.MASTER else SlideViewMode.NORMAL)
+            }
             EditorIntent.ToggleBezierMode -> {
                 val session = editableSession() ?: return
                 val nextBezier = !uiState.value.impressDrawState.isBezierEditMode
@@ -62,21 +72,25 @@ internal class EditorPresentationHandler(
         uiState.update { current -> current.copy(impressDrawState = transform(current.impressDrawState)) }
     }
 
-    private fun toggleMasterView() {
+    /** The engine reports the view it switched to; the state follows that. */
+    private fun showSlidesAs(mode: SlideViewMode) {
         val session = uiState.value.session ?: return
-        val nextMaster = !uiState.value.impressDrawState.isMasterView
-        val command = if (nextMaster) UnoCommand.IMPRESS_SLIDE_MASTER_PAGE else UnoCommand.IMPRESS_NORMAL_VIEW
-        postUno(session, command)
-        uiState.update { current ->
-            current.copy(
-                impressDrawState = current.impressDrawState.copy(isMasterView = nextMaster),
-                activeContext = if (nextMaster) EditingContext.MASTER_PAGE else EditingContext.SLIDE_PAGE,
-            )
-        }
+        launchEngine { gateway.setSlideViewMode(session.sessionId, mode).getOrThrow() }
+    }
+
+    /**
+     * The editable session, for commands on whole slides. While masters or notes pages are shown the
+     * parts are not the slides and the engine would change the wrong page, so the user is told.
+     */
+    private fun sessionShowingSlides(): DocumentSession? {
+        val session = editableSession() ?: return null
+        if (uiState.value.impressDrawState.viewMode == SlideViewMode.NORMAL) return session
+        emitError(R.string.editor_error_not_showing_slides)
+        return null
     }
 
     private fun duplicateSelectedSlides() {
-        val session = editableSession() ?: return
+        val session = sessionShowingSlides() ?: return
         val validIndices = selectedValidPartIndices(session).sortedDescending()
         if (validIndices.isEmpty()) return
         launchEngine {
@@ -90,7 +104,7 @@ internal class EditorPresentationHandler(
     }
 
     private fun toggleHideSelectedSlides() {
-        val session = editableSession() ?: return
+        val session = sessionShowingSlides() ?: return
         if (session.family != DocumentFamily.IMPRESS) return
         val selectedParts = selectedValidPartIndices(session)
             .sorted()
@@ -111,7 +125,7 @@ internal class EditorPresentationHandler(
     }
 
     private fun moveSlide(fromIndex: Int, toIndex: Int) {
-        val session = editableSession() ?: return
+        val session = sessionShowingSlides() ?: return
         if (fromIndex == toIndex) return
         if (fromIndex !in session.parts.indices || toIndex !in session.parts.indices) return
         launchEngine {
@@ -121,7 +135,7 @@ internal class EditorPresentationHandler(
     }
 
     private fun deleteSelectedSlides() {
-        val session = editableSession() ?: return
+        val session = sessionShowingSlides() ?: return
         val maxDeletable = (session.parts.size - 1).coerceAtLeast(0)
         if (maxDeletable == 0) return
         // Delete from highest index down so earlier slide indices do not shift mid-batch.

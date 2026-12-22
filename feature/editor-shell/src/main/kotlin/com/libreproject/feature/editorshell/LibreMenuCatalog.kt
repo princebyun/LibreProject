@@ -3,6 +3,7 @@ package com.libreproject.feature.editorshell
 import androidx.annotation.StringRes
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.UnoArgValue
@@ -44,7 +45,7 @@ internal sealed interface LibreMenuAction {
     data object DuplicateCurrentSlide : LibreMenuAction
     data object DeleteCurrentSlide : LibreMenuAction
     data object ToggleHideCurrentSlide : LibreMenuAction
-    data object ToggleMasterView : LibreMenuAction
+    data class SlideView(val mode: SlideViewMode) : LibreMenuAction
     data object ToggleBezierMode : LibreMenuAction
     data object ToggleObjectRotateMode : LibreMenuAction
     data object StartSlideshow : LibreMenuAction
@@ -54,7 +55,7 @@ internal sealed interface LibreMenuAction {
     data object OpenHyperlinkDialog : LibreMenuAction
     data object OpenSpecialCharacterDialog : LibreMenuAction
     data object OpenBookmarkDialog : LibreMenuAction
-    data object ToggleCurrentSheetProtection : LibreMenuAction
+    data object UnprotectCurrentSheet : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -154,11 +155,13 @@ internal object LibreMenuCatalog {
                 }
                 DocumentFamily.IMPRESS -> {
                     add(LibreMenuItem(R.string.editor_menu_item_start_slideshow, LibreMenuAction.StartSlideshow, dividerBefore = true))
-                    add(LibreMenuItem(R.string.editor_menu_item_master_view, LibreMenuAction.ToggleMasterView))
-                    add(LibreMenuItem(R.string.editor_menu_item_notes_view, LibreMenuAction.Uno(UnoCommand.IMPRESS_NOTES_MODE)))
+                    add(LibreMenuItem(R.string.editor_menu_item_slides_view, LibreMenuAction.SlideView(SlideViewMode.NORMAL)))
+                    add(LibreMenuItem(R.string.editor_menu_item_master_view, LibreMenuAction.SlideView(SlideViewMode.MASTER)))
+                    add(LibreMenuItem(R.string.editor_menu_item_notes_view, LibreMenuAction.SlideView(SlideViewMode.NOTES)))
                 }
                 DocumentFamily.DRAW -> {
-                    add(LibreMenuItem(R.string.editor_menu_item_master_view, LibreMenuAction.ToggleMasterView, dividerBefore = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_slides_view, LibreMenuAction.SlideView(SlideViewMode.NORMAL), dividerBefore = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_master_view, LibreMenuAction.SlideView(SlideViewMode.MASTER)))
                 }
                 else -> Unit
             }
@@ -316,7 +319,7 @@ internal object LibreMenuCatalog {
         titleRes = R.string.editor_menu_tools,
         items = buildList {
             if (family == DocumentFamily.CALC) {
-                add(LibreMenuItem(R.string.editor_menu_item_tools_protect_sheet, LibreMenuAction.ToggleCurrentSheetProtection, requiresWritable = true))
+                add(LibreMenuItem(R.string.editor_menu_item_tools_unprotect_sheet, LibreMenuAction.UnprotectCurrentSheet, requiresWritable = true))
             }
         },
     )

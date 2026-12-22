@@ -76,6 +76,9 @@ enum class DocumentFamily {
      * commands for these, but they only work through dialogs the bundled engine has no layout for.
      */
     val supportsTrackedChanges: Boolean get() = this == WRITER
+
+    /** The parts are slides or drawing pages. */
+    val hasSlides: Boolean get() = this == IMPRESS || this == DRAW
 }
 
 enum class EditingContext {
@@ -114,7 +117,33 @@ data class DocumentPart(
     val isVisible: Boolean = true,
     val isProtected: Boolean = false,
     val tabColorHex: String? = null,
+    /** Impress/Draw: the engine's page id, which [DocumentComment.pageId] refers to. */
+    val pageId: String? = null,
 )
+
+/** What an Impress/Draw canvas shows, numbered like the engine's edit mode. */
+enum class SlideViewMode(val engineMode: Int) {
+    NORMAL(0),
+    MASTER(1),
+    NOTES(2),
+    ;
+
+    companion object {
+        fun ofEngine(mode: Int?): SlideViewMode = entries.firstOrNull { it.engineMode == mode } ?: NORMAL
+    }
+}
+
+/**
+ * The columns (or rows) after the previous span up to and including [lastIndex], each [sizeTwips]
+ * wide (or high); 0 when hidden. A sheet has over a million rows, so sizes are never listed one by one.
+ */
+data class CalcSizeSpan(val lastIndex: Int, val sizeTwips: Long)
+
+/** Column widths and row heights of one sheet as the engine lays it out. */
+data class CalcSheetGeometry(val columns: List<CalcSizeSpan>, val rows: List<CalcSizeSpan>)
+
+/** A 0-based cell position. */
+data class CalcCell(val column: Int, val row: Int)
 
 data class DocumentSession(
     val sessionId: SessionId,
@@ -296,7 +325,19 @@ data class DocumentComment(
     val anchorRect: TwipRect? = null,
     val parentId: String? = null,
     val resolved: Boolean = false,
-)
+    /** Calc: the sheet and cell; a cell moves with its row and column, so it has no fixed [anchorRect]. */
+    val partIndex: Int? = null,
+    val cell: CalcCell? = null,
+    /** Impress/Draw: the slide, as [DocumentPart.pageId]. */
+    val pageId: String? = null,
+) {
+    /** Whether the comment sits on [part]. Writer positions span the whole document: always. */
+    fun isOn(part: DocumentPart?): Boolean = when {
+        partIndex != null -> partIndex == part?.index
+        pageId != null -> pageId == part?.pageId
+        else -> true
+    }
+}
 
 data class TrackChangesState(
     val isRecording: Boolean = false,
@@ -340,8 +381,8 @@ data class CalcSpreadsheetState(
     val isAutoFilterActive: Boolean = false,
     val activeChartEditing: Boolean = false,
     val namedRanges: List<String> = DEFAULT_NAMED_RANGES,
-    val columnWidthsTwips: Map<Int, Long> = emptyMap(),
-    val rowHeightsTwips: Map<Int, Long> = emptyMap(),
+    /** Sizes of the sheet on screen; `null` while the engine has not reported them (all default). */
+    val sheetGeometry: CalcSheetGeometry? = null,
     val selectionSummary: CalcSelectionSummary? = null,
 ) {
     fun withFrozenPanes(columns: Int, rows: Int): CalcSpreadsheetState = copy(
@@ -350,18 +391,15 @@ data class CalcSpreadsheetState(
         frozenRowCount = rows,
     )
 
-    fun columnWidthTwips(columnIndex: Int): Long =
-        columnWidthsTwips[columnIndex] ?: DEFAULT_COLUMN_WIDTH_TWIPS
-
-    fun rowHeightTwips(rowIndex: Int): Long =
-        rowHeightsTwips[rowIndex] ?: DEFAULT_ROW_HEIGHT_TWIPS
-
     companion object {
         /** LibreOffice Calc default column width (~2.26 cm = 1280 twips). */
         const val DEFAULT_COLUMN_WIDTH_TWIPS: Long = 1280L
 
         /** LibreOffice Calc default row height (~0.45 cm = 256 twips). */
         const val DEFAULT_ROW_HEIGHT_TWIPS: Long = 256L
+
+        const val LAST_COLUMN_INDEX = 16_383
+        const val LAST_ROW_INDEX = 1_048_575
 
         const val MIN_COLUMN_WIDTH_TWIPS: Long = 280L
         const val MAX_COLUMN_WIDTH_TWIPS: Long = 14_400L
@@ -440,7 +478,8 @@ data class SlideshowState(
 )
 
 data class ImpressDrawState(
-    val isMasterView: Boolean = false,
+    /** What the engine shows for each part, as it last reported. */
+    val viewMode: SlideViewMode = SlideViewMode.NORMAL,
     val isBezierEditMode: Boolean = false,
     /**
      * Multi-selected slides by [DocumentPart.hash] (the engine's page id), not by position: a slide

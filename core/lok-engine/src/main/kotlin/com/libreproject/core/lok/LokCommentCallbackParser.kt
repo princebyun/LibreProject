@@ -1,5 +1,6 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -27,8 +28,13 @@ internal class SessionCommentStore {
         val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
             ?: return null
 
-        // Batch comment sync: {"comments": [...]}
-        val batch = root["comments"] as? JsonArray
+        // The whole list: an array in Writer and Calc, an object with one member per comment in Impress and Draw.
+        val batch = when (val comments = root["comments"]) {
+            is JsonArray -> comments
+            is JsonObject -> comments.values
+            // The engine leaves the list of an empty document out or writes it as "".
+            else -> if (comments != null) emptyList() else null
+        }
         if (batch != null) {
             commentsById.clear()
             for (elem in batch) {
@@ -51,7 +57,7 @@ internal class SessionCommentStore {
                 commentsById.remove(id)
                 commentsById.values.toList()
             }
-            "add", "modify", "resolve", "" -> {
+            "add", "modify", "resolve", "redlineddeletion", "" -> {
                 val existing = commentsById[id]
                 val parsed = parseCommentObject(commentObj, existing) ?: return null
                 commentsById[id] = parsed
@@ -69,7 +75,10 @@ internal class SessionCommentStore {
         if (id.isEmpty()) return null
         val author = obj["author"]?.jsonPrimitive?.contentOrNull ?: existing?.author.orEmpty()
         val dateTime = obj["dateTime"]?.jsonPrimitive?.contentOrNull ?: existing?.dateTime.orEmpty()
-        val text = obj["text"]?.jsonPrimitive?.contentOrNull ?: existing?.text.orEmpty()
+        // Writer sends the text as HTML only.
+        val text = obj["text"]?.jsonPrimitive?.contentOrNull
+            ?: obj["html"]?.jsonPrimitive?.contentOrNull?.let(CommentHtml::toPlainText)
+            ?: existing?.text.orEmpty()
         // ".uno:ViewAnnotations" and current engines name it "parentId"; older ones "parent".
         val parentRaw = (obj["parentId"] ?: obj["parent"])?.jsonPrimitive?.contentOrNull?.trim()
         val parentId = when {
@@ -82,7 +91,7 @@ internal class SessionCommentStore {
             ?: resolvedPrim?.contentOrNull?.equals("true", ignoreCase = true)
             ?: existing?.resolved
             ?: false
-        val anchorRect = obj["anchorPos"]?.jsonPrimitive?.contentOrNull?.let(::parseAnchorRect)
+        val anchorRect = (obj["anchorPos"] ?: obj["rectangle"])?.jsonPrimitive?.contentOrNull?.let(::parseAnchorRect)
             ?: existing?.anchorRect
 
         return DocumentComment(
@@ -93,7 +102,17 @@ internal class SessionCommentStore {
             anchorRect = anchorRect,
             parentId = parentId,
             resolved = resolved,
+            partIndex = obj["tab"]?.jsonPrimitive?.contentOrNull?.trim()?.toIntOrNull() ?: existing?.partIndex,
+            cell = obj["cellRange"]?.jsonPrimitive?.contentOrNull?.let(::parseCell) ?: existing?.cell,
+            pageId = obj["parthash"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: existing?.pageId,
         )
+    }
+
+    /** `"<column> <row> <column> <row>"`, 0-based: the first cell of a merged area. */
+    private fun parseCell(raw: String): CalcCell? {
+        val nums = raw.split(' ', ',').mapNotNull { it.trim().toIntOrNull() }
+        return if (nums.size < 2) null else CalcCell(column = nums[0], row = nums[1])
     }
 
     private fun parseAnchorRect(raw: String): TwipRect? {

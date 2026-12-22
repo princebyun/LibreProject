@@ -12,6 +12,7 @@ import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -233,7 +234,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
 
         val parts = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            queryNativeParts(handle, family)
+            queryNativeParts(handle, family)?.parts
                 ?: loaded.previewParts
                 ?: listOf(DocumentPart(index = 0, name = defaultPartName(family, 0), hash = "lok-0"))
         } else {
@@ -281,7 +282,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
         emitEvent(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
         if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            emitExistingComments(sessionId, handle, record)
+            if (rereadSheetGeometry(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
+            emitExistingComments(sessionId, record)
         }
 
         return DocumentSession(
@@ -388,19 +390,20 @@ internal class DefaultLokEngineGateway @Inject constructor(
     override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = runCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val boundedIndex = partIndex.coerceIn(0, (record.parts.size - 1).coerceAtLeast(0))
-        val resetSnapshots = HashMap<ViewId, Pair<Boolean, Long>>()
+        var resetSnapshots = emptyMap<ViewId, Pair<Boolean, Long>>()
         var fallbackCellCursorPayload: String? = null
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             val partChanged = boundedIndex != record.currentPartIndex
             // Clear stale selection state BEFORE native setPart so synchronous callbacks emitted
             // by LibreOffice for the target part (e.g. Calc CELL_CURSOR) are preserved rather than wiped.
-            record.selectionReducers.forEach { (viewId, reducer) ->
-                resetSnapshots[viewId] = reducer.prepareForPartSwitch()
-            }
+            resetSnapshots = prepareSelectionsForSwitch(record)
             record.currentPartIndex = boundedIndex
             nativeBackend.setPart(record.docHandle, boundedIndex)
             if (partChanged && initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
                 readDocumentSize(record.docHandle)?.let { record.sizeTwips = it }
+                // Never keep another sheet's sizes: without its own, the headers show the defaults.
+                record.sheetGeometry = null
+                rereadSheetGeometry(record)
             }
             // Calc may omit a fresh CELL_CURSOR callback when switching sheets (e.g. identical A1
             // geometry deduplicated by LOK's callback flush handler); query the active cell cursor directly.
@@ -432,6 +435,19 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 payload = payload,
             )
         }
+        emitClearedSelections(sessionId, record, resetSnapshots)
+    }
+
+    /** Clears every view's selection before the engine shows another part. Engine thread only. */
+    private fun prepareSelectionsForSwitch(record: LokSessionRecord): Map<ViewId, Pair<Boolean, Long>> =
+        record.selectionReducers.mapValues { (_, reducer) -> reducer.prepareForPartSwitch() }
+
+    /** Reports the selections [prepareSelectionsForSwitch] cleared, unless the engine set new ones since. */
+    private fun emitClearedSelections(
+        sessionId: SessionId,
+        record: LokSessionRecord,
+        resetSnapshots: Map<ViewId, Pair<Boolean, Long>>,
+    ) {
         resetSnapshots.forEach { (viewId, snapshot) ->
             val (hadNonEmpty, resetMutation) = snapshot
             record.selectionReducers[viewId]
@@ -441,6 +457,37 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 }
         }
     }
+
+    override suspend fun setSlideViewMode(sessionId: SessionId, mode: SlideViewMode): Result<Unit> = suspendRunCatching {
+        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT || !record.family.hasSlides) {
+            throw UnsupportedOperationException("No slide views in this document")
+        }
+        var resetSnapshots = emptyMap<ViewId, Pair<Boolean, Long>>()
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            if (mode == record.slideViewMode) return@execute
+            resetSnapshots = prepareSelectionsForSwitch(record)
+            // Always by way of the slides: `.uno:NotesMode` would only take effect later, on an event
+            // loop the app does not have, while the part mode switches at once but knows no masters.
+            when (record.slideViewMode) {
+                SlideViewMode.NORMAL -> Unit
+                SlideViewMode.MASTER -> postViewCommand(record, UnoCommand.IMPRESS_NORMAL_VIEW)
+                SlideViewMode.NOTES -> nativeBackend.setPartMode(record.docHandle, PART_MODE_SLIDES)
+            }
+            refreshNativeParts(record)
+            when (mode) {
+                SlideViewMode.NORMAL -> Unit
+                SlideViewMode.MASTER -> postViewCommand(record, UnoCommand.IMPRESS_SLIDE_MASTER_PAGE)
+                SlideViewMode.NOTES -> nativeBackend.setPartMode(record.docHandle, PART_MODE_NOTES)
+            }
+            refreshNativeParts(record)
+        }
+        emitPartsChanged(sessionId, ViewId(0), record, PartsChange.VIEW)
+        emitClearedSelections(sessionId, record, resetSnapshots)
+    }
+
+    private fun postViewCommand(record: LokSessionRecord, command: UnoCommand) =
+        nativeBackend.postUnoCommand(record.docHandle, command.command, "", notifyWhenFinished = false)
 
     override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> = runCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
@@ -564,6 +611,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             nativeBackend.paintTileToBitmap(
                 docHandle = record.docHandle,
                 partIndex = key.partIndex,
+                editMode = record.slideViewMode.engineMode,
                 tilePosXTwips = key.tileTwipRect.x.value,
                 tilePosYTwips = key.tileTwipRect.y.value,
                 tileWidthTwips = key.tileTwipRect.width.value,
@@ -574,7 +622,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         check(rendered) { "Native bitmap tile rendering returned false for part=${key.partIndex}" }
     }
 
-    override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) {
+    override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>) {
         dispatcher.cancelPendingTiles(sessionId, keepZoomMilli, visibleBounds)
     }
 
@@ -597,37 +645,69 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 UnoEffect.UNDO_REDO -> record.family != DocumentFamily.WRITER
                 UnoEffect.EDIT, UnoEffect.NONE -> false
             }
-        var nativePartsChanged = false
+        var change = PartsChange.NONE
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postUnoCommand(record.docHandle, command.command, argsJson, notifyWhenFinished)
-            if (refreshParts) nativePartsChanged = refreshNativeParts(record)
+            if (refreshParts) {
+                change = refreshNativeParts(record)
+                // Comments name their sheet by position, which any of these commands may have changed.
+                if (change != PartsChange.NONE && record.family == DocumentFamily.CALC) {
+                    emitExistingComments(sessionId, record)
+                }
+            }
         }
-        if (nativePartsChanged) emitPartsChanged(sessionId, viewId, record)
+        if (change != PartsChange.NONE) emitPartsChanged(sessionId, viewId, record, change)
+        // Hiding, filtering and the like change sizes without always reporting it.
+        if (!refreshParts && UnoCommandPolicy.ruleOf(command).effect == UnoEffect.EDIT) {
+            scheduleGeometryRefresh(sessionId, record)
+        }
     }
 
     /**
-     * Re-reads the part list, current part and size from the engine (engine thread only). With
-     * [onlyIfCountChanged] it stops after the cheap part count when that still matches.
-     * Returns `true` when [record] changed.
+     * Re-reads the part list, current part and sizes from the engine (engine thread only). With
+     * [onlyIfCountChanged] it stops when the cheap part count and the slide view still match.
      */
-    private fun refreshNativeParts(record: LokSessionRecord, onlyIfCountChanged: Boolean = false): Boolean {
+    private fun refreshNativeParts(record: LokSessionRecord, onlyIfCountChanged: Boolean = false): PartsChange {
         val docHandle = record.docHandle
         if (onlyIfCountChanged) {
             val count = nativeBackend.getPartsCount(docHandle)
-            if (count <= 0 || count == record.parts.size) return false
+            val sameView = !record.family.hasSlides ||
+                LokPartInfo.parse(nativeBackend.getPartInfo(docHandle, 0)).viewMode == record.slideViewMode
+            if (count <= 0 || (count == record.parts.size && sameView)) return PartsChange.NONE
         }
-        val refreshed = queryNativeParts(docHandle, record.family) ?: return false
+        val native = queryNativeParts(docHandle, record.family, previous = record.parts) ?: return PartsChange.NONE
+        val refreshed = native.parts
         val newCurrent = nativeBackend.getCurrentPart(docHandle)
             .takeIf { it >= 0 }
             ?.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
             ?: record.currentPartIndex.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
         readDocumentSize(docHandle)?.let { record.sizeTwips = it }
+        val geometryChanged = rereadSheetGeometry(record)
         synchronized(record.partsLock) {
-            if (refreshed == record.parts && newCurrent == record.currentPartIndex) return false
+            val change = when {
+                native.viewMode != record.slideViewMode -> PartsChange.VIEW
+                refreshed != record.parts || newCurrent != record.currentPartIndex || geometryChanged -> PartsChange.PARTS
+                else -> PartsChange.NONE
+            }
             record.parts = refreshed
             record.currentPartIndex = newCurrent
-            return true
+            record.slideViewMode = native.viewMode
+            return change
         }
+    }
+
+    /** What [refreshNativeParts] found: [VIEW] also turned every part into another kind of page. */
+    private enum class PartsChange { NONE, PARTS, VIEW }
+
+    /** Re-reads the current sheet's column widths and row heights; `true` when they changed. Engine thread only. */
+    private fun rereadSheetGeometry(record: LokSessionRecord): Boolean {
+        if (record.family != DocumentFamily.CALC) return false
+        val geometry = SheetGeometryParser.parse(
+            nativeBackend.getCommandValues(record.docHandle, SheetGeometryParser.COMMAND),
+        )
+        if (geometry == null || geometry == record.sheetGeometry) return false
+        record.sheetGeometry = geometry
+        return true
     }
 
     /** The laid-out size the engine reports, or `null` when it has none yet. Engine thread only. */
@@ -643,13 +723,22 @@ internal class DefaultLokEngineGateway @Inject constructor(
     }
 
     /** Also repaints the whole part: for a changed part list only, never for a mere size change. */
-    private fun emitPartsChanged(sessionId: SessionId, viewId: ViewId, record: LokSessionRecord) {
+    private fun emitPartsChanged(
+        sessionId: SessionId,
+        viewId: ViewId,
+        record: LokSessionRecord,
+        change: PartsChange = PartsChange.PARTS,
+    ) {
         emitEvent(record.sizeOrPartsEvent(sessionId, viewId))
         emitEvent(
             LokCallbackEvent.InvalidateTiles(
                 sessionId = sessionId,
                 viewId = viewId,
-                partIndex = record.currentPartIndex,
+                partIndex = if (change == PartsChange.VIEW) {
+                    LokCallbackEvent.InvalidateTiles.ALL_PARTS
+                } else {
+                    record.currentPartIndex
+                },
                 dirtyRect = null,
             ),
         )
@@ -666,21 +755,33 @@ internal class DefaultLokEngineGateway @Inject constructor(
         dispatcher.submit(LokCommandPriority.P0_REALTIME) {
             record.partsRefreshQueued.set(false)
             if (!record.isOpen) return@submit
-            val changed = runCatching { refreshNativeParts(record, onlyIfCountChanged = true) }.getOrDefault(false)
-            if (changed) emitPartsChanged(sessionId, ViewId(0), record)
+            val change = runCatching { refreshNativeParts(record, onlyIfCountChanged = true) }
+                .getOrDefault(PartsChange.NONE)
+            if (change != PartsChange.NONE) emitPartsChanged(sessionId, ViewId(0), record, change)
+        }
+    }
+
+    /** Columns or rows were resized, hidden or moved: read the sizes once per burst of callbacks. */
+    private fun scheduleGeometryRefresh(sessionId: SessionId, record: LokSessionRecord) {
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT || record.family != DocumentFamily.CALC) return
+        if (!record.geometryRefreshQueued.compareAndSet(false, true)) return
+        dispatcher.submit(LokCommandPriority.P0_REALTIME) {
+            record.geometryRefreshQueued.set(false)
+            if (record.isOpen && rereadSheetGeometry(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
         }
     }
 
     /**
      * Comments already in the document: with LOK_FEATURE_NO_TILED_ANNOTATIONS the engine reports
-     * only later changes through LOK_CALLBACK_COMMENT, so the initial list is asked for once.
+     * only later changes through LOK_CALLBACK_COMMENT, so the list is asked for on opening.
      */
-    private fun emitExistingComments(sessionId: SessionId, docHandle: Long, record: LokSessionRecord) {
-        val payload = runCatching { nativeBackend.getCommandValues(docHandle, VIEW_ANNOTATIONS_COMMAND) }
+    private fun emitExistingComments(sessionId: SessionId, record: LokSessionRecord) {
+        val payload = runCatching { nativeBackend.getCommandValues(record.docHandle, VIEW_ANNOTATIONS_COMMAND) }
             .getOrNull()
             ?: return
+        val known = record.commentStore.currentComments()
         val comments = record.commentStore.applyPayload(payload) ?: return
-        if (comments.isNotEmpty()) {
+        if (comments != known) {
             emitEvent(LokCallbackEvent.CommentsUpdated(sessionId, ViewId(0), comments))
         }
     }
@@ -807,6 +908,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
             val docHandle = sessions[sessionId]?.docHandle ?: 0L
             nativeBackend.sendDialogEvent(docHandle, windowId, argsJson)
         }
+        // An autofilter popup hides rows.
+        sessions[sessionId]?.let { scheduleGeometryRefresh(sessionId, it) }
     }
 
     override suspend fun saveWorkingCopy(
@@ -897,6 +1000,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         if (callbackType == LokCallbackType.DOCUMENT_SIZE_CHANGED && record != null) {
             schedulePartCountCheck(sessionId, record)
         }
+        if (record != null && (callbackType == LokCallbackType.INVALIDATE_HEADER || callbackType == LokCallbackType.SET_PART)) {
+            scheduleGeometryRefresh(sessionId, record)
+        }
     }
 
     private fun resolveNativeFamily(nativeType: Int, fallback: DocumentFamily): DocumentFamily = when (nativeType) {
@@ -907,10 +1013,20 @@ internal class DefaultLokEngineGateway @Inject constructor(
         else -> fallback
     }
 
-    private fun queryNativeParts(docHandle: Long, family: DocumentFamily): List<DocumentPart>? {
+    private class NativeParts(val parts: List<DocumentPart>, val viewMode: SlideViewMode)
+
+    /** [previous] tells which slides are hidden while the engine shows (and describes) their notes pages. */
+    private fun queryNativeParts(
+        docHandle: Long,
+        family: DocumentFamily,
+        previous: List<DocumentPart> = emptyList(),
+    ): NativeParts? {
         val count = nativeBackend.getPartsCount(docHandle)
         if (count <= 0) return null
-        return List(count) { index ->
+        // Writer's parts are its pages: many, and with nothing to tell.
+        val hasInfo = family == DocumentFamily.CALC || family.hasSlides
+        var viewMode = SlideViewMode.NORMAL
+        val parts = List(count) { index ->
             val name = nativeBackend.getPartName(docHandle, index)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -919,8 +1035,22 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: "lok-$index"
-            DocumentPart(index = index, name = name, hash = hash)
+            val info = if (hasInfo) LokPartInfo.parse(nativeBackend.getPartInfo(docHandle, index)) else LokPartInfo()
+            viewMode = info.viewMode
+            val part = DocumentPart(index = index, name = name, hash = hash)
+            when (info.viewMode) {
+                SlideViewMode.NORMAL -> part.copy(
+                    isVisible = info.isVisible,
+                    isProtected = info.isProtected,
+                    pageId = info.pageId.takeIf { family.hasSlides },
+                )
+                SlideViewMode.NOTES -> previous.firstOrNull { it.hash == hash }
+                    ?.let { slide -> part.copy(isVisible = slide.isVisible, pageId = slide.pageId) }
+                    ?: part
+                SlideViewMode.MASTER -> part
+            }
         }
+        return NativeParts(parts, viewMode)
     }
 
     private fun defaultPartName(family: DocumentFamily, index: Int): String = when (family) {
@@ -942,5 +1072,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
         const val VIEW_ROW_COLUMN_HEADERS_COMMAND = ".uno:ViewRowColumnHeaders"
         const val VIEW_ANNOTATIONS_COMMAND = ".uno:ViewAnnotations"
+
+        /** `LOK_PARTMODE_SLIDES` and `LOK_PARTMODE_NOTES`, which differ from [SlideViewMode.engineMode]. */
+        const val PART_MODE_SLIDES = 0
+        const val PART_MODE_NOTES = 1
     }
 }

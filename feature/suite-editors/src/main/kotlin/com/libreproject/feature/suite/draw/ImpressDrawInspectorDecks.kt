@@ -45,6 +45,7 @@ import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
@@ -55,6 +56,7 @@ import com.libreproject.feature.suite.SuiteInspectorScaffold
 import com.libreproject.feature.suite.inspectorEngineModeItem
 import com.libreproject.feature.suite.inspectorDecksFor
 import com.libreproject.feature.suite.inspectorPartsSection
+import com.libreproject.feature.suite.impress.toggleLabelRes
 import com.libreproject.feature.suite.inspectorZoomSection
 
 /**
@@ -165,8 +167,8 @@ private fun ImpressDrawNavigatorDeck(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(text = stringResource(R.string.suite_impress_master_mode), style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = state.isMasterView, onCheckedChange = { onToggleMasterView() })
+                    Text(text = stringResource(state.viewMode.toggleLabelRes), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = state.viewMode != SlideViewMode.NORMAL, onCheckedChange = { onToggleMasterView() })
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
             }

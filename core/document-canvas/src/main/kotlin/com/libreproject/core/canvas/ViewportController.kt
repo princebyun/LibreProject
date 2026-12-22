@@ -14,6 +14,8 @@ data class TilePlacement(
     val screenLeftPx: Float,
     val screenTopPx: Float,
     val isPrefetch: Boolean,
+    /** Which of [ViewportSnapshot.panes] the tile is drawn in. */
+    val paneIndex: Int = 0,
 )
 
 data class ScreenRectPx(
@@ -39,6 +41,9 @@ data class ViewportSnapshot(
     val documentSizeTwips: TwipRect,
     val contentInsetLeftPx: Float = 0f,
     val contentInsetTopPx: Float = 0f,
+    /** Size of the frozen Calc columns and rows, zero when nothing is frozen. */
+    val frozenWidthTwips: Twip = Twip.ZERO,
+    val frozenHeightTwips: Twip = Twip.ZERO,
 )
 
 /**
@@ -123,6 +128,10 @@ class ViewportController(
             ).clamped(),
         )
     }
+
+    /** Keeps the first [width] and [height] of the sheet in place while the rest scrolls. */
+    fun setFrozenArea(width: Twip, height: Twip): ViewportSnapshot =
+        updateSnapshot(snapshot.copy(frozenWidthTwips = width, frozenHeightTwips = height))
 
     /**
      * Sets the document size and the shown part. Only another part (or [resetScroll], for another
@@ -246,40 +255,42 @@ class ViewportController(
         val bottom = top + TwipConverter.twipToPx(Twip(rect.height.value.coerceAtLeast(0L)), s.dpi, s.zoomMilli)
         var scrollX = s.scrollXPx
         var scrollY = s.scrollYPx
-        if (bottom + marginPx > scrollY + contentHeight) scrollY = bottom + marginPx - contentHeight
-        if (top - marginPx < scrollY) scrollY = top - marginPx
-        if (right + marginPx > scrollX + contentWidth) scrollX = right + marginPx - contentWidth
-        if (left - marginPx < scrollX) scrollX = left - marginPx
+        val frozenWidth = s.frozenWidthPx
+        val frozenHeight = s.frozenHeightPx
+        // What lies in the frozen area is always on screen; the rest must also clear that area.
+        if (frozenHeight <= 0f || bottom > frozenHeight + 1f) {
+            if (bottom + marginPx > scrollY + contentHeight) scrollY = bottom + marginPx - contentHeight
+            if (top - marginPx < scrollY + frozenHeight) scrollY = top - marginPx - frozenHeight
+        }
+        if (frozenWidth <= 0f || right > frozenWidth + 1f) {
+            if (right + marginPx > scrollX + contentWidth) scrollX = right + marginPx - contentWidth
+            if (left - marginPx < scrollX + frozenWidth) scrollX = left - marginPx - frozenWidth
+        }
         if (scrollX == s.scrollXPx && scrollY == s.scrollYPx) return s
         return updateSnapshot(s.copy(scrollXPx = scrollX, scrollYPx = scrollY).clamped())
     }
 
     fun screenPointToDocumentTwips(screenXPx: Float, screenYPx: Float): Pair<Twip, Twip> {
         val s = snapshot
-        val docPxX = s.scrollXPx + screenXPx - s.contentInsetLeftPx
-        val docPxY = s.scrollYPx + screenYPx - s.contentInsetTopPx
-        return TwipConverter.pxToTwip(docPxX, s.dpi, s.zoomMilli) to
-            TwipConverter.pxToTwip(docPxY, s.dpi, s.zoomMilli)
+        return TwipConverter.pxToTwip(s.toDocumentX(screenXPx), s.dpi, s.zoomMilli) to
+            TwipConverter.pxToTwip(s.toDocumentY(screenYPx), s.dpi, s.zoomMilli)
     }
 
     fun documentTwipPointToScreenPx(xTwip: Twip, yTwip: Twip): Pair<Float, Float> {
         val s = snapshot
-        val screenX = TwipConverter.twipToPx(xTwip, s.dpi, s.zoomMilli) - s.scrollXPx + s.contentInsetLeftPx
-        val screenY = TwipConverter.twipToPx(yTwip, s.dpi, s.zoomMilli) - s.scrollYPx + s.contentInsetTopPx
-        return screenX to screenY
+        return s.toScreenX(TwipConverter.twipToPx(xTwip, s.dpi, s.zoomMilli)) to
+            s.toScreenY(TwipConverter.twipToPx(yTwip, s.dpi, s.zoomMilli))
     }
 
     fun documentTwipRectToScreenRect(rect: TwipRect): ScreenRectPx {
         val s = snapshot
-        val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli) - s.scrollXPx + s.contentInsetLeftPx
-        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli) - s.scrollYPx + s.contentInsetTopPx
-        val width = TwipConverter.twipToPx(rect.width, s.dpi, s.zoomMilli)
-        val height = TwipConverter.twipToPx(rect.height, s.dpi, s.zoomMilli)
+        val left = TwipConverter.twipToPx(rect.x, s.dpi, s.zoomMilli)
+        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli)
         return ScreenRectPx(
-            left = left,
-            top = top,
-            right = left + width,
-            bottom = top + height,
+            left = s.toScreenX(left),
+            top = s.toScreenY(top),
+            right = s.toScreenX(left + TwipConverter.twipToPx(rect.width, s.dpi, s.zoomMilli)),
+            bottom = s.toScreenY(top + TwipConverter.twipToPx(rect.height, s.dpi, s.zoomMilli)),
         )
     }
 
@@ -299,29 +310,20 @@ class ViewportController(
     }
 
     /**
-     * Visible document rectangle expanded by [ringTiles] tiles on every edge so pending
-     * speculative prefetch tiles stay queued while panning instead of cancelling every frame.
+     * What each pane shows, expanded by [ringTiles] tiles on every edge so pending speculative
+     * prefetch tiles stay queued while panning instead of cancelling every frame.
      */
-    fun prefetchDocumentTwipRect(ringTiles: Int = 1): TwipRect {
+    fun prefetchDocumentTwipRects(ringTiles: Int = 1): List<TwipRect> {
         val s = snapshot
-        if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return TwipRect.EMPTY
+        if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return emptyList()
         val padPx = (ringTiles.coerceAtLeast(0) * tileSizePx).toFloat()
-        val contentWidth = (s.viewportWidthPx - s.contentInsetLeftPx).coerceAtLeast(0f)
-        val contentHeight = (s.viewportHeightPx - s.contentInsetTopPx).coerceAtLeast(0f)
-        val rawLeft = s.scrollXPx - padPx
-        val rawTop = s.scrollYPx - padPx
-        val left = rawLeft.coerceAtLeast(0f)
-        val top = rawTop.coerceAtLeast(0f)
-        val right = (s.scrollXPx + contentWidth + padPx).coerceAtLeast(left)
-        val bottom = (s.scrollYPx + contentHeight + padPx).coerceAtLeast(top)
-        return TwipConverter.pxRectToTwipRect(
-            leftPx = left,
-            topPx = top,
-            widthPx = (right - left).coerceAtLeast(0f),
-            heightPx = (bottom - top).coerceAtLeast(0f),
-            dpi = s.dpi,
-            zoomMilli = s.zoomMilli,
-        )
+        return s.panes().map { s.documentRectOf(it, padPx) }
+    }
+
+    /** Whether any pane shows a part of [rect]. */
+    fun isVisible(rect: TwipRect): Boolean {
+        val s = snapshot
+        return s.panes().any { rect.intersects(s.documentRectOf(it)) }
     }
 
     /**
@@ -334,32 +336,45 @@ class ViewportController(
     fun computeTileGrid(viewId: ViewId, includePrefetchRing: Boolean = true): List<TilePlacement> {
         val s = snapshot
         if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return emptyList()
+        val placements = ArrayList<TilePlacement>(64)
+        s.panes().forEachIndexed { index, pane ->
+            // The corner of frozen rows and columns never scrolls: nothing to fetch ahead.
+            val ring = if (includePrefetchRing && index < 3) 1 else 0
+            addPaneTiles(placements, s, pane, index, viewId, ring)
+        }
+        return placements
+    }
 
-        val contentWidth = (s.viewportWidthPx - s.contentInsetLeftPx).coerceAtLeast(0f)
-        val contentHeight = (s.viewportHeightPx - s.contentInsetTopPx).coerceAtLeast(0f)
+    private fun addPaneTiles(
+        placements: ArrayList<TilePlacement>,
+        s: ViewportSnapshot,
+        pane: ViewportPane,
+        paneIndex: Int,
+        viewId: ViewId,
+        ring: Int,
+    ) {
+        val startXPx = pane.left - s.contentInsetLeftPx + pane.scrollXPx
+        val startYPx = pane.top - s.contentInsetTopPx + pane.scrollYPx
         val docWidthPx = TwipConverter.twipToPx(s.documentSizeTwips.width, s.dpi, s.zoomMilli)
         val docHeightPx = TwipConverter.twipToPx(s.documentSizeTwips.height, s.dpi, s.zoomMilli)
         val maxCol = maxOf(0, ceil(docWidthPx / tileSizePx).toInt() - 1)
         val maxRow = maxOf(0, ceil(docHeightPx / tileSizePx).toInt() - 1)
 
-        val visStartCol = floor(s.scrollXPx / tileSizePx).toInt().coerceIn(0, maxCol)
-        val visEndCol = floor((s.scrollXPx + contentWidth) / tileSizePx).toInt().coerceIn(0, maxCol)
-        val visStartRow = floor(s.scrollYPx / tileSizePx).toInt().coerceIn(0, maxRow)
-        val visEndRow = floor((s.scrollYPx + contentHeight) / tileSizePx).toInt().coerceIn(0, maxRow)
+        val visStartCol = floor(startXPx / tileSizePx).toInt().coerceIn(0, maxCol)
+        val visEndCol = floor((startXPx + pane.right - pane.left) / tileSizePx).toInt().coerceIn(0, maxCol)
+        val visStartRow = floor(startYPx / tileSizePx).toInt().coerceIn(0, maxRow)
+        val visEndRow = floor((startYPx + pane.bottom - pane.top) / tileSizePx).toInt().coerceIn(0, maxRow)
 
-        val ring = if (includePrefetchRing) 1 else 0
         val startCol = (visStartCol - ring).coerceAtLeast(0)
         val endCol = (visEndCol + ring).coerceAtMost(maxCol)
         val startRow = (visStartRow - ring).coerceAtLeast(0)
         val endRow = (visEndRow + ring).coerceAtMost(maxRow)
 
-        val placements = ArrayList<TilePlacement>((endCol - startCol + 1) * (endRow - startRow + 1))
-
         for (row in startRow..endRow) {
             val tileYTwips = TwipConverter.pxToTwip(row.toDouble() * tileSizePx, s.dpi, s.zoomMilli)
             val nextYTwips = TwipConverter.pxToTwip((row + 1).toDouble() * tileSizePx, s.dpi, s.zoomMilli)
             val tileHeightTwips = Twip((nextYTwips.value - tileYTwips.value).coerceAtLeast(1L))
-            val screenTopPx = (row * tileSizePx) - s.scrollYPx + s.contentInsetTopPx
+            val screenTopPx = (row * tileSizePx) - pane.scrollYPx + s.contentInsetTopPx
             for (col in startCol..endCol) {
                 val isPrefetch = col < visStartCol || col > visEndCol || row < visStartRow || row > visEndRow
                 val tileXTwips = TwipConverter.pxToTwip(col.toDouble() * tileSizePx, s.dpi, s.zoomMilli)
@@ -374,13 +389,13 @@ class ViewportController(
                 )
                 placements += TilePlacement(
                     key = key,
-                    screenLeftPx = (col * tileSizePx) - s.scrollXPx + s.contentInsetLeftPx,
+                    screenLeftPx = (col * tileSizePx) - pane.scrollXPx + s.contentInsetLeftPx,
                     screenTopPx = screenTopPx,
                     isPrefetch = isPrefetch,
+                    paneIndex = paneIndex,
                 )
             }
         }
-        return placements
     }
 
     private fun computeFitWidthZoomMilli(

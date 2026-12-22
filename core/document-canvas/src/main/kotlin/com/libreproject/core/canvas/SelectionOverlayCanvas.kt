@@ -454,7 +454,9 @@ fun SelectionOverlayCanvas(
         if (shouldBlinkCaret) {
             val alpha = caretAlphaState.floatValue
             val caretRect = overlay.caretRect
-            if (alpha > 0f && caretRect != null) {
+            if (alpha > 0f && caretRect != null &&
+                !viewportController.currentSnapshot().isUnderFrozenPanes(caretRect.x, caretRect.y)
+            ) {
                 val screenCaret = viewportController.documentTwipRectToScreenRect(caretRect)
                 val topY = screenCaret.top
                 val bottomY = maxOf(screenCaret.bottom, topY + minCaretHeightPx)

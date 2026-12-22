@@ -149,17 +149,12 @@ class SelectionOverlayHitTestTest {
             setZoomMilli(1000)
         }
         val calcState = CalcSpreadsheetState(
-            columnWidthsTwips = mapOf(0 to 2000L),
-            rowHeightsTwips = mapOf(0 to 500L),
+            sheetGeometry = sheetGeometry(columns = mapOf(0 to 2000L), rows = mapOf(0 to 500L)),
         )
 
-        // O(custom) offset math at row 50,000
-        val row50kStart = computeCalcHeaderStartTwip(
-            index = 50_000,
-            defaultSizeTwips = CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS,
-            customSizesTwips = calcState.rowHeightsTwips,
-        )
-        assertEquals(50_000L * 256L + (500L - 256L), row50kStart)
+        // The engine cuts each row to whole pixels: 256 twips are 25 px (250 twips) here, not 25.6.
+        val rows = CalcSheetLayout(calcState.sheetGeometry).at(largeSheetController).rows
+        assertEquals(500L + 49_999L * 250L, rows.startTwipOf(50_000))
 
         val visibleCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, largeSheetController)
         assertTrue(visibleCols.isNotEmpty())

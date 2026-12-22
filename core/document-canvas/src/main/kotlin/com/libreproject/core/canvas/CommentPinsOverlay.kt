@@ -23,6 +23,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -43,11 +44,13 @@ fun computeCommentPinPlacement(
     viewportController: ViewportController,
     pinSizePx: Float,
     edgeMarginPx: Float,
+    anchor: TwipRect? = comment.anchorRect,
 ): CommentPinPlacement? {
-    val anchor = comment.anchorRect ?: return null
+    if (anchor == null) return null
     val snap = viewportController.currentSnapshot()
     if (snap.viewportWidthPx <= 0 || snap.viewportHeightPx <= 0) return null
 
+    if (snap.isUnderFrozenPanes(Twip.ZERO, anchor.y)) return null
     val screenRect = viewportController.documentTwipRectToScreenRect(anchor)
     val yPx = screenRect.top.coerceIn(
         -pinSizePx,
@@ -71,8 +74,10 @@ fun CommentPinsOverlay(
     viewportRevisionProvider: () -> Long,
     onCommentPinClick: (DocumentComment) -> Unit,
     modifier: Modifier = Modifier,
+    /** Where a comment on a Calc cell is; read while placing the pins, as it depends on the zoom. */
+    cellRectOf: (CalcCell) -> TwipRect? = { null },
 ) {
-    val rootComments = comments.filter { it.parentId == null && it.anchorRect != null }
+    val rootComments = comments.filter { it.parentId == null && (it.anchorRect != null || it.cell != null) }
     if (rootComments.isEmpty()) return
 
     val density = LocalDensity.current
@@ -111,6 +116,7 @@ fun CommentPinsOverlay(
                             viewportController = viewportController,
                             pinSizePx = pinSizePx,
                             edgeMarginPx = edgeMarginPx,
+                            anchor = comment.anchorRect ?: comment.cell?.let(cellRectOf),
                         )
                         if (placement != null) {
                             IntOffset(placement.xPx.roundToInt(), placement.yPx.roundToInt())

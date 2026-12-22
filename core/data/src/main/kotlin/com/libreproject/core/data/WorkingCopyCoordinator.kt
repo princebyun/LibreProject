@@ -631,6 +631,12 @@ class WorkingCopyCoordinator @Inject constructor(
             PresentationNotesParser.read(File(workingFilePath))
         }
 
+    /** Each sheet of the working copy and whether it is protected with a password; `null` when unknown. */
+    suspend fun readSheetPasswords(workingFilePath: String): Map<String, Boolean>? =
+        withContext(ioDispatcher) {
+            SheetPasswordReader.read(File(workingFilePath))
+        }
+
     companion object {
         const val STATE_OPENING = "OPENING_IN_PROGRESS"
         const val STATE_ACTIVE = "ACTIVE"

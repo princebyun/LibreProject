@@ -37,7 +37,9 @@ class UnoCommandPolicyTest {
         assertTrue(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.INSERT_SYMBOL))
         assertFalse(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.INSERT_SYMBOL, mapOf("Symbols" to UnoArgValue.Str("§"))))
         assertTrue(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.CALC_PROTECT_SHEET))
-        assertFalse(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.CALC_PROTECT_SHEET, mapOf("Protect" to UnoArgValue.Bool(true))))
+        // Protecting asks for a new password even with the argument; only lifting it runs directly.
+        assertTrue(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.CALC_PROTECT_SHEET, mapOf("Protect" to UnoArgValue.Bool(true))))
+        assertFalse(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.CALC_PROTECT_SHEET, mapOf("Protect" to UnoArgValue.Bool(false))))
         assertTrue(UnoCommandPolicy.opensUnbundledDialog(UnoCommand.DRAW_INSERT_LAYER))
         assertFalse(
             UnoCommandPolicy.opensUnbundledDialog(

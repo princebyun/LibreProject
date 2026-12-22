@@ -44,12 +44,14 @@ import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.ImpressDrawState
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.ColorPalettes
 import com.libreproject.feature.suite.FormattingColorButton
 import com.libreproject.feature.suite.LineSpacingButton
 import com.libreproject.feature.suite.R
+import com.libreproject.feature.suite.impress.toggleLabelRes
 
 /**
  * Impress & Draw vector tools ribbon covering shapes, Bezier curves & point edit mode,
@@ -261,10 +263,10 @@ fun DrawShapeToolbarStrip(
 
             if (family == DocumentFamily.IMPRESS) {
                 FilterChip(
-                    selected = impressDrawState.isMasterView,
+                    selected = impressDrawState.viewMode != SlideViewMode.NORMAL,
                     onClick = onToggleMasterView,
                     leadingIcon = { Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(stringResource(R.string.suite_impress_master_mode)) },
+                    label = { Text(stringResource(impressDrawState.viewMode.toggleLabelRes)) },
                 )
             }
         }

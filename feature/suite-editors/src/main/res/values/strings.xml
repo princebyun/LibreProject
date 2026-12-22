@@ -114,7 +114,6 @@
     <string name="suite_calc_sheet_move_left">왼쪽으로 이동</string>
     <string name="suite_calc_sheet_move_right">오른쪽으로 이동</string>
     <string name="suite_calc_sheet_tab_color">탭 색상 지정</string>
-    <string name="suite_calc_sheet_protect">시트 보호</string>
     <string name="suite_calc_sheet_unprotect">시트 보호 해제</string>
     <string name="suite_calc_sheet_delete">시트 삭제</string>
     <string name="suite_calc_sheet_delete_confirm_title">시트 삭제</string>
@@ -208,6 +207,7 @@
     <string name="suite_impress_hidden_badge">숨김</string>
     <string name="suite_impress_master_mode">마스터 슬라이드</string>
     <string name="suite_impress_master_active">마스터 편집 중</string>
+    <string name="suite_impress_notes_active">노트 편집 중</string>
     <string name="suite_impress_rail_toggle">썸네일 레일 접기/펼치기</string>
     <string name="suite_impress_start_slideshow">슬라이드쇼 시작</string>
     <string name="suite_slideshow_exit">발표 종료</string>

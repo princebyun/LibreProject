@@ -27,6 +27,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
@@ -42,8 +43,9 @@ import kotlin.math.abs
  * and Freeze Panes dividers.
  */
 @Composable
-fun CalcHeadersOverlay(
+internal fun CalcHeadersOverlay(
     calcState: CalcSpreadsheetState,
+    sheetLayout: CalcSheetLayout,
     selectionOverlay: SelectionOverlayState,
     viewportController: ViewportController,
     viewportRevisionProvider: () -> Long,
@@ -69,15 +71,7 @@ fun CalcHeadersOverlay(
     val dividerHitSlopPx = with(density) { 12.dp.toPx() }
     val labelTextSizePx = with(density) { 11.dp.toPx() }
 
-    val colLayoutIndex = remember(calcState.columnWidthsTwips) {
-        CalcAxisLayoutIndex(CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS, calcState.columnWidthsTwips)
-    }
-    val rowLayoutIndex = remember(calcState.rowHeightsTwips) {
-        CalcAxisLayoutIndex(CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS, calcState.rowHeightsTwips)
-    }
-
-    val latestColLayoutIndex by rememberUpdatedState(colLayoutIndex)
-    val latestRowLayoutIndex by rememberUpdatedState(rowLayoutIndex)
+    val latestSheetLayout by rememberUpdatedState(sheetLayout)
     val latestIsReadOnly by rememberUpdatedState(isReadOnly)
     val latestOnResize by rememberUpdatedState(onHeaderResize)
     val latestOnHeaderTap by rememberUpdatedState(onHeaderTap)
@@ -123,7 +117,7 @@ fun CalcHeadersOverlay(
             }
 
             val axis = if (region == CalcHeaderTouchRegion.COLUMN_HEADER) CalcHeaderAxis.COLUMN else CalcHeaderAxis.ROW
-            val layoutIndex = if (axis == CalcHeaderAxis.COLUMN) latestColLayoutIndex else latestRowLayoutIndex
+            val layoutIndex = latestSheetLayout.at(viewportController).of(axis)
             val pointerCoord = if (axis == CalcHeaderAxis.COLUMN) downPos.x else downPos.y
             val visibleHeaders = computeVisibleCalcHeaders(axis, layoutIndex, viewportController)
             val dividerTarget = if (!latestIsReadOnly) {
@@ -176,14 +170,15 @@ fun CalcHeadersOverlay(
                 }
                 when (decideCalcHeaderGestureOutcome(completed, resizing, movedBeyondTapSlop)) {
                     CalcHeaderGestureOutcome.RESIZE_HEADER -> {
-                        val (tx, ty) = viewportController.screenPointToDocumentTwips(
-                            if (axis == CalcHeaderAxis.COLUMN) lastCoord else 0f,
-                            if (axis == CalcHeaderAxis.ROW) lastCoord else 0f,
-                        )
+                        // By the distance from the divider: past the edge of the frozen area the
+                        // same screen position belongs to another, scrolled part of the sheet.
+                        val snapshot = viewportController.currentSnapshot()
+                        val dividerPx = twipToAxisScreenPx(axis, dividerTarget.endTwip, snapshot)
+                        val moved = TwipConverter.pxToTwip(lastCoord - dividerPx, snapshot.dpi, snapshot.zoomMilli)
                         val resizedTwips = computeResizedHeaderTwips(
                             axis = axis,
                             entry = dividerTarget,
-                            draggedEndTwip = if (axis == CalcHeaderAxis.COLUMN) tx else ty,
+                            draggedEndTwip = dividerTarget.endTwip + moved,
                         )
                         latestOnResize(axis, dividerTarget.index, resizedTwips)
                     }
@@ -219,12 +214,13 @@ fun CalcHeadersOverlay(
         Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
             // Subscribe strictly in draw phase for 60/120fps pan/zoom without recomposition.
             viewportRevisionProvider()
+            val layout = sheetLayout.at(viewportController)
             drawCalcHeaders(
                 calcState = calcState,
                 selectionOverlay = selectionOverlay,
                 viewportController = viewportController,
-                colLayoutIndex = colLayoutIndex,
-                rowLayoutIndex = rowLayoutIndex,
+                colLayoutIndex = layout.columns,
+                rowLayoutIndex = layout.rows,
                 colHeaderHeightPx = colHeaderHeightPx,
                 rowHeaderWidthPx = rowHeaderWidthPx,
                 palette = palette,
@@ -278,6 +274,7 @@ private fun CalcHeadersOverlayPreview() {
                         formulaText = "=SUM(B1:B2)",
                     ),
                 ),
+                sheetLayout = remember { CalcSheetLayout(geometry = null) },
                 viewportController = controller,
                 viewportRevisionProvider = { 0L },
                 isReadOnly = false,

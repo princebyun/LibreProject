@@ -16,18 +16,9 @@ class CalcSpreadsheetStateTest {
     }
 
     @Test
-    fun twipsToHundredthsMm_andCustomHeaderOverrides_computeAccurately() {
+    fun twipsToHundredthsMm_convertsAndNeverGoesNegative() {
         // 1440 twips = 1 inch = 25.4 mm = 2540 (1/100 mm)
         assertEquals(2540L, CalcSpreadsheetState.twipsToHundredthsMm(1440L))
         assertEquals(0L, CalcSpreadsheetState.twipsToHundredthsMm(-50L))
-
-        val state = CalcSpreadsheetState(
-            columnWidthsTwips = mapOf(2 to 2400L),
-            rowHeightsTwips = mapOf(5 to 600L),
-        )
-        assertEquals(CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS, state.columnWidthTwips(0))
-        assertEquals(2400L, state.columnWidthTwips(2))
-        assertEquals(CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS, state.rowHeightTwips(0))
-        assertEquals(600L, state.rowHeightTwips(5))
     }
 }

@@ -16,7 +16,14 @@ enum class UnoEffect {
 }
 
 /** When a command asks the engine for a dialog (see [UnoCommandPolicy]). */
-enum class UnoDialogUse { NEVER, WITHOUT_ARGS, ALWAYS }
+enum class UnoDialogUse {
+    NEVER,
+    WITHOUT_ARGS,
+
+    /** Unless sent with `false`, that is, to switch something off. */
+    UNLESS_OFF,
+    ALWAYS,
+}
 
 /** How the app treats one command. The defaults apply to every command without a row in the table. */
 data class UnoCommandRule(
@@ -116,7 +123,6 @@ object UnoCommandPolicy {
             ".uno:InsertBookmark",
             ".uno:SplitCell",
             ".uno:SetTabBgColor",
-            ".uno:Protect",
             ".uno:ColumnWidth",
             ".uno:RowHeight",
             ".uno:InsertLayer",
@@ -143,7 +149,11 @@ object UnoCommandPolicy {
             ".uno:InsertPage",
             ".uno:DeletePage",
             ".uno:DuplicatePage",
+            ".uno:HideSlide",
+            ".uno:ShowSlide",
         )
+        // Protecting a sheet always asks for a password; only lifting a protection without one does not.
+        rule(UnoCommandRule(UnoEffect.EDIT_PARTS, UnoDialogUse.UNLESS_OFF), ".uno:Protect")
         rule(UnoCommandRule(UnoEffect.UNDO_REDO), ".uno:Undo", ".uno:Redo")
 
         // Viewing, copying, navigation and search.
@@ -162,7 +172,6 @@ object UnoCommandPolicy {
             ".uno:FreezePanesRow",
             ".uno:SlideMasterPage",
             ".uno:NormalMultiPaneGUI",
-            ".uno:NotesMode",
             ".uno:Presentation",
             ".uno:PrintDefault",
             ".uno:ZoomPlus",
@@ -188,6 +197,7 @@ object UnoCommandPolicy {
         when (ruleOf(command).dialog) {
             UnoDialogUse.ALWAYS -> true
             UnoDialogUse.WITHOUT_ARGS -> args.isEmpty()
+            UnoDialogUse.UNLESS_OFF -> UnoArgValue.Bool(false) !in args.values
             UnoDialogUse.NEVER -> false
         }
 }

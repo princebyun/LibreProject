@@ -103,12 +103,12 @@ class LokCommandDispatcher @Inject constructor() {
 
     /**
      * Drops queued tile render requests for [sessionId] whose zoom differs from [keepZoomMilli]
-     * or whose twip rectangle no longer intersects [visibleBounds].
+     * or whose twip rectangle no longer intersects any of [visibleBounds].
      */
     fun cancelPendingTiles(
         sessionId: SessionId,
         keepZoomMilli: Int,
-        visibleBounds: TwipRect,
+        visibleBounds: List<TwipRect>,
     ): Int {
         var cancelledCount = 0
         val iterator = queue.iterator()
@@ -120,7 +120,7 @@ class LokCommandDispatcher @Inject constructor() {
             if (tag.tileKey.zoomMilli == TileKey.WHOLE_PART_ZOOM_MILLI) continue
 
             val staleZoom = tag.tileKey.zoomMilli != keepZoomMilli
-            val offscreen = !visibleBounds.isEmpty && !tag.tileKey.tileTwipRect.intersects(visibleBounds)
+            val offscreen = visibleBounds.isNotEmpty() && visibleBounds.none { tag.tileKey.tileTwipRect.intersects(it) }
             if (staleZoom || offscreen) {
                 if (task.cancelled.compareAndSet(false, true)) {
                     iterator.remove()

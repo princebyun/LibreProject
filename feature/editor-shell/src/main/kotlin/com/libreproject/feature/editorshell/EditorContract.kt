@@ -23,6 +23,7 @@ import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TrackChangesState
@@ -163,7 +164,8 @@ sealed interface EditorIntent {
     data class DuplicateCalcSheet(val partIndex: Int) : Calc
     data class MoveCalcSheet(val fromIndex: Int, val toIndex: Int) : Calc
     data class SetCalcSheetTabColor(val partIndex: Int, val colorHex: String?) : Calc
-    data class ToggleCalcSheetProtection(val partIndex: Int) : Calc
+    /** Only lifting works: setting a protection takes a dialog the engine has no layout for. */
+    data class UnprotectCalcSheet(val partIndex: Int) : Calc
     data class DeleteCalcSheet(val partIndex: Int) : Calc
     data object ExitInPlaceOle : EditorIntent
     /** Toggles LibreOffice's native `.uno:ToggleObjectRotateMode` across Writer, Calc, Impress, and Draw. */
@@ -179,6 +181,9 @@ sealed interface EditorIntent {
     data object ToggleHideSelectedSlides : Presentation
     data object DeleteSelectedSlides : Presentation
     data object ClearSlideSelection : Presentation
+    data class SetSlideViewMode(val mode: SlideViewMode) : Presentation
+
+    /** From the slides to their masters; from any other view back to the slides. */
     data object ToggleMasterView : Presentation
     data object ToggleBezierMode : Presentation
     data class AddDrawLayer(val name: String) : Presentation

@@ -151,9 +151,9 @@ internal class LibreInputHostView(
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         if (session.isReadOnly) return null
         val sel = computeImeSelectionSnapshot(inputController.activeComposingText, inputController.isComposingNow)
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        // No TYPE_TEXT_FLAG_CAP_SENTENCES: the keyboard is never told the text before the cursor, so
+        // it would take every word for the start of a sentence.
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN

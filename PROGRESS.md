@@ -7,7 +7,26 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-22 — 권장 작업 순서 4번(N1, N2, E2, E3, E4) 완료 (Windows PC)**
+- **★ [현재 상태] 2026-12-22 — 묶음 R11 전체와 F2·F6·F7·D4·A3 완료 (Windows PC)**
+  - **원칙 (A3)**: 엔진의 상태(시트 보호, 숨김, 보기 모드, 틀 고정, 열 너비·행 높이)는 엔진이 알려 준 값만 화면에 씀. 명령을 보낸 직후 앱이 결과를 미리 추측해 상태를 바꾸지 말 것.
+  - **R11-1 숨김·보호 표시**: `getPartInfo`를 연결해 숨긴 슬라이드와 보호된 시트를 실제대로 보여 줌. 숨긴 슬라이드는 다시 표시할 수 있고 슬라이드쇼에서 빠짐.
+    - **시트 보호는 "해제"만 됨.** 설정은 엔진이 번들에 없는 암호 대화상자를 항상 열어서 명령 표에서 막고(`UnoDialogUse.UNLESS_OFF`) 메뉴에서 뺌.
+    - 암호가 걸린 시트도 해제할 수 없음. 해제 전에 작업 파일에서 암호 여부를 확인하고(`SheetPasswordReader`), 확인할 수 없으면(`.xls`, 비밀번호로 보호한 문서 등) 안내만 함.
+    - 엔진이 시트 탭 색은 알려 주지 않아 파일에 있던 탭 색은 여전히 표시되지 않음.
+  - **R11-2·3 댓글**: Writer 댓글 본문(HTML)을 글자로 바꿔 보여 줌. Calc는 셀 옆, Impress·Draw는 해당 슬라이드에만 핀을 표시함.
+  - **R11-4 머리글 위치**: 실제 열 너비·행 높이를 구간 목록(`CalcSheetGeometry`)으로 받아 씀. 엔진이 열·행마다 픽셀 아래를 버리고 더하므로 앱도 같은 식으로 계산함(`CalcAxisLayoutIndex`). **twip을 그대로 더하는 방식으로 되돌리지 말 것.** 숨긴 열·행의 머리글은 건너뜀.
+  - **R11-5 틀 고정**: 고정한 행·열이 실제로 제자리에 남음. 화면을 최대 4구획으로 나누고 화면↔문서 좌표 변환을 모두 `ViewportPanes.kt`에서 함. **캔버스에서 `scrollXPx`·`scrollYPx`로 좌표를 직접 계산하지 말고 `ViewportController`의 변환 함수를 쓸 것.**
+  - **R11-6·7 입력**: Calc 셀을 두 번 누르면 확대 대신 셀 편집이 시작됨(읽기 전용 문서는 계속 확대). 영문 단어마다 대문자가 되던 원인으로 보이는 키보드 설정을 뺌.
+  - **R11-8 보기 모드**: 메뉴에 "기본 보기"를 추가함. 마스터·노트 보기에서 슬라이드쇼를 시작하면 기본 보기로 돌아온 뒤 시작함. 이 두 보기에서는 슬라이드 추가·복제·삭제·이동·숨기기를 막고 안내함.
+    - 타일을 항상 기본 보기로 그려 마스터·노트 보기가 화면에 나오지 않던 문제도 고침. 노트 보기는 명령(`.uno:NotesMode`)이 바로 적용되지 않아 `setPartMode`로 바꿈.
+  - **코드 이동·중복 제거**: F2(캔버스 화면 962 → 450줄, 포인터 처리·타일 그리기·탭 기록 분리), F6(슬라이드쇼·수식 핸들러 분리), F7(`LokEventStream`, `loadDocument` 분리), D4(`readDocumentSize`, `sizeOrPartsEvent`).
+  - **한계**
+    - 고정한 영역이 화면의 70%를 넘으면(폰에서 넓은 열을 여러 개 고정한 경우) 스크롤할 자리가 없어 그 방향은 고정하지 않음.
+    - 저장되지 않은 상태에서 이름을 바꾸거나 복제한 시트는 문서에 암호 걸린 시트가 하나라도 있으면 보호를 해제할 수 없음.
+  - **검증**: 전체 명령(네이티브 빌드 포함) 성공, **69개 스위트 · 505건 / 실패 0**(+23건). 엔진 동작은 26.2.7.3 원본 코드로 확인했으며 화면 결과는 추정.
+  - **다음 작업 (사용자 요청 시)**: 권장 작업 순서 6번(R12: F1·D5·E9 → A4·A5·D6·D7·F8). E1(CI)은 승인 대기.
+
+- **[4번 완료] 2026-12-22 — 권장 작업 순서 4번(N1, N2, E2, E3, E4) 완료 (Windows PC)**
   - **N1 색·줄 간격**: 도구막대에 버튼을 추가함. 색 견본은 시트 탭 색 대화상자와 함께 씀(`FormattingColorControls.kt`의 `ColorPalettes`, `ColorSwatchGrid`).
     - Writer: 글자색, 형광펜, 줄 간격(1·1.5·2줄). Calc: 글자색, 셀 배경색. Impress·Draw: 글자색, 형광펜, 줄 간격.
     - **형광펜 버튼은 Writer에서 글자를 선택했을 때만 켜짐. 이 조건을 빼지 말 것.** 선택 없이 보내면 엔진이 칠하기 모드로 들어가 다음에 선택한 글자까지 칠함(`textsh1.cxx`).
@@ -24,7 +43,6 @@
     - 도형의 채우기·선 색, Writer 표 셀 배경, 견본에 없는 색 직접 입력은 넣지 않음.
   - **빌드 참고**: `classes.jar`를 다른 프로세스가 사용 중이라는 오류가 나면 앞선 빌드의 Gradle 데몬이 잡고 있는 것임. 자신이 띄운 데몬만 종료하고 다시 실행할 것.
   - **검증**: 전체 명령(네이티브 빌드 포함) 성공, **66개 스위트 · 482건 / 실패 0**(+11건). 엔진 동작은 26.2.7.3 원본 코드로 확인했으며 실행 결과는 추정.
-  - **다음 작업 (사용자 요청 시)**: 권장 작업 순서 5번(R11: F2·F6·F7·D4 → A3). E1(CI)은 승인 대기.
 
 - **[R10-10~13 완료] 2026-12-22 — R10-10~13 완료, 묶음 R10 전체 완료 (Windows PC)**
   - **R10-10 앱에서 만든 문서**: "바로 만들기"와 템플릿으로 만든 문서는 앱 안(`local_documents/`)에만 있음. 목록에서 제거하면 "기기에 저장하고 제거 / 완전히 삭제 / 취소"를 물음.
@@ -735,14 +753,14 @@
 
 | # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
 |---|---|---|---|---|---|
-| 1 | 높음 | `DefaultLokEngineGateway.kt:834-848, 872-881` | `getPartInfo`를 호출하지 않아 항상 "보임·보호 안 됨". 숨긴 슬라이드를 다시 표시하거나 시트 보호를 해제하는 명령이 나가지 않고, 숨긴 슬라이드도 슬라이드쇼에 나옴 | `getPartInfo` JNI 연결, Hide/Show/Protect 뒤 파트 갱신. 탭 색은 별도 경로 필요. 암호 걸린 시트는 엔진이 대화상자를 열므로 따로 처리 | 확정 ◎ (`HideSlide`의 LOK 동작은 추정) |
-| 2 | 높음 | `LokCommentCallbackParser.kt:72` | Writer 댓글 본문은 `html` 필드로만 오는데 `text`만 읽어 빈 칸으로 표시됨 | `html`을 평문으로 변환, `DefaultLokEngineGatewayTest.kt:385` 부근 페이로드를 실제 형식으로 교체 | 확정 ◎ |
-| 3 | 중간 | `LokCommentCallbackParser.kt:31-44, 85` | Calc(`cellRange`+`tab`)·Impress(`rectangle`+`parthash`)의 위치 정보를 읽지 않아 댓글 핀이 표시되지 않음. Impress/Draw 기존 댓글은 `comments`가 배열이 아닌 객체라 목록도 비어 있음 | 형식별 파싱과 **파트 필터를 함께** 추가(필터가 없으면 다른 시트·슬라이드에 핀이 번짐) | 확정 |
-| 4 | 높음 | `EditorCalcHandler.kt:203-213`, `CalcHeadersOverlay.kt:72-76` | 파일의 실제 열 너비·행 높이를 읽지 않고 시트별로 나누지도 않음. 머리글을 누르면 다른 열·행이 선택될 수 있음 | 열기·시트 전환·콜백 33·Undo 때 `.uno:SheetGeometryData`를 조회해 시트별 저장. `.uno:ViewRowColumnHeaders`의 `size`는 twip이 아니라 현재 배율의 누적 픽셀이므로 주의 | 확정 ◎ |
-| 5 | 중간 | `CalcHeadersDrawer.kt:123-158` | 틀 고정이 선만 그리고 내용은 스크롤됨 | 고정 영역 타일을 따로 그림 | 확정 |
-| 6 | 중간 | `DocumentTiledSurface.kt:573-588` | Calc 셀을 두 번 누르면 셀 편집이 아니라 확대됨 | 읽기 전용이 아닌 Calc는 `onDocumentDoubleTap`으로 전달 | 확정 |
-| 7 | 중간 | `LibreInputHostView.kt:154-156` | 커서 위치를 항상 0으로 알리면서 `CAP_SENTENCES`를 켜, 영문 단어마다 대문자가 될 수 있음 | 플래그 제거 또는 `getCursorCapsMode` 재정의 | 추정 |
-| 8 | 중간 | `EditorPresentationHandler.kt:341-379` | 노트·마스터 보기에서 기본 보기로 돌아오는 명령이 없고, 그 상태로 슬라이드쇼가 시작됨 | 보기 모드를 상태로 관리하고 시작 전 기본 보기로 복귀 | 확정(렌더 결과는 추정) |
+| 1 | 높음 | `DefaultLokEngineGateway.kt:834-848, 872-881` | `getPartInfo`를 호출하지 않아 항상 "보임·보호 안 됨". 숨긴 슬라이드를 다시 표시하거나 시트 보호를 해제하는 명령이 나가지 않고, 숨긴 슬라이드도 슬라이드쇼에 나옴 | `getPartInfo` JNI 연결, Hide/Show/Protect 뒤 파트 갱신. 탭 색은 별도 경로 필요. 암호 걸린 시트는 엔진이 대화상자를 열므로 따로 처리 | ✅ 수정 완료 (2026-12-22, 보호 설정·탭 색은 엔진 한계로 제외) |
+| 2 | 높음 | `LokCommentCallbackParser.kt:72` | Writer 댓글 본문은 `html` 필드로만 오는데 `text`만 읽어 빈 칸으로 표시됨 | `html`을 평문으로 변환, `DefaultLokEngineGatewayTest.kt:385` 부근 페이로드를 실제 형식으로 교체 | ✅ 수정 완료 (2026-12-22) |
+| 3 | 중간 | `LokCommentCallbackParser.kt:31-44, 85` | Calc(`cellRange`+`tab`)·Impress(`rectangle`+`parthash`)의 위치 정보를 읽지 않아 댓글 핀이 표시되지 않음. Impress/Draw 기존 댓글은 `comments`가 배열이 아닌 객체라 목록도 비어 있음 | 형식별 파싱과 **파트 필터를 함께** 추가(필터가 없으면 다른 시트·슬라이드에 핀이 번짐) | ✅ 수정 완료 (2026-12-22) |
+| 4 | 높음 | `EditorCalcHandler.kt:203-213`, `CalcHeadersOverlay.kt:72-76` | 파일의 실제 열 너비·행 높이를 읽지 않고 시트별로 나누지도 않음. 머리글을 누르면 다른 열·행이 선택될 수 있음 | 열기·시트 전환·콜백 33·Undo 때 `.uno:SheetGeometryData`를 조회해 시트별 저장. `.uno:ViewRowColumnHeaders`의 `size`는 twip이 아니라 현재 배율의 누적 픽셀이므로 주의 | ✅ 수정 완료 (2026-12-22) |
+| 5 | 중간 | `CalcHeadersDrawer.kt:123-158` | 틀 고정이 선만 그리고 내용은 스크롤됨 | 고정 영역 타일을 따로 그림 | ✅ 수정 완료 (2026-12-22) |
+| 6 | 중간 | `DocumentTiledSurface.kt:573-588` | Calc 셀을 두 번 누르면 셀 편집이 아니라 확대됨 | 읽기 전용이 아닌 Calc는 `onDocumentDoubleTap`으로 전달 | ✅ 수정 완료 (2026-12-22) |
+| 7 | 중간 | `LibreInputHostView.kt:154-156` | 커서 위치를 항상 0으로 알리면서 `CAP_SENTENCES`를 켜, 영문 단어마다 대문자가 될 수 있음 | 플래그 제거 또는 `getCursorCapsMode` 재정의 | ✅ 수정 완료 (2026-12-22) |
+| 8 | 중간 | `EditorPresentationHandler.kt:341-379` | 노트·마스터 보기에서 기본 보기로 돌아오는 명령이 없고, 그 상태로 슬라이드쇼가 시작됨 | 보기 모드를 상태로 관리하고 시작 전 기본 보기로 복귀 | ✅ 수정 완료 (2026-12-22) |
 
 ### 묶음 R12 — 데이터·보안·WebDAV·Base
 
@@ -832,7 +850,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 |---|---|---|---|---|
 | A1 ✅ | 높음 | **(완료 2026-12-22)** **UNO 계약표와 테스트**: 원본 `.sdi`에서 명령 이름·지원 앱·인자 이름·타입을 뽑아 테스트 자료로 둔다. 명령 상수, 앱별 메뉴, `LokJson` 타입을 대조하고, `EditorViewModelTest`의 가짜 `postUnoCommand`로 들어온 모든 호출도 대조한다 | R10-1·2·5·6·15·16 | 표는 `core:model`의 `testFixtures`에 둔다(일반 테스트 리소스는 다른 모듈에서 읽을 수 없음). **R10-3·4는 막지 못함.** 차트 명령은 `.sdi`에 없어 예외 목록 필요 |
 | A2 ✅ | 중간 | **(완료 2026-12-22, `EngineCommands`·`UnoCommandPolicy`)** **계산이 있는 명령만 빌더로**: 시트 이동·복제·이름 변경, 열 너비·행 높이, 틀 고정, 레이어, 파일 URL 등 약 12종. 기존 `NativeInsertCommands`를 확장한다. 3개 파일에 흩어진 명령 분류 집합 6개는 `effect`·`dialog`·`allowedReadOnly`를 가진 표 하나로 모은다 | R10-2·3·5 | 인자 있는 32종 전체를 옮기면 단순 전달 계층이 됨(ADR-03). `DataSort` 정책을 바꾸면 `ARCHITECTURE.md` 3.3절도 수정 |
-| A3 | 높음 | **엔진 상태는 엔진에서만 읽기**: ① 이미 오는 `FreezePanesColumn/Row` 상태를 해석하고 추측 갱신 제거 ② `getPartInfo` JNI 연결(숨김·보호·보기 모드) ③ `SheetGeometryData`를 시트별로 저장 | R10-5, R11-1·4·5·8 | ③은 행별로 펼치지 말고 원본처럼 **구간 목록**으로 보관(최대 1,048,576행). `CalcAxisLayoutIndex`도 구간 기반으로 바꿔야 해 별도 작업으로 나눔. 현재 시트 값만 조회됨 |
+| A3 ✅ | 높음 | **(완료 2026-12-22)** **엔진 상태는 엔진에서만 읽기**: ① 이미 오는 `FreezePanesColumn/Row` 상태를 해석하고 추측 갱신 제거 ② `getPartInfo` JNI 연결(숨김·보호·보기 모드) ③ `SheetGeometryData`를 시트별로 저장 | R10-5, R11-1·4·5·8 | ③은 행별로 펼치지 말고 원본처럼 **구간 목록**으로 보관(최대 1,048,576행). `CalcAxisLayoutIndex`도 구간 기반으로 바꿔야 해 별도 작업으로 나눔. 현재 시트 값만 조회됨 |
 | A4 | 중간 | **실패 보고 통일**: `core:common`에 `CoroutineScope.launchReporting(onFailure, onFinally, block)`을 두고 처리 없는 `launch`를 교체. 홈 12곳, Base 5곳, 에디터 13곳(일부는 이미 내부에서 처리) | R12-10·16, R13 오류 문구 | 취소 예외는 다시 던짐. 효과 타입은 기능별로 유지. 업로드 실패(R12-8)는 `WorkInfo` 관찰이 따로 필요 |
 | A5 | 중간 | **작업 사본 공통 부품**: 최근 문서 등록과 권한 해제를 `RecentDocumentsStore`로 모으고, 원본별 대기 작업만 작은 `internal` 클래스로 추출. 최근 목록 확인 3곳은 DAO 단건 조회로 변경 | R12-4·13 | `WorkingCopyCoordinator`와 `OdbWorkingCopyStore`는 잠금 단위와 파일 형식이 달라 **합치지 않음**. 정상 닫기가 아닌 격리·열기 취소에서는 권한을 해제하면 안 됨 |
 
@@ -843,7 +861,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | D1 ✅ | 높음 | **(완료 2026-12-22)** 테스트 fake: connector 12, RecentDocumentDao 5, SessionJournalDao 5, DataStore 4. DER 인증서 빌더 2. `EditorViewModelTest`의 준비 코드 50곳 이상 | `core:data` 테스트 공용 패키지 → `testFixtures`, `EditorFixture`. 테스트 약 -450줄 | 모든 수정의 준비 작업 | 시각 조작·고의 실패·호출 기록용 fake는 유지 |
 | D2 ✅ | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
 | D3 | 중간 | 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
-| D4 | 중간 | 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
+| D4 ✅ | 중간 | **(완료 2026-12-22)** 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
 | D5 | 중간 | ODF ZIP 쓰기 **5곳**, 항목 열거 6곳, 제한 읽기 2곳 | `OdfPackage.writeOdf`, `BoundedZipReader.listEntries` | F1 직후 | OOXML은 `mimetype` 항목이 없어야 함. `.odb`의 스트리밍 복사 유지 |
 | D6 | 중간 | `.odb` 표 변환 2쌍, 속성 정규식 10곳, 폼·보고서 읽기 2벌 | `OdbSerialization.kt`, `OdbContentXml` | R12-15 | 전체 검색·태그 안 검색, 빈 값 허용 여부가 다름 |
 | D7 | 중간 | 홈 문서 생성 3종, 가져오기 2종. 템플릿 경로만 연속 탭 방지가 없음 | `launchCreate`, 기존 `launchReportingFailure` | R12-10, R13 | — |
@@ -860,12 +878,12 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | # | 우선 | 파일 | 분리안 | 시점 |
 |---|---|---|---|---|
 | F1 | 높음 | `DocumentSecurityInspector.kt`(1,256줄) | `OdfArchiveSealer`, `OdfSignatureVerifier`, `StarBasicMacroScanner`(주입하지 않는 `internal object`) | R12-1·3·17 앞 |
-| F2 | 높음 | `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
+| F2 ✅ | 높음 | **(완료 2026-12-22)** `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
 | F3 ✅ | 중간 | **(1차 완료 2026-12-22, `UnoCommand`·`ExportFormat`만)** `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
 | F4 ✅ | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
 | F5 | 중간 | `EditorRoute.kt`(468줄 함수) | ~~`EditorDocumentPickers`~~ ✅(2026-12-22), `EditorCanvasHost` | 캔버스 연결 코드를 고칠 때 |
-| F6 | 중간 | `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
-| F7 | 중간 | `DefaultLokEngineGateway.kt`(883줄) | 파일은 유지. `loadDocument`(142줄)를 둘로 나누고 이벤트 순번 처리만 `LokEventStream`으로 이동 | R11-1·4 앞 |
+| F6 ✅ | 중간 | **(완료 2026-12-22)** `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
+| F7 ✅ | 중간 | **(완료 2026-12-22)** `DefaultLokEngineGateway.kt`(883줄) | 파일은 유지. `loadDocument`(142줄)를 둘로 나누고 이벤트 순번 처리만 `LokEventStream`으로 이동 | R11-1·4 앞 |
 | F8 | 중간 | `OdbSqlEngine.kt`(775줄) | 따옴표 스캐너 5개를 토크나이저 하나로 통합. 전체 재작성은 하지 않음 | R12-11과 함께 |
 | F9 | 중간 | `ImpressSlideshowOverlay.kt`(504줄 함수), `ImpressSlideSorter.kt`(820줄) | 창 효과·외부 화면·조작부 / 폰 막대·썸네일 카드 | R13 슬라이드 항목과 함께 |
 | F10 | 낮음 | `HomeScreen.kt`, `SelectionOverlayCanvas.kt`, Calc 도구막대·시트 탭 | 해당 화면을 고칠 때만 | N3, R13 |
@@ -917,7 +935,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | N10 | **문서의 전체 스타일 선택** | 작음~중간 | 지원: `getCommandValues(".uno:StyleApply")` | Writer·Calc부터. `Commands`·`HeaderFooter` 묶음 제외 | — |
 | N11 | **폰 이름 상자 입력, 함수 추천** | 작음~중간 | 불필요 | 넓은 화면에는 주소 입력이 이미 있음 | R13 함수 마법사 커서 |
 | N12 | **발표 중 슬라이드 점프·화면 가리기** | 작음~중간 | 불필요 | `onGoToSlide`가 이미 있어 격자 UI만 추가. 보기 전환은 R11-8에서 처리 | R11-1 |
-| N13 | **실제로 고정되는 틀 고정, 숨긴 행·열 표시** | 큼 | 지원 | 필요성은 높지만 선행 수정이 많아 순위만 뒤로 둠 | R10-5 → R11-4 → R11-5 |
+| N13 | **실제로 고정되는 틀 고정, 숨긴 행·열 표시** | 작음~중간 | 지원 | 틀 고정은 ✅ R11-5에서 완료(2026-12-22). 숨긴 행·열이 있다는 표시와 다시 표시하기만 남음 | R10-5 → R11-4 → R11-5 |
 | N14 | **Base 실행 취소, CSV 가져오기·내보내기** | 중간 | 불필요 | 실행 취소부터. 내보낼 때 `=`·`+`·`-`·`@`로 시작하는 값 처리 | R10-8·9 |
 | N15 | **Writer 제목 개요 이동** | 중간 | 이동만 지원: `.uno:JumpToMark` | 목록은 임시 ODT에서 읽음. 읽기 전용 허용 목록에 추가 | — |
 | N16 | 템플릿으로 저장, Markdown 내보내기 | 작음 | 지원 | R12-12를 고치지 않으면 만든 템플릿이 모두 결함 경로를 탐 | R12-12 |
@@ -937,7 +955,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 2. **데이터 손실 먼저**: ✅ R10-3·7·8·9 (D2, F4와 함께)
 3. **엔진 명령 정리**: ✅ A1 → ✅ R10-1·2·4·5·6·14~22 → ✅ A2 → ✅ R10-10~13. **묶음 R10 전체 완료**
 4. **효과가 큰 작은 기능**: ✅ N1, ✅ N2, ✅ E2, ✅ E3, ✅ E4
-5. **R11**: F2·F6·F7·D4 → A3
+5. **R11**: ✅ F2·F6·F7·D4 → ✅ A3. **묶음 R11 전체 완료**
 6. **R12**: F1·D5·E9 → A4·A5·D6·D7·F8
 7. **R13**: F9·D8·D9·D10·E8
 8. **나머지**: 기능 N3부터 순위대로, E5 측정 뒤 E6·E7

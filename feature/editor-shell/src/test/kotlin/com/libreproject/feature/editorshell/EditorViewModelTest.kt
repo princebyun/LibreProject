@@ -38,6 +38,7 @@ import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.Twip
@@ -678,26 +679,21 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.ResizeCalcHeader(CalcHeaderAxis.COLUMN, index = 1, newSizeTwips = Twip(1440L)))
         viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.AT_CURSOR))
         runCurrent()
-        assertEquals(1440L, viewModel.uiState.value.calcState.columnWidthTwips(1))
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ColumnWidth:") && "ColumnWidth=UnsignedInt32(value=2540)" in it })
-        assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
-        assertEquals(1, viewModel.uiState.value.calcState.frozenColumnCount)
-        assertEquals(2, viewModel.uiState.value.calcState.frozenRowCount)
+        assertFalse("nothing is frozen before the engine says so", viewModel.uiState.value.calcState.isFrozenPanes)
         assertEquals(freezeCommands(columns = 1, rows = 2), fakeLok.unoLog.filter { it.startsWith(".uno:FreezePanes") })
 
-        // 3. Sheet lifecycle intents (add, rename, duplicate, color, protect, delete)
+        // 3. Sheet lifecycle intents (add, rename, duplicate, color, delete)
         viewModel.onIntent(EditorIntent.AddCalcSheet("Q2_Sales"))
         viewModel.onIntent(EditorIntent.RenameCalcSheet(0, "Overview"))
         viewModel.onIntent(EditorIntent.DuplicateCalcSheet(0))
         viewModel.onIntent(EditorIntent.SetCalcSheetTabColor(0, "#1976D2"))
-        viewModel.onIntent(EditorIntent.ToggleCalcSheetProtection(0))
         viewModel.onIntent(EditorIntent.DeleteCalcSheet(1))
         runCurrent()
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Insert:") && "Q2_Sales" in it })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Name:") && "Overview" in it })
         assertTrue(".uno:Move:${sheetPlacement(index = 2, copy = true)}" in fakeLok.unoLog)
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SetTabBgColor:") })
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Protect:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Remove:") })
 
         // 4. AutoFill drag sends mod=0 vs Range drag sends MOD_SHIFT
@@ -770,14 +766,14 @@ class EditorViewModelTest {
         )
         runCurrent()
 
-        assertTrue(viewModel.uiState.value.impressDrawState.isMasterView)
+        assertEquals(SlideViewMode.MASTER, viewModel.uiState.value.impressDrawState.viewMode)
         assertEquals(EditingContext.MASTER_PAGE, viewModel.uiState.value.activeContext)
         assertTrue(viewModel.uiState.value.impressDrawState.isBezierEditMode)
         assertTrue(viewModel.uiState.value.isGraphicRotateMode)
         assertEquals(listOf("MOVE:0->1"), fakeLok.movePartLog)
         assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:MovePage:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertPage:") })
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SlideMasterPage:") })
+        assertEquals(listOf(SlideViewMode.MASTER), fakeLok.viewModeLog)
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ToggleObjectRotateMode:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:AssignLayout:") && it.contains("WhatLayout") })
         assertTrue(fakeLok.touchLog.any { it == "SELECT_GRAPHIC:END:2400,1200" })
@@ -828,7 +824,10 @@ class EditorViewModelTest {
         assertEquals(4, viewModel.uiState.value.impressDrawState.layers.size)
 
         // 3. Fullscreen Slideshow & External Display Presenter Console (timer, laser/ink mutual exclusion, notes, Back exits)
+        //    The masters are still shown: the show starts once the engine is back at the slides.
         viewModel.onIntent(EditorIntent.StartSlideshow)
+        runCurrent()
+        assertEquals(SlideViewMode.NORMAL, viewModel.uiState.value.impressDrawState.viewMode)
         viewModel.onIntent(EditorIntent.TickSlideshowTimer)
         viewModel.onIntent(EditorIntent.UpdateExternalDisplayName("HDMI-1"))
         viewModel.onIntent(EditorIntent.UpdateSpeakerNotes(0, "Key talking point"))
@@ -1652,6 +1651,11 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.FIRST_ROW))
         runCurrent()
         assertEquals(freezeCommands(columns = 0, rows = 1), fakeLok.unoLog)
+        assertEquals("only the engine's answer counts", 0, viewModel.uiState.value.calcState.frozenRowCount)
+        for ((command, state) in listOf(UnoCommand.CALC_FREEZE_PANES_COLUMN to "0 / 0", UnoCommand.CALC_FREEZE_PANES_ROW to "1 / 0")) {
+            fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), command, state))
+        }
+        runCurrent()
         assertEquals(1, viewModel.uiState.value.calcState.frozenRowCount)
 
         // First column replaces first row instead of adding to it.
@@ -1659,8 +1663,6 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.FIRST_COLUMN))
         runCurrent()
         assertEquals(freezeCommands(columns = 1, rows = 0), fakeLok.unoLog)
-        assertEquals(1, viewModel.uiState.value.calcState.frozenColumnCount)
-        assertEquals(0, viewModel.uiState.value.calcState.frozenRowCount)
 
         // Unfreezing works even when the app did not know the file was opened frozen.
         fakeLok.unoLog.clear()
@@ -1672,6 +1674,96 @@ class EditorViewModelTest {
         runCurrent()
         assertEquals(freezeCommands(columns = 0, rows = 0), fakeLok.unoLog)
         assertFalse(viewModel.uiState.value.calcState.isFrozenPanes)
+    }
+
+    @Test
+    fun unprotectSheet_runsOnlyWhenTheEngineWouldNotAskForAPassword() = runTest(testDispatcher) {
+        val sheets = listOf(
+            DocumentPart(0, "Open", "p0"),
+            DocumentPart(1, "Plain", "p1", isProtected = true),
+            DocumentPart(2, "Secret", "p2", isProtected = true),
+            DocumentPart(3, "Renamed", "p3", isProtected = true),
+        )
+        val book = tempFolder.newFile("protected.ods").apply {
+            writeOds("""<table:table table:name="Plain" table:protected="true"/><table:table table:name="Secret" table:protection-key="YQ=="/>""")
+        }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC, initialParts = sheets)
+        val viewModel = newEditor(book, fakeLok)
+        viewModel.open(book)
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            for ((sheet, message) in listOf(
+                0 to R.string.editor_error_sheet_not_protected,
+                2 to R.string.editor_error_sheet_password,
+                3 to R.string.editor_error_sheet_password,
+            )) {
+                viewModel.onIntent(EditorIntent.UnprotectCalcSheet(sheet))
+                runCurrent()
+                assertEquals(EditorSideEffect.ShowError(message), awaitItem())
+            }
+            assertTrue(fakeLok.unoLog.isEmpty())
+
+            viewModel.onIntent(EditorIntent.UnprotectCalcSheet(1))
+            runCurrent()
+            assertEquals(listOf(".uno:Protect:{Protect=Bool(value=false)}"), fakeLok.unoLog)
+            assertEquals(listOf(1), fakeLok.selectPartLog)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    private fun File.writeOds(tables: String) {
+        val content = """<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" """ +
+            """xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">$tables</office:document-content>"""
+        java.util.zip.ZipOutputStream(outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+            zip.write(content.toByteArray())
+            zip.closeEntry()
+        }
+    }
+
+    @Test
+    fun slideCommandsAndSlideshow_waitForTheSlidesWhileMastersOrNotesAreShown() = runTest(testDispatcher) {
+        val deck = tempFolder.newFile("views.odp").apply { writeText("slides") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        val viewModel = newEditor(deck, fakeLok)
+        viewModel.open(deck)
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.SetSlideViewMode(SlideViewMode.NOTES))
+        runCurrent()
+        assertEquals(SlideViewMode.NOTES, viewModel.uiState.value.impressDrawState.viewMode)
+
+        viewModel.sideEffects.test {
+            for (intent in listOf(
+                EditorIntent.AddSlide,
+                EditorIntent.DuplicateSlide(0),
+                EditorIntent.DeleteSlide(0),
+                EditorIntent.MoveSlide(0, 1),
+                EditorIntent.ToggleHideSlide(0),
+            )) {
+                viewModel.onIntent(intent)
+                runCurrent()
+                assertEquals("$intent", EditorSideEffect.ShowError(R.string.editor_error_not_showing_slides), awaitItem())
+            }
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(fakeLok.unoLog.isEmpty() && fakeLok.movePartLog.isEmpty())
+
+        viewModel.onIntent(EditorIntent.StartSlideshow)
+        assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isActive)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.impressDrawState.slideshow.isActive)
+        assertEquals(listOf(SlideViewMode.NOTES, SlideViewMode.NORMAL), fakeLok.viewModeLog)
+
+        // From the notes the master toggle leads back to the slides, not on to the masters.
+        viewModel.onIntent(EditorIntent.StopSlideshow)
+        viewModel.onIntent(EditorIntent.SetSlideViewMode(SlideViewMode.NOTES))
+        runCurrent()
+        viewModel.onIntent(EditorIntent.ToggleMasterView)
+        runCurrent()
+        assertEquals(SlideViewMode.NORMAL, viewModel.uiState.value.impressDrawState.viewMode)
+        assertEquals(EditingContext.SLIDE_PAGE, viewModel.uiState.value.activeContext)
     }
 
     private fun freezeCommands(columns: Int, rows: Int): List<String> = listOf(
@@ -1761,12 +1853,12 @@ class EditorViewModelTest {
         runCurrent()
         assertEquals("Opening keynote note", viewModel.uiState.value.impressDrawState.slideshow.speakerNotesBySlide[0])
 
-        // EditSlideNotesInDocument exits slideshow and switches LibreOffice Impress to NotesMode.
+        // EditSlideNotesInDocument exits slideshow and shows the notes page of that slide.
         fakeLok.unoLog.clear()
         viewModel.onIntent(EditorIntent.EditSlideNotesInDocument(0))
         runCurrent()
         assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isActive)
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:NotesMode:") })
+        assertEquals(listOf(SlideViewMode.NOTES), fakeLok.viewModeLog)
     }
 
     @Test
@@ -2459,6 +2551,21 @@ class EditorViewModelTest {
             selectPartLog += partIndex
             return Result.success(Unit)
         }
+        val viewModeLog = mutableListOf<SlideViewMode>()
+        override suspend fun setSlideViewMode(sessionId: SessionId, mode: SlideViewMode): Result<Unit> {
+            viewModeLog += mode
+            eventsFlow.emit(
+                LokCallbackEvent.DocumentSizeOrPartsChanged(
+                    sessionId = sessionId,
+                    viewId = ViewId(0),
+                    sizeTwips = TwipRect.A4_PAGE,
+                    currentPart = 0,
+                    parts = initialParts,
+                    slideViewMode = mode,
+                ),
+            )
+            return Result.success(Unit)
+        }
         val movePartLog = mutableListOf<String>()
         override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> {
             movePartLog += "MOVE:$fromIndex->$toIndex"
@@ -2469,7 +2576,7 @@ class EditorViewModelTest {
             formulaLog += "$markup:$redraw"
             return Result.success(Unit)
         }
-        override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
+        override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>) = Unit
         override suspend fun postUnoCommand(sessionId: SessionId, viewId: ViewId, command: UnoCommand, args: Map<String, UnoArgValue>, notifyWhenFinished: Boolean) {
             if (throwOnNextUno) {
                 throwOnNextUno = false

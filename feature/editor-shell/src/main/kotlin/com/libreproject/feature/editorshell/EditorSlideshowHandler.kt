@@ -2,10 +2,13 @@ package com.libreproject.feature.editorshell
 
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.SlideshowState
-import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /** The slideshow and its presenter console: slides, timer, laser pointer, ink and speaker notes. */
 internal class EditorSlideshowHandler(
@@ -80,6 +83,24 @@ internal class EditorSlideshowHandler(
 
     private fun startSlideshow() {
         val session = uiState.value.session ?: return
+        if (uiState.value.impressDrawState.viewMode == SlideViewMode.NORMAL) {
+            showSlides(session)
+            return
+        }
+        // Masters or notes pages are on screen: the show needs the slides, and their list, back first.
+        launchEngine {
+            gateway.setSlideViewMode(session.sessionId, SlideViewMode.NORMAL).getOrThrow()
+            val state = withTimeout(VIEW_SWITCH_TIMEOUT_MS) {
+                uiState.first { state ->
+                    state.session?.sessionId != session.sessionId ||
+                        state.impressDrawState.viewMode == SlideViewMode.NORMAL
+                }
+            }
+            state.session?.takeIf { it.sessionId == session.sessionId }?.let(::showSlides)
+        }
+    }
+
+    private fun showSlides(session: DocumentSession) {
         val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
         val startSlideIdx = visibleSlides.indexOfFirst { it.index == session.currentPartIndex }.coerceAtLeast(0)
         updateSlideshow {
@@ -114,7 +135,7 @@ internal class EditorSlideshowHandler(
         updateSlideshow { it.copy(isActive = false, isTimerRunning = false, laserPoint = null) }
         launchEngine {
             gateway.selectPart(session.sessionId, partIndex).getOrThrow()
-            gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_NOTES_MODE)
+            gateway.setSlideViewMode(session.sessionId, SlideViewMode.NOTES).getOrThrow()
         }
     }
 
@@ -128,5 +149,9 @@ internal class EditorSlideshowHandler(
         if (targetPart != null) {
             launchEngine { gateway.selectPart(session.sessionId, targetPart.index).getOrThrow() }
         }
+    }
+
+    private companion object {
+        const val VIEW_SWITCH_TIMEOUT_MS = 3_000L
     }
 }

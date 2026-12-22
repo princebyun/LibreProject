@@ -182,10 +182,19 @@ fun resolveCalcHandles(
     if (screen.width <= 0f || screen.height <= 0f) return null
     return ResolvedCalcHandles(
         activeBounds = screen,
-        topLeftKnobCenter = Offset(screen.left, screen.top),
-        autoFillKnobCenter = Offset(screen.right, screen.bottom),
+        topLeftKnobCenter = viewportController.knobCenter(activeTwipBounds.x, activeTwipBounds.y),
+        autoFillKnobCenter = viewportController.knobCenter(activeTwipBounds.right, activeTwipBounds.bottom),
     )
 }
+
+/** Screen position of a drag knob; far off screen while its point is scrolled under frozen panes. */
+private fun ViewportController.knobCenter(x: Twip, y: Twip): Offset {
+    if (currentSnapshot().isUnderFrozenPanes(x, y)) return Offset(-OFF_SCREEN_PX, -OFF_SCREEN_PX)
+    val (screenX, screenY) = documentTwipPointToScreenPx(x, y)
+    return Offset(screenX, screenY)
+}
+
+private const val OFF_SCREEN_PX = 100_000f
 
 /**
  * Hit radius for Calc cell handles (AutoFill & top-left range knob), tightened from 28dp so
@@ -350,8 +359,7 @@ fun resolveGraphicHandles(
     val knobs = if (graphic.handles.isNotEmpty()) {
         buildMap(graphic.handles.size) {
             for ((role, point) in graphic.handles) {
-                val (sx, sy) = viewportController.documentTwipPointToScreenPx(point.x, point.y)
-                put(role.toSelectionHandleKind(), Offset(sx, sy))
+                put(role.toSelectionHandleKind(), viewportController.knobCenter(point.x, point.y))
             }
         }
     } else {

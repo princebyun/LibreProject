@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import android.graphics.Bitmap
+import com.libreproject.core.model.CalcSheetGeometry
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -8,6 +9,7 @@ import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -89,6 +91,10 @@ sealed interface LokCallbackEvent {
         val sizeTwips: TwipRect,
         val currentPart: Int,
         val parts: List<DocumentPart>,
+        /** Impress/Draw: whether [parts] are slides, master slides or notes pages. */
+        val slideViewMode: SlideViewMode = SlideViewMode.NORMAL,
+        /** Calc: sizes of [currentPart]; `null` until the engine reported them. */
+        val sheetGeometry: CalcSheetGeometry? = null,
     ) : LokCallbackEvent
 
     data class PasswordRequired(
@@ -160,6 +166,10 @@ interface LokEngineGateway {
     suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> =
         Result.failure(UnsupportedOperationException("movePart not supported"))
 
+    /** Switches an Impress/Draw document between its slides, master slides and notes pages. */
+    suspend fun setSlideViewMode(sessionId: SessionId, mode: SlideViewMode): Result<Unit> =
+        Result.failure(UnsupportedOperationException("setSlideViewMode not supported"))
+
     /**
      * Synchronizes the engine view's tile pixel-to-twip scale (`setClientZoom`) so Calc cell
      * cursors/mouse hits and Writer in-place OLE hit-testing match the client's rendered tile zoom.
@@ -186,7 +196,8 @@ interface LokEngineGateway {
         isSpeculativePrefetch: Boolean = false,
     ): Result<Unit> = Result.failure(UnsupportedOperationException("Software bitmap tile rendering not supported"))
 
-    fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect)
+    /** Drops queued tiles of another zoom and those outside every one of [visibleBounds]. */
+    fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>)
 
     suspend fun postUnoCommand(
         sessionId: SessionId,

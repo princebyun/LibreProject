@@ -71,7 +71,7 @@ fun CalcSheetTabBar(
     onDuplicateSheet: (Int) -> Unit,
     onMoveSheet: (fromIndex: Int, toIndex: Int) -> Unit,
     onSetTabColor: (Int, String?) -> Unit,
-    onToggleProtectSheet: (Int) -> Unit,
+    onUnprotectSheet: (Int) -> Unit,
     onDeleteSheet: (Int) -> Unit,
     modifier: Modifier = Modifier,
     /** Sum and average of the selected cells, at the end of the bar. */
@@ -247,23 +247,15 @@ fun CalcSheetTabBar(
                                     colorTargetPart = part
                                 },
                             )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(
-                                            if (part.isProtected) {
-                                                R.string.suite_calc_sheet_unprotect
-                                            } else {
-                                                R.string.suite_calc_sheet_protect
-                                            },
-                                        ),
-                                    )
-                                },
-                                onClick = {
-                                    menuSheetIndex = null
-                                    onToggleProtectSheet(part.index)
-                                },
-                            )
+                            if (part.isProtected) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.suite_calc_sheet_unprotect)) },
+                                    onClick = {
+                                        menuSheetIndex = null
+                                        onUnprotectSheet(part.index)
+                                    },
+                                )
+                            }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = {
@@ -458,7 +450,7 @@ private fun CalcSheetTabBarPreview() {
             onDuplicateSheet = {},
             onMoveSheet = { _, _ -> },
             onSetTabColor = { _, _ -> },
-            onToggleProtectSheet = {},
+            onUnprotectSheet = {},
             onDeleteSheet = {},
         )
     }

@@ -1,5 +1,6 @@
 package com.libreproject.feature.suite.impress
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -74,6 +75,7 @@ import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.feature.suite.R
 
 /**
@@ -87,7 +89,7 @@ fun ImpressSlideSorterPanel(
     parts: List<DocumentPart>,
     currentPartIndex: Int,
     selectedSlideIndices: Set<Int>,
-    isMasterView: Boolean,
+    viewMode: SlideViewMode,
     isExpanded: Boolean,
     isReadOnly: Boolean,
     onSelectPart: (Int) -> Unit,
@@ -183,14 +185,12 @@ fun ImpressSlideSorterPanel(
 
             if (family == DocumentFamily.IMPRESS && isExpanded) {
                 FilterChip(
-                    selected = isMasterView,
+                    selected = viewMode != SlideViewMode.NORMAL,
                     onClick = onToggleMasterView,
                     leadingIcon = { Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = {
                         Text(
-                            text = stringResource(
-                                if (isMasterView) R.string.suite_impress_master_active else R.string.suite_impress_master_mode,
-                            ),
+                            text = stringResource(viewMode.toggleLabelRes),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -414,7 +414,7 @@ fun ImpressCompactSlidePillBar(
     family: DocumentFamily,
     parts: List<DocumentPart>,
     currentPartIndex: Int,
-    isMasterView: Boolean,
+    viewMode: SlideViewMode,
     isReadOnly: Boolean,
     onSelectPart: (Int) -> Unit,
     onAddSlide: () -> Unit,
@@ -511,9 +511,9 @@ fun ImpressCompactSlidePillBar(
                     Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
                         if (family == DocumentFamily.IMPRESS) {
                             FilterChip(
-                                selected = isMasterView,
+                                selected = viewMode != SlideViewMode.NORMAL,
                                 onClick = onToggleMasterView,
-                                label = { Text(stringResource(R.string.suite_impress_master_mode)) },
+                                label = { Text(stringResource(viewMode.toggleLabelRes)) },
                             )
                         }
                         if (!isReadOnly) {
@@ -580,6 +580,14 @@ fun ImpressCompactSlidePillBar(
         )
     }
 }
+
+/** Names the toggle that opens the masters and, from any other view, leads back to the slides. */
+internal val SlideViewMode.toggleLabelRes: Int
+    @StringRes get() = when (this) {
+        SlideViewMode.NORMAL -> R.string.suite_impress_master_mode
+        SlideViewMode.MASTER -> R.string.suite_impress_master_active
+        SlideViewMode.NOTES -> R.string.suite_impress_notes_active
+    }
 
 @Composable
 private fun SlideDeleteConfirmDialog(
@@ -804,7 +812,7 @@ private fun ImpressSlideSorterExpandedPreview() {
             ),
             currentPartIndex = 1,
             selectedSlideIndices = setOf(1),
-            isMasterView = false,
+            viewMode = SlideViewMode.NORMAL,
             isExpanded = true,
             isReadOnly = false,
             onSelectPart = {},

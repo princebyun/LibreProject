@@ -1,9 +1,12 @@
 package com.libreproject.core.common
 
 import org.w3c.dom.Document
+import org.xml.sax.Attributes
 import org.xml.sax.SAXException
+import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
 import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.SAXParserFactory
 
 /**
  * Shared XML escaping, entity unescaping, and XXE-hardened DOM parsing helpers used across
@@ -67,6 +70,26 @@ object XmlText {
         }
         return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
     }
+
+    /**
+     * Calls [onElement] for every start tag of [bytes] in order, with its local name and attributes,
+     * without building a document: for parts too large for a DOM. Refuses a DOCTYPE like [parseDocument].
+     */
+    fun forEachElement(bytes: ByteArray, onElement: (localName: String, attributes: Attributes) -> Unit) {
+        if (declaresDoctype(bytes)) throw SAXException("XML with a DOCTYPE declaration is not accepted")
+        val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
+        factory.newSAXParser().parse(
+            ByteArrayInputStream(bytes),
+            object : DefaultHandler() {
+                override fun startElement(uri: String?, localName: String, qName: String?, attributes: Attributes) =
+                    onElement(localName, attributes)
+            },
+        )
+    }
+
+    /** The attribute with [localName] in whatever namespace, or `null`. */
+    fun Attributes.byLocalName(localName: String): String? =
+        (0 until length).firstOrNull { getLocalName(it) == localName }?.let(::getValue)
 
     internal fun declaresDoctype(bytes: ByteArray): Boolean {
         val utf16 = bytes.size >= 2 &&

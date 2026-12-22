@@ -70,6 +70,7 @@
     <string name="editor_menu_item_freeze_first_row">첫 행 고정</string>
     <string name="editor_menu_item_freeze_first_col">첫 열 고정</string>
     <string name="editor_menu_item_unfreeze">틀 고정 해제</string>
+    <string name="editor_menu_item_slides_view">기본 보기</string>
     <string name="editor_menu_item_master_view">슬라이드 마스터 보기</string>
     <string name="editor_menu_item_notes_view">발표자 노트 보기</string>
     <string name="editor_menu_item_start_slideshow">슬라이드쇼 시작 (F5)</string>
@@ -154,7 +155,7 @@
     <string name="editor_menu_item_tools_word_count">단어 수…</string>
     <string name="editor_menu_item_tools_autocorrect">자동 고침 옵션…</string>
     <string name="editor_menu_item_tools_mail_merge">편지 병합 마법사…</string>
-    <string name="editor_menu_item_tools_protect_sheet">시트 보호…</string>
+    <string name="editor_menu_item_tools_unprotect_sheet">시트 보호 해제</string>
     <string name="editor_action_zoom_in">확대</string>
     <string name="editor_action_zoom_out">축소</string>
     <string name="editor_action_inspector">문서 속성</string>
@@ -225,6 +226,9 @@
     <string name="editor_error_unknown">알 수 없는 문서 오류입니다.</string>
     <string name="editor_error_with_detail">%1$s (%2$s)</string>
     <string name="editor_error_dialog_unavailable">이 기능의 대화상자는 모바일 편집 엔진에 포함되어 있지 않아 사용할 수 없습니다.</string>
+    <string name="editor_error_sheet_not_protected">보호된 시트가 아닙니다. 시트 보호 설정은 이 앱에서 지원하지 않습니다.</string>
+    <string name="editor_error_sheet_password">암호가 걸려 있거나 암호 여부를 확인할 수 없는 시트라서 보호를 해제할 수 없습니다.</string>
+    <string name="editor_error_not_showing_slides">기본 보기로 돌아간 뒤 사용할 수 있습니다.</string>
     <string name="editor_error_compare_stage">비교할 문서를 준비하지 못했습니다.</string>
     <string name="editor_error_autosave">자동 저장에 실패했습니다.</string>
     <string name="editor_error_save">문서를 저장하지 못했습니다.</string>

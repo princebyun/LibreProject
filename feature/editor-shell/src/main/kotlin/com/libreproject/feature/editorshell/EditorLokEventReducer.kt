@@ -7,6 +7,7 @@ import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.LineSpacing
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.UnoCommand
@@ -92,6 +93,14 @@ internal object EditorLokEventReducer {
                 parts = event.parts,
                 pageOrPartCount = event.parts.size,
             ),
+            calcState = current.calcState.copy(sheetGeometry = event.sheetGeometry),
+            impressDrawState = current.impressDrawState.copy(viewMode = event.slideViewMode),
+            activeContext = when {
+                event.slideViewMode == current.impressDrawState.viewMode -> current.activeContext
+                event.slideViewMode == SlideViewMode.MASTER -> EditingContext.MASTER_PAGE
+                current.session?.family == DocumentFamily.DRAW -> EditingContext.DRAW_SHAPE
+                else -> EditingContext.SLIDE_PAGE
+            },
         )
         is LokCallbackEvent.UnoStateChanged -> applyUnoState(current, event.command, event.rawStateValue)
         is LokCallbackEvent.JsDialogUpdated -> {

@@ -18,6 +18,13 @@ private class TileInvalidation(val sequence: Long, val partIndex: Int, val dirty
 
 private const val MAX_TRACKED_INVALIDATIONS = 64
 
+/** Twips one tile of [tilePx] covers: with [tilePx] the scale the engine is told to lay out for. */
+internal fun clientZoomTileTwips(tilePx: Int, snapshot: ViewportSnapshot): Int =
+    TwipConverter.pxToTwip(tilePx.toDouble(), snapshot.dpi, snapshot.zoomMilli)
+        .value
+        .coerceIn(1L, Int.MAX_VALUE.toLong())
+        .toInt()
+
 internal enum class TileRenderOutcome {
     COMMITTED,
     STALE,
@@ -109,7 +116,7 @@ internal class TileRenderScheduler(
     @Volatile private var session: DocumentSession,
     @Volatile private var viewportController: ViewportController,
     private val executor: TileRenderExecutor,
-    private val cancelPendingTiles: (SessionId, Int, TwipRect) -> Unit,
+    private val cancelPendingTiles: (SessionId, Int, List<TwipRect>) -> Unit,
     private val scope: CoroutineScope,
     private val onTilesVisualChanged: () -> Unit,
     private val onClientZoomChanged: (SessionId, tilePx: Int, tileTwips: Int) -> Unit = { _, _, _ -> },
@@ -135,7 +142,7 @@ internal class TileRenderScheduler(
     private var active = true
 
     private var lastCancelledZoomMilli: Int = -1
-    private var lastCancelledPrefetchBounds: TwipRect = TwipRect.EMPTY
+    private var lastCancelledPrefetchBounds: List<TwipRect> = emptyList()
     private var lastSentClientZoomTilePx: Int = -1
     private var lastSentClientZoomTileTwips: Int = -1
     private var lastSentVisibleArea: TwipRect = TwipRect.EMPTY
@@ -223,7 +230,7 @@ internal class TileRenderScheduler(
             syncClientZoomAndVisibleArea(snap)
         }
         // Keep the 1-tile prefetch ring alive while panning so prefetched tiles are not cancelled every frame.
-        val prefetchBounds = viewportController.prefetchDocumentTwipRect(ringTiles = 1)
+        val prefetchBounds = viewportController.prefetchDocumentTwipRects(ringTiles = 1)
         if (snap.zoomMilli != lastCancelledZoomMilli || prefetchBounds != lastCancelledPrefetchBounds) {
             lastCancelledZoomMilli = snap.zoomMilli
             lastCancelledPrefetchBounds = prefetchBounds
@@ -235,10 +242,7 @@ internal class TileRenderScheduler(
 
     private fun syncClientZoomAndVisibleArea(snap: ViewportSnapshot) {
         val tilePx = viewportController.tileSizePx.coerceAtLeast(1)
-        val tileTwips = TwipConverter.pxToTwip(tilePx.toDouble(), snap.dpi, snap.zoomMilli)
-            .value
-            .coerceIn(1L, Int.MAX_VALUE.toLong())
-            .toInt()
+        val tileTwips = clientZoomTileTwips(tilePx, snap)
         if (tilePx != lastSentClientZoomTilePx || tileTwips != lastSentClientZoomTileTwips) {
             lastSentClientZoomTilePx = tilePx
             lastSentClientZoomTileTwips = tileTwips
@@ -412,7 +416,7 @@ internal class TileRenderScheduler(
     private fun isCurrentlyVisible(key: TileKey): Boolean {
         val snap = viewportController.currentSnapshot()
         if (key.partIndex != snap.partIndex || key.zoomMilli != snap.zoomMilli) return false
-        return key.tileTwipRect.intersects(viewportController.visibleDocumentTwipRect())
+        return viewportController.isVisible(key.tileTwipRect)
     }
 
     private fun invalidatedSince(sequence: Long, key: TileKey): Boolean = synchronized(invalidationLock) {

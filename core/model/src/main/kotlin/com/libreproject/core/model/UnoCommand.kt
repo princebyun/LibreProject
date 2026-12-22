@@ -134,7 +134,6 @@ value class UnoCommand(val command: String) {
         val IMPRESS_SHOW_SLIDE = UnoCommand(".uno:ShowSlide")
         val IMPRESS_SLIDE_MASTER_PAGE = UnoCommand(".uno:SlideMasterPage")
         val IMPRESS_NORMAL_VIEW = UnoCommand(".uno:NormalMultiPaneGUI")
-        val IMPRESS_NOTES_MODE = UnoCommand(".uno:NotesMode")
         val IMPRESS_ASSIGN_LAYOUT = UnoCommand(".uno:AssignLayout")
         val IMPRESS_CUSTOM_ANIMATION = UnoCommand(".uno:CustomAnimation")
         val IMPRESS_SLIDE_TRANSITION = UnoCommand(".uno:SlideChangeWindow")

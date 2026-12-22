@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.update
 internal class EditorCalcHandler(
     host: EditorHost,
     markModified: () -> Unit,
+    private val workingCopyCoordinator: WorkingCopyCoordinator,
 ) : EditorDomainHandler(host, markModified) {
 
     private val typingTracker = CellTypingTracker()
@@ -57,7 +59,9 @@ internal class EditorCalcHandler(
                     )
                 }
             }
-            is EditorIntent.ResizeCalcHeader -> resizeHeader(intent)
+            // The engine reports the sizes it settled on; the headers follow those.
+            is EditorIntent.ResizeCalcHeader ->
+                editUno(EngineCommands.resizeHeader(intent.axis, intent.index, intent.newSizeTwips))
             is EditorIntent.SelectCalcHeader -> {
                 val rangeAddress = when (intent.axis) {
                     CalcHeaderAxis.COLUMN -> {
@@ -95,15 +99,7 @@ internal class EditorCalcHandler(
             is EditorIntent.SetCalcSheetTabColor -> {
                 editUnoOnPart(intent.partIndex, EngineCommands.sheetTabColor(intent.colorHex))
             }
-            is EditorIntent.ToggleCalcSheetProtection -> {
-                val session = editableSession() ?: return
-                val targetPart = session.parts.getOrNull(intent.partIndex) ?: return
-                editUnoOnPart(
-                    intent.partIndex,
-                    UnoCommand.CALC_PROTECT_SHEET,
-                    mapOf("Protect" to UnoArgValue.Bool(!targetPart.isProtected)),
-                )
-            }
+            is EditorIntent.UnprotectCalcSheet -> unprotectSheet(intent.partIndex)
             is EditorIntent.DeleteCalcSheet -> {
                 val session = editableSession() ?: return
                 if (session.parts.size <= 1) return
@@ -194,16 +190,28 @@ internal class EditorCalcHandler(
         }
     }
 
-    private fun resizeHeader(intent: EditorIntent.ResizeCalcHeader) {
-        if (editableSession() == null) return
-        val sizeTwips = intent.newSizeTwips.value
-        updateCalc { calc ->
-            when (intent.axis) {
-                CalcHeaderAxis.COLUMN -> calc.copy(columnWidthsTwips = calc.columnWidthsTwips + (intent.index to sizeTwips))
-                CalcHeaderAxis.ROW -> calc.copy(rowHeightsTwips = calc.rowHeightsTwips + (intent.index to sizeTwips))
-            }
+    /**
+     * Lifts the protection of a sheet that has no password. With one the engine would open its
+     * password dialog, so the working copy is asked first; a sheet it does not name (added or
+     * renamed since the last checkpoint) only passes when no sheet has a password.
+     */
+    private fun unprotectSheet(partIndex: Int) {
+        val session = editableSession() ?: return
+        val sheet = session.parts.getOrNull(partIndex) ?: return
+        if (!sheet.isProtected) {
+            emitError(R.string.editor_error_sheet_not_protected)
+            return
         }
-        editUno(EngineCommands.resizeHeader(intent.axis, intent.index, intent.newSizeTwips))
+        launchEngine {
+            val passwords = workingCopyCoordinator.readSheetPasswords(session.workingFilePath)
+            if (passwords == null || (true in passwords.values && passwords[sheet.name] != false)) {
+                emitError(R.string.editor_error_sheet_password)
+                return@launchEngine
+            }
+            val current = editableSession()?.takeIf { it.sessionId == session.sessionId } ?: return@launchEngine
+            if (current.parts.getOrNull(partIndex)?.name != sheet.name) return@launchEngine
+            editUnoOnPart(partIndex, UnoCommand.CALC_PROTECT_SHEET, mapOf("Protect" to UnoArgValue.Bool(false)))
+        }
     }
 
     private fun freezePanes(mode: CalcFreezeMode) {
@@ -219,8 +227,8 @@ internal class EditorCalcHandler(
         if (mode == CalcFreezeMode.AT_CURSOR && columns == 0 && rows == 0) return
 
         launchEngine {
+            // What is frozen now comes back as `.uno:FreezePanesColumn`/`Row` states.
             for (call in EngineCommands.freezePanes(columns, rows)) gateway.postUnoCall(session, call)
         }
-        updateCalc { it.withFrozenPanes(columns, rows) }
     }
 }

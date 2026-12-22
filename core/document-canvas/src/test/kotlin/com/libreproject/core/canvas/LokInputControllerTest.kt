@@ -632,7 +632,7 @@ class LokInputControllerTest {
         override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
         override suspend fun closeSession(sessionId: SessionId) = Unit
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
-        override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit
+        override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>) = Unit
 
         override suspend fun postUnoCommand(
             sessionId: SessionId,

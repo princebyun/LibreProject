@@ -36,6 +36,7 @@ import com.libreproject.core.canvas.rememberCanvasInputBridge
 import com.libreproject.core.canvas.rememberViewportController
 import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
@@ -252,6 +253,8 @@ fun EditorRoute(
                     onCommentPinClick = { comment ->
                         viewModel.onIntent(EditorIntent.SelectComment(comment.id))
                     },
+                    // Masters have no comments, and on a notes page the slide's positions mean nothing.
+                    showCommentPins = uiState.impressDrawState.viewMode == SlideViewMode.NORMAL,
                     calcState = if (session.family == DocumentFamily.CALC) uiState.calcState else null,
                     onCalcHeaderResize = { axis, index, newSizeTwips ->
                         viewModel.onIntent(EditorIntent.ResizeCalcHeader(axis, index, newSizeTwips))

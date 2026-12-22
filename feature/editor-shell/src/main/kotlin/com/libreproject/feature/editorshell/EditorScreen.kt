@@ -129,7 +129,7 @@ fun EditorScreen(
             LibreMenuAction.DuplicateCurrentSlide -> session?.let { onIntent(EditorIntent.DuplicateSlide(it.currentPartIndex)) }
             LibreMenuAction.DeleteCurrentSlide -> session?.let { onIntent(EditorIntent.DeleteSlide(it.currentPartIndex)) }
             LibreMenuAction.ToggleHideCurrentSlide -> session?.let { onIntent(EditorIntent.ToggleHideSlide(it.currentPartIndex)) }
-            LibreMenuAction.ToggleMasterView -> onIntent(EditorIntent.ToggleMasterView)
+            is LibreMenuAction.SlideView -> onIntent(EditorIntent.SetSlideViewMode(action.mode))
             LibreMenuAction.ToggleBezierMode -> onIntent(EditorIntent.ToggleBezierMode)
             LibreMenuAction.ToggleObjectRotateMode -> onIntent(EditorIntent.ToggleObjectRotateMode)
             LibreMenuAction.StartSlideshow -> onIntent(EditorIntent.StartSlideshow)
@@ -137,8 +137,8 @@ fun EditorScreen(
             LibreMenuAction.OpenHyperlinkDialog -> dialogs.showHyperlinkDialog = true
             LibreMenuAction.OpenSpecialCharacterDialog -> dialogs.showSpecialCharacterDialog = true
             LibreMenuAction.OpenBookmarkDialog -> dialogs.showBookmarkDialog = true
-            LibreMenuAction.ToggleCurrentSheetProtection ->
-                session?.let { onIntent(EditorIntent.ToggleCalcSheetProtection(it.currentPartIndex)) }
+            LibreMenuAction.UnprotectCurrentSheet ->
+                session?.let { onIntent(EditorIntent.UnprotectCalcSheet(it.currentPartIndex)) }
         }
     }
 

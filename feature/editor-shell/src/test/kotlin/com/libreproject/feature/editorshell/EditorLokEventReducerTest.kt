@@ -1,6 +1,8 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.lok.LokCallbackEvent
+import com.libreproject.core.model.CalcSheetGeometry
+import com.libreproject.core.model.CalcSizeSpan
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.EditingContext
@@ -11,6 +13,7 @@ import com.libreproject.core.model.JsWidgetNode
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -29,6 +32,25 @@ class EditorLokEventReducerTest {
     private val sessionId = SessionId("s")
     private val viewId = ViewId(0)
     private val rect = TwipRect(Twip(0), Twip(0), Twip(100), Twip(100))
+
+    @Test
+    fun `sheet sizes and slide view are taken from the engine as reported`() {
+        val geometry = CalcSheetGeometry(columns = listOf(CalcSizeSpan(9, 100L)), rows = listOf(CalcSizeSpan(9, 50L)))
+        val event = LokCallbackEvent.DocumentSizeOrPartsChanged(
+            sessionId, viewId, rect, currentPart = 0, parts = emptyList(),
+            slideViewMode = SlideViewMode.MASTER, sheetGeometry = geometry,
+        )
+        val reduced = EditorLokEventReducer.reduce(EditorUiState(), event)
+        assertEquals(geometry, reduced.calcState.sheetGeometry)
+        assertEquals(SlideViewMode.MASTER, reduced.impressDrawState.viewMode)
+        assertEquals(EditingContext.MASTER_PAGE, reduced.activeContext)
+
+        // Without a view change the context the user is in stays.
+        val inText = reduced.copy(activeContext = EditingContext.DRAW_SHAPE)
+        assertEquals(EditingContext.DRAW_SHAPE, EditorLokEventReducer.reduce(inText, event).activeContext)
+        // Another sheet without sizes: not those of the sheet before.
+        assertNull(EditorLokEventReducer.reduce(reduced, event.copy(sheetGeometry = null)).calcState.sheetGeometry)
+    }
 
     @Test
     fun `cell cursor keeps the formula being typed while editing`() {

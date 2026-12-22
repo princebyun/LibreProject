@@ -1,11 +1,16 @@
 package com.libreproject.core.canvas
 
 import com.libreproject.core.common.TwipConverter
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcHeaderEntry
+import com.libreproject.core.model.CalcSheetGeometry
+import com.libreproject.core.model.CalcSizeSpan
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** Largest share of the narrower header beside a divider that the divider's grab zone may cover. */
 const val CALC_DIVIDER_SLOP_FRACTION = 0.25f
@@ -15,8 +20,6 @@ const val CALC_COLUMN_HEADER_HEIGHT_DP = 26f
 
 /** Width of the row header strip (`1, 2, 3...`) along the left of the sheet. */
 const val CALC_ROW_HEADER_WIDTH_DP = 44f
-
-internal const val MAX_CALC_INDEX = 1_048_575
 
 /** The part of the header frame a touch starts in. */
 enum class CalcHeaderTouchRegion { SELECT_ALL_CORNER, COLUMN_HEADER, ROW_HEADER }
@@ -145,162 +148,180 @@ internal fun planCalcHeaderLabels(
 }
 
 /**
- * Sorted prefix-sum index over customized Calc column widths or row heights.
- * Enables `O(log K)` start-twip lookups and `O(log K)` first-visible-index binary search
- * instead of `O(rows)` linear scans on every draw frame.
+ * Start and size of every column (or row) of a sheet, from the engine's list of equal-size [spans]:
+ * lookups are binary searches over the spans, however many rows the sheet has.
+ *
+ * The engine places cells on whole pixels: each size is cut down to pixels at [pixelsPerTwip] before
+ * it is added up, so plain sums of twips drift away from the painted grid. `1.0` keeps the twips.
  */
 internal class CalcAxisLayoutIndex(
-    val defaultSizeTwips: Long,
-    customSizesTwips: Map<Int, Long>,
+    axis: CalcHeaderAxis,
+    spans: List<CalcSizeSpan>,
+    private val pixelsPerTwip: Double = 1.0,
 ) {
-    private val customIndices: IntArray
-    private val customSizes: LongArray
-    private val prefixDeltas: LongArray
+    private val lastIndices = IntArray(spans.size) { spans[it].lastIndex }
+    private val sizesPx = LongArray(spans.size) { position ->
+        val twips = spans[position].sizeTwips
+        val px = (twips * pixelsPerTwip).toLong()
+        // A shown column never vanishes, however far the sheet is zoomed out; rows may.
+        if (axis == CalcHeaderAxis.COLUMN && twips > 0L) px.coerceAtLeast(1L) else px
+    }
+    private val startsPx = LongArray(spans.size + 1)
+
+    val lastIndex: Int = lastIndices.lastOrNull() ?: -1
 
     init {
-        val sorted = customSizesTwips.entries
-            .filter { it.key in 0..MAX_CALC_INDEX }
-            .sortedBy { it.key }
-        val n = sorted.size
-        customIndices = IntArray(n)
-        customSizes = LongArray(n)
-        prefixDeltas = LongArray(n + 1)
-        var acc = 0L
-        for (i in 0 until n) {
-            val idx = sorted[i].key
-            val size = sorted[i].value.coerceAtLeast(0L)
-            customIndices[i] = idx
-            customSizes[i] = size
-            acc += (size - defaultSizeTwips)
-            prefixDeltas[i + 1] = acc
+        for (position in spans.indices) {
+            val count = lastIndices[position] - firstIndexOf(position) + 1L
+            startsPx[position + 1] = startsPx[position] + count * sizesPx[position]
         }
     }
 
-    fun sizeOf(index: Int): Long {
-        if (customIndices.isEmpty()) return defaultSizeTwips
-        val pos = customIndices.binarySearch(index)
-        return if (pos >= 0) customSizes[pos] else defaultSizeTwips
+    private fun firstIndexOf(position: Int): Int = if (position == 0) 0 else lastIndices[position - 1] + 1
+
+    private fun spanOf(index: Int): Int {
+        val found = lastIndices.binarySearch(index)
+        return if (found >= 0) found else -found - 1
     }
 
-    /** Cumulative start twip coordinate of [index] in `O(log K)` (`O(1)` when no custom sizes). */
     fun startTwipOf(index: Int): Long {
-        if (index <= 0) return 0L
-        val base = index.toLong() * defaultSizeTwips
-        if (customIndices.isEmpty()) return base.coerceAtLeast(0L)
-        val rawPos = customIndices.binarySearch(index)
-        val countBefore = if (rawPos >= 0) rawPos else -rawPos - 1
-        return (base + prefixDeltas[countBefore]).coerceAtLeast(0L)
+        val position = spanOf(index.coerceAtLeast(0))
+        val px = if (position == lastIndices.size) {
+            startsPx[position]
+        } else {
+            startsPx[position] + (index.coerceAtLeast(0) - firstIndexOf(position)) * sizesPx[position]
+        }
+        return (px / pixelsPerTwip).roundToLong()
     }
 
-    /**
-     * Binary-searches the smallest header index in `0..MAX_CALC_INDEX` whose trailing edge
-     * (`startTwipOf(idx) + sizeOf(idx)`) is strictly greater than [visibleStartTwips].
-     * Runs in `O(log MAX_CALC_INDEX * log K)` (<= 20 steps), completely independent of row count.
-     */
+    /** The first shown index from [index] on, past hidden ones; beyond [lastIndex] when none is left. */
+    fun nextShownIndex(index: Int): Int {
+        var position = spanOf(index)
+        if (position < sizesPx.size && sizesPx[position] > 0L) return index
+        while (position < sizesPx.size && sizesPx[position] == 0L) position++
+        return if (position < sizesPx.size) firstIndexOf(position) else lastIndex + 1
+    }
+
+    /** The first shown index that ends after [visibleStartTwips]; the last index when all end before. */
     fun firstVisibleIndex(visibleStartTwips: Long): Int {
-        if (visibleStartTwips <= 0L) {
-            var idx = 0
-            while (idx < MAX_CALC_INDEX && sizeOf(idx) == 0L) idx++
-            return idx
-        }
-        if (customIndices.isEmpty()) {
-            return (visibleStartTwips / defaultSizeTwips).toInt().coerceIn(0, MAX_CALC_INDEX)
-        }
         var low = 0
-        var high = MAX_CALC_INDEX
+        var high = lastIndex.coerceAtLeast(0)
         while (low < high) {
             val mid = (low + high) ushr 1
-            val end = startTwipOf(mid) + sizeOf(mid)
-            if (end > visibleStartTwips) {
-                high = mid
-            } else {
-                low = mid + 1
-            }
+            if (startTwipOf(mid + 1) > visibleStartTwips.coerceAtLeast(0L)) high = mid else low = mid + 1
         }
         return low
     }
 }
 
-/**
- * Computes the cumulative start twip coordinate of header [index] in O(log K) via prefix sums.
- */
-fun computeCalcHeaderStartTwip(
-    index: Int,
-    defaultSizeTwips: Long,
-    customSizesTwips: Map<Int, Long>,
-): Long {
-    if (index <= 0) return 0L
-    var offset = index.toLong() * defaultSizeTwips
-    for ((customIdx, customSize) in customSizesTwips) {
-        if (customIdx in 0 until index) {
-            offset += (customSize - defaultSizeTwips)
+/** Where the columns and rows of one sheet lie at the current zoom. Main thread only. */
+internal class CalcSheetLayout(private val geometry: CalcSheetGeometry?) {
+    class Scaled(val columns: CalcAxisLayoutIndex, val rows: CalcAxisLayoutIndex) {
+        fun of(axis: CalcHeaderAxis): CalcAxisLayoutIndex = if (axis == CalcHeaderAxis.COLUMN) columns else rows
+    }
+
+    private var pixelsPerTwip = 0.0
+    private var scaled: Scaled? = null
+
+    fun at(viewportController: ViewportController): Scaled {
+        // Without reported sizes the default grid is an estimate anyway: no point in rounding it.
+        val scale = if (geometry == null) 1.0 else enginePixelsPerTwip(viewportController)
+        return scaled?.takeIf { pixelsPerTwip == scale } ?: Scaled(
+            columns = CalcAxisLayoutIndex(CalcHeaderAxis.COLUMN, geometry?.columns ?: DEFAULT_COLUMNS, scale),
+            rows = CalcAxisLayoutIndex(CalcHeaderAxis.ROW, geometry?.rows ?: DEFAULT_ROWS, scale),
+        ).also {
+            pixelsPerTwip = scale
+            scaled = it
         }
     }
-    return offset.coerceAtLeast(0L)
+
+    fun cellRect(cell: CalcCell, viewportController: ViewportController): TwipRect {
+        val layout = at(viewportController)
+        val x = layout.columns.startTwipOf(cell.column)
+        val y = layout.rows.startTwipOf(cell.row)
+        return TwipRect(
+            x = Twip(x),
+            y = Twip(y),
+            width = Twip(layout.columns.startTwipOf(cell.column + 1) - x),
+            height = Twip(layout.rows.startTwipOf(cell.row + 1) - y),
+        )
+    }
+
+    /** Tells [viewportController] which part of the sheet [calcState] keeps in place. */
+    fun applyFrozenPanes(calcState: CalcSpreadsheetState, viewportController: ViewportController) {
+        val layout = at(viewportController)
+        viewportController.setFrozenArea(
+            width = Twip(layout.columns.startTwipOf(calcState.frozenColumnCount)),
+            height = Twip(layout.rows.startTwipOf(calcState.frozenRowCount)),
+        )
+    }
+
+    private companion object {
+        val DEFAULT_COLUMNS = listOf(
+            CalcSizeSpan(CalcSpreadsheetState.LAST_COLUMN_INDEX, CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS),
+        )
+        val DEFAULT_ROWS = listOf(
+            CalcSizeSpan(CalcSpreadsheetState.LAST_ROW_INDEX, CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS),
+        )
+    }
+}
+
+/** The scale the engine lays cells out with: what [TileRenderScheduler] last sent as the client zoom. */
+private fun enginePixelsPerTwip(viewportController: ViewportController): Double {
+    val snapshot = viewportController.currentSnapshot()
+    return viewportController.tileSizePx.toDouble() / clientZoomTileTwips(viewportController.tileSizePx, snapshot)
 }
 
 /**
  * Computes strictly the visible column or row headers intersecting [viewportController]'s
  * current visible document rectangle.
  */
-fun computeVisibleCalcHeaders(
+internal fun computeVisibleCalcHeaders(
     axis: CalcHeaderAxis,
     calcState: CalcSpreadsheetState,
     viewportController: ViewportController,
-    maxVisibleCount: Int = 160,
-): List<CalcHeaderEntry> {
-    val defaultSize = when (axis) {
-        CalcHeaderAxis.COLUMN -> CalcSpreadsheetState.DEFAULT_COLUMN_WIDTH_TWIPS
-        CalcHeaderAxis.ROW -> CalcSpreadsheetState.DEFAULT_ROW_HEIGHT_TWIPS
-    }
-    val customSizes = when (axis) {
-        CalcHeaderAxis.COLUMN -> calcState.columnWidthsTwips
-        CalcHeaderAxis.ROW -> calcState.rowHeightsTwips
-    }
-    return computeVisibleCalcHeaders(
-        axis = axis,
-        layoutIndex = CalcAxisLayoutIndex(defaultSize, customSizes),
-        viewportController = viewportController,
-        maxVisibleCount = maxVisibleCount,
-    )
-}
+): List<CalcHeaderEntry> = computeVisibleCalcHeaders(
+    axis = axis,
+    layoutIndex = CalcSheetLayout(calcState.sheetGeometry).at(viewportController).of(axis),
+    viewportController = viewportController,
+)
 
+/** The shown headers in the frozen area, if any, followed by those in the scrolled one. */
 internal fun computeVisibleCalcHeaders(
     axis: CalcHeaderAxis,
     layoutIndex: CalcAxisLayoutIndex,
     viewportController: ViewportController,
     maxVisibleCount: Int = 160,
 ): List<CalcHeaderEntry> {
+    val snapshot = viewportController.currentSnapshot()
     val visibleRect = viewportController.visibleDocumentTwipRect()
-    val defaultSize = layoutIndex.defaultSizeTwips
-    val visibleStart = when (axis) {
-        CalcHeaderAxis.COLUMN -> visibleRect.x.value.coerceAtLeast(0L)
-        CalcHeaderAxis.ROW -> visibleRect.y.value.coerceAtLeast(0L)
+    val isColumn = axis == CalcHeaderAxis.COLUMN
+    val visibleStart = (if (isColumn) visibleRect.x else visibleRect.y).value.coerceAtLeast(0L)
+    val visibleEnd = (if (isColumn) visibleRect.right else visibleRect.bottom).value
+    val frozenPx = if (isColumn) snapshot.frozenWidthPx else snapshot.frozenHeightPx
+    val frozenEnd = when {
+        frozenPx <= 0f -> 0L
+        isColumn -> snapshot.frozenWidthTwips.value
+        else -> snapshot.frozenHeightTwips.value
     }
-    val visibleEnd = when (axis) {
-        CalcHeaderAxis.COLUMN -> visibleRect.right.value.coerceAtLeast(visibleStart + defaultSize)
-        CalcHeaderAxis.ROW -> visibleRect.bottom.value.coerceAtLeast(visibleStart + defaultSize)
-    }
-
-    var idx = layoutIndex.firstVisibleIndex(visibleStart)
-    var cursor = layoutIndex.startTwipOf(idx)
 
     val result = ArrayList<CalcHeaderEntry>(32)
-    while (cursor <= visibleEnd && idx <= MAX_CALC_INDEX && result.size < maxVisibleCount) {
-        val size = layoutIndex.sizeOf(idx)
-        val label = when (axis) {
-            CalcHeaderAxis.COLUMN -> CalcSpreadsheetState.columnIndexToLabel(idx)
-            CalcHeaderAxis.ROW -> (idx + 1).toString()
+    fun addHeaders(from: Int, endTwips: Long) {
+        var index = layoutIndex.nextShownIndex(from)
+        while (index <= layoutIndex.lastIndex && result.size < maxVisibleCount) {
+            val start = layoutIndex.startTwipOf(index)
+            if (start >= endTwips) return
+            result += CalcHeaderEntry(
+                index = index,
+                label = if (isColumn) CalcSpreadsheetState.columnIndexToLabel(index) else (index + 1).toString(),
+                startTwip = Twip(start),
+                sizeTwip = Twip(layoutIndex.startTwipOf(index + 1) - start),
+            )
+            index = layoutIndex.nextShownIndex(index + 1)
         }
-        result += CalcHeaderEntry(
-            index = idx,
-            label = label,
-            startTwip = Twip(cursor),
-            sizeTwip = Twip(size),
-        )
-        cursor += size
-        idx += 1
     }
+    if (frozenEnd > 0L) addHeaders(from = 0, endTwips = frozenEnd)
+    addHeaders(from = layoutIndex.firstVisibleIndex(visibleStart + frozenEnd), endTwips = visibleEnd + 1L)
     return result
 }
 
@@ -318,9 +339,9 @@ internal fun twipToAxisScreenPx(
     snapshot: ViewportSnapshot,
 ): Float = when (axis) {
     CalcHeaderAxis.COLUMN ->
-        TwipConverter.twipToPx(twip, snapshot.dpi, snapshot.zoomMilli) - snapshot.scrollXPx + snapshot.contentInsetLeftPx
+        snapshot.toScreenX(TwipConverter.twipToPx(twip, snapshot.dpi, snapshot.zoomMilli))
     CalcHeaderAxis.ROW ->
-        TwipConverter.twipToPx(twip, snapshot.dpi, snapshot.zoomMilli) - snapshot.scrollYPx + snapshot.contentInsetTopPx
+        snapshot.toScreenY(TwipConverter.twipToPx(twip, snapshot.dpi, snapshot.zoomMilli))
 }
 
 /**

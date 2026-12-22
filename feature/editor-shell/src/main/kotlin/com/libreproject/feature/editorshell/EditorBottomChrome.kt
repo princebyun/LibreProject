@@ -141,7 +141,7 @@ internal fun EditorBottomChrome(
                     onDuplicateSheet = { idx -> onIntent(EditorIntent.DuplicateCalcSheet(idx)) },
                     onMoveSheet = { from, to -> onIntent(EditorIntent.MoveCalcSheet(from, to)) },
                     onSetTabColor = { idx, hex -> onIntent(EditorIntent.SetCalcSheetTabColor(idx, hex)) },
-                    onToggleProtectSheet = { idx -> onIntent(EditorIntent.ToggleCalcSheetProtection(idx)) },
+                    onUnprotectSheet = { idx -> onIntent(EditorIntent.UnprotectCalcSheet(idx)) },
                     onDeleteSheet = { idx -> onIntent(EditorIntent.DeleteCalcSheet(idx)) },
                     // A single cell already shows its value in the formula bar.
                     selectionSummary = uiState.calcState.selectionSummary
@@ -153,7 +153,7 @@ internal fun EditorBottomChrome(
                     family = session.family,
                     parts = session.parts,
                     currentPartIndex = session.currentPartIndex,
-                    isMasterView = uiState.impressDrawState.isMasterView,
+                    viewMode = uiState.impressDrawState.viewMode,
                     isReadOnly = session.isReadOnly,
                     onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
                     onAddSlide = { onIntent(EditorIntent.AddSlide) },

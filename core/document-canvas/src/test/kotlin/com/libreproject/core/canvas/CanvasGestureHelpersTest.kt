@@ -47,7 +47,7 @@ class CanvasGestureHelpersTest {
             setZoomMilli(1000)
         }
         // Column B is 300 twips = 30 px wide at 144 dpi and 100 %.
-        val calcState = CalcSpreadsheetState(columnWidthsTwips = mapOf(1 to 300L))
+        val calcState = CalcSpreadsheetState(sheetGeometry = sheetGeometry(columns = mapOf(1 to 300L)))
         val columns = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, calcState, controller)
         val columnB = columns.first { it.index == 1 }
         val bEndPx = controller.documentTwipPointToScreenPx(

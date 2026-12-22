@@ -1,5 +1,6 @@
 package com.libreproject.core.canvas
 
+import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
@@ -13,14 +14,14 @@ import org.junit.Test
 class CanvasR4EnhancementsTest {
 
     @Test
-    fun viewportController_prefetchDocumentTwipRect_expandsByOneTileRingAndClampsAtZero() {
+    fun viewportController_prefetchDocumentTwipRects_expandsByOneTileRingAndClampsAtZero() {
         val controller = ViewportController(dpi = 96f, tileSizePx = 256)
         controller.updateViewportSize(512, 512, fitWidthIfUnset = false)
         controller.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(40_000L), Twip(40_000L)), partIndex = 0)
         controller.panBy(deltaXPx = -512f, deltaYPx = -512f)
 
         val visible = controller.visibleDocumentTwipRect()
-        val prefetch = controller.prefetchDocumentTwipRect(ringTiles = 1)
+        val prefetch = controller.prefetchDocumentTwipRects(ringTiles = 1).single()
         assertTrue(prefetch.x.value < visible.x.value)
         assertTrue(prefetch.y.value < visible.y.value)
         assertTrue(prefetch.right.value > visible.right.value)
@@ -28,7 +29,7 @@ class CanvasR4EnhancementsTest {
 
         // At scroll (0, 0), origin clamps cleanly at 0 without going negative.
         controller.panBy(deltaXPx = 50_000f, deltaYPx = 50_000f)
-        val clamped = controller.prefetchDocumentTwipRect(ringTiles = 1)
+        val clamped = controller.prefetchDocumentTwipRects(ringTiles = 1).single()
         assertEquals(0L, clamped.x.value)
         assertEquals(0L, clamped.y.value)
     }
@@ -97,12 +98,12 @@ class CanvasR4EnhancementsTest {
     fun calcAxisLayoutIndex_matchesLinearPrefixSumsAndBinarySearchesLargeRowCounts() {
         val custom = mapOf(2 to 500L, 5 to 100L, 50 to 900L, 10_000 to 1200L)
         val defaultSize = 256L
-        val index = CalcAxisLayoutIndex(defaultSizeTwips = defaultSize, customSizesTwips = custom)
+        val index = CalcAxisLayoutIndex(CalcHeaderAxis.ROW, sizeSpans(custom, defaultSize, lastIndex = 1_048_575))
 
         for (i in listOf(0, 1, 2, 3, 5, 6, 49, 50, 51, 9_999, 10_000, 10_001, 50_000)) {
             assertEquals(
                 "startTwipOf($i) mismatch",
-                computeCalcHeaderStartTwip(i, defaultSize, custom),
+                i * defaultSize + custom.filterKeys { it < i }.values.sumOf { it - defaultSize },
                 index.startTwipOf(i),
             )
         }

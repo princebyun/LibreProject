@@ -68,6 +68,12 @@ internal interface LokNativeBackend {
     /** Authentic LOK part hash, or null in embedded preview. */
     fun getPartHash(docHandle: Long, partIndex: Int): String? = null
 
+    /** JSON about a sheet or slide (see [LokPartInfo]), or null in embedded preview. */
+    fun getPartInfo(docHandle: Long, partIndex: Int): String? = null
+
+    /** Shows the slides (0) or their notes pages (1). */
+    fun setPartMode(docHandle: Long, partMode: Int) {}
+
     /** `[widthTwips, heightTwips]` as the engine reports it, or null when it cannot (embedded preview). */
     fun getDocumentSizeTwips(docHandle: Long): LongArray? = null
 
@@ -77,6 +83,7 @@ internal interface LokNativeBackend {
     fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
+        editMode: Int,
         tilePosXTwips: Long,
         tilePosYTwips: Long,
         tileWidthTwips: Long,
@@ -286,6 +293,16 @@ internal class NativeLokBridge @Inject constructor(
         return nativeGetPartHash(docHandle, partIndex)
     }
 
+    override fun getPartInfo(docHandle: Long, partIndex: Int): String? {
+        ensureLibraryLoaded()
+        return nativeGetPartInfo(docHandle, partIndex)
+    }
+
+    override fun setPartMode(docHandle: Long, partMode: Int) {
+        ensureLibraryLoaded()
+        nativeSetPartMode(docHandle, partMode)
+    }
+
     override fun getDocumentSizeTwips(docHandle: Long): LongArray? {
         ensureLibraryLoaded()
         return nativeGetDocumentSize(docHandle)
@@ -299,6 +316,7 @@ internal class NativeLokBridge @Inject constructor(
     override fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
+        editMode: Int,
         tilePosXTwips: Long,
         tilePosYTwips: Long,
         tileWidthTwips: Long,
@@ -309,6 +327,7 @@ internal class NativeLokBridge @Inject constructor(
         return activeStrategy.paintTileToBitmap(
             docHandle,
             partIndex,
+            editMode,
             tilePosXTwips,
             tilePosYTwips,
             tileWidthTwips,
@@ -441,11 +460,14 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativeGetCurrentPart(docHandle: Long): Int
     private external fun nativeGetPartName(docHandle: Long, partIndex: Int): String?
     private external fun nativeGetPartHash(docHandle: Long, partIndex: Int): String?
+    private external fun nativeGetPartInfo(docHandle: Long, partIndex: Int): String?
+    private external fun nativeSetPartMode(docHandle: Long, partMode: Int)
     private external fun nativeGetCommandValues(docHandle: Long, command: String): String?
     private external fun nativeGetDocumentSize(docHandle: Long): LongArray?
     private external fun nativePaintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
+        editMode: Int,
         tilePosXTwips: Long,
         tilePosYTwips: Long,
         tileWidthTwips: Long,

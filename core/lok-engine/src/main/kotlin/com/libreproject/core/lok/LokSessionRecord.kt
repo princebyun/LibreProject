@@ -1,8 +1,10 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.CalcSheetGeometry
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
 import java.util.concurrent.ConcurrentHashMap
@@ -18,6 +20,9 @@ internal data class LokSessionRecord(
     @Volatile var sizeTwips: TwipRect,
     @Volatile var parts: List<DocumentPart>,
     @Volatile var currentPartIndex: Int = 0,
+    @Volatile var slideViewMode: SlideViewMode = SlideViewMode.NORMAL,
+    /** Column widths and row heights of the current sheet. */
+    @Volatile var sheetGeometry: CalcSheetGeometry? = null,
     val isReadOnly: Boolean = false,
     /** How a CSV/TSV document's file is written; `null` for every other format. */
     val delimitedText: DelimitedTextFormat? = null,
@@ -45,6 +50,9 @@ internal data class LokSessionRecord(
 
     /** A parts refresh is queued on the engine thread; size-change callbacks do not queue another. */
     val partsRefreshQueued = AtomicBoolean(false)
+
+    /** The same for a changed column width or row height. */
+    val geometryRefreshQueued = AtomicBoolean(false)
 
     /** `false` once [markClosed] ran: queued follow-up work for this record is skipped. */
     val isOpen: Boolean get() = !closed
@@ -74,5 +82,7 @@ internal data class LokSessionRecord(
             sizeTwips = sizeTwips,
             currentPart = currentPartIndex,
             parts = parts,
+            slideViewMode = slideViewMode,
+            sheetGeometry = sheetGeometry,
         )
 }

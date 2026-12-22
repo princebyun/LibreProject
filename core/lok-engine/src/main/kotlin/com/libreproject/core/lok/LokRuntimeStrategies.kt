@@ -25,6 +25,7 @@ internal interface LokRuntimeStrategy {
     fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
+        editMode: Int,
         tilePosXTwips: Long,
         tilePosYTwips: Long,
         tileWidthTwips: Long,
@@ -38,7 +39,7 @@ internal interface LokRuntimeStrategy {
 }
 
 internal class FullLokRuntimeStrategy(
-    private val paintBitmap: (Long, Int, Long, Long, Long, Long, Bitmap) -> Boolean,
+    private val paintBitmap: (Long, Int, Int, Long, Long, Long, Long, Bitmap) -> Boolean,
     private val queryCommandValues: (Long, String) -> String?,
 ) : LokRuntimeStrategy {
 
@@ -48,6 +49,7 @@ internal class FullLokRuntimeStrategy(
     override fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
+        editMode: Int,
         tilePosXTwips: Long,
         tilePosYTwips: Long,
         tileWidthTwips: Long,
@@ -56,6 +58,7 @@ internal class FullLokRuntimeStrategy(
     ): Boolean = paintBitmap(
         docHandle,
         partIndex,
+        editMode,
         tilePosXTwips,
         tilePosYTwips,
         tileWidthTwips,
@@ -100,6 +103,7 @@ internal class EmbeddedPreviewRuntimeStrategy : LokRuntimeStrategy {
     override fun paintTileToBitmap(
         docHandle: Long,
         partIndex: Int,
+        editMode: Int,
         tilePosXTwips: Long,
         tilePosYTwips: Long,
         tileWidthTwips: Long,

@@ -202,7 +202,7 @@ internal fun EditorAdaptiveWorkspace(
                     parts = session.parts,
                     currentPartIndex = session.currentPartIndex,
                     selectedSlideIndices = selectedSlideIndices,
-                    isMasterView = uiState.impressDrawState.isMasterView,
+                    viewMode = uiState.impressDrawState.viewMode,
                     isExpanded = isExpanded,
                     isReadOnly = session.isReadOnly,
                     onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },

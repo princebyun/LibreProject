@@ -119,7 +119,7 @@ class LokCommandDispatcherTest {
             dispatcher.execute(LokCommandPriority.P2_BACKGROUND, LokCommandDispatcher.TileTaskTag(sessionId, wholePartImage)) { "slide" }
         }
 
-        val dropped = dispatcher.cancelPendingTiles(sessionId, keepZoomMilli = 1000, visibleBounds = visibleBounds)
+        val dropped = dispatcher.cancelPendingTiles(sessionId, keepZoomMilli = 1000, visibleBounds = listOf(visibleBounds))
         gate.countDown()
 
         assertEquals(2, dropped)

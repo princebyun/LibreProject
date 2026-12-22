@@ -308,7 +308,9 @@ internal class DocumentPointerGestures(
                     !graphicBounds.isEmpty &&
                     tx.value in graphicBounds.x.value..graphicBounds.right.value &&
                     ty.value in graphicBounds.y.value..graphicBounds.bottom.value
-                if (hitGraphicOrOle && !session().isReadOnly) {
+                // In Calc a double tap edits the cell, as a double click does on a desktop.
+                val opensForEditing = hitGraphicOrOle || session().family == DocumentFamily.CALC
+                if (opensForEditing && !session().isReadOnly) {
                     inputSequencer.submit { callbacks.onDoubleTap(tx, ty) }
                     inputHostView.requestFocusAndShowIme()
                 } else {

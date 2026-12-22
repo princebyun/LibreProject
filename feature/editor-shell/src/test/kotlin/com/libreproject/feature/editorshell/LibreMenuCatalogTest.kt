@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.UnoCommandPolicy
@@ -31,13 +32,17 @@ class LibreMenuCatalogTest {
         val calcSections = LibreMenuCatalog.sectionsFor(DocumentFamily.CALC)
         assertEquals(R.string.editor_menu_data, calcSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)
         assertEquals(
-            listOf(LibreMenuAction.ToggleCurrentSheetProtection),
+            listOf(LibreMenuAction.UnprotectCurrentSheet),
             calcSections.first { it.category == LibreMenuCategory.TOOLS }.items.map { it.action },
         )
 
         val impressSections = LibreMenuCatalog.sectionsFor(DocumentFamily.IMPRESS)
         assertEquals(R.string.editor_menu_slide, impressSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)
         assertTrue(impressSections.flatMap { it.items }.any { it.action == LibreMenuAction.StartSlideshow })
+        assertEquals(
+            SlideViewMode.entries,
+            impressSections.flatMap { it.items }.mapNotNull { (it.action as? LibreMenuAction.SlideView)?.mode },
+        )
 
         val drawSections = LibreMenuCatalog.sectionsFor(DocumentFamily.DRAW)
         assertEquals(R.string.editor_menu_shape, drawSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)

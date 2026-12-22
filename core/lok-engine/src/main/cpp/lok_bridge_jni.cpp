@@ -661,6 +661,33 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeGetPartHash(
     });
 }
 
+/** JSON about one sheet or slide (visible, protected, view mode, ...) from LOK, or null. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetPartInfo(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint partIndex) {
+    return withDoc<jstring>(docHandle, nullptr, [&](LibreOfficeKitDocument* doc) -> jstring {
+        if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getPartInfo)) return nullptr;
+        return returnLokOwnedString(env, doc->pClass->getPartInfo(doc, static_cast<int>(partIndex)));
+    });
+}
+
+/** Shows slides (LOK_PARTMODE_SLIDES, 0) or their notes pages (LOK_PARTMODE_NOTES, 1). */
+extern "C" JNIEXPORT void JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSetPartMode(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jint partMode) {
+    withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, setPartMode)) {
+            doc->pClass->setPartMode(doc, static_cast<int>(partMode));
+        }
+    });
+}
+
 /** Queries LOK getCommandValues(command) (e.g. .uno:ViewRowColumnHeaders, .uno:CharFontName), or null. */
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeGetCommandValues(
@@ -701,6 +728,7 @@ namespace {
 void paintLokTileIntoRgba(
     LibreOfficeKitDocument* doc,
     int partIndex,
+    int editMode,
     int tilePosXTwips,
     int tilePosYTwips,
     int tileWidthTwips,
@@ -723,9 +751,10 @@ void paintLokTileIntoRgba(
     }
 
     if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, paintPartTile)) {
-        // Upstream libreoffice-26.2.7.3 takes nMode (0 = default slide/page rendering) as 4th arg.
+        // The 4th argument is the view to paint: 0 slides, 1 master slides, 2 notes pages. Any other
+        // than the current one makes the engine switch views and back for every tile.
         doc->pClass->paintPartTile(
-            doc, canvas, partIndex, 0, width, height,
+            doc, canvas, partIndex, editMode, width, height,
             tilePosXTwips, tilePosYTwips, tileWidthTwips, tileHeightTwips);
     } else {
         if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, setPart)) {
@@ -761,6 +790,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToBitmap(
     jobject /*thiz*/,
     jlong docHandle,
     jint partIndex,
+    jint editMode,
     jlong tilePosXTwips,
     jlong tilePosYTwips,
     jlong tileWidthTwips,
@@ -794,6 +824,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePaintTileToBitmap(
     paintLokTileIntoRgba(
         doc,
         static_cast<int>(partIndex),
+        static_cast<int>(editMode),
         static_cast<int>(tilePosXTwips),
         static_cast<int>(tilePosYTwips),
         static_cast<int>(tileWidthTwips),
