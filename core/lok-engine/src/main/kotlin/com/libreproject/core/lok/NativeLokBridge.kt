@@ -398,9 +398,11 @@ internal class NativeLokBridge @Inject constructor(
     }
 
     override fun trimMemory(level: Int) {
-        ensureLibraryLoaded()
         activeStrategy.trimMemory()
-        nativeTrimMemory(level)
+        val target = LokMemoryTrim.targetFor(level)
+        // Nothing to free before the engine ran, and low memory is no time to load its library.
+        if (target == LokMemoryTrim.NONE || !isLibraryLoaded) return
+        nativeTrimMemory(target)
     }
 
     override fun closeDocument(docHandle: Long) {
@@ -491,7 +493,7 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativePostExtTextInput(docHandle: Long, phase: Int, text: String)
     private external fun nativeSendDialogEvent(docHandle: Long, windowId: Long, argsJson: String)
     private external fun nativeSaveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean
-    private external fun nativeTrimMemory(level: Int)
+    private external fun nativeTrimMemory(target: Int)
     private external fun nativeCloseDocument(docHandle: Long)
 
     private companion object {

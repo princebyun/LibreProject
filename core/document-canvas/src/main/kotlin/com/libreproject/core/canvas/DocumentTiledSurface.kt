@@ -310,7 +310,6 @@ fun DocumentTiledSurface(
                     if (TileMemoryTrimPolicy.shouldRefillAfterTrim(level, windowVisible, reclaimed)) {
                         tileScheduler.onCacheTrimmed()
                     }
-                    lokEngineGateway.trimNativeMemory(level)
                 }
             }
 

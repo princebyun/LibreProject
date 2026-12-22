@@ -1,6 +1,7 @@
 package com.libreproject.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.libreproject.core.common.DefaultDispatcher
@@ -60,6 +61,18 @@ class LibreApplication : Application(), Configuration.Provider {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        trimEngineMemory(level)
+    }
+
+    @Deprecated("Deprecated in Android API 34")
+    override fun onLowMemory() {
+        @Suppress("DEPRECATION")
+        super.onLowMemory()
+        trimEngineMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    }
+
+    /** The engine is one per process, so it is trimmed here once and not by every document window. */
+    private fun trimEngineMemory(level: Int) {
         if (::lokEngineGateway.isInitialized && ::defaultDispatcher.isInitialized) {
             appScope.launch {
                 lokEngineGateway.trimNativeMemory(level)

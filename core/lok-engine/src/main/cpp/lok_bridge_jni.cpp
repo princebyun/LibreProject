@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <malloc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -1049,11 +1050,15 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeTrimMemory(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
-    jint level) {
-    std::lock_guard<std::mutex> lock(gRuntimeMutex);
-    if (LIBREOFFICEKIT_HAS(gLokOffice, trimMemory)) {
-        gLokOffice->pClass->trimMemory(gLokOffice, static_cast<int>(level));
+    jint target) {
+    {
+        std::lock_guard<std::mutex> lock(gRuntimeMutex);
+        if (!LIBREOFFICEKIT_HAS(gLokOffice, trimMemory)) return;
+        gLokOffice->pClass->trimMemory(gLokOffice, static_cast<int>(target));
     }
+    // What the engine freed stays with the allocator (it only calls glibc's malloc_trim), so hand it
+    // back to the system. Before API 28 the option is unknown: mallopt returns 0 and does nothing.
+    mallopt(M_PURGE, 0);
 }
 
 extern "C" JNIEXPORT void JNICALL
