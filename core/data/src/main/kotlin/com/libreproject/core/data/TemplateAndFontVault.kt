@@ -103,9 +103,7 @@ class TemplateAndFontVault @Inject constructor(
             suspendRunCatching {
                 val src = File(template.localFilePath)
                 require(src.exists()) { "Template file not found: ${template.displayName}" }
-                val docsDir = File(originConnector.workingSessionsRootDir().parentFile, "local_documents").apply {
-                    mkdirs()
-                }
+                val docsDir = originConnector.appDocumentsDir().apply { mkdirs() }
                 val (targetExt, targetMime) = OdfFormats.extensionAndMimeFor(
                     when (template.family) {
                         DocumentFamily.CALC -> DocumentFamily.CALC

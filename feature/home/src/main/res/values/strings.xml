@@ -36,6 +36,14 @@
     <string name="home_action_pin">상단 고정</string>
     <string name="home_action_unpin">고정 해제</string>
     <string name="home_action_remove_recent">목록에서 제거</string>
+    <string name="home_remove_app_document_title">앱 안에만 있는 문서입니다</string>
+    <string name="home_remove_app_document_message">‘%1$s’은(는) 앱에서 만든 문서라 기기의 다른 폴더에는 없습니다. 목록에서 제거하려면 기기에 저장하거나 삭제하세요.</string>
+    <string name="home_remove_app_document_move">기기에 저장하고 제거</string>
+    <string name="home_remove_app_document_delete">완전히 삭제</string>
+    <string name="home_app_document_moved">기기에 저장하고 앱 안의 문서는 지웠습니다.</string>
+    <string name="home_app_document_deleted">문서를 삭제했습니다.</string>
+    <string name="home_app_document_removal_failed">문서를 옮기거나 지우지 못했습니다: %1$s</string>
+    <string name="home_document_in_use">열려 있거나 저장되지 않은 편집이 남은 문서입니다. 문서를 열어 저장하고 닫은 뒤 다시 시도하세요.</string>
     <string name="home_error_create_failed">문서를 생성하지 못했습니다: %1$s</string>
     <string name="home_action_templates">템플릿 갤러리 (.ott/.ots/.otp)</string>
     <string name="home_action_fonts">커스텀 폰트 보관함</string>

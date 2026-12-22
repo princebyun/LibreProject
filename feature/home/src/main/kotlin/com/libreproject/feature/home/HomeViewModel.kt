@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
+import com.libreproject.core.data.UnsavedEditsPendingException
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavSyncRequest
 import com.libreproject.core.data.WebDavSyncScheduler
@@ -71,6 +72,10 @@ sealed interface HomeIntent {
     data class SetDefaultFormatPreference(val preference: DocumentFormatPreference) : HomeIntent
     data class TogglePin(val uri: DocumentUri, val pinned: Boolean) : HomeIntent
     data class RemoveRecent(val uri: DocumentUri) : HomeIntent
+    /** Deletes a document that exists only inside the app ([RecentDocument.isStoredInApp]). */
+    data class DeleteAppDocument(val uri: DocumentUri) : HomeIntent
+    /** Moves a document that exists only inside the app to [targetUri] on the device. */
+    data class MoveAppDocument(val uri: DocumentUri, val targetUri: DocumentUri) : HomeIntent
     data class OpenVaultSheet(val sheet: HomeVaultSheet?) : HomeIntent
     data class CreateFromTemplate(val template: DocumentTemplateItem) : HomeIntent
     data class ImportTemplate(val uri: DocumentUri) : HomeIntent
@@ -98,6 +103,11 @@ sealed interface HomeSideEffect {
 
     /** Nothing can be synced to [account]: no recent document is a local file the worker can read. */
     data class WebDavNothingToSync(val account: WebDavAccount) : HomeSideEffect
+    data object AppDocumentDeleted : HomeSideEffect
+    data object AppDocumentMoved : HomeSideEffect
+    /** The document inside the app was kept: it is open or still has unsaved edits. */
+    data object AppDocumentInUse : HomeSideEffect
+    data class AppDocumentRemovalFailed(val detail: String) : HomeSideEffect
     data class ShowInfoMessage(val label: String) : HomeSideEffect
     data class ShowErrorMessage(val detail: String) : HomeSideEffect
 }
@@ -125,6 +135,7 @@ class HomeViewModel @Inject constructor(
 
     init {
         refreshVaults()
+        viewModelScope.launch { recentDocumentsStore.restoreAppDocuments() }
     }
 
     private data class VaultSnapshot(
@@ -214,6 +225,12 @@ class HomeViewModel @Inject constructor(
             is HomeIntent.RemoveRecent -> viewModelScope.launch {
                 recentDocumentsStore.remove(intent.uri)
             }
+            is HomeIntent.DeleteAppDocument -> removeAppDocument(HomeSideEffect.AppDocumentDeleted) {
+                recentDocumentsStore.deleteAppDocument(intent.uri)
+            }
+            is HomeIntent.MoveAppDocument -> removeAppDocument(HomeSideEffect.AppDocumentMoved) {
+                recentDocumentsStore.moveAppDocumentTo(intent.uri, intent.targetUri)
+            }
             is HomeIntent.OpenVaultSheet -> {
                 activeVaultSheetFlow.value = intent.sheet
                 if (intent.sheet != null) refreshVaults()
@@ -298,6 +315,19 @@ class HomeViewModel @Inject constructor(
                 refreshCredentials()
             }
             is HomeIntent.TriggerWebDavSync -> launchReportingFailure { scheduleWebDavSync(intent.account) }
+        }
+    }
+
+    private fun removeAppDocument(done: HomeSideEffect, action: suspend () -> Result<Unit>) {
+        viewModelScope.launch {
+            val failure = action().exceptionOrNull()
+            _sideEffects.trySend(
+                when (failure) {
+                    null -> done
+                    is UnsavedEditsPendingException -> HomeSideEffect.AppDocumentInUse
+                    else -> HomeSideEffect.AppDocumentRemovalFailed(failure.message.orEmpty())
+                },
+            )
         }
     }
 

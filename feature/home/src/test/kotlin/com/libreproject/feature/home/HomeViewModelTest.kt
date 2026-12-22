@@ -253,6 +253,40 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun documentsStoredInTheApp_areListedAgainAndCanBeDeletedOrMoved() = runTest(testDispatcher) {
+        lateinit var docs: File
+        val recentDao = InMemoryRecentDocumentDao()
+        val viewModel = buildViewModel(recentDao, prepareStorage = { filesDir ->
+            docs = File(filesDir, "local_documents").apply { mkdirs() }
+            File(docs, "새 문서.odt").writeText("a")
+            File(docs, "Budget.ods").writeText("b")
+        })
+        viewModel.uiState.test {
+            advanceUntilIdle()
+            // Both were dropped from recents by an earlier version; their files had stayed behind.
+            val listed = expectMostRecentItem().recentDocuments.associateBy { it.displayName }
+            assertEquals(setOf("새 문서.odt", "Budget.ods"), listed.keys)
+            assertTrue(listed.values.all { it.isStoredInApp })
+            assertEquals(DocumentFamily.CALC, listed.getValue("Budget.ods").family)
+
+            viewModel.sideEffects.test {
+                viewModel.onIntent(HomeIntent.DeleteAppDocument(listed.getValue("새 문서.odt").uri))
+                advanceUntilIdle()
+                assertEquals(HomeSideEffect.AppDocumentDeleted, awaitItem())
+                viewModel.onIntent(
+                    HomeIntent.MoveAppDocument(listed.getValue("Budget.ods").uri, DocumentUri("content://docs/budget")),
+                )
+                advanceUntilIdle()
+                assertEquals(HomeSideEffect.AppDocumentMoved, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertTrue(expectMostRecentItem().recentDocuments.isEmpty())
+            assertTrue(docs.listFiles().orEmpty().isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun webDavKeystoreFailure_emitsErrorSideEffectWithoutCrashing() = runTest(testDispatcher) {
         val failingCredentials = object : WebDavCredentialStore {
             override suspend fun save(accountId: String, secret: String): Unit =

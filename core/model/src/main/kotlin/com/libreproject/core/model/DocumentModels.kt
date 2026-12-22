@@ -210,6 +210,8 @@ data class RecentDocument(
     val fileSizeBytes: Long,
     val isPinned: Boolean = false,
     val hasPendingRecovery: Boolean = false,
+    /** Created inside the app: no other app can reach the file, so dropping it from the list would lose it. */
+    val isStoredInApp: Boolean = false,
 )
 
 enum class TextAlignment {

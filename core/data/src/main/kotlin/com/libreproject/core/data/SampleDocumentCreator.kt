@@ -32,9 +32,7 @@ class SampleDocumentCreator @Inject constructor(
         preference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
     ): Result<DocumentUri> = withContext(ioDispatcher) {
         suspendRunCatching {
-            val docsDir = File(originConnector.workingSessionsRootDir().parentFile, "local_documents").apply {
-                mkdirs()
-            }
+            val docsDir = originConnector.appDocumentsDir().apply { mkdirs() }
             val resolvedExt = resolveCreationExtension(family, format, preference)
             val stamp = System.currentTimeMillis()
             val sanitizedBase = titleBase

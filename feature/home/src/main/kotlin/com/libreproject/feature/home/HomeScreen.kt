@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +87,7 @@ import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
+import kotlinx.coroutines.launch
 
 private const val MIME_ODB = "application/vnd.oasis.opendocument.database"
 
@@ -119,11 +122,25 @@ private class CreateNewSafDocumentContract : ActivityResultContract<CreateSafDoc
 fun HomeRoute(
     widthSizeClass: WindowWidthSizeClass,
     onOpenDocument: (DocumentUri, DocumentFamily?) -> Unit,
+    isDocumentOpen: (DocumentUri) -> Boolean = { false },
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+
+    val noticeScope = rememberCoroutineScope()
+
+    /** Runs [action] unless a window is editing [uri]: it would save over, or lose, what [action] changes. */
+    fun unlessOpen(uri: DocumentUri, action: () -> Unit) {
+        if (isDocumentOpen(uri)) {
+            noticeScope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.home_document_in_use))
+            }
+        } else {
+            action()
+        }
+    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -165,15 +182,32 @@ fun HomeRoute(
         val req = pendingSafCreate
         pendingSafCreate = null
         if (uri != null && req != null) {
-            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, readWriteFlags) }
-            viewModel.onIntent(
-                HomeIntent.CreateNewDocumentAtUri(
-                    family = req.family,
-                    targetUri = DocumentUri(uri.toString()),
-                    format = req.format,
-                ),
-            )
+            val targetUri = DocumentUri(uri.toString())
+            unlessOpen(targetUri) {
+                val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, readWriteFlags) }
+                viewModel.onIntent(
+                    HomeIntent.CreateNewDocumentAtUri(
+                        family = req.family,
+                        targetUri = targetUri,
+                        format = req.format,
+                    ),
+                )
+            }
+        }
+    }
+
+    var pendingAppDocumentMove by rememberSaveable { mutableStateOf<String?>(null) }
+    val moveAppDocumentLauncher = rememberLauncherForActivityResult(
+        contract = CreateNewSafDocumentContract(),
+    ) { target ->
+        val source = pendingAppDocumentMove?.let(::DocumentUri)
+        pendingAppDocumentMove = null
+        if (target != null && source != null) {
+            val targetUri = DocumentUri(target.toString())
+            unlessOpen(source) {
+                unlessOpen(targetUri) { viewModel.onIntent(HomeIntent.MoveAppDocument(source, targetUri)) }
+            }
         }
     }
 
@@ -190,6 +224,18 @@ fun HomeRoute(
             }
             is HomeSideEffect.WebDavNothingToSync -> {
                 show(context.getString(R.string.home_cloud_sync_nothing))
+            }
+            HomeSideEffect.AppDocumentDeleted -> {
+                show(context.getString(R.string.home_app_document_deleted))
+            }
+            HomeSideEffect.AppDocumentMoved -> {
+                show(context.getString(R.string.home_app_document_moved))
+            }
+            HomeSideEffect.AppDocumentInUse -> {
+                show(context.getString(R.string.home_document_in_use))
+            }
+            is HomeSideEffect.AppDocumentRemovalFailed -> {
+                show(context.getString(R.string.home_app_document_removal_failed, effect.detail))
             }
             is HomeSideEffect.ShowInfoMessage -> {
                 show(context.getString(R.string.home_vault_notice_imported, effect.label))
@@ -221,6 +267,22 @@ fun HomeRoute(
             pendingSafCreate = request
             createSafDocumentLauncher.launch(request)
         },
+        onRequestMoveAppDocument = { document ->
+            unlessOpen(document.uri) {
+                pendingAppDocumentMove = document.uri.raw
+                moveAppDocumentLauncher.launch(
+                    CreateSafDocumentRequest(
+                        family = document.family,
+                        format = null,
+                        mimeType = document.mimeType,
+                        suggestedFileName = document.displayName,
+                    ),
+                )
+            }
+        },
+        onRequestDeleteAppDocument = { document ->
+            unlessOpen(document.uri) { viewModel.onIntent(HomeIntent.DeleteAppDocument(document.uri)) }
+        },
     )
 }
 
@@ -234,9 +296,12 @@ fun HomeScreen(
     onRequestImportTemplate: () -> Unit = {},
     onRequestImportFont: () -> Unit = {},
     onRequestCreateAtSaf: (DocumentFamily, ExportFormat?, String) -> Unit = { _, _, _ -> },
+    onRequestMoveAppDocument: (RecentDocument) -> Unit = {},
+    onRequestDeleteAppDocument: (RecentDocument) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pendingCreateFamily by remember { mutableStateOf<DocumentFamily?>(null) }
+    var pendingRemoval by remember { mutableStateOf<RecentDocument?>(null) }
     val gridColumns = when (widthSizeClass) {
         WindowWidthSizeClass.Compact -> 1
         WindowWidthSizeClass.Medium -> 2
@@ -428,7 +493,13 @@ fun HomeScreen(
                                 document = doc,
                                 onClick = { onIntent(HomeIntent.OpenDocument(doc.uri, doc.family)) },
                                 onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
-                                onRemove = { onIntent(HomeIntent.RemoveRecent(doc.uri)) },
+                                onRemove = {
+                                    if (doc.isStoredInApp) {
+                                        pendingRemoval = doc
+                                    } else {
+                                        onIntent(HomeIntent.RemoveRecent(doc.uri))
+                                    }
+                                },
                             )
                         }
                     }
@@ -480,6 +551,59 @@ fun HomeScreen(
             onDismiss = { pendingCreateFamily = null },
         )
     }
+
+    pendingRemoval?.let { document ->
+        RemoveAppDocumentDialog(
+            displayName = document.displayName,
+            onMoveToDevice = {
+                pendingRemoval = null
+                onRequestMoveAppDocument(document)
+            },
+            onDelete = {
+                pendingRemoval = null
+                onRequestDeleteAppDocument(document)
+            },
+            onDismiss = { pendingRemoval = null },
+        )
+    }
+}
+
+/** A document created in the app exists nowhere else: keep it on the device or delete it knowingly. */
+@Composable
+private fun RemoveAppDocumentDialog(
+    displayName: String,
+    onMoveToDevice: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.home_remove_app_document_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                Text(
+                    text = stringResource(R.string.home_remove_app_document_message, displayName),
+                    modifier = Modifier.padding(bottom = LibreSpacing.xs),
+                )
+                Button(onClick = onMoveToDevice, modifier = Modifier.fillMaxWidth()) {
+                    Text(text = stringResource(R.string.home_remove_app_document_move))
+                }
+                OutlinedButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = stringResource(R.string.home_remove_app_document_delete))
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.home_new_doc_cancel))
+            }
+        },
+    )
 }
 
 @Composable

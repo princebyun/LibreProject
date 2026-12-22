@@ -1,7 +1,11 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.OfficeFormats
+import com.libreproject.core.common.TwipConverter
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.db.RecentDocumentDao
+import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
@@ -9,7 +13,12 @@ import com.libreproject.core.model.RecentDocument
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,6 +33,11 @@ class RecentDocumentsStore @Inject constructor(
     private val originConnector: DocumentOriginConnector,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    /** URI prefix of the documents in [appDocumentsDir], in the form their creators write it. */
+    private val appDocumentsUriPrefix: String by lazy {
+        originConnector.appDocumentsDir().toURI().toString().trimEnd('/') + "/"
+    }
+
     fun observeRecentDocuments(): Flow<List<RecentDocument>> {
         return combine(
             recentDocumentDao.observeAll(),
@@ -41,6 +55,7 @@ class RecentDocumentsStore @Inject constructor(
                     fileSizeBytes = entity.fileSizeBytes,
                     isPinned = entity.isPinned,
                     hasPendingRecovery = entity.uriRaw in pendingSet,
+                    isStoredInApp = entity.uriRaw.startsWith(appDocumentsUriPrefix),
                 )
             }
         }
@@ -50,6 +65,60 @@ class RecentDocumentsStore @Inject constructor(
         recentDocumentDao.setPinned(uri.raw, pinned)
     }
 
+    /**
+     * Lists every document stored inside the app again: earlier versions could drop one from recents
+     * while its file stayed behind, unreachable.
+     */
+    suspend fun restoreAppDocuments(): Result<Unit> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            val listed = recentDocumentDao.observeAll().first().mapTo(HashSet()) { it.uriRaw }
+            originConnector.appDocumentsDir().listFiles().orEmpty()
+                // Hidden files are half-written ones (AtomicFiles).
+                .filter { it.isFile && !it.name.startsWith(".") && it.toURI().toString() !in listed }
+                .forEach { file ->
+                    val mimeType = OfficeFormats.mimeTypeForExtension(file.extension)
+                    recentDocumentDao.upsert(
+                        RecentDocumentEntity(
+                            uriRaw = file.toURI().toString(),
+                            displayName = file.name,
+                            mimeType = mimeType,
+                            familyName = TwipConverter.inferDocumentFamily(file.name, mimeType).name,
+                            lastOpenedEpochMillis = file.lastModified(),
+                            fileSizeBytes = file.length(),
+                        ),
+                    )
+                }
+        }
+    }
+
+    /** Deletes a document stored inside the app, file and list entry. */
+    suspend fun deleteAppDocument(uri: DocumentUri): Result<Unit> = withContext(ioDispatcher) {
+        suspendRunCatching { deleteListed(uri, savedAppDocument(uri)) }
+    }
+
+    /** Copies a document stored inside the app to [targetUri], then deletes the one in the app. */
+    suspend fun moveAppDocumentTo(uri: DocumentUri, targetUri: DocumentUri): Result<Unit> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            val file = savedAppDocument(uri)
+            if (!file.isFile) throw FileNotFoundException(file.name)
+            originConnector.writeFromWorkingFile(file, targetUri).getOrThrow()
+            deleteListed(uri, file)
+        }
+    }
+
+    private suspend fun savedAppDocument(uri: DocumentUri): File {
+        val file = File(URI(uri.raw)).canonicalFile
+        require(file.parentFile == originConnector.appDocumentsDir().canonicalFile) { "Not a document stored in the app" }
+        if (uri.raw in sessionJournalDao.observePendingRecoveryUris().first()) throw UnsavedEditsPendingException(file.name)
+        return file
+    }
+
+    private suspend fun deleteListed(uri: DocumentUri, file: File) {
+        if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.name}")
+        recentDocumentDao.deleteByUri(uri.raw)
+    }
+
+    /** Drops a document from the list only. One stored inside the app goes through [deleteAppDocument] instead. */
     suspend fun remove(uri: DocumentUri) = withContext(ioDispatcher) {
         recentDocumentDao.deleteByUri(uri.raw)
         // An open window or a crash-recovery copy still has to write this origin back: releasing
