@@ -8,6 +8,7 @@ import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CancellationException
@@ -150,12 +151,18 @@ internal class EditorSessionController(
         val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
         val security = securityInspector.inspectSecurity(session.workingFilePath)
         val enrichedSession = session.copy(signatureState = security.signatureState)
+        val formula = if (session.family == DocumentFamily.MATH) {
+            workingCopyCoordinator.readFormulaMarkup(session.workingFilePath).orEmpty()
+        } else {
+            ""
+        }
         uiState.update {
             it.copy(
                 loadingPhase = EditorUiState.LoadingPhase.Ready,
                 session = enrichedSession,
                 recoveredFromCrash = acquired.recoveredFromCrash,
                 securityState = security,
+                starMathState = StarMathState(markupText = formula, cursorPosition = formula.length),
                 syncStatus = if (acquired.recoveredFromCrash) {
                     SyncBadgeState.MODIFIED_LOCAL
                 } else {

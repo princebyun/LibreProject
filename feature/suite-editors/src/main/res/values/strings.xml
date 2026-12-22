@@ -268,6 +268,7 @@
     <string name="suite_math_inline_badge">인플레이스 StarMath 수식 편집 중</string>
     <string name="suite_math_markup_hint">수식 마크업 입력 (예: {a^2 + b^2} over {c^2} = 1)…</string>
     <string name="suite_math_apply">수식 적용</string>
+    <string name="suite_math_inline_replace_notice">문서에 있던 수식의 내용은 불러올 수 없습니다. ‘수식 적용’을 누르면 수식 전체가 입력한 내용으로 바뀝니다.</string>
     <string name="suite_math_font">글꼴…</string>
     <string name="suite_math_size">크기…</string>
     <string name="suite_math_spacing">간격…</string>

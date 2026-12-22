@@ -2,9 +2,11 @@ package com.libreproject.feature.editorshell
 
 import com.libreproject.core.common.JsDialogTreeMerger
 import com.libreproject.core.lok.LokCallbackEvent
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
+import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.UnoCommand
 
@@ -18,8 +20,14 @@ internal object EditorLokEventReducer {
     fun reduce(current: EditorUiState, event: LokCallbackEvent): EditorUiState = when (event) {
         is LokCallbackEvent.ContextChanged -> {
             val isChart = event.context == EditingContext.EMBEDDED_CHART
-            val oleActive = isChart || event.context == EditingContext.EMBEDDED_MATH
+            val isFormula = event.context == EditingContext.EMBEDDED_MATH
+            val oleActive = isChart || isFormula
+            // The engine cannot report the text of a formula inside a document, so the panel must not
+            // keep the markup of the formula edited before (applying it would overwrite this one).
+            val entersEmbeddedFormula = isFormula && current.session?.family != DocumentFamily.MATH &&
+                !(current.isInPlaceOleActive && current.activeContext == EditingContext.EMBEDDED_MATH)
             current.copy(
+                starMathState = if (entersEmbeddedFormula) StarMathState() else current.starMathState,
                 activeContext = event.context,
                 isInPlaceOleActive = oleActive,
                 calcState = current.calcState.copy(activeChartEditing = isChart),

@@ -1,7 +1,6 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.data.WorkingCopyCoordinator
-import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DrawLayer
@@ -393,18 +392,15 @@ internal class EditorPresentationHandler(
     private fun commitStarMathMarkup(markup: String) {
         val session = editableSession() ?: return
         if (markup.isBlank()) return
-        // Replace existing formula text in one atomic sequence without double-sending `.uno:EnterString`.
+        // Math has no "select all", and typing into it does not reach the formula text. While a formula
+        // is open inside another document the engine routes the command to it; Writer, Calc and Impress
+        // do not know the command, so it can never overwrite the document around the formula.
         launchEngine {
             gateway.postUnoCommand(
                 sessionId = session.sessionId,
                 viewId = session.primaryViewId,
-                command = UnoCommand.SELECT_ALL,
-            )
-            gateway.postImeExtTextInput(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                phase = LokEngineGateway.ImeCompositionPhase.COMMITTED,
-                text = markup,
+                command = UnoCommand.MATH_SET_FORMULA,
+                args = mapOf("ConfigName" to UnoArgValue.Str(markup)),
             )
         }
         uiState.update { current ->

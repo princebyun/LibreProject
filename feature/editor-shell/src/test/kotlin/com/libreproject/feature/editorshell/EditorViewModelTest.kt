@@ -856,6 +856,7 @@ class EditorViewModelTest {
 
         // 4. Double-tap OLE -> EMBEDDED_MATH in-place StarMath editing -> Apply -> Exit
         viewModel.onIntent(EditorIntent.SendDocumentDoubleTap(Twip(1800), Twip(2200)))
+        fakeLok.embeddedFormulaOpen = true
         fakeLok.eventsFlow.emit(LokCallbackEvent.ContextChanged(session.sessionId, ViewId(0), EditingContext.EMBEDDED_MATH))
         runCurrent()
         assertTrue(viewModel.uiState.value.isInPlaceOleActive)
@@ -865,14 +866,28 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.CommitStarMathMarkup(viewModel.uiState.value.starMathState.markupText))
         runCurrent()
         assertFalse(viewModel.uiState.value.starMathState.isDirty)
-        // StarMath must replace via SelectAll + single IME commit, never double-posting .uno:EnterString.
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SelectAll:") })
-        assertTrue(fakeLok.imeLog.any { it == "COMMITTED:{a} over {b}" })
-        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") })
+        // The whole formula is replaced by one command; typed text or "select all" never reach Math.
+        assertEquals(
+            ".uno:ConfigName:${mapOf("ConfigName" to UnoArgValue.Str("{a} over {b}"))}",
+            fakeLok.unoLog.last(),
+        )
+        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:SelectAll:") })
+        assertTrue(fakeLok.imeLog.isEmpty())
+
+        // Repeated context callbacks for the open formula keep what was typed.
+        viewModel.onIntent(EditorIntent.UpdateStarMathMarkup("x + y"))
+        fakeLok.eventsFlow.emit(LokCallbackEvent.ContextChanged(session.sessionId, ViewId(0), EditingContext.EMBEDDED_MATH))
+        runCurrent()
+        assertEquals("x + y", viewModel.uiState.value.starMathState.markupText)
 
         viewModel.onIntent(EditorIntent.ExitInPlaceOle)
         runCurrent()
         assertFalse(viewModel.uiState.value.isInPlaceOleActive)
+
+        // The next formula starts empty instead of with the previous one's markup.
+        fakeLok.eventsFlow.emit(LokCallbackEvent.ContextChanged(session.sessionId, ViewId(0), EditingContext.EMBEDDED_MATH))
+        runCurrent()
+        assertEquals("", viewModel.uiState.value.starMathState.markupText)
     }
 
     @Test
@@ -1332,6 +1347,29 @@ class EditorViewModelTest {
         advanceUntilIdle()
 
         assertEquals(1, releases)
+    }
+
+    @Test
+    fun formulaDocument_showsItsStoredMarkupWhenOpened() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("stored.odf")
+        java.util.zip.ZipOutputStream(docFile.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+            zip.write("""<math><semantics><annotation encoding="StarMath 5.0">a &lt; b</annotation></semantics></math>""".toByteArray())
+            zip.closeEntry()
+        }
+        val fakeLok = TestLokGateway(family = DocumentFamily.MATH)
+        val viewModel = newEditor(docFile, fakeLok)
+
+        viewModel.open(docFile)
+        runCurrent()
+        assertEquals("a < b", viewModel.uiState.value.starMathState.markupText)
+        assertFalse(viewModel.uiState.value.starMathState.isDirty)
+
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.ContextChanged(viewModel.uiState.value.session!!.sessionId, ViewId(0), EditingContext.EMBEDDED_MATH),
+        )
+        runCurrent()
+        assertEquals("a < b", viewModel.uiState.value.starMathState.markupText)
     }
 
     @Test
@@ -2230,6 +2268,7 @@ class EditorViewModelTest {
         var openSessionCount: Int = 0
         var saveWorkingCopyCount: Int = 0
         var closeSessionCount: Int = 0
+        var embeddedFormulaOpen: Boolean = false
         var throwOnNextUno: Boolean = false
         var throwOnNextTouch: Boolean = false
         var onOpenSession: ((SessionId) -> Unit)? = null
@@ -2306,7 +2345,9 @@ class EditorViewModelTest {
                 throwOnNextUno = false
                 throw IllegalStateException("Simulated UNO crash")
             }
-            UnoContract.violation(family, command, args)?.let { contractViolations += it }
+            // The engine routes every command to the formula while one is open inside the document.
+            val target = if (embeddedFormulaOpen) DocumentFamily.MATH else family
+            UnoContract.violation(target, command, args)?.let { contractViolations += it }
             unoLog += "${command.command}:$args"
         }
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {

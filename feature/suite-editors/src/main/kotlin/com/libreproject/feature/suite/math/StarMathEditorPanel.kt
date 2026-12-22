@@ -215,6 +215,13 @@ fun StarMathEditorPanel(
                 }
             }
 
+            if (compactInline && !isReadOnly) {
+                Text(
+                    text = stringResource(R.string.suite_math_inline_replace_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
             // Category chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
                 items(StarMathSymbolCategory.entries, key = { it.name }) { cat ->

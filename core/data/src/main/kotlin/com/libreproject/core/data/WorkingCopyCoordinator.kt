@@ -631,6 +631,10 @@ class WorkingCopyCoordinator @Inject constructor(
             PresentationNotesParser.read(File(workingFilePath))
         }
 
+    /** The formula text stored in an `.odf` working copy, or `null` when it has none. */
+    suspend fun readFormulaMarkup(workingFilePath: String): String? =
+        withContext(ioDispatcher) { OdfFormulaParser.read(File(workingFilePath)) }
+
     companion object {
         const val STATE_OPENING = "OPENING_IN_PROGRESS"
         const val STATE_ACTIVE = "ACTIVE"

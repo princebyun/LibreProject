@@ -154,6 +154,8 @@ value class UnoCommand(val command: String) {
         /** Writer and Calc only; Impress and Draw use [IMPRESS_INSERT_MATH]. */
         val INSERT_OBJECT_STAR_MATH = UnoCommand(".uno:InsertObjectStarMath")
         val IMPRESS_INSERT_MATH = UnoCommand(".uno:InsertMath")
+        /** Replaces the whole formula text (`SID_TEXT`); the string argument has the command's own name. */
+        val MATH_SET_FORMULA = UnoCommand(".uno:ConfigName")
         val MATH_CHANGE_FONT = UnoCommand(".uno:ChangeFont")
         val MATH_CHANGE_FONT_SIZE = UnoCommand(".uno:ChangeFontSize")
         val MATH_CHANGE_DISTANCE = UnoCommand(".uno:ChangeDistance")
