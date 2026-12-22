@@ -59,6 +59,7 @@ internal sealed interface LibreMenuAction {
     data object OpenBookmarkDialog : LibreMenuAction
     data object UnprotectCurrentSheet : LibreMenuAction
     data object OpenCalcSortDialog : LibreMenuAction
+    data object OpenPageSetupDialog : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -239,6 +240,8 @@ internal object LibreMenuCatalog {
             add(LibreMenuItem(R.string.editor_menu_item_format_indent_inc, LibreMenuAction.Uno(UnoCommand.INCREMENT_INDENT), requiresWritable = true, dividerBefore = true))
             add(LibreMenuItem(R.string.editor_menu_item_format_indent_dec, LibreMenuAction.Uno(UnoCommand.DECREMENT_INDENT), requiresWritable = true))
             when (family) {
+                DocumentFamily.WRITER ->
+                    add(LibreMenuItem(R.string.editor_menu_item_page_setup, LibreMenuAction.OpenPageSetupDialog, requiresWritable = true, dividerBefore = true))
                 DocumentFamily.CALC -> {
                     add(LibreMenuItem(R.string.editor_menu_item_format_wrap, LibreMenuAction.Uno(UnoCommand.CALC_WRAP_TEXT), requiresWritable = true, dividerBefore = true))
                     add(LibreMenuItem(R.string.editor_menu_item_format_merge_cells, LibreMenuAction.Uno(UnoCommand.CALC_TOGGLE_MERGE_CELLS), requiresWritable = true))

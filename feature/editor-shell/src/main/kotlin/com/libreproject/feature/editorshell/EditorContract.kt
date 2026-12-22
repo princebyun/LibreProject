@@ -52,6 +52,8 @@ data class EditorUiState(
     val openZoomMilli: Int? = null,
     /** Writer only, once the engine reported it. */
     val wordCount: WordCount? = null,
+    /** Writer only: orientation of the page at the cursor, once the engine reported it. */
+    val isPageLandscape: Boolean? = null,
     val activeInspectorSheet: InspectorDeckType? = null,
     val activeModalJsDialog: JsDialogPayload? = null,
     val activePopupJsDialog: JsDialogPayload? = null,

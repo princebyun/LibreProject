@@ -28,6 +28,7 @@ import com.libreproject.feature.suite.InsertTableDialog
 import com.libreproject.feature.suite.SpecialCharacterDialog
 import com.libreproject.feature.suite.calc.CalcFunctionWizardSheet
 import com.libreproject.feature.suite.calc.CalcSortDialog
+import com.libreproject.feature.suite.writer.PageSetupDialog
 import java.io.File
 
 /** Holds which editor dialogs and sheets are open; they outlive the slideshow, like the editor state. */
@@ -54,6 +55,7 @@ internal class EditorDialogState {
     var showSpecialCharacterDialog by mutableStateOf(false)
     var showBookmarkDialog by mutableStateOf(false)
     var showCalcSortDialog by mutableStateOf(false)
+    var showPageSetupDialog by mutableStateOf(false)
 
     fun openFunctionWizard(formulaCursor: Int? = null) {
         functionWizardCursor = formulaCursor
@@ -101,6 +103,13 @@ internal fun EditorSheetsAndDialogs(
     }
     if (dialogs.showBookmarkDialog && canEdit) {
         BookmarkInsertDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showBookmarkDialog = false })
+    }
+    if (dialogs.showPageSetupDialog && canEdit) {
+        PageSetupDialog(
+            currentLandscape = uiState.isPageLandscape,
+            onExecuteUno = executeUno,
+            onDismiss = { dialogs.showPageSetupDialog = false },
+        )
     }
     if (dialogs.showCalcSortDialog && canEdit && isCalc) {
         CalcSortDialog(

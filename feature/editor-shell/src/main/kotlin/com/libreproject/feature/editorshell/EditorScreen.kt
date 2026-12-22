@@ -143,6 +143,7 @@ fun EditorScreen(
             LibreMenuAction.OpenHyperlinkDialog -> dialogs.showHyperlinkDialog = true
             LibreMenuAction.OpenSpecialCharacterDialog -> dialogs.showSpecialCharacterDialog = true
             LibreMenuAction.OpenBookmarkDialog -> dialogs.showBookmarkDialog = true
+            LibreMenuAction.OpenPageSetupDialog -> dialogs.showPageSetupDialog = true
             LibreMenuAction.OpenCalcSortDialog -> dialogs.showCalcSortDialog = true
             LibreMenuAction.UnprotectCurrentSheet ->
                 session?.let { onIntent(EditorIntent.UnprotectCalcSheet(it.currentPartIndex)) }

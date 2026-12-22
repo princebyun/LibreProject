@@ -150,6 +150,7 @@
     <string name="editor_menu_item_table_delete">표 삭제</string>
     <string name="editor_menu_item_data_sort_asc">오름차순 정렬</string>
     <string name="editor_menu_item_data_sort_desc">내림차순 정렬</string>
+    <string name="editor_menu_item_page_setup">용지 설정…</string>
     <string name="editor_menu_item_data_sort_custom">사용자 지정 정렬…</string>
     <string name="editor_menu_item_data_sort_dialog">정렬 대화상자…</string>
     <string name="editor_menu_item_data_autofilter">자동 필터 전환</string>

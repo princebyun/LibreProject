@@ -162,6 +162,13 @@ internal object EditorLokEventReducer {
             UnoCommand.CALC_AUTO_FILTER -> current.copy(
                 calcState = current.calcState.copy(isAutoFilterActive = boolVal),
             )
+            UnoCommand.PAGE_ORIENTATION -> current.copy(
+                isPageLandscape = when (trimmed) {
+                    "IsLandscape" -> true
+                    "IsPortrait" -> false
+                    else -> current.isPageLandscape
+                },
+            )
             UnoCommand.STATE_WORD_COUNT -> current.copy(wordCount = EngineStatusText.wordCount(trimmed))
             UnoCommand.STATE_TABLE_CELL -> current.copy(
                 calcState = current.calcState.copy(selectionSummary = EngineStatusText.calcSummary(trimmed)),
