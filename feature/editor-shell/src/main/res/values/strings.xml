@@ -194,6 +194,12 @@
     <string name="editor_encrypted_notice">비밀번호 암호화가 적용되어 저장되었습니다.</string>
     <string name="editor_signature_title">X.509 전자서명 (xmlsecurity)</string>
     <string name="editor_signature_status">서명 검증 상태: %1$s</string>
+    <string name="editor_signature_state_none">서명 없음</string>
+    <string name="editor_signature_state_valid">유효함</string>
+    <string name="editor_signature_state_invalid">서명 후 변조되었거나 손상됨</string>
+    <string name="editor_signature_state_partial">문서 일부만 서명됨</string>
+    <string name="editor_signature_state_untrusted">내용은 그대로지만 서명자를 신뢰할 수 없음</string>
+    <string name="editor_signature_state_unverifiable">확인할 수 없음(지원하지 않는 방식이거나 너무 큼)</string>
     <string name="editor_signature_empty">이 문서에는 아직 X.509 전자서명이 없습니다.</string>
     <string name="editor_signature_signer_hint">서명자 이름 (CN)</string>
     <string name="editor_signature_sign_button">문서에 서명</string>

@@ -2,6 +2,7 @@ package com.libreproject.core.common
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipEntry
@@ -41,6 +42,26 @@ data class ZipReadLimits(
             maxEntryBytes = 64L * 1024L * 1024L,
             maxTotalBytes = 128L * 1024L * 1024L,
         )
+    }
+}
+
+/**
+ * [input] cut off with [ZipLimitExceededException] once it has produced more than [maxBytes], for
+ * entries that are streamed instead of read into memory. [readBytes] counts what came through.
+ */
+class BoundedInputStream(input: InputStream, private val maxBytes: Long, private val entryName: String) : FilterInputStream(input) {
+    var readBytes: Long = 0L
+        private set
+
+    override fun read(): Int = super.read().also { if (it >= 0) count(1) }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) count(it) }
+
+    private fun count(bytes: Int) {
+        readBytes += bytes
+        if (readBytes > maxBytes) {
+            throw ZipLimitExceededException("ZIP entry '$entryName' exceeded maximum decompressed size ($maxBytes bytes)")
+        }
     }
 }
 

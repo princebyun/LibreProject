@@ -3,8 +3,10 @@ package com.libreproject.core.common
 import org.w3c.dom.Document
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
+import org.xml.sax.ext.DefaultHandler2
 import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.parsers.SAXParserFactory
 
@@ -85,6 +87,20 @@ object XmlText {
                     onElement(localName, attributes)
             },
         )
+    }
+
+    /** SAX callbacks for [parseEvents], comments included; refuses a DOCTYPE like [parseDocument]. */
+    abstract class EventHandler : DefaultHandler2() {
+        final override fun startDTD(name: String?, publicId: String?, systemId: String?): Nothing =
+            throw SAXException("XML with a DOCTYPE declaration is not accepted")
+    }
+
+    /** Streams [input] through [handler] without holding the document in memory. */
+    fun parseEvents(input: InputStream, handler: EventHandler) {
+        val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
+        val parser = factory.newSAXParser()
+        parser.setProperty("http://xml.org/sax/properties/lexical-handler", handler)
+        parser.parse(input, handler)
     }
 
     /** The attribute with [localName] in whatever namespace, or `null`. */

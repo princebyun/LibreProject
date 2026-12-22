@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -152,11 +153,11 @@ fun DigitalSignatureSheet(
             }
 
             Text(
-                text = stringResource(R.string.editor_signature_status, securityState.signatureState.name),
+                text = stringResource(R.string.editor_signature_status, stringResource(signatureStateLabel(securityState.signatureState))),
                 style = MaterialTheme.typography.labelLarge,
                 color = when (securityState.signatureState) {
                     SignatureState.INVALID -> MaterialTheme.colorScheme.error
-                    SignatureState.UNTRUSTED_CERT, SignatureState.PARTIAL -> MaterialTheme.colorScheme.tertiary
+                    SignatureState.UNTRUSTED_CERT, SignatureState.PARTIAL, SignatureState.UNVERIFIABLE -> MaterialTheme.colorScheme.tertiary
                     SignatureState.VALID -> MaterialTheme.colorScheme.primary
                     SignatureState.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
@@ -175,7 +176,7 @@ fun DigitalSignatureSheet(
                         .heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 ) {
-                    items(securityState.signatures, key = { it.serialHex }) { cert ->
+                    items(securityState.signatures) { cert ->
                         OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.padding(LibreSpacing.sm),
@@ -227,6 +228,16 @@ fun DigitalSignatureSheet(
             }
         }
     }
+}
+
+@StringRes
+private fun signatureStateLabel(state: SignatureState): Int = when (state) {
+    SignatureState.NONE -> R.string.editor_signature_state_none
+    SignatureState.VALID -> R.string.editor_signature_state_valid
+    SignatureState.INVALID -> R.string.editor_signature_state_invalid
+    SignatureState.PARTIAL -> R.string.editor_signature_state_partial
+    SignatureState.UNTRUSTED_CERT -> R.string.editor_signature_state_untrusted
+    SignatureState.UNVERIFIABLE -> R.string.editor_signature_state_unverifiable
 }
 
 @Composable

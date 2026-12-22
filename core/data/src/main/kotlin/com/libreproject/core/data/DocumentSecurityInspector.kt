@@ -1,5 +1,7 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.AtomicFiles
+import com.libreproject.core.common.BoundedInputStream
 import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
@@ -13,12 +15,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.TrustAnchor
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.util.Base64
+import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.TrustManagerFactory
@@ -68,13 +71,12 @@ class DocumentSecurityInspector private constructor(
 
         val manifestXml = metaEntries[OdfPackage.MANIFEST_ENTRY]?.toString(Charsets.UTF_8).orEmpty()
         val signaturesBytes = metaEntries[OdfSignatureVerifier.SIGNATURES_ENTRY]
-        val signaturesXml = signaturesBytes?.toString(Charsets.UTF_8).orEmpty()
 
         val isEncrypted = manifestXml.contains("encryption-data", ignoreCase = true) ||
             OdfArchiveSealer.ENCRYPTED_CONTENT_ENTRY in entryNames
         val hasModifyPw = manifestXml.contains("modify-password", ignoreCase = true)
 
-        if (signaturesXml.isBlank() || signaturesBytes == null) {
+        if (signaturesBytes == null || signaturesBytes.all { it <= ' '.code }) {
             return@withContext DocumentSecurityState(
                 isPasswordEncrypted = isEncrypted,
                 hasModifyPassword = hasModifyPw,
@@ -83,32 +85,14 @@ class DocumentSecurityInspector private constructor(
             )
         }
 
-        val trimmedSigBytes = OdfSignatureVerifier.trimLeadingXmlPrologWhitespace(signaturesBytes)
-        val doc = runCatching { XmlText.parseDocument(trimmedSigBytes, namespaceAware = true) }.getOrNull()
-            ?: return@withContext DocumentSecurityState(
-                isPasswordEncrypted = isEncrypted,
-                hasModifyPassword = hasModifyPw,
-                signatureState = SignatureState.INVALID,
-                signatures = emptyList(),
-            )
-
-        val evaluation = OdfSignatureVerifier.evaluateDocumentSignatures(doc, file, entryNames, trustAnchorsProvider)
-
-        val signatureState = when {
-            evaluation.summaries.isEmpty() -> SignatureState.INVALID
-            !evaluation.allDigestsValid -> SignatureState.INVALID
-            evaluation.signatureValueTampered -> SignatureState.INVALID
-            evaluation.summaries.any { !it.isTrusted } || !evaluation.cryptographicSignatureVerified ->
-                SignatureState.UNTRUSTED_CERT
-            !evaluation.allPayloadEntriesCovered -> SignatureState.PARTIAL
-            else -> SignatureState.VALID
-        }
-
+        // Damaged archives and hostile nesting end up here: not checked, and never a crash on open.
+        val verdict = runCatching { OdfSignatureVerifier.verify(file, signaturesBytes, trustAnchorsProvider) }
+            .getOrDefault(OdfSignatureVerifier.Verdict(SignatureState.UNVERIFIABLE))
         DocumentSecurityState(
             isPasswordEncrypted = isEncrypted,
             hasModifyPassword = hasModifyPw,
-            signatureState = signatureState,
-            signatures = evaluation.summaries,
+            signatureState = verdict.state,
+            signatures = verdict.signers,
         )
     }
 
@@ -132,40 +116,20 @@ class DocumentSecurityInspector private constructor(
                 "Local X.509 archive signing requires an OpenDocument format (.$ext is not supported)"
             }
             val cleanSigner = signerCommonName.trim().ifEmpty { "LibreProject Signer" }
-            val entries = OdfPackage.readEntries(file)
-
-            val payloadTargets = entries.filter { OdfSignatureVerifier.isRequiredSignedEntry(it.name) }
-            val manifestTarget = entries.firstOrNull { it.name == OdfPackage.MANIFEST_ENTRY }
-            val targets = buildList {
-                addAll(payloadTargets)
-                if (manifestTarget != null) add(manifestTarget)
+            val digests = ZipFile(file).use { zip ->
+                val entries = BoundedZipReader.listEntries(zip)
+                val targets = entries.filter { OdfSignatureVerifier.isRequiredSignedEntry(it.name) } +
+                    entries.filter { it.name == OdfPackage.MANIFEST_ENTRY }
+                targets.map { it.name to OdfSignatureVerifier.sha256Of(zip, it) }
             }
-            val referencesXml = StringBuilder()
-            var primaryDigestB64 = ""
-            if (targets.isNotEmpty()) {
-                for (entry in targets) {
-                    val digestB64 = Base64.getEncoder().encodeToString(OdfSignatureVerifier.sha256(entry.bytes))
-                    if (entry.name == OdfPackage.CONTENT_ENTRY || primaryDigestB64.isEmpty()) {
-                        primaryDigestB64 = digestB64
-                    }
-                    referencesXml.append(
-                        """      <ds:Reference URI="${XmlText.escapeAttr(OdfSignatureVerifier.encodeUriPath(entry.name))}">
+            require(digests.isNotEmpty()) { "Nothing to sign in ${file.name}" }
+            val primaryDigestB64 = (digests.firstOrNull { it.first == OdfPackage.CONTENT_ENTRY } ?: digests.first()).second
+            val referencesXml = digests.joinToString("") { (name, digestB64) ->
+                """      <ds:Reference URI="${XmlText.escapeAttr(OdfSignatureVerifier.encodeUriPath(name))}">
         <ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
         <ds:DigestValue>$digestB64</ds:DigestValue>
       </ds:Reference>
-""",
-                    )
-                }
-            } else {
-                val digestB64 = Base64.getEncoder().encodeToString(OdfSignatureVerifier.sha256(file.readBytes()))
-                primaryDigestB64 = digestB64
-                referencesXml.append(
-                    """      <ds:Reference URI="${OdfPackage.CONTENT_ENTRY}">
-        <ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
-        <ds:DigestValue>$digestB64</ds:DigestValue>
-      </ds:Reference>
-""",
-                )
+"""
             }
 
             val now = Instant.now()
@@ -173,7 +137,8 @@ class DocumentSecurityInspector private constructor(
             val iso = DateTimeFormatter.ISO_INSTANT
             val serialHex = ByteArray(8).also { SecureRandom().nextBytes(it) }
                 .joinToString("") { "%02X".format(it) }
-            val fingerprint = OdfSignatureVerifier.sha256("CN=$cleanSigner|$serialHex|$primaryDigestB64".toByteArray(Charsets.UTF_8))
+            val fingerprint = MessageDigest.getInstance("SHA-256")
+                .digest("CN=$cleanSigner|$serialHex|$primaryDigestB64".toByteArray(Charsets.UTF_8))
                 .joinToString(":") { "%02X".format(it) }
 
             val signatureXml = buildString {
@@ -198,14 +163,34 @@ class DocumentSecurityInspector private constructor(
                 append("""</document-signatures>""")
             }
 
-            val signatureEntry = OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, signatureXml.toByteArray(Charsets.UTF_8))
-            val signed = if (entries.any { it.name == OdfSignatureVerifier.SIGNATURES_ENTRY }) {
-                entries.map { if (it.name == OdfSignatureVerifier.SIGNATURES_ENTRY) signatureEntry else it }
-            } else {
-                entries + signatureEntry
-            }
-            OdfPackage.writeEntriesAtomically(file, signed)
+            writeSignature(file, signatureXml.toByteArray(Charsets.UTF_8))
             inspectSecurity(workingFilePath)
+        }
+    }
+
+    /** Replaces the package's signature entry (or adds one), streaming every other entry across as it is. */
+    private fun writeSignature(file: File, signatureXml: ByteArray) {
+        val signature = OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, signatureXml)
+        // The source ZIP is closed before the rename, which NTFS needs to replace the file in place.
+        AtomicFiles.writeAtomically(file) { fos ->
+            ZipFile(file).use { zip ->
+                val entries = BoundedZipReader.listEntries(zip)
+                val mimeType = entries.firstOrNull { it.name == OdfPackage.MIMETYPE_ENTRY }
+                    ?.let { BoundedZipReader.EntryReader(zip).read(it) }
+                OdfPackage.writeOdf(fos, mimeType) { out ->
+                    for (entry in entries) {
+                        when (entry.name) {
+                            OdfPackage.MIMETYPE_ENTRY -> Unit
+                            signature.name -> out.put(signature)
+                            else -> out.putCopy(entry) { sink ->
+                                BoundedInputStream(zip.getInputStream(entry), OdfSignatureVerifier.MAX_DIGESTED_BYTES, entry.name)
+                                    .use { it.copyTo(sink) }
+                            }
+                        }
+                    }
+                    if (entries.none { it.name == signature.name }) out.put(signature)
+                }
+            }
         }
     }
 

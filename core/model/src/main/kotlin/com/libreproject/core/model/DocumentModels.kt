@@ -103,6 +103,9 @@ enum class SignatureState {
     INVALID,
     PARTIAL,
     UNTRUSTED_CERT,
+
+    /** Signed, but in a way or size this app cannot check: neither confirmed nor found altered. */
+    UNVERIFIABLE,
 }
 
 enum class EngineRuntimeMode {

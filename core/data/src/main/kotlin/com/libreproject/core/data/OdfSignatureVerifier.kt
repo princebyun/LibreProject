@@ -1,15 +1,22 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.BoundedInputStream
 import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.OdfPackage
-import com.libreproject.core.common.ZipReadLimits
+import com.libreproject.core.common.XmlText
+import com.libreproject.core.common.ZipLimitExceededException
+import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.X509CertificateSummary
-import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import org.xml.sax.SAXException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.math.BigInteger
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.cert.CertPathValidator
@@ -20,203 +27,311 @@ import java.security.cert.X509Certificate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 
 /**
- * Verifies the XMLDSig / XAdES signatures of an ODF package (`META-INF/documentsignatures.xml`):
- * reference digests (Inclusive/Exclusive C14N for same-document `#id` references), the signature
- * value, the XAdES certificate binding, the certificate chain and package coverage.
+ * Verifies the XMLDSig / XAdES signatures of an ODF package (`META-INF/documentsignatures.xml`),
+ * each on its own: reference digests, the signature value, the XAdES certificate binding, the
+ * certificate chain, and whether that signature covers the whole document.
+ *
+ * Package entries are hashed as a stream, so their size does not matter for memory.
  */
 internal object OdfSignatureVerifier {
 
     const val SIGNATURES_ENTRY = "META-INF/documentsignatures.xml"
 
-    private data class ParsedTransform(
+    /** Decompressed bytes hashed for one document; beyond it the signature stays unverified. */
+    const val MAX_DIGESTED_BYTES = 1024L * 1024L * 1024L
+
+    /** From the best result to the worst: a document is as good as its worst signature. */
+    private val SEVERITY = listOf(
+        SignatureState.VALID,
+        SignatureState.PARTIAL,
+        SignatureState.UNTRUSTED_CERT,
+        SignatureState.UNVERIFIABLE,
+        SignatureState.INVALID,
+    )
+
+    class Verdict(val state: SignatureState, val signers: List<X509CertificateSummary> = emptyList())
+
+    fun verify(
+        archive: File,
+        signaturesXml: ByteArray,
+        trustAnchorsProvider: () -> Set<TrustAnchor>,
+        maxDigestedBytes: Long = MAX_DIGESTED_BYTES,
+    ): Verdict {
+        val doc = runCatching { XmlText.parseDocument(trimLeadingXmlPrologWhitespace(signaturesXml)) }.getOrNull()
+            ?: return Verdict(SignatureState.INVALID)
+        val signatures = directChildren(doc.documentElement, "Signature")
+        if (signatures.isEmpty()) return Verdict(SignatureState.INVALID)
+        return ZipFile(archive).use { zip ->
+            val entries = BoundedZipReader.listEntries(zip)
+            // With two entries of one name, the one hashed here may not be the one that gets opened.
+            if (entries.distinctBy { it.name }.size != entries.size) return Verdict(SignatureState.INVALID)
+            val context = Context(
+                digests = EntryDigests(zip, entries, maxDigestedBytes),
+                requiredEntries = entries.map { it.name }.filter(::isRequiredSignedEntry),
+                elementsById = buildElementIdIndex(doc.documentElement),
+                trustAnchors = runCatching { trustAnchorsProvider() }.getOrDefault(emptySet()),
+            )
+            val verdicts = signatures.map { verifySignature(it, context) }
+            Verdict(
+                state = verdicts.map { it.state }.maxBy(SEVERITY::indexOf),
+                signers = verdicts.flatMap { it.signers },
+            )
+        }
+    }
+
+    private class Context(
+        val digests: EntryDigests,
+        val requiredEntries: List<String>,
+        val elementsById: Map<String, Element>,
+        val trustAnchors: Set<TrustAnchor>,
+    )
+
+    private class ParsedTransform(
         val algorithm: String,
         val inclusivePrefixes: Set<String>,
     )
 
-    private data class ParsedReference(
+    private class ParsedReference(
         val rawUri: String,
         val digestMethodAlgorithm: String?,
         val digestValue: String,
         val transforms: List<ParsedTransform>,
-    )
+    ) {
+        val isPackageEntry: Boolean get() = !rawUri.startsWith("#")
+    }
 
-    data class SignatureDocumentEvaluation(
-        val summaries: List<X509CertificateSummary>,
-        val allDigestsValid: Boolean,
-        val cryptographicSignatureVerified: Boolean,
-        val signatureValueTampered: Boolean,
-        val allPayloadEntriesCovered: Boolean,
-    )
+    private enum class ReferenceCheck { MATCH, MISMATCH, UNVERIFIABLE }
 
-    fun evaluateDocumentSignatures(
-        doc: Document,
-        archiveFile: File,
-        entryNames: Set<String>,
-        trustAnchorsProvider: () -> Set<TrustAnchor>,
-    ): SignatureDocumentEvaluation {
-        val signatureElements = findElementsByLocalName(doc.documentElement, "Signature")
-        if (signatureElements.isEmpty()) {
-            return SignatureDocumentEvaluation(
-                summaries = emptyList(),
-                allDigestsValid = false,
-                cryptographicSignatureVerified = false,
-                signatureValueTampered = false,
-                allPayloadEntriesCovered = false,
-            )
+    private fun verifySignature(sigEl: Element, context: Context): Verdict {
+        val signedInfoEl = firstDirectChild(sigEl, "SignedInfo")
+        val references = signedInfoEl?.let(::parseDomReferences).orEmpty()
+        val checks = references.map { checkReference(it, context) }
+        val certs = readCertificates(sigEl)
+        if (certs.isEmpty()) {
+            // This app's own integrity record, or a kind of signature (OpenPGP) not supported here.
+            val localSigners = parseLibreSummaries(sigEl)
+            val state = when {
+                references.isEmpty() || ReferenceCheck.MISMATCH in checks -> SignatureState.INVALID
+                ReferenceCheck.UNVERIFIABLE in checks -> SignatureState.UNVERIFIABLE
+                localSigners.isNotEmpty() -> SignatureState.UNTRUSTED_CERT
+                findElementsByLocalName(sigEl, "PGPData").isNotEmpty() -> SignatureState.UNVERIFIABLE
+                else -> SignatureState.INVALID
+            }
+            return Verdict(state, localSigners)
         }
 
-        val idIndex = buildElementIdIndex(doc.documentElement)
-        val parsedPerSignature = signatureElements.map { sigEl ->
-            val signedInfoEl = firstDirectChild(sigEl, "SignedInfo")
-            val refs = signedInfoEl?.let(::parseDomReferences).orEmpty()
-            Triple(sigEl, signedInfoEl, refs)
+        val value = checkSignatureValue(sigEl, signedInfoEl, certs)
+        val signer = value.signer ?: findLeaf(certs)
+        val trusted = value.check == ReferenceCheck.MATCH && !value.usesSha1 &&
+            verifyCertificateChain(orderChain(signer, certs), context.trustAnchors)
+        val covered = references.zip(checks)
+            .filter { (reference, check) -> reference.isPackageEntry && check == ReferenceCheck.MATCH }
+            .mapTo(HashSet()) { (reference, _) -> decodeUriPath(reference.rawUri) }
+        val state = when {
+            references.isEmpty() || ReferenceCheck.MISMATCH in checks || value.check == ReferenceCheck.MISMATCH ->
+                SignatureState.INVALID
+            ReferenceCheck.UNVERIFIABLE in checks || value.check == ReferenceCheck.UNVERIFIABLE ->
+                SignatureState.UNVERIFIABLE
+            !trusted -> SignatureState.UNTRUSTED_CERT
+            !covered.containsAll(context.requiredEntries) -> SignatureState.PARTIAL
+            else -> SignatureState.VALID
         }
+        return Verdict(state, listOf(summaryOf(signer, trusted)))
+    }
 
-        val packageUrisNeeded = parsedPerSignature.flatMap { (_, _, refs) -> refs }
-            .filterNot { it.rawUri.startsWith("#") }
-            .mapTo(HashSet()) { decodeUriPath(it.rawUri) }
-
-        val referencedEntries = if (packageUrisNeeded.isEmpty()) {
-            emptyMap()
+    /**
+     * Only algorithms and transforms known here count as checked: skipping an unknown transform
+     * would hash other bytes than the signer did and report an intact document as altered.
+     */
+    private fun checkReference(reference: ParsedReference, context: Context): ReferenceCheck {
+        val digestAlgorithm = resolveDigestAlgorithm(reference.digestMethodAlgorithm) ?: return ReferenceCheck.UNVERIFIABLE
+        if (reference.transforms.any { !XmlDsigCanonicalizer.isSupported(it.algorithm) } || reference.transforms.size > 1) {
+            return ReferenceCheck.UNVERIFIABLE
+        }
+        val c14n = reference.transforms.singleOrNull()
+        val actual = if (reference.isPackageEntry) {
+            when (val outcome = context.digests.of(decodeUriPath(reference.rawUri), digestAlgorithm, c14n)) {
+                is DigestOutcome.Digest -> outcome.base64
+                DigestOutcome.Unreadable -> return ReferenceCheck.MISMATCH
+                DigestOutcome.TooLarge -> return ReferenceCheck.UNVERIFIABLE
+            }
         } else {
-            runCatching {
-                BoundedZipReader.readFilteredEntries(archiveFile, ZipReadLimits.PACKAGE_LIMITS) { name ->
-                    name in packageUrisNeeded
-                }
-            }.getOrDefault(emptyMap())
-        }
-
-        var totalReferences = 0
-        var allDigestsValid = true
-        val coveredPackageEntries = HashSet<String>()
-
-        for ((_, _, refs) in parsedPerSignature) {
-            if (refs.isEmpty()) {
-                allDigestsValid = false
-                continue
-            }
-            for (ref in refs) {
-                totalReferences += 1
-                val digestAlgo = resolveDigestAlgorithm(ref.digestMethodAlgorithm)
-                if (digestAlgo == null) {
-                    allDigestsValid = false
-                    continue
-                }
-                val targetBytes: ByteArray? = if (ref.rawUri.startsWith("#")) {
-                    val fragmentId = ref.rawUri.removePrefix("#")
-                    val targetEl = idIndex[fragmentId]
-                    if (targetEl == null) {
-                        null
-                    } else {
-                        val c14nTransform = ref.transforms.lastOrNull { isC14nAlgorithm(it.algorithm) }
-                        XmlDsigCanonicalizer.canonicalize(
-                            element = targetEl,
-                            algorithmUri = c14nTransform?.algorithm ?: XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0,
-                            inclusivePrefixes = c14nTransform?.inclusivePrefixes ?: emptySet(),
-                        )
-                    }
-                } else {
-                    val decodedPath = decodeUriPath(ref.rawUri)
-                    referencedEntries[decodedPath]?.also {
-                        // Track verified entry after digest check below
-                    }
-                }
-                if (targetBytes == null) {
-                    allDigestsValid = false
-                    continue
-                }
-                val actualDigest = Base64.getEncoder().encodeToString(digest(targetBytes, digestAlgo))
-                if (actualDigest != ref.digestValue) {
-                    allDigestsValid = false
-                } else if (!ref.rawUri.startsWith("#")) {
-                    coveredPackageEntries += decodeUriPath(ref.rawUri)
-                }
-            }
-        }
-        if (totalReferences == 0) allDigestsValid = false
-
-        val factory = runCatching { CertificateFactory.getInstance("X.509") }.getOrNull()
-        val iso = DateTimeFormatter.ISO_INSTANT
-        val anchors = runCatching { trustAnchorsProvider() }.getOrDefault(emptySet())
-
-        val x509Summaries = mutableListOf<X509CertificateSummary>()
-        val fallbackSummaries = mutableListOf<X509CertificateSummary>()
-        var allCryptoVerified = true
-        var anyCryptoTampered = false
-
-        parsedPerSignature.forEach { (sigEl, signedInfoEl, _) ->
-            val certElements = findElementsByLocalName(sigEl, "X509Certificate")
-            val certs = if (factory != null) {
-                certElements.mapNotNull { el ->
-                    runCatching {
-                        val der = Base64.getMimeDecoder().decode(el.textContent.trim())
-                        factory.generateCertificate(ByteArrayInputStream(der)) as X509Certificate
-                    }.getOrNull()
-                }
-            } else {
-                emptyList()
-            }
-
-            if (certs.isEmpty()) {
-                fallbackSummaries += parseLibreSummaries(sigEl)
-                allCryptoVerified = false
-                return@forEach
-            }
-
-            val leaf = certs.first()
-            val chainTrusted = verifyCertificateChain(certs, anchors)
-
-            val sigValueEl = firstDirectChild(sigEl, "SignatureValue")
-            val sigValueRaw = sigValueEl?.textContent?.trim()
-            val sigMethodEl = signedInfoEl?.let { firstDirectChild(it, "SignatureMethod") }
-            val sigMethodAlg = sigMethodEl?.getAttribute("Algorithm")?.trim()?.takeIf { it.isNotEmpty() }
-            val c14nEl = signedInfoEl?.let { firstDirectChild(it, "CanonicalizationMethod") }
-            val c14nAlg = c14nEl?.getAttribute("Algorithm")?.trim()?.takeIf { it.isNotEmpty() }
-            val c14nPrefixes = c14nEl?.let(::extractInclusivePrefixes).orEmpty()
-
-            val cryptoVerified = if (signedInfoEl != null && !sigValueRaw.isNullOrEmpty()) {
-                val c14nBytes = XmlDsigCanonicalizer.canonicalize(
-                    element = signedInfoEl,
-                    algorithmUri = c14nAlg ?: XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0,
-                    inclusivePrefixes = c14nPrefixes,
-                )
-                // Only the SignedInfo element whose references were digest-checked above may carry the
-                // signature. (Verifying some other SignedInfo text found in the file, e.g. one hidden in
-                // a comment, would let a re-pointed SignedInfo pass as signed.)
-                val verified = verifyCryptographicSignature(leaf, c14nBytes, sigValueRaw, sigMethodAlg)
-                val xadesCertOk = verifyXadesSigningCertificate(sigEl, leaf)
-                if (!verified || !xadesCertOk) anyCryptoTampered = true
-                verified && xadesCertOk
-            } else {
-                false
-            }
-            if (!cryptoVerified) allCryptoVerified = false
-
-            val fingerprint = sha256(leaf.encoded).joinToString(":") { "%02X".format(it) }
-            x509Summaries += X509CertificateSummary(
-                subjectDn = leaf.subjectX500Principal.name,
-                issuerDn = leaf.issuerX500Principal.name,
-                serialHex = leaf.serialNumber.toString(16).uppercase(),
-                validFromIso = iso.format(leaf.notBefore.toInstant().atOffset(ZoneOffset.UTC)),
-                validUntilIso = iso.format(leaf.notAfter.toInstant().atOffset(ZoneOffset.UTC)),
-                sha256Fingerprint = fingerprint,
-                isTrusted = chainTrusted && cryptoVerified,
+            val target = context.elementsById[reference.rawUri.removePrefix("#")] ?: return ReferenceCheck.MISMATCH
+            val canonical = XmlDsigCanonicalizer.canonicalize(
+                element = target,
+                algorithmUri = c14n?.algorithm ?: XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0,
+                inclusivePrefixes = c14n?.inclusivePrefixes.orEmpty(),
             )
+            Base64.getEncoder().encodeToString(digest(canonical, digestAlgorithm))
         }
+        return if (actual == reference.digestValue) ReferenceCheck.MATCH else ReferenceCheck.MISMATCH
+    }
 
-        val summaries = if (x509Summaries.isNotEmpty()) x509Summaries else fallbackSummaries
-        val requiredPayloadEntries = entryNames.filter { isRequiredSignedEntry(it) }
-        val allPayloadCovered = requiredPayloadEntries.all { it in coveredPackageEntries }
+    private sealed interface DigestOutcome {
+        class Digest(val base64: String) : DigestOutcome
 
-        return SignatureDocumentEvaluation(
-            summaries = summaries,
-            allDigestsValid = allDigestsValid,
-            cryptographicSignatureVerified = x509Summaries.isNotEmpty() && allCryptoVerified,
-            signatureValueTampered = anyCryptoTampered,
-            allPayloadEntriesCovered = allPayloadCovered,
+        /** Missing, damaged, or not the XML its transform expects. */
+        data object Unreadable : DigestOutcome
+        data object TooLarge : DigestOutcome
+    }
+
+    /** Hashes package entries, each (entry, algorithm, transform) once, within one byte budget. */
+    private class EntryDigests(private val zip: ZipFile, entries: List<ZipEntry>, private var remainingBytes: Long) {
+        private val byName = entries.associateBy { it.name }
+        private val cache = HashMap<List<Any?>, DigestOutcome>()
+
+        fun of(path: String, algorithm: String, c14n: ParsedTransform?): DigestOutcome {
+            val entry = byName[path] ?: return DigestOutcome.Unreadable
+            return cache.getOrPut(listOf(path, algorithm, c14n?.algorithm, c14n?.inclusivePrefixes)) {
+                val sink = MessageDigest.getInstance(algorithm)
+                try {
+                    BoundedInputStream(zip.getInputStream(entry), remainingBytes, path).use { input ->
+                        try {
+                            val output = DigestOutputStream(DiscardingOutputStream, sink)
+                            if (c14n == null) {
+                                input.copyTo(output)
+                            } else {
+                                XmlDsigCanonicalizer.canonicalizeDocument(input, output, c14n.algorithm, c14n.inclusivePrefixes)
+                            }
+                        } finally {
+                            remainingBytes -= input.readBytes
+                        }
+                    }
+                    DigestOutcome.Digest(Base64.getEncoder().encodeToString(sink.digest()))
+                } catch (_: ZipLimitExceededException) {
+                    DigestOutcome.TooLarge
+                } catch (_: IOException) {
+                    DigestOutcome.Unreadable
+                } catch (_: SAXException) {
+                    DigestOutcome.Unreadable
+                }
+            }
+        }
+    }
+
+    private object DiscardingOutputStream : OutputStream() {
+        override fun write(b: Int) = Unit
+        override fun write(b: ByteArray, off: Int, len: Int) = Unit
+    }
+
+    /** Base64 SHA-256 of [entry] as it is, for signing. */
+    fun sha256Of(zip: ZipFile, entry: ZipEntry): String {
+        val sink = MessageDigest.getInstance("SHA-256")
+        BoundedInputStream(zip.getInputStream(entry), MAX_DIGESTED_BYTES, entry.name).use {
+            it.copyTo(DigestOutputStream(DiscardingOutputStream, sink))
+        }
+        return Base64.getEncoder().encodeToString(sink.digest())
+    }
+
+    private fun readCertificates(sigEl: Element): List<X509Certificate> {
+        val factory = CertificateFactory.getInstance("X.509")
+        return findElementsByLocalName(sigEl, "X509Certificate").take(MAX_CERTIFICATES).mapNotNull { el ->
+            runCatching {
+                val der = Base64.getMimeDecoder().decode(el.textContent.trim())
+                factory.generateCertificate(ByteArrayInputStream(der)) as X509Certificate
+            }.getOrNull()
+        }
+    }
+
+    /** [signer]: the certificate whose key made the signature, once one was found. */
+    private class ValueCheck(val check: ReferenceCheck, val signer: X509Certificate? = null, val usesSha1: Boolean = false)
+
+    /**
+     * Only the SignedInfo element whose references are digest-checked may carry the signature.
+     * (Verifying some other SignedInfo text found in the file, e.g. one hidden in a comment, would
+     * let a re-pointed SignedInfo pass as signed.)
+     */
+    private fun checkSignatureValue(sigEl: Element, signedInfoEl: Element?, certs: List<X509Certificate>): ValueCheck {
+        val value = firstDirectChild(sigEl, "SignatureValue")?.textContent?.trim()
+        if (signedInfoEl == null || value.isNullOrEmpty()) return ValueCheck(ReferenceCheck.MISMATCH)
+        val method = algorithmOf(firstDirectChild(signedInfoEl, "SignatureMethod"))
+        val c14nEl = firstDirectChild(signedInfoEl, "CanonicalizationMethod")
+        val c14n = algorithmOf(c14nEl) ?: XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0
+        val candidates = certs.mapNotNull { cert ->
+            resolveSignatureAlgorithm(method, cert.publicKey.algorithm)?.let { cert to it }
+        }
+        if (candidates.isEmpty() || !XmlDsigCanonicalizer.isSupported(c14n)) return ValueCheck(ReferenceCheck.UNVERIFIABLE)
+
+        val signedBytes = XmlDsigCanonicalizer.canonicalize(signedInfoEl, c14n, c14nEl?.let(::extractInclusivePrefixes).orEmpty())
+        // KeyInfo may list the chain in any order: the signer is the one whose key fits.
+        val (signer, algorithm) = candidates.firstOrNull { (cert, algorithm) ->
+            verifyCryptographicSignature(cert, signedBytes, value, algorithm)
+        } ?: return ValueCheck(ReferenceCheck.MISMATCH)
+        if (!verifyXadesSigningCertificate(sigEl, signer)) return ValueCheck(ReferenceCheck.MISMATCH, signer)
+        return ValueCheck(ReferenceCheck.MATCH, signer, usesSha1 = algorithm.startsWith("SHA1"))
+    }
+
+    private fun summaryOf(cert: X509Certificate, trusted: Boolean): X509CertificateSummary {
+        val iso = DateTimeFormatter.ISO_INSTANT
+        return X509CertificateSummary(
+            subjectDn = cert.subjectX500Principal.name,
+            issuerDn = cert.issuerX500Principal.name,
+            serialHex = cert.serialNumber.toString(16).uppercase(),
+            validFromIso = iso.format(cert.notBefore.toInstant().atOffset(ZoneOffset.UTC)),
+            validUntilIso = iso.format(cert.notAfter.toInstant().atOffset(ZoneOffset.UTC)),
+            sha256Fingerprint = digest(cert.encoded, "SHA-256").joinToString(":") { "%02X".format(it) },
+            isTrusted = trusted,
         )
+    }
+
+    /** The certificate that issued none of the others. */
+    private fun findLeaf(certs: List<X509Certificate>): X509Certificate =
+        certs.firstOrNull { cert -> certs.none { it !== cert && it.issuerX500Principal == cert.subjectX500Principal } }
+            ?: certs.first()
+
+    /** [leaf] followed by its issuers among [certs]; a root ending a chain is left to the trust anchors. */
+    private fun orderChain(leaf: X509Certificate, certs: List<X509Certificate>): List<X509Certificate> {
+        val chain = arrayListOf(leaf)
+        while (true) {
+            val issuer = certs.firstOrNull { it.subjectX500Principal == chain.last().issuerX500Principal && it !in chain } ?: break
+            if (issuer.subjectX500Principal == issuer.issuerX500Principal) break
+            chain += issuer
+        }
+        return chain
+    }
+
+    private fun verifyCertificateChain(chain: List<X509Certificate>, anchors: Set<TrustAnchor>): Boolean {
+        if (anchors.isEmpty()) return false
+        return runCatching {
+            chain.forEach { it.checkValidity() }
+            val certPath = CertificateFactory.getInstance("X.509").generateCertPath(chain)
+            val params = PKIXParameters(anchors).apply {
+                isRevocationEnabled = false
+            }
+            CertPathValidator.getInstance("PKIX").validate(certPath, params)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun verifyCryptographicSignature(
+        cert: X509Certificate,
+        signedInfoBytes: ByteArray,
+        signatureValueB64: String,
+        jcaAlgorithm: String,
+    ): Boolean = runCatching {
+        val raw = Base64.getMimeDecoder().decode(signatureValueB64)
+        val verifier = Signature.getInstance(jcaAlgorithm)
+        verifier.initVerify(cert.publicKey)
+        verifier.update(signedInfoBytes)
+        verifier.verify(if (jcaAlgorithm.endsWith("withECDSA")) ecdsaValueToDer(raw) else raw)
+    }.getOrDefault(false)
+
+    /** XMLDSig writes an ECDSA signature as `r` and `s` side by side; Java expects them as an ASN.1 sequence. */
+    private fun ecdsaValueToDer(raw: ByteArray): ByteArray {
+        require(raw.isNotEmpty() && raw.size % 2 == 0) { "Not an XMLDSig ECDSA value" }
+        fun derInteger(bytes: ByteArray): ByteArray {
+            val value = BigInteger(1, bytes).toByteArray()
+            return byteArrayOf(0x02, value.size.toByte()) + value
+        }
+        val half = raw.size / 2
+        val body = derInteger(raw.copyOfRange(0, half)) + derInteger(raw.copyOfRange(half, raw.size))
+        // P-521 values pass 127 bytes, where the length takes a second byte.
+        val length = if (body.size < 0x80) byteArrayOf(body.size.toByte()) else byteArrayOf(0x81.toByte(), body.size.toByte())
+        return byteArrayOf(0x30) + length + body
     }
 
     private fun parseDomReferences(signedInfoEl: Element): List<ParsedReference> {
@@ -226,11 +341,9 @@ internal object OdfSignatureVerifier {
             val child = children.item(i) as? Element ?: continue
             if (localNameOf(child) != "Reference") continue
             val uri = child.getAttribute("URI").trim()
-            if (uri.isEmpty()) continue
             val digestMethodEl = firstDirectChild(child, "DigestMethod")
             val digestValueEl = firstDirectChild(child, "DigestValue")
             val digestValue = digestValueEl?.textContent?.replace(Regex("\\s+"), "").orEmpty()
-            if (digestValue.isEmpty()) continue
             val digestMethodAlg = digestMethodEl?.getAttribute("Algorithm")?.trim()?.takeIf { it.isNotEmpty() }
             val transformsEl = firstDirectChild(child, "Transforms")
             val transforms = if (transformsEl != null) {
@@ -359,44 +472,7 @@ internal object OdfSignatureVerifier {
     private fun localNameOf(el: Element): String =
         el.localName ?: el.nodeName.substringAfter(':')
 
-    private fun isC14nAlgorithm(algorithmUri: String): Boolean =
-        algorithmUri.contains("c14n", ignoreCase = true)
-
-    private fun verifyCertificateChain(
-        certs: List<X509Certificate>,
-        anchors: Set<TrustAnchor>,
-    ): Boolean {
-        if (certs.isEmpty() || anchors.isEmpty()) return false
-        return runCatching {
-            certs.forEach { it.checkValidity() }
-            val factory = CertificateFactory.getInstance("X.509")
-            val certPath = factory.generateCertPath(certs)
-            val params = PKIXParameters(anchors).apply {
-                isRevocationEnabled = false
-            }
-            CertPathValidator.getInstance("PKIX").validate(certPath, params)
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun verifyCryptographicSignature(
-        leafCert: X509Certificate,
-        signedInfoBytes: ByteArray,
-        signatureValueB64: String,
-        signatureMethodAlgorithm: String?,
-    ): Boolean {
-        val jcaAlgorithm = resolveSignatureAlgorithm(signatureMethodAlgorithm, leafCert.publicKey.algorithm)
-            ?: return false
-        return runCatching {
-            val sigBytes = Base64.getMimeDecoder().decode(signatureValueB64)
-            val verifier = Signature.getInstance(jcaAlgorithm)
-            verifier.initVerify(leafCert.publicKey)
-            verifier.update(signedInfoBytes)
-            verifier.verify(sigBytes)
-        }.getOrDefault(false)
-    }
-
-    fun sha256(bytes: ByteArray): ByteArray = digest(bytes, "SHA-256")
+    private fun algorithmOf(el: Element?): String? = el?.getAttribute("Algorithm")?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun digest(bytes: ByteArray, algorithm: String): ByteArray =
         MessageDigest.getInstance(algorithm).digest(bytes)
@@ -450,22 +526,24 @@ internal object OdfSignatureVerifier {
         else -> null
     }
 
-    private fun resolveSignatureAlgorithm(algorithmUri: String?, keyAlgorithm: String): String? = when {
-        algorithmUri == null -> when (keyAlgorithm.uppercase()) {
-            "RSA" -> "SHA256withRSA"
-            "EC" -> "SHA256withECDSA"
-            else -> null
+    /** The Java algorithm for a signature method made with a [keyAlgorithm] key; `null` if unknown or not that key's. */
+    private fun resolveSignatureAlgorithm(algorithmUri: String?, keyAlgorithm: String): String? {
+        val suffix = when (keyAlgorithm.uppercase()) {
+            "RSA" -> "RSA"
+            "EC" -> "ECDSA"
+            else -> return null
         }
-        algorithmUri.endsWith("#rsa-sha256", ignoreCase = true) -> "SHA256withRSA"
-        algorithmUri.endsWith("#rsa-sha384", ignoreCase = true) -> "SHA384withRSA"
-        algorithmUri.endsWith("#rsa-sha512", ignoreCase = true) -> "SHA512withRSA"
-        algorithmUri.endsWith("#ecdsa-sha256", ignoreCase = true) -> "SHA256withECDSA"
-        algorithmUri.endsWith("#ecdsa-sha384", ignoreCase = true) -> "SHA384withECDSA"
-        algorithmUri.endsWith("#ecdsa-sha512", ignoreCase = true) -> "SHA512withECDSA"
-        else -> null
+        if (algorithmUri == null) return "SHA256with$suffix"
+        val hash = SIGNATURE_METHOD_REGEX.find(algorithmUri)
+            ?.takeIf { it.groupValues[1].equals(suffix, ignoreCase = true) }
+            ?.groupValues?.get(2) ?: return null
+        return "SHA${hash}with$suffix"
     }
 
-    fun trimLeadingXmlPrologWhitespace(bytes: ByteArray): ByteArray {
+    private val SIGNATURE_METHOD_REGEX = Regex("#(rsa|ecdsa)-sha(1|256|384|512)$", RegexOption.IGNORE_CASE)
+    private const val MAX_CERTIFICATES = 32
+
+    private fun trimLeadingXmlPrologWhitespace(bytes: ByteArray): ByteArray {
         var start = 0
         if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
