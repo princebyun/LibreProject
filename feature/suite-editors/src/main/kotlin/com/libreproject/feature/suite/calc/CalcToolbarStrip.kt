@@ -15,6 +15,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -59,6 +63,10 @@ fun CalcToolbarStrip(
     }
 
     val editable = !isReadOnly
+    var showSortDialog by remember { mutableStateOf(false) }
+    if (showSortDialog && editable) {
+        CalcSortDialog(calcState.activeAddressLabel, onExecuteUno, onDismiss = { showSortDialog = false })
+    }
 
     ToolbarRibbon(modifier = modifier) {
         UndoRedoButtons(formattingState, editable, onExecuteUno)
@@ -172,6 +180,7 @@ fun CalcToolbarStrip(
             items = {
                 Item(R.string.suite_calc_sort_asc) { onExecuteUno(UnoCommand.CALC_SORT_ASCENDING, emptyMap()) }
                 Item(R.string.suite_calc_sort_desc) { onExecuteUno(UnoCommand.CALC_SORT_DESCENDING, emptyMap()) }
+                Item(R.string.suite_calc_sort_custom) { showSortDialog = true }
                 HorizontalDivider()
                 Item(R.string.suite_calc_autofilter_toggle) { onExecuteUno(UnoCommand.CALC_AUTO_FILTER, emptyMap()) }
             },

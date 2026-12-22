@@ -77,7 +77,6 @@ object UnoCommandPolicy {
             // Calc dialogs
             ".uno:FunctionDialog",
             ".uno:FormatCellDialog",
-            ".uno:DataSort",
             ".uno:DataFilterStandardFilter",
             ".uno:DataDataPilotRun",
             ".uno:ConditionalFormatDialog",
@@ -130,6 +129,7 @@ object UnoCommandPolicy {
             ".uno:AssignLayout",
             ".uno:InsertGraphic",
             ".uno:CompareDocuments",
+            ".uno:DataSort",
         )
         rule(
             UnoCommandRule(UnoEffect.EDIT_PARTS, UnoDialogUse.WITHOUT_ARGS),

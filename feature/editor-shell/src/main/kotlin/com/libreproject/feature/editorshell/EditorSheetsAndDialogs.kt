@@ -27,6 +27,7 @@ import com.libreproject.feature.suite.HyperlinkInsertDialog
 import com.libreproject.feature.suite.InsertTableDialog
 import com.libreproject.feature.suite.SpecialCharacterDialog
 import com.libreproject.feature.suite.calc.CalcFunctionWizardSheet
+import com.libreproject.feature.suite.calc.CalcSortDialog
 import java.io.File
 
 /** Holds which editor dialogs and sheets are open; they outlive the slideshow, like the editor state. */
@@ -52,6 +53,7 @@ internal class EditorDialogState {
     var showHyperlinkDialog by mutableStateOf(false)
     var showSpecialCharacterDialog by mutableStateOf(false)
     var showBookmarkDialog by mutableStateOf(false)
+    var showCalcSortDialog by mutableStateOf(false)
 
     fun openFunctionWizard(formulaCursor: Int? = null) {
         functionWizardCursor = formulaCursor
@@ -99,6 +101,13 @@ internal fun EditorSheetsAndDialogs(
     }
     if (dialogs.showBookmarkDialog && canEdit) {
         BookmarkInsertDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showBookmarkDialog = false })
+    }
+    if (dialogs.showCalcSortDialog && canEdit && isCalc) {
+        CalcSortDialog(
+            selectedAddress = uiState.calcState.activeAddressLabel,
+            onExecuteUno = executeUno,
+            onDismiss = { dialogs.showCalcSortDialog = false },
+        )
     }
     val isOpenDocument = activeSession?.let {
         File(it.workingFilePath).extension.lowercase() in OdfFormats.OPEN_DOCUMENT_EXTENSIONS

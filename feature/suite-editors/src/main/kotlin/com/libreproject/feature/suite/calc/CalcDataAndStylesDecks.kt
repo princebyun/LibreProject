@@ -14,6 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.libreproject.core.designsystem.LibreSpacing
@@ -33,6 +37,10 @@ internal fun CalcDataToolsDeck(
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onJsDialogAction: (String, String, String, String, String?) -> Unit,
 ) {
+    var showSortDialog by remember { mutableStateOf(false) }
+    if (showSortDialog && !isReadOnly) {
+        CalcSortDialog(calcState.activeAddressLabel, onExecuteUno, onDismiss = { showSortDialog = false })
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
@@ -58,6 +66,10 @@ internal fun CalcDataToolsDeck(
                     onClick = { onExecuteUno(UnoCommand.CALC_SORT_DESCENDING, emptyMap()) },
                     enabled = !isReadOnly,
                 ) { Text(stringResource(R.string.suite_calc_sort_desc)) }
+                OutlinedButton(
+                    onClick = { showSortDialog = true },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_calc_sort_custom)) }
                 FilterChip(
                     selected = calcState.isAutoFilterActive,
                     onClick = { onExecuteUno(UnoCommand.CALC_AUTO_FILTER, emptyMap()) },

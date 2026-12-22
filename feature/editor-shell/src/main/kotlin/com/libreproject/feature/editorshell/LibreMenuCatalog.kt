@@ -58,6 +58,7 @@ internal sealed interface LibreMenuAction {
     data object OpenSpecialCharacterDialog : LibreMenuAction
     data object OpenBookmarkDialog : LibreMenuAction
     data object UnprotectCurrentSheet : LibreMenuAction
+    data object OpenCalcSortDialog : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -279,6 +280,7 @@ internal object LibreMenuCatalog {
             items = listOf(
                 LibreMenuItem(R.string.editor_menu_item_data_sort_asc, LibreMenuAction.Uno(UnoCommand.CALC_SORT_ASCENDING), requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_data_sort_desc, LibreMenuAction.Uno(UnoCommand.CALC_SORT_DESCENDING), requiresWritable = true),
+                LibreMenuItem(R.string.editor_menu_item_data_sort_custom, LibreMenuAction.OpenCalcSortDialog, requiresWritable = true),
                 LibreMenuItem(R.string.editor_menu_item_data_autofilter, LibreMenuAction.Uno(UnoCommand.CALC_AUTO_FILTER), requiresWritable = true, dividerBefore = true),
                 LibreMenuItem(R.string.editor_menu_item_data_pivot_refresh, LibreMenuAction.Uno(UnoCommand.CALC_PIVOT_TABLE_RECALC), requiresWritable = true, dividerBefore = true),
             ),
