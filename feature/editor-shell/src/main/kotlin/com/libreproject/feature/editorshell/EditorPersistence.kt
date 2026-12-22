@@ -394,7 +394,12 @@ internal class EditorPersistence(
         exportThenSwitch(format, targetUri, EditorSideEffect.ShowEditableCopyOpenedToast, onOpenCopy)
     }
 
-    /** Writes the document to [targetUri] in [format], closes this session and opens the new file. */
+    /**
+     * Writes the document to [targetUri] in [format], closes this session and opens the new file.
+     * The old session is closed as clean, so nothing may be missing from the new file: the editor
+     * takes no input meanwhile (`isClosing`), and edits that were still on their way to the engine
+     * when the export started are picked up by a second export.
+     */
     private fun exportThenSwitch(
         format: ExportFormat,
         targetUri: DocumentUri,
@@ -402,24 +407,40 @@ internal class EditorPersistence(
         onOpenSaved: (DocumentUri) -> Unit,
     ) {
         runExclusiveWrite(cancelCheckpoint = true, requireWritable = false) { activeSession ->
-            uiState.update { it.copy(isExporting = true) }
-            workingCopyCoordinator.exportWorkingCopy(
+            uiState.update { it.copy(isExporting = true, isClosing = true) }
+            suspend fun exportDocument() = workingCopyCoordinator.exportWorkingCopy(
                 session = activeSession,
                 targetUri = targetUri,
                 formatFilter = format.lokFilterFormat,
-            ).onSuccess {
-                uiState.update { it.copy(isExporting = false) }
+            )
+
+            val exportedSnapshot = editTracker.snapshot()
+            var exported = exportDocument()
+            if (exported.isSuccess && editTracker.snapshot() != exportedSnapshot) {
+                exported = exportDocument()
+            }
+            exported.onSuccess {
+                // The new file holds everything: even if closing fails, the editor moves on to it.
                 workingCopyCoordinator.flushAndCloseSession(
                     session = activeSession,
                     flushToOrigin = false,
                     hasUnsavedChanges = false,
-                )
+                ).onFailure {
+                    workingCopyCoordinator.releaseSessionInBackground(
+                        session = activeSession,
+                        checkpointPendingEdits = false,
+                        hasUnsavedChanges = false,
+                    )
+                }
                 sessionReleased = true
+                uiState.update { it.copy(isExporting = false, isClosing = false) }
                 sideEffects.trySend(savedNotice)
                 onOpenSaved(targetUri)
             }.onFailure { err ->
-                uiState.update { it.copy(isExporting = false) }
+                uiState.update { it.copy(isExporting = false, isClosing = false) }
                 host.emitError(R.string.editor_error_export, err.message)
+                // The pending checkpoint was cancelled above, and the document stays open.
+                if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
             }
         }
     }

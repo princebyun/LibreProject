@@ -1902,6 +1902,67 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun saveAs_blocksInputAndExportsAgainWhenAnEditLandsDuringTheExport() = runTest(testDispatcher) {
+        val sourceFile = tempFolder.newFile("racing.odt").apply { writeText("v1") }
+        val savedDocx = tempFolder.newFile("racing.docx")
+        val gate = CompletableDeferred<Unit>()
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val viewModel = newEditor(sourceFile, fakeLok)
+        viewModel.open(sourceFile)
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        fakeLok.saveGate = gate
+
+        val docxUri = DocumentUri(savedDocx.toURI().toString())
+        viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.DOCX, docxUri))
+        runCurrent()
+        // The old session is about to be closed as clean: nothing typed now could be kept.
+        assertTrue(viewModel.uiState.value.isClosing)
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:Bold") })
+
+        // An edit sent before the export reports back only now.
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.UnoStateChanged(session.sessionId, session.primaryViewId, UnoCommand.MODIFIED_STATUS, "true"),
+        )
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(2, fakeLok.saveWorkingCopyCount)
+        assertEquals(1, fakeLok.closeSessionCount)
+        assertEquals(docxUri, viewModel.uiState.value.session!!.originUri)
+        assertFalse(viewModel.uiState.value.isClosing)
+    }
+
+    @Test
+    fun saveAs_failedExportKeepsTheDocumentOpenAndItsEditsCheckpointed() = runTest(testDispatcher) {
+        val sourceFile = tempFolder.newFile("kept_open.odt").apply { writeText("v1") }
+        // Writing to a non-empty directory fails.
+        val brokenTarget = tempFolder.newFolder("not_a_file").apply { File(this, "x").writeText("x") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val viewModel = newEditor(sourceFile, fakeLok)
+        viewModel.open(sourceFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+
+        viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.DOCX, DocumentUri(brokenTarget.toURI().toString())))
+        runCurrent()
+        val state = viewModel.uiState.value
+        assertFalse(state.isClosing)
+        assertEquals(DocumentUri(sourceFile.toURI().toString()), state.session!!.originUri)
+        assertTrue(state.session!!.isModified)
+        assertEquals(0, fakeLok.closeSessionCount)
+
+        // The auto-checkpoint cancelled by the export is scheduled again.
+        val savesBefore = fakeLok.saveWorkingCopyCount
+        advanceTimeBy(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 1)
+        runCurrent()
+        assertEquals(savesBefore + 1, fakeLok.saveWorkingCopyCount)
+    }
+
+    @Test
     fun insertImageFromUri_andDesktopMenuDialogUnoCommands_behaveCorrectly() = runTest(testDispatcher) {
         val docFile = tempFolder.newFile("report.docx").apply { writeText("body") }
         val imageFile = tempFolder.newFile("chart image.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
