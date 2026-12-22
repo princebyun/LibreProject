@@ -32,6 +32,7 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.TwipRect
@@ -105,7 +106,8 @@ fun WriterInspectorDecks(
                 onJsDialogAction = actions.onJsDialogAction,
                 quickStyles = WRITER_QUICK_STYLES,
                 quickStylesHeaderRes = R.string.suite_writer_quick_styles_header,
-                styleFamilyName = "ParagraphStyles",
+                quickStyleFamily = StyleFamily.PARAGRAPH,
+                styleNames = common.styleNames,
             )
             InspectorDeckType.COMMENTS -> InspectorCommentsDeck(common, actions)
             InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(

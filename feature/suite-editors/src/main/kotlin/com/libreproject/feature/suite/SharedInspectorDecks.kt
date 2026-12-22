@@ -21,6 +21,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +41,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +57,7 @@ import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.UnoArgValue
@@ -206,8 +209,15 @@ internal fun SharedStylesDeck(
     onJsDialogAction: (String, String, String, String, String?) -> Unit,
     quickStyles: List<QuickStylePreset> = emptyList(),
     @StringRes quickStylesHeaderRes: Int? = null,
-    styleFamilyName: String = "ParagraphStyles",
+    quickStyleFamily: StyleFamily = StyleFamily.PARAGRAPH,
+    styleNames: Map<StyleFamily, List<String>> = emptyMap(),
 ) {
+    var pickedFamily by rememberSaveable { mutableStateOf(quickStyleFamily) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    val family = pickedFamily.takeIf { it in styleNames } ?: styleNames.keys.firstOrNull()
+    val shownStyles = remember(styleNames, family, filter) {
+        styleNames[family].orEmpty().filter { it.contains(filter.trim(), ignoreCase = true) }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
@@ -229,19 +239,50 @@ internal fun SharedStylesDeck(
                     quickStyles.forEach { preset ->
                         AssistChip(
                             onClick = {
-                                onExecuteUno(
-                                    UnoCommand.STYLE_APPLY,
-                                    mapOf(
-                                        "Style" to UnoArgValue.Str(preset.styleName),
-                                        "FamilyName" to UnoArgValue.Str(styleFamilyName),
-                                    ),
-                                )
+                                onExecuteUno(UnoCommand.STYLE_APPLY, quickStyleFamily.applyArgs(preset.styleName))
                             },
                             enabled = !isReadOnly,
                             label = { Text(stringResource(preset.labelRes)) },
                         )
                     }
                 }
+            }
+        }
+        if (family != null) {
+            item {
+                Text(
+                    text = stringResource(R.string.suite_styles_all_header),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (styleNames.size > 1) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                        styleNames.keys.forEach { option ->
+                            FilterChip(
+                                selected = option == family,
+                                onClick = { pickedFamily = option },
+                                label = { Text(stringResource(option.labelRes)) },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    label = { Text(stringResource(R.string.suite_styles_filter)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            items(shownStyles, key = { "${family.name}:$it" }) { name ->
+                TextButton(
+                    onClick = { onExecuteUno(UnoCommand.STYLE_APPLY, family.applyArgs(name)) },
+                    enabled = !isReadOnly,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(text = name, modifier = Modifier.fillMaxWidth()) }
+            }
+            if (shownStyles.isEmpty()) {
+                item { Text(stringResource(R.string.suite_styles_none_found), style = MaterialTheme.typography.bodyMedium) }
             }
         }
         if (activeSidebarJsDialog != null) {
@@ -256,6 +297,14 @@ internal fun SharedStylesDeck(
         }
     }
 }
+
+private val StyleFamily.labelRes: Int
+    get() = when (this) {
+        StyleFamily.PARAGRAPH -> R.string.suite_styles_family_paragraph
+        StyleFamily.CHARACTER -> R.string.suite_styles_family_character
+        StyleFamily.LIST -> R.string.suite_styles_family_list
+        StyleFamily.CELL -> R.string.suite_styles_family_cell
+    }
 
 /** Shared threaded Comments deck used across Writer, Calc, Impress, and Draw. */
 @Composable

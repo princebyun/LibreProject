@@ -5,6 +5,7 @@ import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -12,6 +13,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 /**
  * What the [EditorViewModel] shares with its collaborators: the single UI state, the side-effect
@@ -44,6 +49,18 @@ internal class EditorHost(
 
     /** Runs a fire-and-forget engine interaction; a failure becomes an [EditorSideEffect.ShowError]. */
     fun launchEngine(block: suspend () -> Unit): Job = scope.launchReporting(::reportEngineError) { block() }
+
+    /** Reads the document's styles each time the styles deck opens: pasting and importing add some. */
+    suspend fun readStyleNamesWhenShown() {
+        uiState
+            .map { state -> state.session?.sessionId?.takeIf { state.activeInspectorSheet == InspectorDeckType.STYLES } }
+            .distinctUntilChanged()
+            .collectLatest { sessionId ->
+                // Without them the deck still offers the common styles.
+                val names = sessionId?.let { gateway.styleNames(it).getOrNull() } ?: return@collectLatest
+                uiState.update { if (it.session?.sessionId == sessionId) it.copy(styleNames = names) else it }
+            }
+    }
 
     fun reportEngineError(failure: Throwable) {
         emitError(R.string.editor_error_engine, failure.message)

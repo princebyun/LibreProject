@@ -8,6 +8,7 @@ import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 
@@ -21,6 +22,7 @@ data class InspectorCommonState(
     val activeSidebarJsDialog: JsDialogPayload? = null,
     val comments: List<DocumentComment> = emptyList(),
     val selectedCommentId: String? = null,
+    val styleNames: Map<StyleFamily, List<String>> = emptyMap(),
 )
 
 /** What the inspector of every document family can do. Create it once (`remember`): it holds lambdas. */

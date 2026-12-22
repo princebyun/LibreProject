@@ -8,6 +8,7 @@ import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SlideViewMode
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -110,6 +111,23 @@ class DefaultLokEngineGatewayTest {
             assertEquals(1, fakeBackend.closedHandles.size)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun styleNames_leaveOutWhatIsNoStyle() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val doc = tempFolder.newFile("styles.txt").apply { writeText("Text") }
+        val sessionId = SessionId("styles")
+        gateway.openSession(sessionId, doc.absolutePath, "styles.txt", "text/plain", doc.toURI().toString()).getOrThrow()
+        fakeBackend.commandValuesResponses[".uno:StyleApply"] =
+            """{"commandName":".uno:StyleApply","commandValues":{"CharacterStyles":"","ParagraphStyles":["Text body","Heading 1","Text body"],""" +
+            """"PageStyles":["Standard"],"HeaderFooter":["Default Page Style"],"Commands":[{"text":"Clear formatting","id":".uno:ResetAttributes"}]}}"""
+        assertEquals(
+            mapOf(StyleFamily.PARAGRAPH to listOf("Text body", "Heading 1")),
+            gateway.styleNames(sessionId).getOrThrow(),
+        )
+        gateway.closeSession(sessionId)
     }
 
     @Test

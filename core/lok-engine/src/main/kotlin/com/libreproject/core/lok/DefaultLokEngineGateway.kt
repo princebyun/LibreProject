@@ -17,6 +17,7 @@ import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
@@ -904,6 +905,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
         checkNotNull(raw) { "getCommandValues($command) unavailable in current runtime" }
     }
+
+    override suspend fun styleNames(sessionId: SessionId): Result<Map<StyleFamily, List<String>>> =
+        getCommandValues(sessionId, StyleNamesParser.COMMAND).mapCatching(StyleNamesParser::parse)
 
     override suspend fun trackedChanges(sessionId: SessionId): Result<List<TrackedChange>> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")

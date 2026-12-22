@@ -13,6 +13,7 @@ import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
@@ -238,6 +239,10 @@ interface LokEngineGateway {
         sessionId: SessionId,
         command: String,
     ): Result<String> = Result.failure(UnsupportedOperationException("getCommandValues not supported"))
+
+    /** The styles of the document that can be applied to its text or cells. */
+    suspend fun styleNames(sessionId: SessionId): Result<Map<StyleFamily, List<String>>> =
+        Result.failure(UnsupportedOperationException("styleNames not supported"))
 
     /** The recorded changes of a Writer document, in document order. */
     suspend fun trackedChanges(sessionId: SessionId): Result<List<TrackedChange>> =

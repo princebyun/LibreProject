@@ -269,6 +269,7 @@ private fun EditorInspectorDeckContent(
         activeSidebarJsDialog = uiState.activeSidebarJsDialog,
         comments = uiState.comments,
         selectedCommentId = uiState.selectedCommentId,
+        styleNames = uiState.styleNames,
     )
     val actions = remember(onIntent, onZoomStep, onSelectPart) {
         InspectorCommonActions(

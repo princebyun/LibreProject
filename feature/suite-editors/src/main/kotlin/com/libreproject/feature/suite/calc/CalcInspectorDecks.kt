@@ -26,6 +26,7 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
@@ -95,7 +96,8 @@ fun CalcInspectorDecks(
                 onJsDialogAction = actions.onJsDialogAction,
                 quickStyles = CALC_QUICK_STYLES,
                 quickStylesHeaderRes = R.string.suite_calc_quick_styles_header,
-                styleFamilyName = "CellStyles",
+                quickStyleFamily = StyleFamily.CELL,
+                styleNames = common.styleNames,
             )
             InspectorDeckType.COMMENTS -> InspectorCommentsDeck(common, actions)
         }

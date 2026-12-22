@@ -88,6 +88,7 @@ class EditorViewModel @Inject constructor(
             _uiState.update { it.copy(customFontFamilies = families) }
         }
         viewModelScope.launchReporting(host::reportEngineError) { writer.keepTrackedChangesCurrent() }
+        viewModelScope.launchReporting(host::reportEngineError) { host.readStyleNamesWhenShown() }
         // Without them the defaults stay.
         viewModelScope.launchReporting(onFailure = {}) {
             appSettings.settings.collect { settings ->

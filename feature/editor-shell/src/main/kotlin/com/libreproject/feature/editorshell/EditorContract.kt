@@ -26,6 +26,7 @@ import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
+import com.libreproject.core.model.StyleFamily
 import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
@@ -44,6 +45,8 @@ data class EditorUiState(
     val comments: List<DocumentComment> = emptyList(),
     val selectedCommentId: String? = null,
     val trackChangesState: TrackChangesState = TrackChangesState(),
+    /** Every style of the document; read when the styles deck opens. */
+    val styleNames: Map<StyleFamily, List<String>> = emptyMap(),
     val calcState: CalcSpreadsheetState = CalcSpreadsheetState(),
     val impressDrawState: ImpressDrawState = ImpressDrawState(),
     val starMathState: StarMathState = StarMathState(),
