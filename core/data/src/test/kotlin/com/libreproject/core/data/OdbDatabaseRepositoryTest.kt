@@ -57,6 +57,30 @@ class OdbDatabaseRepositoryTest {
     private val desktopFormXml = """<office:document-content office:version="1.3"><form:form form:name="Standard" form:command="CUSTOMERS"/></office:document-content>"""
 
     @Test
+    fun sameQueryNameInDifferentFolders_staysTwoQueries_andOnlyTheEditedOneChanges() {
+        val content = """<office:database><db:queries><db:query-collection db:name="Sales"><db:query db:name="Top" db:command="SELECT 1"/>""" +
+            """<db:query-collection db:name="2026 &amp; on"><db:query db:name="Top" db:command="SELECT 2"><x/></db:query></db:query-collection>""" +
+            """<db:query-collection db:name="Empty"/></db:query-collection><db:query db:command="SELECT 3" db:name="Top"/></db:queries></office:database>"""
+        val queries = OdbContentXml.savedQueries(content)
+        assertEquals(listOf("Sales/Top", "Sales/2026 & on/Top", "Top"), queries.map { it.path })
+        assertEquals(null, OdbContentXml.withSavedQueries(content, queries))
+
+        val edited = queries.map { if (it.sql == "SELECT 2") it.copy(sql = "SELECT 22") else it }
+        val patched = OdbContentXml.withSavedQueries(content, edited)!!
+        assertEquals(edited, OdbContentXml.savedQueries(patched))
+        assertEquals(content.replace("SELECT 2", "SELECT 22"), patched)
+
+        val removed = OdbContentXml.withSavedQueries(content, queries.filterNot { it.folder == "Sales" })!!
+        assertEquals(listOf("Sales/2026 & on/Top", "Top"), OdbContentXml.savedQueries(removed).map { it.path })
+    }
+
+    @Test
+    fun formAndReportNames_areReadWithoutTheirXmlEscapes() {
+        assertEquals(mapOf("forms/Obj1" to "Q&A \"새\""), OdbContentXml.componentNames("""<db:component xlink:href="forms/Obj1/" db:name="Q&amp;A &quot;새&quot;"/>"""))
+        assertEquals("R&D", OdbContentXml.firstAttribute("""<form name="x" table="R&amp;D"/>""", "table"))
+    }
+
+    @Test
     fun desktopOdb_opensWithoutFakeTables_andSavePreservesEveryEntryItDoesNotOwn() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = writeDesktopOdb(tempFolder.newFile("Shop.odb"))

@@ -539,7 +539,11 @@ data class OdbTableData(
 data class OdbSavedQuery(
     val name: String,
     val sql: String,
-)
+    /** Path of the desktop query folder it lives in (`Sales/2026`); names repeat across folders. */
+    val folder: String = "",
+) {
+    val path: String get() = if (folder.isEmpty()) name else "$folder/$name"
+}
 
 data class OdbFormEntry(
     val id: String,

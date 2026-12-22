@@ -1,6 +1,7 @@
 package com.libreproject.feature.basestudio
 
 import com.libreproject.core.data.OdbWorkingDraft
+import com.libreproject.core.model.OdbSavedQuery
 
 /** The state with the unsubmitted form fields written into the record they belong to. */
 internal fun commitPendingFormDraft(loaded: BaseStudioUiState.Loaded): BaseStudioUiState.Loaded {
@@ -35,8 +36,20 @@ internal fun BaseStudioUiState.Loaded.toWorkingDraft(): OdbWorkingDraft = OdbWor
     selectedFormId = selectedFormId,
     activeFormRecordIndex = activeFormRecordIndex,
     formFieldDraft = formFieldDraft,
+    formDraftTable = formDraftTable.takeIf { formFieldDraft != null },
     selectedReportId = selectedReportId,
 )
+
+/**
+ * [queries] with [sql] stored as [name]. A query of that name is replaced where it is: the one outside
+ * any folder first, else the only one there is. Queries of that name in other folders stay untouched.
+ */
+internal fun withSavedQuery(queries: List<OdbSavedQuery>, name: String, sql: String): List<OdbSavedQuery> {
+    val sameName = queries.filter { it.name.equals(name, ignoreCase = true) }
+    val replaced = sameName.firstOrNull { it.folder.isEmpty() } ?: sameName.singleOrNull()
+        ?: return queries + OdbSavedQuery(name, sql)
+    return queries.map { if (it === replaced) it.copy(name = name, sql = sql) else it }
+}
 
 internal fun normalizeRow(values: List<String>, colCount: Int): List<String> =
     List(colCount) { idx -> values.getOrElse(idx) { "" } }

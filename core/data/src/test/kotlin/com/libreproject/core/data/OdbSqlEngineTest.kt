@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.model.OdbColumnSpec
+import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -196,5 +197,53 @@ class OdbSqlEngineTest {
         val (nextNot, notRes) = OdbSqlEngine.execute(tables, "DELETE FROM ITEMS WHERE $deepNot")
         assertTrue(notRes.isError)
         assertSame(tables, nextNot)
+    }
+
+    @Test
+    fun `statements may be written over several lines`() {
+        assertEquals(listOf("2", "3"), ids("SELECT\n  ID\nFROM ITEMS\nWHERE QTY >= 14\n  AND\n  ID <= 3"))
+        val (_, wide) = OdbSqlEngine.execute(tables, "select ID,\n       NAME\nfrom ITEMS\nlimit 1;")
+        assertFalse(wide.message, wide.isError)
+        assertEquals(listOf("ID", "NAME"), wide.columns)
+        val (_, update) = OdbSqlEngine.execute(tables, "UPDATE ITEMS\nSET NAME = 'x',\n    QTY = 1\nWHERE ID = 1\n  OR ID = 2")
+        assertFalse(update.message, update.isError)
+        assertEquals(2, update.affectedRows)
+    }
+
+    @Test
+    fun `quoted names work in every statement, whatever they contain`() {
+        fun run(from: List<OdbTableData>, sql: String): Pair<List<OdbTableData>, OdbSqlQueryResult> =
+            OdbSqlEngine.execute(from, sql).also { (_, result) -> assertFalse("$sql: ${result.message}", result.isError) }
+
+        val (created, _) = run(
+            emptyList(),
+            """CREATE TABLE "Order (new)" ("No" INTEGER, "Price, net" DECIMAL(10, 2), "from" TEXT, PRIMARY KEY ("No"))""",
+        )
+        assertEquals("Order (new)", created.single().name)
+        assertEquals(listOf("No", "Price, net", "from"), created.single().columns.map { it.name })
+        assertTrue(created.single().columns.first().isPrimaryKey)
+
+        val (inserted, _) = run(created, """INSERT INTO "Order (new)" ("Price, net", "No", "from") VALUES (3.5, 1, 'a, (b')""")
+        assertEquals(listOf("1", "3.5", "a, (b"), inserted.single().rows.single())
+        val (updated, _) = run(inserted, """UPDATE "Order (new)" SET "Price, net" = 4, "from" = 'x = y' WHERE "No" = 1""")
+        assertEquals(listOf("1", "4", "x = y"), updated.single().rows.single())
+        val (_, selected) = run(updated, """SELECT "from", "Price, net" FROM "Order (new)" WHERE "from" LIKE 'x%' ORDER BY "Price, net" DESC""")
+        assertEquals(listOf("from", "Price, net"), selected.columns)
+        assertEquals(listOf(listOf("x = y", "4")), selected.rows)
+        val (deleted, _) = run(updated, """DELETE FROM "Order (new)" WHERE "Price, net" > 3""")
+        assertTrue(deleted.single().rows.isEmpty())
+    }
+
+    @Test
+    fun `an unclosed quote or several value lists change nothing`() {
+        for (sql in listOf(
+            "INSERT INTO ITEMS VALUES ('9', 'O'Brien', '1')",
+            "INSERT INTO ITEMS VALUES ('9', 'a', '1'), ('10', 'b', '1')",
+            "UPDATE ITEMS SET NAME = 'open WHERE ID = 1",
+        )) {
+            val (next, result) = OdbSqlEngine.execute(tables, sql)
+            assertTrue(sql, result.isError)
+            assertSame(sql, tables, next)
+        }
     }
 }

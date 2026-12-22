@@ -3,27 +3,6 @@ package com.libreproject.core.data
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
-import kotlinx.serialization.Serializable
-
-@Serializable
-internal data class SerializedOdbColumn(
-    val name: String,
-    val type: String = "TEXT",
-    val isPrimaryKey: Boolean = false,
-)
-
-@Serializable
-internal data class SerializedOdbTable(
-    val name: String,
-    val columns: List<SerializedOdbColumn>,
-    val rows: List<List<String>>,
-)
-
-@Serializable
-internal data class SerializedOdbPayload(
-    val tables: List<SerializedOdbTable> = emptyList(),
-)
-
 /**
  * Pure Kotlin SQL engine supporting interactive Base Studio table queries & DML
  * (`SELECT`, `WHERE`, `ORDER BY`, `LIMIT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`).
@@ -33,6 +12,12 @@ object OdbSqlEngine {
     /** Unicode SQL identifier (supports Latin, Hangul, CJK, digits & underscore; cannot start with a digit). */
     private const val SQL_IDENTIFIER = """[\p{L}_][\p{L}\p{N}_]*"""
 
+    /** A plain or `"quoted"` name, as it looks in [maskQuotedText]; read it with [identifierName]. */
+    private const val SQL_NAME = """(?:"_+"|$SQL_IDENTIFIER)"""
+
+    /** Statements may span lines anywhere, including inside a column list or a WHERE clause. */
+    private val STATEMENT_OPTIONS = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+
     fun execute(
         tables: List<OdbTableData>,
         rawSql: String,
@@ -41,15 +26,16 @@ object OdbSqlEngine {
         if (sql.isEmpty()) {
             return tables to OdbSqlQueryResult(sql = rawSql, message = "SQL statement is empty", isError = true)
         }
-        val upper = sql.uppercase()
+        val tokens = tokenizeSql(sql)
+            ?: return tables to OdbSqlQueryResult(sql = sql, message = "Unterminated quote", isError = true)
         // User-typed SQL must never crash the app: an unexpected failure is an error result.
         return try {
             when {
-                upper.startsWith("SELECT ") -> executeSelect(tables, sql)
-                upper.startsWith("INSERT ") -> executeInsert(tables, sql)
-                upper.startsWith("UPDATE ") -> executeUpdate(tables, sql)
-                upper.startsWith("DELETE ") -> executeDelete(tables, sql)
-                upper.startsWith("CREATE TABLE ") -> executeCreateTable(tables, sql)
+                tokens.first().isWord("SELECT") -> executeSelect(tables, sql)
+                tokens.first().isWord("INSERT") -> executeInsert(tables, sql)
+                tokens.first().isWord("UPDATE") -> executeUpdate(tables, sql)
+                tokens.first().isWord("DELETE") -> executeDelete(tables, sql)
+                tokens.first().isWord("CREATE") -> executeCreateTable(tables, sql)
                 else -> tables to OdbSqlQueryResult(
                     sql = sql,
                     message = "Unsupported SQL command. Supported: SELECT, INSERT, UPDATE, DELETE, CREATE TABLE.",
@@ -83,16 +69,16 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^SELECT\s+(.+?)\s+FROM\s+($SQL_IDENTIFIER)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+($SQL_IDENTIFIER)(?:\s+(ASC|DESC))?)?(?:\s+LIMIT\s+(\d+))?$""",
-            option = RegexOption.IGNORE_CASE,
+            pattern = """^SELECT\s+(.+?)\s+FROM\s+($SQL_NAME)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+($SQL_NAME)(?:\s+(ASC|DESC))?)?(?:\s+LIMIT\s+(\d+))?$""",
+            options = STATEMENT_OPTIONS,
         )
         val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid SELECT syntax", isError = true)
 
         val selectColsRaw = groups[1].trim()
-        val tableName = groups[2].trim()
+        val tableName = identifierName(groups[2])
         val whereClause = groups[3].trim().takeIf { it.isNotEmpty() }
-        val orderColName = groups[4].trim().takeIf { it.isNotEmpty() }
+        val orderColName = identifierName(groups[4]).takeIf { it.isNotEmpty() }
         val orderDir = groups[5].trim().uppercase().ifEmpty { "ASC" }
         val limit = groups[6].trim().toIntOrNull()
 
@@ -132,7 +118,8 @@ object OdbSqlEngine {
             colIndices = table.columns.indices.toList()
             colHeaders = table.columns.map { it.name }
         } else {
-            val requested = selectColsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val requested = splitTopLevelCommaItems(selectColsRaw)?.map(::identifierName)?.filter { it.isNotEmpty() }
+                ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid SELECT syntax", isError = true)
             colIndices = requested.map { req ->
                 val idx = table.columns.indexOfFirst { it.name.equals(req, ignoreCase = true) }
                 if (idx < 0) {
@@ -158,16 +145,17 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^INSERT\s+INTO\s+($SQL_IDENTIFIER)\s*(?:\(([^)]+)\))?\s*VALUES\s*\((.+)\)$""",
-            option = RegexOption.IGNORE_CASE,
+            pattern = """^INSERT\s+INTO\s+($SQL_NAME)\s*(?:\(([^)]+)\))?\s*VALUES\s*\((.+)\)$""",
+            options = STATEMENT_OPTIONS,
         )
         val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid INSERT syntax", isError = true)
 
-        val tableName = groups[1].trim()
+        val tableName = identifierName(groups[1])
         val explicitCols = groups[2].trim().takeIf { it.isNotEmpty() }
-            ?.split(',')?.map { it.trim() }
-        val values = splitSqlArgs(groups[3])
+            ?.let(::splitTopLevelCommaItems)?.map(::identifierName)
+        val values = splitTopLevelCommaItems(groups[3])?.map(::literalValue)
+            ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid INSERT syntax", isError = true)
 
         val tableIdx = tables.indexOfFirst { it.name.equals(tableName, ignoreCase = true) }
         if (tableIdx < 0) {
@@ -204,13 +192,13 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^UPDATE\s+($SQL_IDENTIFIER)\s+SET\s+(.+?)(?:\s+WHERE\s+(.+))?$""",
-            option = RegexOption.IGNORE_CASE,
+            pattern = """^UPDATE\s+($SQL_NAME)\s+SET\s+(.+?)(?:\s+WHERE\s+(.+))?$""",
+            options = STATEMENT_OPTIONS,
         )
         val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid UPDATE syntax", isError = true)
 
-        val tableName = groups[1].trim()
+        val tableName = identifierName(groups[1])
         val setClause = groups[2].trim()
         val whereClause = groups[3].trim().takeIf { it.isNotEmpty() }
 
@@ -226,17 +214,19 @@ object OdbSqlEngine {
             { true }
         }
 
-        val assignments = splitSqlArgs(setClause, stripQuotes = false).map { assign ->
-            val eqIdx = assign.indexOf('=')
-            if (eqIdx <= 0) {
-                return tables to OdbSqlQueryResult(sql = sql, message = "Invalid SET assignment: $assign", isError = true)
+        val assignmentItems = splitTopLevelCommaItems(setClause)
+            ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid UPDATE syntax", isError = true)
+        val assignments = assignmentItems.map { assign ->
+            val equals = tokenizeSql(assign)?.firstOrNull { it.kind == SqlTokenKind.OPERATOR && it.text == "=" }
+            val colName = equals?.let { identifierName(assign.substring(0, it.start)) }.orEmpty()
+            if (equals == null || colName.isEmpty()) {
+                return tables to OdbSqlQueryResult(sql = sql, message = "Invalid SET assignment: ${assign.trim()}", isError = true)
             }
-            val colName = assign.substring(0, eqIdx).trim()
             val colIdx = table.columns.indexOfFirst { it.name.equals(colName, ignoreCase = true) }
             if (colIdx < 0) {
                 return tables to OdbSqlQueryResult(sql = sql, message = "Unknown column: $colName", isError = true)
             }
-            val rawVal = unquoteSqlLiteral(assign.substring(eqIdx + 1).trim())
+            val rawVal = literalValue(assign.substring(equals.end))
             colIdx to rawVal
         }
 
@@ -261,13 +251,13 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^DELETE\s+FROM\s+($SQL_IDENTIFIER)(?:\s+WHERE\s+(.+))?$""",
-            option = RegexOption.IGNORE_CASE,
+            pattern = """^DELETE\s+FROM\s+($SQL_NAME)(?:\s+WHERE\s+(.+))?$""",
+            options = STATEMENT_OPTIONS,
         )
         val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid DELETE syntax", isError = true)
 
-        val tableName = groups[1].trim()
+        val tableName = identifierName(groups[1])
         val whereClause = groups[2].trim().takeIf { it.isNotEmpty() }
 
         val tableIdx = tables.indexOfFirst { it.name.equals(tableName, ignoreCase = true) }
@@ -293,14 +283,14 @@ object OdbSqlEngine {
         sql: String,
     ): Pair<List<OdbTableData>, OdbSqlQueryResult> {
         val pattern = Regex(
-            pattern = """^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|($SQL_IDENTIFIER))\s*\((.+)\)$""",
-            options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            pattern = """^CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?($SQL_NAME)\s*\((.+)\)$""",
+            options = STATEMENT_OPTIONS,
         )
-        val match = pattern.matchEntire(sql)
+        val groups = pattern.matchOutsideLiterals(sql)
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid CREATE TABLE syntax", isError = true)
 
-        val tableName = match.groupValues[1].ifEmpty { match.groupValues[2] }.trim()
-        val ifNotExists = sql.contains(Regex("""\bIF\s+NOT\s+EXISTS\b""", RegexOption.IGNORE_CASE))
+        val ifNotExists = groups[1].isNotEmpty()
+        val tableName = identifierName(groups[2])
         if (tables.any { it.name.equals(tableName, ignoreCase = true) }) {
             return if (ifNotExists) {
                 tables to OdbSqlQueryResult(sql = sql, affectedRows = 0, message = "Table $tableName already exists")
@@ -309,7 +299,7 @@ object OdbSqlEngine {
             }
         }
 
-        val items = splitTopLevelCommaItems(match.groupValues[3])
+        val items = splitTopLevelCommaItems(groups[3])
             ?: return tables to OdbSqlQueryResult(sql = sql, message = "Unbalanced parentheses or quotes in CREATE TABLE", isError = true)
 
         val parsedCols = mutableListOf<OdbColumnSpec>()
@@ -323,7 +313,7 @@ object OdbSqlEngine {
             if (tablePkMatch != null) {
                 val pkList = splitTopLevelCommaItems(tablePkMatch.groupValues[1])
                     ?: return tables to OdbSqlQueryResult(sql = sql, message = "Invalid PRIMARY KEY clause", isError = true)
-                pkList.map { it.trim().trim('"', '`', '[', ']') }
+                pkList.map { identifierName(it).trim('`', '[', ']') }
                     .filter { it.isNotEmpty() }
                     .forEach { tableLevelPkNames += it.lowercase() }
                 continue
@@ -358,62 +348,37 @@ object OdbSqlEngine {
         )
     }
 
-    /** Splits comma-separated DDL clauses while respecting nested parentheses (e.g. `DECIMAL(10,2)`) and quotes. */
+    /**
+     * Splits [body] at its top-level commas, leaving those inside quotes or nested parentheses
+     * (`DECIMAL(10,2)`) alone; `null` when either is unbalanced.
+     */
     private fun splitTopLevelCommaItems(body: String): List<String>? {
+        val tokens = tokenizeSql(body) ?: return null
         val out = mutableListOf<String>()
-        val current = StringBuilder()
+        var itemStart = 0
         var depth = 0
-        var quote: Char? = null
-        var i = 0
-        while (i < body.length) {
-            val ch = body[i]
-            if (quote != null) {
-                current.append(ch)
-                if (ch == quote) {
-                    if (i + 1 < body.length && body[i + 1] == quote) {
-                        current.append(body[i + 1])
-                        i += 2
-                        continue
-                    }
-                    quote = null
-                }
-            } else {
-                when (ch) {
-                    '\'', '"' -> {
-                        quote = ch
-                        current.append(ch)
-                    }
-                    '(' -> {
-                        depth++
-                        current.append(ch)
-                    }
-                    ')' -> {
-                        depth--
-                        if (depth < 0) return null
-                        current.append(ch)
-                    }
-                    ',' -> if (depth == 0) {
-                        out += current.toString()
-                        current.setLength(0)
-                    } else {
-                        current.append(ch)
-                    }
-                    else -> current.append(ch)
+        for (token in tokens) {
+            if (token.kind != SqlTokenKind.SYMBOL) continue
+            when (token.text) {
+                "(" -> depth++
+                ")" -> if (--depth < 0) return null
+                "," -> if (depth == 0) {
+                    out += body.substring(itemStart, token.start)
+                    itemStart = token.end
                 }
             }
-            i++
         }
-        if (depth != 0 || quote != null) return null
-        out += current.toString()
+        if (depth != 0) return null
+        out += body.substring(itemStart)
         return out
     }
 
     private fun parseColumnDefinition(clause: String): OdbColumnSpec? {
-        val headMatch = COLUMN_NAME_REGEX.find(clause) ?: return null
-        val colName = headMatch.groupValues[1].ifEmpty { headMatch.groupValues[2] }.trim()
-        if (colName.isEmpty()) return null
+        val head = tokenizeSql(clause)?.firstOrNull()?.takeIf { it.kind == SqlTokenKind.WORD || it.isQuotedName } ?: return null
+        val colName = head.text.trim()
+        if (colName.isEmpty() || clause.getOrNull(head.end)?.isWhitespace() == false) return null
 
-        val rest = clause.substring(headMatch.range.last + 1).trim()
+        val rest = clause.substring(head.end).trim()
         val isPk = Regex("""\bPRIMARY\s+KEY\b""", RegexOption.IGNORE_CASE).containsMatchIn(rest)
 
         // Extract complete SQL type including parenthesized parameters (e.g. DECIMAL(10, 2), DOUBLE PRECISION)
@@ -456,32 +421,25 @@ object OdbSqlEngine {
     }
 
     /** [sql] with the characters inside quoted literals replaced; same length, quotes kept. */
-    internal fun maskQuotedText(sql: String): String {
-        val out = StringBuilder(sql.length)
-        var quote: Char? = null
-        var i = 0
-        while (i < sql.length) {
-            val c = sql[i]
-            val open = quote
-            when {
-                open == null -> {
-                    if (c == '\'' || c == '"') quote = c
-                    out.append(c)
-                }
-                c == open && i + 1 < sql.length && sql[i + 1] == open -> {
-                    // A doubled quote is an escaped quote inside the literal.
-                    out.append(LITERAL_MASK).append(LITERAL_MASK)
-                    i++
-                }
-                c == open -> {
-                    quote = null
-                    out.append(c)
-                }
-                else -> out.append(LITERAL_MASK)
-            }
-            i++
+    private fun maskQuotedText(sql: String): String {
+        val out = StringBuilder(sql)
+        for (token in tokenizeSql(sql).orEmpty()) {
+            if (token.kind != SqlTokenKind.QUOTED) continue
+            for (i in token.start + 1 until token.end - 1) out[i] = LITERAL_MASK
         }
         return out.toString()
+    }
+
+    /** The table or column a written name refers to: `"Unit Price"` → `Unit Price`. */
+    private fun identifierName(raw: String): String {
+        val trimmed = raw.trim()
+        return tokenizeSql(trimmed)?.singleOrNull()?.takeIf { it.isQuotedName }?.text ?: trimmed
+    }
+
+    /** The value a literal stands for (`'O''Brien'` → `O'Brien`); a bare word or number is its own value. */
+    private fun literalValue(raw: String): String {
+        val trimmed = raw.trim()
+        return tokenizeSql(trimmed)?.singleOrNull()?.takeIf { it.kind == SqlTokenKind.QUOTED }?.text ?: trimmed
     }
 
     private const val LITERAL_MASK = '_'
@@ -495,8 +453,6 @@ object OdbSqlEngine {
         """^(?:CONSTRAINT\s+(?:"[^"]+"|$SQL_IDENTIFIER)\s+)?(?:FOREIGN\s+KEY|UNIQUE|CHECK)\b""",
         RegexOption.IGNORE_CASE,
     )
-
-    private val COLUMN_NAME_REGEX = Regex("""^(?:"([^"]+)"|($SQL_IDENTIFIER))(?:\s+|$)""")
 
     private val COLUMN_CONSTRAINT_START_REGEX = Regex(
         """^(?:PRIMARY\s+KEY|NOT\s+NULL|NULL|UNIQUE|DEFAULT|CHECK|REFERENCES|CONSTRAINT|AUTO_INCREMENT|AUTOINCREMENT|GENERATED)\b""",
@@ -513,79 +469,12 @@ object OdbSqlEngine {
      * Comparisons are numeric when both sides are numbers, case-insensitive text otherwise.
      */
     private fun parseWherePredicate(table: OdbTableData, clause: String): ((List<String>) -> Boolean)? {
-        val tokens = tokenizeWhere(clause) ?: return null
+        val tokens = tokenizeSql(clause) ?: return null
         if (tokens.isEmpty()) return null
         return WhereParser(table, tokens).parseAll()
     }
 
-    private sealed interface WhereToken {
-        data class Word(val text: String) : WhereToken
-        data class Quoted(val text: String, val quote: Char) : WhereToken
-        data class Number(val text: String) : WhereToken
-        data class Operator(val symbol: String) : WhereToken
-        data object OpenParen : WhereToken
-        data object CloseParen : WhereToken
-    }
-
-    private fun tokenizeWhere(clause: String): List<WhereToken>? {
-        val tokens = mutableListOf<WhereToken>()
-        var i = 0
-        while (i < clause.length) {
-            val ch = clause[i]
-            when {
-                ch.isWhitespace() -> i++
-                ch == '(' -> { tokens += WhereToken.OpenParen; i++ }
-                ch == ')' -> { tokens += WhereToken.CloseParen; i++ }
-                ch == '\'' || ch == '"' -> {
-                    val text = StringBuilder()
-                    var j = i + 1
-                    var closed = false
-                    while (j < clause.length) {
-                        if (clause[j] == ch) {
-                            if (j + 1 < clause.length && clause[j + 1] == ch) {
-                                text.append(ch)
-                                j += 2
-                                continue
-                            }
-                            closed = true
-                            break
-                        }
-                        text.append(clause[j])
-                        j++
-                    }
-                    if (!closed) return null
-                    tokens += WhereToken.Quoted(text.toString(), ch)
-                    i = j + 1
-                }
-                ch == '<' || ch == '>' || ch == '=' || ch == '!' -> {
-                    val two = clause.substring(i, minOf(i + 2, clause.length))
-                    val symbol = when {
-                        two == "<=" || two == ">=" || two == "<>" || two == "!=" -> two
-                        ch == '!' -> return null
-                        else -> ch.toString()
-                    }
-                    tokens += WhereToken.Operator(symbol)
-                    i += symbol.length
-                }
-                ch.isDigit() || (ch == '-' && i + 1 < clause.length && clause[i + 1].isDigit()) -> {
-                    var j = i + 1
-                    while (j < clause.length && (clause[j].isDigit() || clause[j] == '.')) j++
-                    tokens += WhereToken.Number(clause.substring(i, j))
-                    i = j
-                }
-                ch.isLetter() || ch == '_' -> {
-                    var j = i + 1
-                    while (j < clause.length && (clause[j].isLetterOrDigit() || clause[j] == '_')) j++
-                    tokens += WhereToken.Word(clause.substring(i, j))
-                    i = j
-                }
-                else -> return null
-            }
-        }
-        return tokens
-    }
-
-    private class WhereParser(private val table: OdbTableData, private val tokens: List<WhereToken>) {
+    private class WhereParser(private val table: OdbTableData, private val tokens: List<SqlToken>) {
         private var pos = 0
 
         /** NOT/parenthesis nesting; bounded so a pathological clause cannot overflow the stack. */
@@ -597,7 +486,7 @@ object OdbSqlEngine {
         }
 
         private fun peekKeyword(keyword: String): Boolean =
-            (tokens.getOrNull(pos) as? WhereToken.Word)?.text?.equals(keyword, ignoreCase = true) == true
+            tokens.getOrNull(pos)?.isWord(keyword) == true
 
         private fun parseOr(): ((List<String>) -> Boolean)? {
             var left = parseAnd() ?: return null
@@ -637,10 +526,10 @@ object OdbSqlEngine {
                 val inner = parseUnary() ?: return null
                 return { row -> !inner(row) }
             }
-            if (tokens.getOrNull(pos) == WhereToken.OpenParen) {
+            if (tokens.getOrNull(pos)?.isSymbol("(") == true) {
                 pos++
                 val inner = parseOr() ?: return null
-                if (tokens.getOrNull(pos) != WhereToken.CloseParen) return null
+                if (tokens.getOrNull(pos)?.isSymbol(")") != true) return null
                 pos++
                 return inner
             }
@@ -648,39 +537,30 @@ object OdbSqlEngine {
         }
 
         private fun parseComparison(): ((List<String>) -> Boolean)? {
-            val colName = when (val token = tokens.getOrNull(pos)) {
-                is WhereToken.Word -> token.text.takeUnless { it.uppercase() in KEYWORDS }
-                // "Column" — a double-quoted name, as LibreOffice Base writes identifiers.
-                is WhereToken.Quoted -> token.text.takeIf { token.quote == '"' }
-                else -> null
-            } ?: return null
+            val colName = tokens.getOrNull(pos)
+                ?.takeIf { it.isQuotedName || it.isBareWord() }
+                ?.text ?: return null
             val colIdx = table.columns.indexOfFirst { it.name.equals(colName, ignoreCase = true) }
             if (colIdx < 0) return null
             pos++
 
             var negateLike = false
-            val op = when (val token = tokens.getOrNull(pos)) {
-                is WhereToken.Operator -> token.symbol
-                is WhereToken.Word -> when {
-                    token.text.equals("LIKE", ignoreCase = true) -> "LIKE"
-                    token.text.equals("NOT", ignoreCase = true) &&
-                        (tokens.getOrNull(pos + 1) as? WhereToken.Word)?.text?.equals("LIKE", ignoreCase = true) == true -> {
-                        negateLike = true
-                        pos++
-                        "LIKE"
-                    }
-                    else -> null
+            val opToken = tokens.getOrNull(pos) ?: return null
+            val op = when {
+                opToken.kind == SqlTokenKind.OPERATOR -> opToken.text
+                opToken.isWord("LIKE") -> "LIKE"
+                opToken.isWord("NOT") && tokens.getOrNull(pos + 1)?.isWord("LIKE") == true -> {
+                    negateLike = true
+                    pos++
+                    "LIKE"
                 }
-                else -> null
-            } ?: return null
+                else -> return null
+            }
             pos++
 
-            val literal = when (val token = tokens.getOrNull(pos)) {
-                is WhereToken.Quoted -> token.text
-                is WhereToken.Number -> token.text
-                is WhereToken.Word -> token.text.takeUnless { it.uppercase() in KEYWORDS }
-                else -> null
-            } ?: return null
+            val literal = tokens.getOrNull(pos)
+                ?.takeIf { it.kind == SqlTokenKind.QUOTED || it.kind == SqlTokenKind.NUMBER || it.isBareWord() }
+                ?.text ?: return null
             pos++
 
             if (op == "LIKE") {
@@ -715,6 +595,8 @@ object OdbSqlEngine {
             }
         }
 
+        private fun SqlToken.isBareWord() = kind == SqlTokenKind.WORD && text.uppercase() !in KEYWORDS
+
         private fun likePatternToRegex(pattern: String): Regex {
             val regexPattern = buildString {
                 append('^')
@@ -733,43 +615,6 @@ object OdbSqlEngine {
         private companion object {
             val KEYWORDS = setOf("AND", "OR", "NOT", "LIKE")
             const val MAX_WHERE_NESTING = 64
-        }
-    }
-
-    private fun splitSqlArgs(raw: String, stripQuotes: Boolean = true): List<String> {
-        val result = mutableListOf<String>()
-        val current = StringBuilder()
-        var inSingleQuote = false
-        for (ch in raw) {
-            when {
-                ch == '\'' -> {
-                    inSingleQuote = !inSingleQuote
-                    current.append(ch)
-                }
-                ch == ',' && !inSingleQuote -> {
-                    val piece = current.toString().trim()
-                    result += if (stripQuotes) unquoteSqlLiteral(piece) else piece
-                    current.clear()
-                }
-                else -> current.append(ch)
-            }
-        }
-        if (current.isNotEmpty()) {
-            val piece = current.toString().trim()
-            result += if (stripQuotes) unquoteSqlLiteral(piece) else piece
-        }
-        return result
-    }
-
-    /** Strips the quotes of a quoted literal and collapses its doubled quotes (`'O''Brien'` → `O'Brien`). */
-    private fun unquoteSqlLiteral(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.length < 2) return trimmed
-        val quote = trimmed.first()
-        return if ((quote == '\'' || quote == '"') && trimmed.last() == quote) {
-            trimmed.substring(1, trimmed.length - 1).replace("$quote$quote", quote.toString())
-        } else {
-            trimmed
         }
     }
 }

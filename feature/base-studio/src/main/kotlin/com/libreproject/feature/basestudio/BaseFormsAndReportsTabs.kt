@@ -42,9 +42,7 @@ internal fun BaseFormsTab(
 ) {
     val activeForm = state.document.forms.firstOrNull { it.id == state.selectedFormId }
         ?: state.document.forms.firstOrNull()
-    val boundTable = activeForm?.let { form ->
-        state.document.tables.firstOrNull { it.name.equals(form.boundTable, ignoreCase = true) }
-    } ?: state.activeTable
+    val boundTable = state.activeFormBoundTable
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

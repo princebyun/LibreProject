@@ -10,7 +10,6 @@ import com.libreproject.core.data.OdbWorkingDraft
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbDatabaseDocument
-import com.libreproject.core.model.OdbSavedQuery
 import com.libreproject.core.model.OdbTableData
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -140,9 +139,7 @@ class BaseStudioViewModel @Inject constructor(
                 updateLoaded { loaded ->
                     val sql = loaded.sqlDraft.trim()
                     if (sql.isEmpty()) return@updateLoaded loaded
-                    val nextQueries = loaded.document.savedQueries.filterNot {
-                        it.name.equals(cleanName, ignoreCase = true)
-                    } + OdbSavedQuery(cleanName, sql)
+                    val nextQueries = withSavedQuery(loaded.document.savedQueries, cleanName, sql)
                     loaded.copy(
                         document = loaded.document.copy(
                             savedQueries = nextQueries,
@@ -174,10 +171,13 @@ class BaseStudioViewModel @Inject constructor(
                         table.rows.getOrNull(intent.recordIndex).orEmpty(),
                         table.columns.size,
                     )
-                    val nextDraft = normalizeRow(loaded.formFieldDraft ?: committed, table.columns.size).toMutableList()
+                    val typedSoFar = loaded.formFieldDraft
+                        ?.takeIf { loaded.formDraftTable?.equals(table.name, ignoreCase = true) != false }
+                    val nextDraft = normalizeRow(typedSoFar ?: committed, table.columns.size).toMutableList()
                     nextDraft[intent.columnIndex] = intent.value
                     loaded.copy(
                         formFieldDraft = if (nextDraft == committed) null else nextDraft,
+                        formDraftTable = table.name,
                     )
                 }
                 checkpointer.syncSchedule()
@@ -290,6 +290,7 @@ class BaseStudioViewModel @Inject constructor(
             selectedFormId = selectedFormId,
             activeFormRecordIndex = recoveredRecordIdx,
             formFieldDraft = recoveredFormDraft,
+            formDraftTable = draft?.formDraftTable,
             selectedReportId = selectedReportId,
             isDirty = tablesOrQueriesChanged || (acquired.recoveredFromCrash && recoveredFormDraft == null),
         )
@@ -403,13 +404,14 @@ class BaseStudioViewModel @Inject constructor(
             val (updatedDoc, result) = withContext(defaultDispatcher) {
                 repository.executeSql(snapshot, sql)
             }
-            val mutated = allowMutation && !result.isError && updatedDoc.tables != snapshot.tables
+            val mutated = !result.isError && updatedDoc.tables != snapshot.tables
             var appliedMutation = false
             updateLoaded { current ->
                 if (mutated) {
                     // Computed from [snapshot]: applying it would drop edits made while it ran.
-                    appliedMutation = current.document == snapshot && !current.hasUnsavedFormDraft
-                    if (!appliedMutation) return@updateLoaded current
+                    appliedMutation = allowMutation && current.document == snapshot && !current.hasUnsavedFormDraft
+                    // No result either: an earlier "1 row updated" would read as this statement's outcome.
+                    if (!appliedMutation) return@updateLoaded current.copy(lastQueryResult = null)
                     current.copy(
                         document = updatedDoc,
                         lastQueryResult = result,

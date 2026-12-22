@@ -4,12 +4,17 @@ import app.cash.turbine.test
 import com.libreproject.core.data.OdbDatabaseRepository
 import com.libreproject.core.data.OdbWorkingCopyStore
 import com.libreproject.core.data.SampleDocumentCreator
+import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.data.testing.FileOriginConnector
 import com.libreproject.core.data.testing.InMemoryRecentDocumentDao
 import com.libreproject.core.data.testing.InMemorySessionJournalDao
 import com.libreproject.core.data.testing.MainDispatcherRule
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.OdbColumnSpec
+import com.libreproject.core.model.OdbSavedQuery
+import com.libreproject.core.model.OdbTableData
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.advanceTimeBy
@@ -245,6 +250,72 @@ class BaseStudioViewModelTest {
         }
         assertEquals(2, items().size)
         assertEquals("Late", (vm.uiState.value as BaseStudioUiState.Loaded).formFieldDraft?.get(1))
+        // Not the previous statement's "1 rows deleted", which would read as this one's outcome.
+        assertEquals(null, (vm.uiState.value as BaseStudioUiState.Loaded).lastQueryResult)
+    }
+
+    @Test
+    fun formDraft_isWrittenToTheTableItWasTypedFor_evenWhenTheFormHasNone() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("UnboundForm")
+        val loaded = vm.uiState.value as BaseStudioUiState.Loaded
+        val other = OdbTableData("OTHER", listOf(OdbColumnSpec("ID", "INTEGER", true)), listOf(listOf("1")))
+        val typing = loaded.copy(
+            document = loaded.document.copy(
+                tables = listOf(other) + loaded.document.tables,
+                forms = loaded.document.forms.map { it.copy(boundTable = "GONE") },
+            ),
+            selectedTableName = "OTHER",
+            formFieldDraft = listOf("1", "Typed", "", "", ""),
+            formDraftTable = "ITEMS",
+        )
+
+        val committed = commitPendingFormDraft(typing)
+        assertEquals(listOf(listOf("1")), committed.document.tables.first { it.name == "OTHER" }.rows)
+        assertEquals("Typed", committed.document.tables.first { it.name == "ITEMS" }.rows[0][1])
+        // Nothing typed any more: the form follows the selected table again.
+        assertEquals("OTHER", committed.activeFormBoundTable?.name)
+        assertEquals("ITEMS", typing.toWorkingDraft().formDraftTable)
+        assertEquals(null, committed.toWorkingDraft().formDraftTable)
+    }
+
+    @Test
+    fun savingAQuery_replacesOnlyTheOneItNames() {
+        val inSales = OdbSavedQuery("Top", "SELECT 1", folder = "Sales")
+        val inStock = OdbSavedQuery("Top", "SELECT 2", folder = "Stock")
+        val outside = OdbSavedQuery("Top", "SELECT 3")
+        assertEquals(
+            listOf(inSales, outside.copy(sql = "X"), inStock),
+            withSavedQuery(listOf(inSales, outside, inStock), "Top", "X"),
+        )
+        assertEquals(listOf(inSales.copy(name = "TOP", sql = "X")), withSavedQuery(listOf(inSales), "TOP", "X"))
+        // Which of the two is meant is unknown: neither is overwritten.
+        assertEquals(
+            listOf(inSales, inStock, OdbSavedQuery("Top", "X")),
+            withSavedQuery(listOf(inSales, inStock), "Top", "X"),
+        )
+    }
+
+    @Test
+    fun failedCheckpoint_isTriedAgainInsteadOfCountingAsStored() = runTest(testDispatcher) {
+        val journal = InMemorySessionJournalDao()
+        var failing = false
+        val flaky = object : SessionJournalDao by journal {
+            override suspend fun upsert(entity: SessionJournalEntity) {
+                if (failing) error("disk I/O error")
+                journal.upsert(entity)
+            }
+        }
+        val (vm, _) = loadedStudio("FlakyCheckpoint", flaky)
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "Kept", "Accessory", "3", "9000")))
+        failing = true
+        vm.onIntent(BaseStudioIntent.OnAppBackgrounded)
+        advanceUntilIdle()
+        assertTrue(journal.entries.values.none { it.hasUnflushedChanges })
+
+        failing = false
+        vm.onIntent(BaseStudioIntent.OnAppBackgrounded)
+        advanceUntilIdle()
+        assertTrue(journal.entries.values.single().hasUnflushedChanges)
     }
 
     @Test
@@ -259,8 +330,8 @@ class BaseStudioViewModelTest {
         assertFalse(isReadOnlySelectSql("SELECT * FROM ITEMS; DELETE FROM ITEMS"))
 
         val (vm, _) = loadedStudio("DmlGuard")
-        val dmlQuery = com.libreproject.core.model.OdbSavedQuery("WipeAll", "DELETE FROM ITEMS WHERE ID = '1'")
-        val selectQuery = com.libreproject.core.model.OdbSavedQuery("AllItems", "SELECT * FROM ITEMS")
+        val dmlQuery = OdbSavedQuery("WipeAll", "DELETE FROM ITEMS WHERE ID = '1'")
+        val selectQuery = OdbSavedQuery("AllItems", "SELECT * FROM ITEMS")
 
         vm.sideEffects.test {
             // Tapping a saved DML chip must NOT execute it or mutate the table
@@ -491,12 +562,15 @@ class BaseStudioViewModelTest {
     private lateinit var repoFor: OdbDatabaseRepository
     private lateinit var storeFor: OdbWorkingCopyStore
 
-    private suspend fun kotlinx.coroutines.test.TestScope.loadedStudio(title: String): Pair<BaseStudioViewModel, DocumentUri> {
+    private suspend fun kotlinx.coroutines.test.TestScope.loadedStudio(
+        title: String,
+        journalDao: SessionJournalDao = InMemorySessionJournalDao(),
+    ): Pair<BaseStudioViewModel, DocumentUri> {
         val workDir = tempFolder.newFolder("base_$title", "working_sessions")
         val connector = FileOriginConnector(workDir)
         val odbUri = SampleDocumentCreator(connector, testDispatcher).createNewDocument(DocumentFamily.BASE, title).getOrThrow()
         repoFor = OdbDatabaseRepository(connector, testDispatcher)
-        storeFor = OdbWorkingCopyStore(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), testDispatcher)
+        storeFor = OdbWorkingCopyStore(connector, InMemoryRecentDocumentDao(), journalDao, testDispatcher)
         val vm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
         vm.onIntent(BaseStudioIntent.Load(odbUri))
         advanceUntilIdle()

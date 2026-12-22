@@ -71,18 +71,12 @@ class OdbDatabaseRepository @Inject constructor(
                 val isAppManagedArchive = !tablesJson.isNullOrBlank()
                 val tables = if (isAppManagedArchive) {
                     val decoded = json.decodeFromString(SerializedOdbPayload.serializer(), tablesJson!!)
-                    decoded.tables.map { t ->
-                        OdbTableData(
-                            name = t.name,
-                            columns = t.columns.map { OdbColumnSpec(it.name, it.type, it.isPrimaryKey) },
-                            rows = t.rows,
-                        )
-                    }
+                    decoded.tables.map { it.toDomain() }
                 } else {
                     emptyList()
                 }
 
-                val savedQueries = parseSavedQueries(contentXml).map { it.query }.ifEmpty {
+                val savedQueries = OdbContentXml.savedQueries(contentXml).ifEmpty {
                     val first = tables.firstOrNull()
                     if (isAppManagedArchive && first != null) {
                         listOf(OdbSavedQuery("AllRecords", "SELECT * FROM ${first.name}"))
@@ -92,18 +86,14 @@ class OdbDatabaseRepository @Inject constructor(
                 }
 
                 // Desktop archives name their forms/reports in content.xml (<db:component db:name xlink:href>).
-                val componentNames = parseComponentNames(contentXml)
+                val componentNames = OdbContentXml.componentNames(contentXml)
 
-                val formIds = entries.keys
-                    .filter { it.startsWith("forms/") && it.endsWith("/content.xml") }
-                    .map { it.removePrefix("forms/").substringBefore('/') }
-                    .distinct()
-                val forms = formIds.map { formId ->
+                val forms = componentIds(entries.keys, "forms/").map { formId ->
                     val xml = entries["forms/$formId/content.xml"]?.toString(Charsets.UTF_8).orEmpty()
                     val formName = componentNames["forms/$formId"]
-                        ?: Regex("""name="([^"]+)"""").find(xml)?.groupValues?.get(1)
+                        ?: OdbContentXml.firstAttribute(xml, "name")
                         ?: formId
-                    val boundTable = Regex("""table="([^"]+)"""").find(xml)?.groupValues?.get(1)
+                    val boundTable = OdbContentXml.firstAttribute(xml, "table")
                         ?: tables.firstOrNull()?.name.orEmpty()
                     val matchedTable = tables.firstOrNull { it.name.equals(boundTable, ignoreCase = true) }
                         ?: tables.firstOrNull()
@@ -122,16 +112,12 @@ class OdbDatabaseRepository @Inject constructor(
                     }
                 }
 
-                val reportIds = entries.keys
-                    .filter { it.startsWith("reports/") && it.endsWith("/content.xml") }
-                    .map { it.removePrefix("reports/").substringBefore('/') }
-                    .distinct()
-                val reports = reportIds.map { repId ->
+                val reports = componentIds(entries.keys, "reports/").map { repId ->
                     val xml = entries["reports/$repId/content.xml"]?.toString(Charsets.UTF_8).orEmpty()
                     val repName = componentNames["reports/$repId"]
-                        ?: Regex("""name="([^"]+)"""").find(xml)?.groupValues?.get(1)
+                        ?: OdbContentXml.firstAttribute(xml, "name")
                         ?: repId
-                    val source = Regex("""source="([^"]+)"""").find(xml)?.groupValues?.get(1)
+                    val source = OdbContentXml.firstAttribute(xml, "source")
                         ?: tables.firstOrNull()?.name.orEmpty()
                     val matchedTable = tables.firstOrNull { it.name.equals(source, ignoreCase = true) }
                         ?: tables.firstOrNull()
@@ -251,8 +237,11 @@ class OdbDatabaseRepository @Inject constructor(
         val hasManifest = OdfPackage.MANIFEST_ENTRY in base
 
         val contentXml = base.read(CONTENT_XML_ENTRY)
-            ?.let { withSavedQueries(it, document.savedQueries) }
-            ?: freshContentXml(document.savedQueries).toByteArray(Charsets.UTF_8)
+            ?.let { bytes ->
+                OdbContentXml.withSavedQueries(bytes.toString(Charsets.UTF_8), document.savedQueries)
+                    ?.toByteArray(Charsets.UTF_8) ?: bytes
+            }
+            ?: OdbContentXml.fresh(document.savedQueries).toByteArray(Charsets.UTF_8)
         val tablesPayload = serializeTables(document).toByteArray(Charsets.UTF_8)
 
         // Desktop form/report sub-documents are never rewritten; only studio-created ones get a stub.
@@ -261,7 +250,7 @@ class OdbDatabaseRepository @Inject constructor(
             .map { form ->
                 OdfPackage.Entry(
                     "forms/${form.id}/content.xml",
-                    """<form name="${escapeXmlAttr(form.name)}" table="${escapeXmlAttr(form.boundTable)}"/>"""
+                    """<form name="${XmlText.escapeAttr(form.name)}" table="${XmlText.escapeAttr(form.boundTable)}"/>"""
                         .toByteArray(Charsets.UTF_8),
                 )
             } + document.reports
@@ -269,7 +258,7 @@ class OdbDatabaseRepository @Inject constructor(
             .map { report ->
                 OdfPackage.Entry(
                     "reports/${report.id}/content.xml",
-                    """<report name="${escapeXmlAttr(report.name)}" source="${escapeXmlAttr(report.sourceTableOrQuery)}"/>"""
+                    """<report name="${XmlText.escapeAttr(report.name)}" source="${XmlText.escapeAttr(report.sourceTableOrQuery)}"/>"""
                         .toByteArray(Charsets.UTF_8),
                 )
             }
@@ -341,140 +330,18 @@ class OdbDatabaseRepository @Inject constructor(
         }
     }
 
+    /** The ids (`Obj11`) of the form or report documents under [folder], in archive order. */
+    private fun componentIds(entryNames: Set<String>, folder: String): List<String> =
+        entryNames.filter { it.startsWith(folder) && it.endsWith("/content.xml") }
+            .map { it.removePrefix(folder).substringBefore('/') }
+            .distinct()
+
     private fun isComponentContent(name: String): Boolean =
         (name.startsWith("forms/") || name.startsWith("reports/")) && name.endsWith("/content.xml")
 
-    /**
-     * Patches `<db:queries>` surgically in place only when saved queries actually changed,
-     * preserving `<db:queries>` attributes and nested desktop `<db:query-collection>` folders.
-     */
-    private fun withSavedQueries(contentBytes: ByteArray, queries: List<OdbSavedQuery>): ByteArray {
-        val xml = contentBytes.toString(Charsets.UTF_8)
-        val existing = parseSavedQueries(xml)
-        if (existing.map { it.query } == queries) return contentBytes
-
-        val blockMatch = QUERIES_BLOCK_REGEX.find(xml)
-        if (blockMatch == null) {
-            val elements = queries.joinToString(separator = "") { query ->
-                """<db:query db:name="${escapeXmlAttr(query.name)}" db:command="${escapeXmlAttr(query.sql)}"/>"""
-            }
-            val block = "<db:queries>$elements</db:queries>"
-            val patched = if (xml.contains("</office:database>")) {
-                xml.replaceFirst("</office:database>", "$block</office:database>")
-            } else {
-                throw IOException("content.xml has no <office:database> element; saved queries cannot be stored")
-            }
-            return patched.toByteArray(Charsets.UTF_8)
-        }
-
-        val desiredByName = LinkedHashMap<String, OdbSavedQuery>(queries.size)
-        for (q in queries) desiredByName[q.name] = q
-        val matchedNames = HashSet<String>()
-
-        val originalBlock = blockMatch.value
-        val expandedBlock = if (originalBlock.trimEnd().endsWith("/>")) {
-            val openWithoutSlash = originalBlock.trimEnd().removeSuffix("/>")
-            "$openWithoutSlash></db:queries>"
-        } else {
-            originalBlock
-        }
-
-        // Update or remove existing <db:query> elements in place without touching surrounding <db:query-collection> folders.
-        val patchedInner = QUERY_ELEMENT_REGEX.replace(expandedBlock) { match ->
-            val openTag = match.groupValues[1]
-            val rawName = Regex("""db:name="([^"]*)"""").find(openTag)?.groupValues?.get(1)
-                ?: return@replace match.value
-            val name = unescapeXmlAttr(rawName)
-            val desired = desiredByName[name]
-            if (desired == null) {
-                ""
-            } else {
-                matchedNames += name
-                val rawCmd = Regex("""db:command="([^"]*)"""").find(openTag)?.groupValues?.get(1)
-                val existingSql = rawCmd?.let(::unescapeXmlAttr)
-                if (existingSql == desired.sql) {
-                    match.value
-                } else {
-                    val escapedSql = escapeXmlAttr(desired.sql)
-                    val updatedOpenTag = if (rawCmd != null) {
-                        Regex("""db:command="[^"]*"""").replaceFirst(
-                            openTag,
-                            Regex.escapeReplacement("""db:command="$escapedSql""""),
-                        )
-                    } else {
-                        """$openTag db:command="$escapedSql""""
-                    }
-                    updatedOpenTag + match.value.substring(openTag.length)
-                }
-            }
-        }
-
-        val newQueriesXml = queries
-            .filter { it.name !in matchedNames }
-            .joinToString(separator = "") { query ->
-                """<db:query db:name="${escapeXmlAttr(query.name)}" db:command="${escapeXmlAttr(query.sql)}"/>"""
-            }
-        val closeIdx = patchedInner.lastIndexOf("</db:queries>")
-        val finalBlock = if (closeIdx >= 0 && newQueriesXml.isNotEmpty()) {
-            patchedInner.substring(0, closeIdx) + newQueriesXml + patchedInner.substring(closeIdx)
-        } else {
-            patchedInner
-        }
-
-        val patched = xml.substring(0, blockMatch.range.first) + finalBlock + xml.substring(blockMatch.range.last + 1)
-        return patched.toByteArray(Charsets.UTF_8)
-    }
-
-    private class ParsedQuery(val query: OdbSavedQuery, val elementXml: String)
-
-    private fun parseSavedQueries(contentXml: String): List<ParsedQuery> {
-        val scopeXml = QUERIES_BLOCK_REGEX.find(contentXml)?.value ?: return emptyList()
-        return QUERY_ELEMENT_REGEX.findAll(scopeXml).mapNotNull { match ->
-            val openTag = match.groupValues[1]
-            val name = Regex("""db:name="([^"]*)"""").find(openTag)?.groupValues?.get(1) ?: return@mapNotNull null
-            val command = Regex("""db:command="([^"]*)"""").find(openTag)?.groupValues?.get(1) ?: return@mapNotNull null
-            ParsedQuery(OdbSavedQuery(unescapeXmlAttr(name), unescapeXmlAttr(command)), match.value)
-        }.toList()
-    }
-
-    /** `forms/Obj11` → `Customers` from `<db:component db:name="Customers" xlink:href="forms/Obj11"/>`. */
-    private fun parseComponentNames(contentXml: String): Map<String, String> =
-        Regex("""<db:component(?=[\s/>])[^>]*>""").findAll(contentXml).mapNotNull { match ->
-            val tag = match.value
-            val name = Regex("""db:name="([^"]*)"""").find(tag)?.groupValues?.get(1) ?: return@mapNotNull null
-            val href = Regex("""xlink:href="([^"]*)"""").find(tag)?.groupValues?.get(1) ?: return@mapNotNull null
-            href.trimEnd('/') to unescapeXmlAttr(name)
-        }.toMap()
-
-    private fun freshContentXml(queries: List<OdbSavedQuery>): String {
-        val queriesXml = queries.joinToString("\n      ") { q ->
-            """<db:query db:name="${escapeXmlAttr(q.name)}" db:command="${escapeXmlAttr(q.sql)}"/>"""
-        }
-        return """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
-                xmlns:db="urn:oasis:names:tc:opendocument:xmlns:database:1.0" office:version="1.3">
-              <office:body><office:database>
-                <db:data-source><db:connection-data><db:connection-resource xlink:href="sdbc:embedded:firebird" xmlns:xlink="http://www.w3.org/1999/xlink"/></db:connection-data></db:data-source>
-                <db:queries>
-                  $queriesXml
-                </db:queries>
-              </office:database></office:body>
-            </office:document-content>
-        """.trimIndent()
-    }
-
     private fun serializeTables(document: OdbDatabaseDocument): String = json.encodeToString(
         SerializedOdbPayload.serializer(),
-        SerializedOdbPayload(
-            tables = document.tables.map { t ->
-                SerializedOdbTable(
-                    name = t.name,
-                    columns = t.columns.map { SerializedOdbColumn(it.name, it.type, it.isPrimaryKey) },
-                    rows = t.rows,
-                )
-            },
-        ),
+        SerializedOdbPayload(tables = document.tables.map { it.toSerialized() }),
     )
 
     fun executeSql(
@@ -493,10 +360,6 @@ class OdbDatabaseRepository @Inject constructor(
         return updatedDoc to result
     }
 
-    private fun escapeXmlAttr(value: String): String = XmlText.escapeAttr(value)
-
-    private fun unescapeXmlAttr(value: String): String = XmlText.unescape(value)
-
     companion object {
         const val TABLES_JSON_ENTRY = "database/tables_data.json"
         const val ODB_MIME_TYPE = OdfFormats.MIME_ODB
@@ -506,12 +369,6 @@ class OdbDatabaseRepository @Inject constructor(
         /** Decompressed bytes one save may carry across from the origin (embedded database included). */
         private const val MAX_COPIED_ARCHIVE_BYTES = 2L * 1024L * 1024L * 1024L
         private val LEGACY_FIREBIRD_PLACEHOLDER = "FIREBIRD_EMBEDDED_STORE".toByteArray(Charsets.UTF_8)
-        private val QUERIES_BLOCK_REGEX =
-            Regex("""<db:queries(?=[\s/>])[^>]*?(?:/>|>.*?</db:queries>)""", RegexOption.DOT_MATCHES_ALL)
-        private val QUERY_ELEMENT_REGEX =
-            // (?=[\s/>]) keeps <db:query-collection> folders from being read as queries.
-            Regex("""(<db:query(?=[\s/>])[^>]*?)(?:/>|>.*?</db:query>)""", RegexOption.DOT_MATCHES_ALL)
-
         fun defaultStarterTables(): List<OdbTableData> = listOf(
             OdbTableData(
                 name = "ITEMS",

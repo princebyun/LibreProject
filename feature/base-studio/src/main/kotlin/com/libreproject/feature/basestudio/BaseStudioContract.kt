@@ -30,6 +30,8 @@ sealed interface BaseStudioUiState {
         val activeFormRecordIndex: Int = 0,
         /** Unsubmitted field edits typed into the active form record; included in unsaved-change checks. */
         val formFieldDraft: List<String>? = null,
+        /** The table [formFieldDraft] was typed for; meaningless without a draft. */
+        val formDraftTable: String? = null,
         val selectedReportId: String? = null,
         val isDirty: Boolean = false,
         val isSaving: Boolean = false,
@@ -42,8 +44,16 @@ sealed interface BaseStudioUiState {
             get() = document.tables.firstOrNull { it.name.equals(selectedTableName, ignoreCase = true) }
                 ?: document.tables.firstOrNull()
 
+        /**
+         * The table the active form shows. A form without a table of its own follows the selected one,
+         * but never while fields are being typed: those belong to the table they were typed for.
+         */
         val activeFormBoundTable: OdbTableData?
             get() {
+                val draftTable = formDraftTable?.takeIf { formFieldDraft != null }
+                if (draftTable != null) {
+                    document.tables.firstOrNull { it.name.equals(draftTable, ignoreCase = true) }?.let { return it }
+                }
                 val form = document.forms.firstOrNull { it.id == selectedFormId } ?: document.forms.firstOrNull()
                 return form?.let { f ->
                     document.tables.firstOrNull { it.name.equals(f.boundTable, ignoreCase = true) }

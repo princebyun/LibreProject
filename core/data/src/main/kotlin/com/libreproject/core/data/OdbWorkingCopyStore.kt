@@ -9,14 +9,15 @@ import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbDatabaseDocument
 import com.libreproject.core.model.OdbSavedQuery
 import com.libreproject.core.model.OdbTableData
 import com.libreproject.core.model.SessionId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
@@ -45,6 +46,8 @@ data class OdbWorkingDraft(
     val selectedFormId: String? = null,
     val activeFormRecordIndex: Int = 0,
     val formFieldDraft: List<String>? = null,
+    /** The table [formFieldDraft] was typed for; `null` in drafts of earlier versions. */
+    val formDraftTable: String? = null,
     val selectedReportId: String? = null,
 )
 
@@ -56,6 +59,13 @@ data class AcquiredOdbSession(
     val recoveredFromCrash: Boolean = false,
     /** True when a previously stored recovery draft was unreadable and quarantined before opening origin. */
     val corruptDraftQuarantined: Boolean = false,
+)
+
+/** What [OdbWorkingCopyStore.markSavedToOrigin] recorded after a save. */
+data class SavedOrigin(
+    val originModifiedMillis: Long,
+    /** Whether the edits made during the save are recoverable; `false` when there were none. */
+    val remainingDraftStored: Boolean,
 )
 
 /**
@@ -223,7 +233,8 @@ class OdbWorkingCopyStore @Inject constructor(
 
     /**
      * Process-scoped checkpoint for `ON_STOP`: completes even if the ViewModel is cleared right
-     * after backgrounding, and serializes ahead of any subsequent reopen of [originUri].
+     * after backgrounding, and serializes ahead of any subsequent reopen of [originUri]. Completes
+     * with whether the draft is stored.
      */
     fun checkpointDraftInBackground(
         sessionId: SessionId,
@@ -231,20 +242,26 @@ class OdbWorkingCopyStore @Inject constructor(
         displayName: String,
         originBaselineModifiedMillis: Long,
         draft: OdbWorkingDraft,
-    ): Job = enqueueBackgroundOp(originUri) {
-        withOriginLock(originUri) {
-            if (sessionId.value in closedSessionIds) return@withOriginLock
-            runCatching {
-                writeDraftLocked(
-                    sessionId = sessionId,
-                    originUri = originUri,
-                    displayName = displayName,
-                    originBaselineModifiedMillis = originBaselineModifiedMillis,
-                    draft = draft,
-                    journalState = WorkingCopyCoordinator.STATE_ACTIVE,
-                )
+    ): Deferred<Boolean> {
+        val stored = CompletableDeferred<Boolean>()
+        val job = enqueueBackgroundOp(originUri) {
+            withOriginLock(originUri) {
+                if (sessionId.value in closedSessionIds) return@withOriginLock
+                val written = suspendRunCatching {
+                    writeDraftLocked(
+                        sessionId = sessionId,
+                        originUri = originUri,
+                        displayName = displayName,
+                        originBaselineModifiedMillis = originBaselineModifiedMillis,
+                        draft = draft,
+                        journalState = WorkingCopyCoordinator.STATE_ACTIVE,
+                    )
+                }
+                stored.complete(written.isSuccess)
             }
         }
+        job.invokeOnCompletion { stored.complete(false) }
+        return stored
     }
 
     /** Clears an existing draft checkpoint when the user reverts all edits back to clean while open. */
@@ -279,7 +296,7 @@ class OdbWorkingCopyStore @Inject constructor(
         originUri: DocumentUri,
         displayName: String,
         remainingUnsavedDraft: OdbWorkingDraft?,
-    ): Long = withContext(ioDispatcher) {
+    ): SavedOrigin = withContext(ioDispatcher) {
         pendingOps[originUri.raw]?.join()
         withOriginLock(originUri) {
             val meta = originConnector.resolveMetadata(originUri).getOrNull()
@@ -290,9 +307,9 @@ class OdbWorkingCopyStore @Inject constructor(
             if (newBaseline > 0L) {
                 runCatching { sessionJournalDao.updateOriginBaseline(sessionId.value, newBaseline) }
             }
-            if (sessionId.value in closedSessionIds) return@withOriginLock newBaseline
-            if (remainingUnsavedDraft != null) {
-                runCatching {
+            if (sessionId.value in closedSessionIds) return@withOriginLock SavedOrigin(newBaseline, remainingDraftStored = false)
+            val stored = if (remainingUnsavedDraft != null) {
+                suspendRunCatching {
                     writeDraftLocked(
                         sessionId = sessionId,
                         originUri = originUri,
@@ -303,7 +320,7 @@ class OdbWorkingCopyStore @Inject constructor(
                     )
                 }
             } else {
-                runCatching {
+                suspendRunCatching {
                     sessionJournalDao.updateState(
                         sessionId = sessionId.value,
                         state = WorkingCopyCoordinator.STATE_ACTIVE,
@@ -316,7 +333,7 @@ class OdbWorkingCopyStore @Inject constructor(
                     )
                 }
             }
-            newBaseline
+            SavedOrigin(newBaseline, remainingDraftStored = remainingUnsavedDraft != null && stored.isSuccess)
         }
     }
 
@@ -531,6 +548,7 @@ class OdbWorkingCopyStore @Inject constructor(
 private data class SerializedOdbSavedQuery(
     val name: String,
     val sql: String,
+    val folder: String = "",
 )
 
 @Serializable
@@ -543,40 +561,31 @@ private data class SerializedOdbWorkingDraft(
     val selectedFormId: String? = null,
     val activeFormRecordIndex: Int = 0,
     val formFieldDraft: List<String>? = null,
+    val formDraftTable: String? = null,
     val selectedReportId: String? = null,
 ) {
     fun toDomain(): OdbWorkingDraft = OdbWorkingDraft(
-        tables = tables.map { t ->
-            OdbTableData(
-                name = t.name,
-                columns = t.columns.map { OdbColumnSpec(it.name, it.type, it.isPrimaryKey) },
-                rows = t.rows,
-            )
-        },
-        savedQueries = savedQueries.map { OdbSavedQuery(it.name, it.sql) },
+        tables = tables.map { it.toDomain() },
+        savedQueries = savedQueries.map { OdbSavedQuery(it.name, it.sql, it.folder) },
         selectedTableName = selectedTableName,
         sqlDraft = sqlDraft,
         selectedFormId = selectedFormId,
         activeFormRecordIndex = activeFormRecordIndex.coerceAtLeast(0),
         formFieldDraft = formFieldDraft,
+        formDraftTable = formDraftTable,
         selectedReportId = selectedReportId,
     )
 }
 
 private fun OdbWorkingDraft.toSerialized(): SerializedOdbWorkingDraft = SerializedOdbWorkingDraft(
     version = 1,
-    tables = tables.map { t ->
-        SerializedOdbTable(
-            name = t.name,
-            columns = t.columns.map { SerializedOdbColumn(it.name, it.type, it.isPrimaryKey) },
-            rows = t.rows,
-        )
-    },
-    savedQueries = savedQueries.map { SerializedOdbSavedQuery(it.name, it.sql) },
+    tables = tables.map { it.toSerialized() },
+    savedQueries = savedQueries.map { SerializedOdbSavedQuery(it.name, it.sql, it.folder) },
     selectedTableName = selectedTableName,
     sqlDraft = sqlDraft,
     selectedFormId = selectedFormId,
     activeFormRecordIndex = activeFormRecordIndex.coerceAtLeast(0),
     formFieldDraft = formFieldDraft,
+    formDraftTable = formDraftTable,
     selectedReportId = selectedReportId,
 )

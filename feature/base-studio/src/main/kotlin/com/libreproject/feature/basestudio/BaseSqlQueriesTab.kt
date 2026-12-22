@@ -73,10 +73,10 @@ internal fun BaseSqlQueriesTab(
                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 modifier = Modifier.padding(top = LibreSpacing.xs),
             ) {
-                items(state.document.savedQueries, key = { it.name }) { saved ->
+                items(state.document.savedQueries) { saved ->
                     AssistChip(
                         onClick = { onIntent(BaseStudioIntent.LoadSavedQuery(saved)) },
-                        label = { Text(saved.name) },
+                        label = { Text(saved.path) },
                     )
                 }
             }

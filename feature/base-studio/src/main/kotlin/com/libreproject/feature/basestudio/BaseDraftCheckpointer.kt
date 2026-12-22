@@ -28,7 +28,15 @@ internal class BaseDraftCheckpointer(
     var originBaselineModifiedMillis: Long = 0L
         private set
     private var idleCheckpointJob: Job? = null
+
+    /** What the stored draft is known to hold; `null` while that is uncertain, so the next one is written. */
     private var lastCheckpointedDraft: OdbWorkingDraft? = null
+
+    /** Whether a draft was stored or tried to be, and has to be removed once nothing is unsaved. */
+    private var mayHaveStoredDraft: Boolean = false
+
+    /** Numbers the writes: only the newest one says what is stored. */
+    private var writeCount: Int = 0
     private var closedCleanly: Boolean = false
 
     /** A database is about to be opened: no draft is written until [attach]. */
@@ -41,6 +49,23 @@ internal class BaseDraftCheckpointer(
         session = Session(acquired.sessionId, originUri)
         originBaselineModifiedMillis = acquired.originBaselineModifiedMillis
         lastCheckpointedDraft = acquired.recoveredDraft
+        mayHaveStoredDraft = acquired.recoveredDraft != null
+    }
+
+    private fun writeStarted(): Int {
+        lastCheckpointedDraft = null
+        mayHaveStoredDraft = true
+        return ++writeCount
+    }
+
+    private fun writeSucceeded(write: Int, draft: OdbWorkingDraft) {
+        if (write == writeCount) lastCheckpointedDraft = draft
+    }
+
+    private fun forgetStoredDraft() {
+        lastCheckpointedDraft = null
+        mayHaveStoredDraft = false
+        writeCount++
     }
 
     fun cancelIdleCheckpoint() {
@@ -54,8 +79,8 @@ internal class BaseDraftCheckpointer(
         val active = session ?: return
         cancelIdleCheckpoint()
         if (!loaded.hasUnsavedChanges) {
-            if (lastCheckpointedDraft != null) {
-                lastCheckpointedDraft = null
+            if (mayHaveStoredDraft) {
+                forgetStoredDraft()
                 scope.launch { store.clearDraftWhileOpen(active.id, active.originUri) }
             }
             return
@@ -66,15 +91,14 @@ internal class BaseDraftCheckpointer(
             if (!current.hasUnsavedChanges || closedCleanly) return@launch
             val draft = current.toWorkingDraft()
             if (draft == lastCheckpointedDraft) return@launch
+            val write = writeStarted()
             store.checkpointDraft(
                 sessionId = active.id,
                 originUri = active.originUri,
                 displayName = current.document.summary.displayName,
                 originBaselineModifiedMillis = originBaselineModifiedMillis,
                 draft = draft,
-            ).onSuccess {
-                lastCheckpointedDraft = draft
-            }
+            ).onSuccess { writeSucceeded(write, draft) }
         }
     }
 
@@ -87,40 +111,47 @@ internal class BaseDraftCheckpointer(
         if (!loaded.hasUnsavedChanges) return
         val draft = loaded.toWorkingDraft()
         if (draft == lastCheckpointedDraft) return
-        lastCheckpointedDraft = draft
-        store.checkpointDraftInBackground(
+        val write = writeStarted()
+        val stored = store.checkpointDraftInBackground(
             sessionId = active.id,
             originUri = active.originUri,
             displayName = loaded.document.summary.displayName,
             originBaselineModifiedMillis = originBaselineModifiedMillis,
             draft = draft,
         )
+        scope.launch { if (stored.await()) writeSucceeded(write, draft) }
     }
 
     /** [savedDocument] was written to the origin; [remainingDraft] holds edits made during the write. */
     suspend fun onSavedToOrigin(savedDocument: OdbDatabaseDocument, remainingDraft: OdbWorkingDraft?) {
-        session?.let { active ->
-            originBaselineModifiedMillis = store.markSavedToOrigin(
-                sessionId = active.id,
-                originUri = savedDocument.uri,
-                displayName = savedDocument.summary.displayName,
-                remainingUnsavedDraft = remainingDraft,
-            )
+        val active = session ?: return
+        if (remainingDraft == null) forgetStoredDraft()
+        val write = if (remainingDraft != null) writeStarted() else null
+        val saved = store.markSavedToOrigin(
+            sessionId = active.id,
+            originUri = savedDocument.uri,
+            displayName = savedDocument.summary.displayName,
+            remainingUnsavedDraft = remainingDraft,
+        )
+        originBaselineModifiedMillis = saved.originModifiedMillis
+        when {
+            write == null || remainingDraft == null -> Unit
+            saved.remainingDraftStored -> writeSucceeded(write, remainingDraft)
+            else -> syncSchedule()
         }
-        lastCheckpointedDraft = remainingDraft
     }
 
     /** The user gave up the unsaved edits for the origin's version: nothing may be recovered from them. */
     suspend fun discardDraft() {
         cancelIdleCheckpoint()
-        lastCheckpointedDraft = null
+        forgetStoredDraft()
         session?.let { store.clearDraftWhileOpen(it.id, it.originUri) }
     }
 
     /** Ends the session with nothing left to recover (saved, unchanged or discarded). */
     fun closeClean() {
         cancelIdleCheckpoint()
-        lastCheckpointedDraft = null
+        forgetStoredDraft()
         closedCleanly = true
         release(unsavedDraft = null)
     }
