@@ -586,6 +586,95 @@ class BaseStudioViewModelTest {
         assertTrue("External" in storedItemNames(odbUri))
     }
 
+    @Test
+    fun undoAndRedo_stepThroughEveryKindOfEdit_andKnowWhatIsSaved() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("Undo")
+        fun loaded() = vm.uiState.value as BaseStudioUiState.Loaded
+        fun names() = loaded().document.tables.first { it.name == "ITEMS" }.rows.map { it[1] }
+        val original = names()
+        assertFalse(loaded().canUndo)
+
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "Added", "", "", "")))
+        vm.onIntent(BaseStudioIntent.CreateTable("ORDERS", listOf("ID")))
+        vm.onIntent(BaseStudioIntent.UpdateSqlDraft("DELETE FROM ITEMS WHERE NAME = 'Added'"))
+        vm.onIntent(BaseStudioIntent.RunSqlQuery)
+        advanceUntilIdle()
+        assertEquals(original, names())
+
+        // Text typed into the form is a step as well, and undoing takes it back first.
+        vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 0, columnIndex = 1, value = "Typed"))
+        vm.onIntent(BaseStudioIntent.Undo)
+        assertEquals(null, loaded().formFieldDraft)
+        assertEquals(original, names())
+        vm.onIntent(BaseStudioIntent.Redo)
+        assertEquals("Typed", names().first())
+        vm.onIntent(BaseStudioIntent.Undo)
+
+        vm.onIntent(BaseStudioIntent.Undo)
+        assertEquals(original + "Added", names())
+        assertEquals("ITEMS", loaded().selectedTableName)
+        vm.onIntent(BaseStudioIntent.Undo)
+        assertFalse(loaded().document.tables.any { it.name == "ORDERS" })
+        vm.onIntent(BaseStudioIntent.Undo)
+        assertFalse(loaded().canUndo)
+        assertFalse(loaded().hasUnsavedChanges)
+
+        vm.onIntent(BaseStudioIntent.Redo)
+        assertTrue(loaded().hasUnsavedChanges)
+        vm.onIntent(BaseStudioIntent.SaveDatabase)
+        advanceUntilIdle()
+        assertFalse(loaded().hasUnsavedChanges)
+        // The file now holds the added row: going back behind it is a change, returning to it is none.
+        vm.onIntent(BaseStudioIntent.Undo)
+        assertTrue(loaded().hasUnsavedChanges)
+        vm.onIntent(BaseStudioIntent.Redo)
+        assertFalse(loaded().hasUnsavedChanges)
+
+        // A new edit ends what could be redone.
+        vm.onIntent(BaseStudioIntent.Undo)
+        vm.onIntent(BaseStudioIntent.DeleteTableRow("ITEMS", 0))
+        assertFalse(loaded().canRedo)
+    }
+
+    @Test
+    fun csv_isExportedAndImportedUnchanged_andImportingCanBeUndone() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("Csv")
+        fun loaded() = vm.uiState.value as BaseStudioUiState.Loaded
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "=1+1", "가, \"나\"\n다", "-5", "'=x")))
+        val exported = loaded().activeTable!!
+        val file = File(tempFolder.root, "goods.csv")
+        val uri = DocumentUri(file.toURI().toString())
+
+        vm.sideEffects.test {
+            vm.onIntent(BaseStudioIntent.ExportCsv("ITEMS", uri))
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_csv_exported_guarded, "2"), awaitItem())
+            assertTrue("'=1+1" in file.readText())
+
+            vm.onIntent(BaseStudioIntent.ReadCsv(uri))
+            advanceUntilIdle()
+            assertEquals("goods", loaded().csvImport!!.name)
+            vm.onIntent(BaseStudioIntent.ConfirmCsvImport(CsvImportTarget.NewTable("goods"), hasHeader = true))
+            assertEquals(
+                BaseStudioSideEffect.ShowMessage(R.string.base_csv_imported, exported.rows.size.toString()),
+                awaitItem(),
+            )
+            assertEquals("goods", loaded().activeTable!!.name)
+            assertEquals(exported.rows, loaded().activeTable!!.rows)
+            assertEquals(exported.columns.map { it.name }, loaded().activeTable!!.columns.map { it.name })
+            assertEquals(null, loaded().csvImport)
+
+            vm.onIntent(BaseStudioIntent.Undo)
+            assertFalse(loaded().document.tables.any { it.name == "goods" })
+
+            file.writeText("")
+            vm.onIntent(BaseStudioIntent.ReadCsv(uri))
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_csv_empty), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private lateinit var repoFor: OdbDatabaseRepository
     private lateinit var storeFor: OdbWorkingCopyStore
 

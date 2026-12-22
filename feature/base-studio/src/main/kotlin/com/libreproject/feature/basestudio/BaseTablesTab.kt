@@ -2,6 +2,7 @@ package com.libreproject.feature.basestudio
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,11 +19,14 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -41,11 +45,13 @@ import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.model.OdbColumnSpec
+import com.libreproject.core.model.OdbTableData
 
 @Composable
 internal fun BaseTablesTab(
     state: BaseStudioUiState.Loaded,
     onIntent: (BaseStudioIntent) -> Unit,
+    csvPickers: BaseCsvPickers,
 ) {
     val activeTable = state.activeTable
     var showCreateTableDialog by remember { mutableStateOf(false) }
@@ -88,17 +94,20 @@ internal fun BaseTablesTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (activeTable != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs, Alignment.End),
+        ) {
+            CsvMenuButton(activeTable = activeTable, csvPickers = csvPickers)
+            if (activeTable != null) {
                 Button(onClick = { showAddRowDialog = true }) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.base_add_row), modifier = Modifier.padding(start = LibreSpacing.xxs))
                 }
             }
+        }
 
+        if (activeTable != null) {
             val hScroll = rememberScrollState()
             OutlinedCard(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -197,6 +206,31 @@ internal fun BaseTablesTab(
             },
             onDismiss = { editingRowIndex = null },
         )
+    }
+}
+
+@Composable
+private fun CsvMenuButton(activeTable: OdbTableData?, csvPickers: BaseCsvPickers) {
+    var isOpen by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { isOpen = true }) { Text(stringResource(R.string.base_csv_menu)) }
+        DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.base_csv_import)) },
+                onClick = {
+                    isOpen = false
+                    csvPickers.pickSource()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.base_csv_export)) },
+                enabled = activeTable != null,
+                onClick = {
+                    isOpen = false
+                    activeTable?.let { csvPickers.pickTarget(it.name) }
+                },
+            )
+        }
     }
 }
 

@@ -15,7 +15,7 @@ import java.nio.charset.CodingErrorAction
  * without its options dialog, and applied again when it is saved, so saving keeps the file's own
  * separator, encoding and line ends.
  */
-internal data class DelimitedTextFormat(
+data class DelimitedTextFormat(
     val separator: Char = ',',
     val encoding: Encoding = Encoding.UTF_8,
     val hasBom: Boolean = false,
@@ -49,7 +49,7 @@ internal data class DelimitedTextFormat(
      * `1-2` or `1E10` would otherwise come back changed when the file is saved. [textColumns] keep
      * the leading zeros of phone numbers and postal codes the same way.
      */
-    fun loadOptions(): String {
+    internal fun loadOptions(): String {
         // Column number (from 1) and format, all joined by slashes.
         val columnFormats = textColumns.joinToString("/") { "${it + 1}/$COLUMN_FORMAT_TEXT" }
         return "${separator.code},$QUOTE_CODE,${encoding.lokCode},1,$columnFormats," +
@@ -63,7 +63,7 @@ internal data class DelimitedTextFormat(
      *
      * Text this encoding cannot hold is never replaced by `?`: the file then becomes UTF-8 with a BOM.
      */
-    fun applyTo(file: File) {
+    internal fun applyTo(file: File) {
         if (copy(textColumns = emptyList()) == DelimitedTextFormat()) return
         try {
             rewrite(file)

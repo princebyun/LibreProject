@@ -125,6 +125,6 @@ internal class WorkingSandboxCleaner(
             LokEngineGateway.FORMULA_VIEW_PREFIX,
             LokEngineGateway.PASTED_IMAGE_PREFIX,
         )
-        val ODB_TEMP_FILE_REGEX = Regex("""odb_(?:open|base|save)_\d+\.odb""")
+        val ODB_TEMP_FILE_REGEX = Regex("""odb_(?:(?:open|base|save)_\d+\.odb|csv_\d+\.[ct]sv)""")
     }
 }

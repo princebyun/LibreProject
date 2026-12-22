@@ -62,10 +62,17 @@ class DocumentActivity : ComponentActivity() {
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             LibreAppTheme(appSettings) {
+                val isOpenInAnotherWindow = { target: DocumentUri ->
+                    documentWindowOf(target.raw).let { it != null && it != taskId }
+                }
                 if (inferredFamily == DocumentFamily.BASE) {
                     BaseStudioRoute(
                         documentUri = documentUri,
                         onClose = { finish() },
+                        isOpenInAnotherWindow = { target ->
+                            // The database itself is no place for a CSV file either.
+                            target == documentUri || isOpenInAnotherWindow(target)
+                        },
                     )
                 } else {
                     EditorRoute(
@@ -76,9 +83,7 @@ class DocumentActivity : ComponentActivity() {
                         onActiveDocumentChanged = { activeUri, activeDisplayName ->
                             updateClaimedDocument(activeUri.raw, activeDisplayName)
                         },
-                        isOpenInAnotherWindow = { target ->
-                            documentWindowOf(target.raw).let { it != null && it != taskId }
-                        },
+                        isOpenInAnotherWindow = isOpenInAnotherWindow,
                     )
                 }
             }

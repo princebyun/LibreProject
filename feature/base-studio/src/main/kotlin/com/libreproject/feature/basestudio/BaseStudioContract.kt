@@ -2,6 +2,7 @@ package com.libreproject.feature.basestudio
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
+import com.libreproject.core.data.CsvContent
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbDatabaseDocument
 import com.libreproject.core.model.OdbSavedQuery
@@ -39,6 +40,9 @@ sealed interface BaseStudioUiState {
         val showUnsavedChangesDialog: Boolean = false,
         /** Set when a save found the `.odb` changed elsewhere: overwrite it, reload it or keep editing. */
         val originConflict: BaseOriginConflict? = null,
+        val history: BaseEditHistory = BaseEditHistory(),
+        /** A CSV file that was read and waits for the user to say where its records go. */
+        val csvImport: CsvContent? = null,
     ) : BaseStudioUiState {
         val activeTable: OdbTableData?
             get() = document.tables.firstOrNull { it.name.equals(selectedTableName, ignoreCase = true) }
@@ -74,6 +78,11 @@ sealed interface BaseStudioUiState {
         val hasUnsavedChanges: Boolean
             get() = isDirty || hasUnsavedFormDraft
 
+        val canUndo: Boolean get() = history.canUndo || hasUnsavedFormDraft
+
+        /** Text typed since is a newer change; what was undone before it is out of reach. */
+        val canRedo: Boolean get() = history.canRedo && !hasUnsavedFormDraft
+
         fun displayedFormFieldValues(table: OdbTableData, recordIndex: Int): List<String> {
             val source = formFieldDraft ?: table.rows.getOrNull(recordIndex)
             return List(table.columns.size) { c -> source?.getOrElse(c) { "" }.orEmpty() }
@@ -107,6 +116,14 @@ sealed interface BaseStudioIntent {
     data class SaveFormRecord(val tableName: String, val recordIndex: Int, val values: List<String>) : BaseStudioIntent
     data class AppendFormRecord(val tableName: String, val values: List<String>) : BaseStudioIntent
     data class SelectReport(val reportId: String) : BaseStudioIntent
+    data object Undo : BaseStudioIntent
+    data object Redo : BaseStudioIntent
+
+    /** Reads the picked CSV file; [ConfirmCsvImport] then says where its records go. */
+    data class ReadCsv(val source: DocumentUri) : BaseStudioIntent
+    data class ConfirmCsvImport(val target: CsvImportTarget, val hasHeader: Boolean) : BaseStudioIntent
+    data object CancelCsvImport : BaseStudioIntent
+    data class ExportCsv(val tableName: String, val target: DocumentUri) : BaseStudioIntent
     data object SaveDatabase : BaseStudioIntent
     /** Triggered on `ON_STOP` so unsaved Base edits are checkpointed before Android can kill the process. */
     data object OnAppBackgrounded : BaseStudioIntent

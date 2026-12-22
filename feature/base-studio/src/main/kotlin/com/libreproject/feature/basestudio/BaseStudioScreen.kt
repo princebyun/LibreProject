@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -29,9 +31,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,11 +67,13 @@ import com.libreproject.core.model.OdbFormEntry
 import com.libreproject.core.model.OdbReportEntry
 import com.libreproject.core.model.OdbSavedQuery
 import com.libreproject.core.model.OdbTableData
+import kotlinx.coroutines.launch
 
 @Composable
 fun BaseStudioRoute(
     documentUri: DocumentUri,
     onClose: () -> Unit,
+    isOpenInAnotherWindow: (DocumentUri) -> Boolean = { false },
     viewModel: BaseStudioViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -96,15 +109,37 @@ fun BaseStudioRoute(
     // System back and the toolbar back both go through the unsaved-changes check.
     BackHandler { viewModel.onIntent(BaseStudioIntent.RequestClose) }
 
+    val noticeScope = rememberCoroutineScope()
+    val csvPickers = rememberBaseCsvPickers(
+        // That window would save over the file, or lose track of it.
+        isOpenInAnotherWindow = isOpenInAnotherWindow,
+        onTargetInUse = {
+            noticeScope.launch { snackbarHostState.showSnackbar(context.getString(R.string.base_csv_target_in_use)) }
+        },
+        onIntent = viewModel::onIntent,
+    )
+
     BaseStudioScreen(
         uiState = uiState,
         snackbarHostState = snackbarHostState,
         onIntent = viewModel::onIntent,
         onRetry = { viewModel.onIntent(BaseStudioIntent.Load(documentUri)) },
         onClose = { viewModel.onIntent(BaseStudioIntent.RequestClose) },
+        csvPickers = csvPickers,
     )
 
     val loaded = uiState as? BaseStudioUiState.Loaded
+    loaded?.csvImport?.let { content ->
+        BaseCsvImportDialog(
+            content = content,
+            activeTable = loaded.activeTable,
+            tableNames = loaded.document.tables.map { it.name },
+            onConfirm = { target, hasHeader ->
+                viewModel.onIntent(BaseStudioIntent.ConfirmCsvImport(target, hasHeader))
+            },
+            onDismiss = { viewModel.onIntent(BaseStudioIntent.CancelCsvImport) },
+        )
+    }
     if (loaded?.originConflict != null) {
         OriginConflictDialog(onIntent = viewModel::onIntent)
     } else if (loaded?.showUnsavedChangesDialog == true) {
@@ -168,10 +203,12 @@ fun BaseStudioScreen(
     onRetry: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    csvPickers: BaseCsvPickers = BaseCsvPickers(),
 ) {
     val loaded = uiState as? BaseStudioUiState.Loaded
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        // Reached only by keys a focused text field did not use for its own text.
+        modifier = modifier.fillMaxSize().onKeyEvent { event -> onUndoShortcut(event, onIntent) },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -198,6 +235,18 @@ fun BaseStudioScreen(
                 },
                 actions = {
                     if (loaded != null) {
+                        IconButton(
+                            onClick = { onIntent(BaseStudioIntent.Undo) },
+                            enabled = loaded.canUndo,
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Undo, stringResource(R.string.base_action_undo))
+                        }
+                        IconButton(
+                            onClick = { onIntent(BaseStudioIntent.Redo) },
+                            enabled = loaded.canRedo,
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Redo, stringResource(R.string.base_action_redo))
+                        }
                         IconButton(
                             onClick = { onIntent(BaseStudioIntent.SaveDatabase) },
                             enabled = !loaded.isSaving,
@@ -249,7 +298,7 @@ fun BaseStudioScreen(
                         }
                     }
                     when (uiState.activeTab) {
-                        BaseStudioTab.TABLES -> BaseTablesTab(uiState, onIntent)
+                        BaseStudioTab.TABLES -> BaseTablesTab(uiState, onIntent, csvPickers)
                         BaseStudioTab.SQL_QUERIES -> BaseSqlQueriesTab(uiState, onIntent)
                         BaseStudioTab.FORMS -> BaseFormsTab(uiState, onIntent)
                         BaseStudioTab.REPORTS -> BaseReportsTab(uiState, onIntent)
@@ -258,6 +307,17 @@ fun BaseStudioScreen(
             }
         }
     }
+}
+
+private fun onUndoShortcut(event: KeyEvent, onIntent: (BaseStudioIntent) -> Unit): Boolean {
+    if (event.type != KeyEventType.KeyDown || !event.isCtrlPressed) return false
+    val intent = when {
+        event.key == Key.Z && !event.isShiftPressed -> BaseStudioIntent.Undo
+        event.key == Key.Z || event.key == Key.Y -> BaseStudioIntent.Redo
+        else -> return false
+    }
+    onIntent(intent)
+    return true
 }
 
 private fun BaseStudioTab.labelRes(): Int = when (this) {

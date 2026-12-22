@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.DefaultDispatcher
 import com.libreproject.core.common.launchReporting
+import com.libreproject.core.data.CsvTooLargeException
 import com.libreproject.core.data.OdbDatabaseRepository
 import com.libreproject.core.data.OdbOriginChangedException
 import com.libreproject.core.data.OdbWorkingCopyStore
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
@@ -82,23 +84,13 @@ class BaseStudioViewModel @Inject constructor(
                     _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, cleanName))
                     return
                 }
-                editLoaded { loaded ->
-                    val newTable = OdbTableData(
+                addTable(
+                    OdbTableData(
                         name = cleanName,
                         columns = cols.mapIndexed { idx, col -> OdbColumnSpec(col, "TEXT", isPrimaryKey = idx == 0) },
                         rows = emptyList(),
-                    )
-                    val nextTables = loaded.document.tables + newTable
-                    loaded.copy(
-                        document = loaded.document.copy(
-                            tables = nextTables,
-                            summary = loaded.document.summary.copy(tableEntries = nextTables.map { it.name }),
-                        ),
-                        selectedTableName = cleanName,
-                        isDirty = true,
-                    )
-                }
-                checkpointer.syncSchedule()
+                    ),
+                )
             }
             is BaseStudioIntent.UpdateSqlDraft -> {
                 updateLoaded { it.copy(sqlDraft = intent.sql) }
@@ -206,6 +198,12 @@ class BaseStudioViewModel @Inject constructor(
                 }
             }
             is BaseStudioIntent.SelectReport -> updateLoaded { it.copy(selectedReportId = intent.reportId) }
+            BaseStudioIntent.Undo -> stepThroughHistory { it.history.undo(it) }
+            BaseStudioIntent.Redo -> stepThroughHistory { if (it.canRedo) it.history.redo(it) else it }
+            is BaseStudioIntent.ReadCsv -> readCsv(intent.source)
+            is BaseStudioIntent.ConfirmCsvImport -> importCsv(intent.target, intent.hasHeader)
+            BaseStudioIntent.CancelCsvImport -> updateLoaded { it.copy(csvImport = null) }
+            is BaseStudioIntent.ExportCsv -> exportCsv(intent.tableName, intent.target)
             BaseStudioIntent.SaveDatabase -> persistCurrentDatabase(closeOnSuccess = false)
             BaseStudioIntent.OnAppBackgrounded -> checkpointer.checkpointInBackground()
             BaseStudioIntent.RequestClose -> requestClose()
@@ -225,6 +223,92 @@ class BaseStudioViewModel @Inject constructor(
             }
             BaseStudioIntent.ReloadChangedOrigin -> reloadChangedOrigin()
             BaseStudioIntent.DismissOriginConflict -> updateLoaded { it.copy(originConflict = null) }
+        }
+    }
+
+    private fun addTable(table: OdbTableData) {
+        editLoaded { loaded ->
+            val nextTables = loaded.document.tables + table
+            loaded.copy(
+                document = loaded.document.copy(
+                    tables = nextTables,
+                    summary = loaded.document.summary.copy(tableEntries = nextTables.map { it.name }),
+                ),
+                selectedTableName = table.name,
+                isDirty = true,
+            )
+        }
+        checkpointer.syncSchedule()
+    }
+
+    /** Text still in the form is a change of its own: it becomes a step first, so it can be redone too. */
+    private fun stepThroughHistory(step: (BaseStudioUiState.Loaded) -> BaseStudioUiState.Loaded) {
+        editLoaded { it }
+        _uiState.update { current -> if (current is BaseStudioUiState.Loaded) step(current) else current }
+        checkpointer.syncSchedule()
+    }
+
+    /** The open database; a file picker can return before it was loaded again after process death. */
+    private suspend fun awaitLoaded(): BaseStudioUiState.Loaded? =
+        _uiState.first { it !is BaseStudioUiState.Loading } as? BaseStudioUiState.Loaded
+
+    private fun readCsv(source: DocumentUri) {
+        viewModelScope.launchReporting(
+            onFailure = { failure ->
+                val message = if (failure is CsvTooLargeException) R.string.base_csv_too_large else R.string.base_csv_read_error
+                _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(message))
+            },
+        ) {
+            val content = repository.readCsv(source).getOrThrow()
+            awaitLoaded() ?: return@launchReporting
+            if (content.records.isEmpty()) {
+                _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_csv_empty))
+            } else {
+                updateLoaded { it.copy(csvImport = content) }
+            }
+        }
+    }
+
+    private fun importCsv(target: CsvImportTarget, hasHeader: Boolean) {
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+        val content = loaded.csvImport ?: return
+        updateLoaded { it.copy(csvImport = null) }
+        when (target) {
+            is CsvImportTarget.NewTable -> {
+                if (loaded.document.tables.any { it.name.equals(target.name, ignoreCase = true) }) {
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, target.name))
+                    return
+                }
+                addTable(csvAsNewTable(content, hasHeader, target.name))
+            }
+            is CsvImportTarget.ExistingTable -> {
+                mutateTable(target.name) { csvAppendedTo(it, content, hasHeader) }
+                updateLoaded { it.copy(selectedTableName = target.name) }
+            }
+        }
+        val count = csvDataRows(content, hasHeader).size
+        _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_csv_imported, count.toString()))
+    }
+
+    private fun exportCsv(tableName: String, target: DocumentUri) {
+        viewModelScope.launchReporting(
+            onFailure = { _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_csv_write_error)) },
+        ) {
+            awaitLoaded() ?: return@launchReporting
+            // The file must hold what was typed into the form as well.
+            editLoaded { it }
+            checkpointer.syncSchedule()
+            val table = (_uiState.value as? BaseStudioUiState.Loaded)?.document?.tables
+                ?.firstOrNull { it.name.equals(tableName, ignoreCase = true) }
+                ?: throw IllegalStateException("No such table")
+            val guarded = repository.writeCsv(table, target).getOrThrow()
+            _sideEffects.trySend(
+                if (guarded > 0) {
+                    BaseStudioSideEffect.ShowMessage(R.string.base_csv_exported_guarded, guarded.toString())
+                } else {
+                    BaseStudioSideEffect.ShowMessage(R.string.base_csv_exported)
+                },
+            )
         }
     }
 
@@ -290,6 +374,7 @@ class BaseStudioViewModel @Inject constructor(
             formDraftTable = draft?.formDraftTable,
             selectedReportId = selectedReportId,
             isDirty = tablesOrQueriesChanged || (acquired.recoveredFromCrash && recoveredFormDraft == null),
+            history = BaseEditHistory(saved = originDoc),
         )
         _uiState.value = loadedState
         when {
@@ -326,11 +411,8 @@ class BaseStudioViewModel @Inject constructor(
     private fun persistCurrentDatabase(closeOnSuccess: Boolean, overwriteChangedOrigin: Boolean = false) {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
         if (loaded.isSaving) return
-        val committedState = commitPendingFormDraft(loaded)
-        if (committedState !== loaded) {
-            _uiState.value = committedState
-        }
-        val savedDocument = committedState.document
+        editLoaded { it }
+        val savedDocument = (_uiState.value as? BaseStudioUiState.Loaded ?: return).document
         checkpointer.cancelIdleCheckpoint()
         updateLoaded { it.copy(isSaving = true) }
         viewModelScope.launchReporting(onFailure = { onSaveFailed(it, closeOnSuccess) }) {
@@ -343,7 +425,11 @@ class BaseStudioViewModel @Inject constructor(
             updateLoaded { current ->
                 // Edits made while the write was running are not in the file: stay dirty.
                 val docChanged = current.document != savedDocument
-                val nextState = current.copy(isSaving = false, isDirty = docChanged)
+                val nextState = current.copy(
+                    isSaving = false,
+                    isDirty = docChanged,
+                    history = current.history.savedAs(savedDocument),
+                )
                 stillDirty = nextState.hasUnsavedChanges
                 remainingDraft = if (stillDirty) nextState.toWorkingDraft() else null
                 nextState
@@ -447,9 +533,13 @@ class BaseStudioViewModel @Inject constructor(
     private fun editLoaded(transform: (BaseStudioUiState.Loaded) -> BaseStudioUiState.Loaded) =
         updateLoaded { transform(commitPendingFormDraft(it)) }
 
+    /** Every change of the database's content becomes a step that can be undone. */
     private fun updateLoaded(transform: (BaseStudioUiState.Loaded) -> BaseStudioUiState.Loaded) {
         _uiState.update { current ->
-            if (current is BaseStudioUiState.Loaded) transform(current) else current
+            if (current !is BaseStudioUiState.Loaded) return@update current
+            val next = transform(current)
+            if (next.document === current.document || next.document == current.document) return@update next
+            next.copy(history = next.history.recorded(current.document))
         }
     }
 

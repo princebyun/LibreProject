@@ -7,6 +7,7 @@ import com.libreproject.core.common.OdfPackage
 import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.ZipLimitExceededException
 import com.libreproject.core.common.ZipReadLimits
+import com.libreproject.core.lok.DelimitedTextFormat
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbArchiveSummary
 import com.libreproject.core.model.OdbColumnSpec
@@ -201,6 +202,49 @@ class OdbDatabaseRepository @Inject constructor(
         }
     }
 
+    /** Reads the CSV/TSV file at [source]; its separator and encoding are detected. */
+    suspend fun readCsv(source: DocumentUri): Result<CsvContent> = withContext(ioDispatcher) {
+        runCatching {
+            val meta = originConnector.resolveMetadata(source).getOrThrow()
+            if (meta.sizeBytes > OdbCsv.MAX_FILE_BYTES) throw CsvTooLargeException()
+            val extension = if (meta.displayName.substringAfterLast('.').lowercase() in TAB_SEPARATED_EXTENSIONS) "tsv" else "csv"
+            val tempFile = File(originConnector.workingSessionsRootDir(), "odb_csv_${System.nanoTime()}.$extension")
+            try {
+                originConnector.copyToWorkingFile(source, tempFile).getOrThrow()
+                // Not every provider reports a size beforehand.
+                if (tempFile.length() > OdbCsv.MAX_FILE_BYTES) throw CsvTooLargeException()
+                val format = checkNotNull(DelimitedTextFormat.detect(tempFile))
+                val records = tempFile.inputStream().use { input ->
+                    if (format.hasBom) repeat(format.encoding.bom.size) { input.read() }
+                    OdbCsv.parse(input.reader(format.encoding.charset ?: Charsets.UTF_8), format.separator)
+                }
+                CsvContent(name = meta.displayName.substringBeforeLast('.'), records = records)
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
+    /**
+     * Writes [table] to [target] as CSV: UTF-8 with a byte order mark, without which Excel shows
+     * Korean text garbled. Returns how many values were guarded against running as a formula.
+     */
+    suspend fun writeCsv(table: OdbTableData, target: DocumentUri): Result<Int> = withContext(ioDispatcher) {
+        runCatching {
+            val tempFile = File(originConnector.workingSessionsRootDir(), "odb_csv_${System.nanoTime()}.csv")
+            try {
+                val guarded = tempFile.outputStream().use { out ->
+                    out.write(DelimitedTextFormat.Encoding.UTF_8.bom)
+                    out.bufferedWriter(Charsets.UTF_8).use { OdbCsv.write(table, it) }
+                }
+                originConnector.writeFromWorkingFile(tempFile, target).getOrThrow()
+                guarded
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
     private fun requireOriginUnchanged(uri: DocumentUri, baselineModifiedMillis: Long) {
         val current = originConnector.resolveMetadata(uri).getOrNull() ?: return
         if (current.isModifiedSince(baselineModifiedMillis)) throw OdbOriginChangedException()
@@ -245,6 +289,10 @@ class OdbDatabaseRepository @Inject constructor(
             }
             ?: OdbContentXml.fresh(document.savedQueries).toByteArray(Charsets.UTF_8)
         val tablesPayload = serializeTables(document).toByteArray(Charsets.UTF_8)
+        // Opening refuses a larger entry: saving it would lock the user out of the tables.
+        if (tablesPayload.size > ZipReadLimits.PACKAGE_LIMITS.maxEntryBytes) {
+            throw ZipLimitExceededException("Tables too large to save")
+        }
 
         // Desktop form/report sub-documents are never rewritten; only studio-created ones get a stub.
         val stubs = document.forms
@@ -366,6 +414,7 @@ class OdbDatabaseRepository @Inject constructor(
         const val TABLES_JSON_ENTRY = "database/tables_data.json"
         const val ODB_MIME_TYPE = OdfFormats.MIME_ODB
         private const val CONTENT_XML_ENTRY = "content.xml"
+        private val TAB_SEPARATED_EXTENSIONS = setOf("tsv", "tab")
         private const val FIREBIRD_DB_ENTRY = "database/firebird.fdb"
 
         /** Decompressed bytes one save may carry across from the origin (embedded database included). */
