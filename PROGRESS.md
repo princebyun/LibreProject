@@ -7,10 +7,23 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-22 — 프로젝트 전체 분석 완료(제미나이 시작 → 클로드 완료 및 재분석). 코드 수정은 아직 없음 (Windows PC)**
+- **★ [현재 상태] 2026-12-22 — 권장 작업 순서 1번(준비) 완료: F3·D1. 앱 동작 변경 없음 (Windows PC)**
+  - **F3 `DocumentModels.kt` 분리**: `UnoCommand`·`UnoArgValue`를 `UnoCommand.kt`로, `DocumentFormatPreference`·`ExportFormat`을 `ExportFormat.kt`로 옮김. 패키지와 코드 내용은 그대로임(892줄 → 554줄). Calc·발표·Base·보안 모델은 아직 옮기지 않음.
+  - **D1 테스트 공용화**: `core/data/src/testFixtures/`에 공용 부품 5개 파일을 만들고 `core:data`, `feature:home`, `feature:base-studio`, `feature:editor-shell` 테스트를 전환함. 테스트 코드는 공용 부품을 포함해 약 330줄 줄어듦.
+    - `FileOriginConnector`: 실제 파일로 동작하는 원본 연결. `fixedSource`를 주면 모든 URI가 그 파일을 가리킴. 해제한 권한은 `releasedUris`에 남음
+    - `InMemoryRecentDocumentDao`, `InMemorySessionJournalDao`(값 넣기는 `upsert`, 확인은 `entries`), `InMemoryDataStore`, `TestCertificates`, `MainDispatcherRule`
+    - `EditorViewModelTest`: 준비 코드를 `newEditor(파일, lok)`·`viewModel.open(파일)`로 줄임
+    - 다른 모듈에서 쓰려면 `testImplementation(testFixtures(projects.core.data))`를 추가함
+    - 빌드 설정: `gradle.properties`에 `android.experimental.enableTestFixturesKotlinSupport=true` 추가(AGP 실험 옵션). 새 외부 라이브러리는 없음
+    - 일부러 남긴 fake: 시각을 조작하는 `ClockedOriginConnector`, 고의로 실패하는 DataStore·DAO, 호출을 기록하는 `EditorViewModelTest`의 connector·DAO, 읽기를 거부하는 홈 connector, 엔진 게이트웨이 fake
+  - **검증**: `verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug` 성공. **56개 스위트 · 407건 / 실패 0**이고 테스트 이름 목록도 작업 전과 같음.
+  - **줄 번호**: 리포트의 `DocumentModels.kt`와 위 테스트 파일들의 줄 번호는 더 이상 맞지 않음. 이름으로 찾을 것.
+  - **다음 작업 (사용자 요청 시)**: [권장 작업 순서] 2번 데이터 손실 R10-3·7·8·9 (D2, F4와 함께). E1(CI)은 승인 대기.
+
+- **[전체 분석 완료] 2026-12-22 — 프로젝트 전체 분석 완료(제미나이 시작 → 클로드 완료 및 재분석). 코드 수정은 아직 없음 (Windows PC)**
   - **한눈에 보기**
     - 코드는 `51a8fe9` 그대로임(56개 스위트 · 407건). 이후 커밋은 `PROGRESS.md`·`GEMINI.md`만 바꿨고 빌드·테스트는 실행하지 않음.
-    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. **모든 항목이 미수정 상태.**
+    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. D1·F3만 완료, 나머지는 미수정 상태.
     - 다음에 할 일은 리포트의 **[권장 작업 순서]** 1번부터임.
   - **경위**: 제미나이가 08:19에 전체 분석(중복·추상화, 오류·취약점, 리팩토링·고도화, 기능 아이디어)을 시작했으나 08:29~08:33에 개인 사용량 한도 소진(`RESOURCE_EXHAUSTED 429`)으로 중단됨. 같은 날 클로드(Claude Code)가 이어받아 끝냄.
 
@@ -39,7 +52,7 @@
     - 코드 이동, 중복 제거, 동작이 바뀌는 수정은 커밋을 나눌 것. 묶음을 고치면 리포트 제목에 ✅와 커밋을 적을 것.
     - 실기기 테스트는 사용자가 직접 진행함(`GEMINI.md` 4절 5항). 보고·계획·인수인계서에 넣지 말고, 아래 과거 기록에 남은 실기기 확인 항목도 옮기지 말 것.
   - **다음 작업 (사용자 요청 시)**
-    1. 준비: D1(테스트 공용화), F3(`UnoCommand` 분리)
+    1. ~~준비: D1(테스트 공용화), F3(`UnoCommand` 분리)~~ ✅ 완료
     2. 데이터 손실 수정: R10-3·7·8·9
     3. 엔진 명령 정리: A1(계약 테스트)과 R10 나머지
     4. 이후는 [권장 작업 순서] 4번부터. 사용자가 정할 내용은 리포트의 [사용자 결정이 필요한 항목] 참조.
@@ -694,7 +707,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 | # | 우선 | 중복 내용 | 합칠 곳 | 함께 할 결함 | 합치면 안 되는 차이 |
 |---|---|---|---|---|---|
-| D1 | 높음 | 테스트 fake: connector 12, RecentDocumentDao 5, SessionJournalDao 5, DataStore 4. DER 인증서 빌더 2. `EditorViewModelTest`의 준비 코드 50곳 이상 | `core:data` 테스트 공용 패키지 → `testFixtures`, `EditorFixture`. 테스트 약 -450줄 | 모든 수정의 준비 작업 | 시각 조작·고의 실패·호출 기록용 fake는 유지 |
+| D1 ✅ | 높음 | **(완료 2026-12-22)** 테스트 fake: connector 12, RecentDocumentDao 5, SessionJournalDao 5, DataStore 4. DER 인증서 빌더 2. `EditorViewModelTest`의 준비 코드 50곳 이상 | `core:data` 테스트 공용 패키지 → `testFixtures`, `EditorFixture`. 테스트 약 -450줄 | 모든 수정의 준비 작업 | 시각 조작·고의 실패·호출 기록용 fake는 유지 |
 | D2 | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
 | D3 | 중간 | 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
 | D4 | 중간 | 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
@@ -715,7 +728,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 |---|---|---|---|---|
 | F1 | 높음 | `DocumentSecurityInspector.kt`(1,256줄) | `OdfArchiveSealer`, `OdfSignatureVerifier`, `StarBasicMacroScanner`(주입하지 않는 `internal object`) | R12-1·3·17 앞 |
 | F2 | 높음 | `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
-| F3 | 중간 | `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
+| F3 ✅ | 중간 | **(1차 완료 2026-12-22, `UnoCommand`·`ExportFormat`만)** `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
 | F4 | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
 | F5 | 중간 | `EditorRoute.kt`(468줄 함수) | `EditorDocumentPickers`, `EditorCanvasHost` | R10-13과 함께 |
 | F6 | 중간 | `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
@@ -787,7 +800,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 ### 권장 작업 순서 (R10~R14·E·N 통합)
 
-1. **준비**: D1(테스트 공용화), E1(CI, 승인 시), F3(`UnoCommand` 분리)
+1. **준비**: ✅ D1(테스트 공용화), ✅ F3(`UnoCommand` 분리), E1(CI, 승인 대기)
 2. **데이터 손실 먼저**: R10-3·7·8·9 (D2, F4와 함께)
 3. **엔진 명령 정리**: A1 → R10-1·2·5·6·14·15·16 → R10-4·17 → A2, 이어서 나머지 R10
 4. **효과가 큰 작은 기능**: N1, N2, E2, E3, E4
