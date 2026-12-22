@@ -590,7 +590,7 @@ sequenceDiagram
         User->>UI: 텍스트/수식 입력 또는 서식 변경
         UI->>LOK: postImeExtTextInput / postUnoCommand
         LOK-->>UI: LOK_CALLBACK_STATE_CHANGED + INVALIDATE_TILES
-        Note over Coord,LOK: 마지막 수정 후 15초 유휴 또는 Activity onStop() 진입 시
+        Note over Coord,LOK: 마지막 수정 후 유휴(기본 15초) 또는 Activity onStop() 진입 시
         Coord->>LOK: saveWorkingCopy()
         Coord->>Room: 체크포인트 시각 및 dirtySync=true 기록
     end
@@ -688,7 +688,7 @@ sealed interface EditorSideEffect {
    - `DocumentActivity`: 개별 문서를 호스팅하는 전용 워크스페이스(`EditorShell` 또는 `.odb`일 경우 `BaseStudio`). `Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK`로 실행되어 태블릿 최근 앱 목록에서 문서별 카드로 분리되고, **화면 분할(Split-Screen)로 Writer와 Calc를 동시에 띄워 텍스트/표를 복사·붙여넣기**할 수 있습니다.
 2. **편집기 내부 다단계 뒤로가기(`BackHandler`) 우선순위 체인**
    안드로이드 제스처 네비게이션(좌우 스와이프 뒤로가기) 시 실수로 문서가 닫히지 않도록 아래 순서로 인터셉트합니다.
-   1. 열려 있는 팝업/컨텍스트 메뉴/컬러피커 닫기
+   1. 열려 있는 팝업/컨텍스트 메뉴/컬러피커 닫기 (슬라이드쇼 중에는 슬라이드 고르기 화면을 먼저 닫고, 그다음 슬라이드쇼 종료)
    2. 열려 있는 모달 `JSDialog` 또는 모바일 `ModalBottomSheet` 인스펙터 닫기 (`sendJsDialogAction(..., "close")`)
    3. 활성 검색 바(`Find & Replace`) 닫기
    4. 인플레이스 OLE 객체 편집(예: 문서 내 차트/수식 편집 중) 상태라면 상위 문서 편집 컨텍스트로 복귀
@@ -755,7 +755,7 @@ sealed interface EditorSideEffect {
   - 화면 Pixel ↔ 문서 Twip 정밀 역변환, 깜빡이는 텍스트 커서, 물방울 선택 핸들, 돋보기 루페 Compose 오버레이 구현.
   - `LokInputConnection` 한글/다국어 조합 입력 및 하드웨어 키보드 기본 단축키 연동.
   - `LOK_CALLBACK_STATE_CHANGED` 기반 반응형 서식 바(글꼴, 크기, 굵게/기울임, 정렬, 목록, 실행취소/다시실행) 및 `WindowSizeClass` 적응형 스캐폴드(`:feature:editor-shell`).
-  - Room `SessionJournal` 기반 15초 유휴/백그라운드 자동 저장, 프로세스 강제 종료 복구, SAF 원본 저장 및 다른 형식(ODF/OOXML/PDF) 내보내기.
+  - Room `SessionJournal` 기반 유휴(기본 15초, 설정에서 5~60초)/백그라운드 자동 저장, 프로세스 강제 종료 복구, SAF 원본 저장 및 다른 형식(ODF/OOXML/PDF) 내보내기.
 - **완료 조건 (DoD)**:
   - 안드로이드 한글 키보드로 자소 분리 없이 문서를 작성·서식 편집 후 앱 프로세스를 강제 종료(`adb shell am kill`)해도 재실행 시 마지막 글자까지 완벽 복구되며, 수정본이 원본 SAF 파일 및 PDF로 정상 저장됨을 검증.
 
