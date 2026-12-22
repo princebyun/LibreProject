@@ -4,8 +4,6 @@ import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.Twip
-import com.libreproject.core.model.UnoArgValue
-import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -148,12 +146,7 @@ internal class EditorDocumentServicesHandler(
                             yTwip = yTwip,
                         )
                     }
-                    gateway.postUnoCommand(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        command = UnoCommand.INSERT_GRAPHIC,
-                        args = mapOf("FileName" to UnoArgValue.Str(toLokFileUrl(staged.localFilePath))),
-                    )
+                    gateway.postUnoCall(session, EngineCommands.insertGraphic(staged.localFilePath))
                     markModified()
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
                 }
@@ -169,12 +162,7 @@ internal class EditorDocumentServicesHandler(
         launchEngine {
             workingCopyCoordinator.stageComparisonFile(imageUri, sessionId = session.sessionId)
                 .onSuccess { staged ->
-                    gateway.postUnoCommand(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        command = UnoCommand.INSERT_GRAPHIC,
-                        args = mapOf("FileName" to UnoArgValue.Str(toLokFileUrl(staged.localFilePath))),
-                    )
+                    gateway.postUnoCall(session, EngineCommands.insertGraphic(staged.localFilePath))
                     markModified()
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
                 }

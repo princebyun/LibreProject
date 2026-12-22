@@ -243,7 +243,7 @@ internal class EditorPresentationHandler(
         uiState.value.impressDrawState.selectedSlideIndices(session.parts).toList()
 
     private fun addDrawLayer(name: String) {
-        val session = editableSession() ?: return
+        if (editableSession() == null) return
         val clean = name.trim()
         if (clean.isEmpty()) return
         val existingLayers = uiState.value.impressDrawState.layers
@@ -271,18 +271,7 @@ internal class EditorPresentationHandler(
                 engineActiveTabLayerIndex = nextIdx,
             )
         }
-        // SID_INSERTLAYER requires all 4 args (drviews2.cxx: pArgs->Count() != 4 -> Ignore).
-        postUno(
-            session,
-            UnoCommand.DRAW_INSERT_LAYER,
-            mapOf(
-                "LayerName" to UnoArgValue.Str(clean),
-                "IsVisible" to UnoArgValue.Bool(true),
-                "IsLocked" to UnoArgValue.Bool(false),
-                "IsPrintable" to UnoArgValue.Bool(true),
-            ),
-        )
-        markModified()
+        editUno(EngineCommands.insertLayer(DrawLayer(index = 0, name = clean)))
     }
 
     private fun selectDrawLayer(index: Int) {
@@ -299,7 +288,7 @@ internal class EditorPresentationHandler(
     }
 
     private fun toggleDrawLayerVisibility(index: Int) {
-        val session = editableSession() ?: return
+        if (editableSession() == null) return
         val state = uiState.value.impressDrawState
         val target = state.layers.firstOrNull { it.index == index } ?: return
         // SID_MODIFYLAYER always edits GetLayerTabControl()->GetCurPageId() and renames it to LayerName
@@ -314,18 +303,7 @@ internal class EditorPresentationHandler(
                 },
             )
         }
-        // SID_MODIFYLAYER requires all 4 args (drviews2.cxx: pArgs->Count() == 4).
-        postUno(
-            session,
-            UnoCommand.DRAW_MODIFY_LAYER,
-            mapOf(
-                "LayerName" to UnoArgValue.Str(target.internalName),
-                "IsVisible" to UnoArgValue.Bool(nextVisible),
-                "IsLocked" to UnoArgValue.Bool(target.isLocked),
-                "IsPrintable" to UnoArgValue.Bool(true),
-            ),
-        )
-        markModified()
+        editUno(EngineCommands.modifyLayer(target.copy(isVisible = nextVisible)))
     }
 
     private fun deleteDrawLayer(index: Int) {

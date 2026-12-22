@@ -12,8 +12,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
-import java.net.URI
 
 /**
  * What the [EditorViewModel] shares with its collaborators: the single UI state, the side-effect
@@ -86,13 +84,6 @@ internal abstract class EditorDomainHandler(
         }
     }
 
-    /** [localPath] as the percent-encoded `file://` URL the engine expects. */
-    protected fun toLokFileUrl(localPath: String): String {
-        val normalized = File(localPath).absolutePath.replace('\\', '/')
-        val absolutePath = if (normalized.startsWith("/")) normalized else "/$normalized"
-        return URI("file", "", absolutePath, null).toASCIIString()
-    }
-
     /** If the open session is editable, posts [command] and marks the document modified. */
     protected fun editUno(
         command: UnoCommand,
@@ -103,6 +94,8 @@ internal abstract class EditorDomainHandler(
         markModified()
         return true
     }
+
+    protected fun editUno(call: UnoCall): Boolean = editUno(call.command, call.args)
 
     /** Makes part [partIndex] current if it is not yet, then posts [command] to it. */
     protected fun postUnoOnPart(
@@ -135,7 +128,18 @@ internal abstract class EditorDomainHandler(
         markModified()
         return true
     }
+
+    protected fun editUnoOnPart(partIndex: Int, call: UnoCall): Boolean =
+        editUnoOnPart(partIndex, call.command, call.args)
 }
+
+/** Posts [call] to the primary view of [session]. */
+internal suspend fun LokEngineGateway.postUnoCall(session: DocumentSession, call: UnoCall) = postUnoCommand(
+    sessionId = session.sessionId,
+    viewId = session.primaryViewId,
+    command = call.command,
+    args = call.args,
+)
 
 /** Escape press and release on the primary view of [session] (leaves OLE editing, drops a selection). */
 internal suspend fun LokEngineGateway.pressEscape(session: DocumentSession) {

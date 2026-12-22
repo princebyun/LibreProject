@@ -79,51 +79,21 @@ internal class EditorCalcHandler(
             is EditorIntent.AddCalcSheet -> {
                 val session = editableSession() ?: return
                 if (intent.name.isBlank()) return
-                editUno(
-                    UnoCommand.CALC_INSERT_SHEET,
-                    mapOf(
-                        "Name" to UnoArgValue.Str(intent.name.trim()),
-                        "Index" to UnoArgValue.Int32(session.parts.size + 1),
-                    ),
-                )
+                editUno(EngineCommands.insertSheet(intent.name, index = session.parts.size))
             }
             is EditorIntent.RenameCalcSheet -> {
                 if (intent.newName.isBlank()) return
-                editUno(
-                    UnoCommand.CALC_RENAME_SHEET,
-                    mapOf(
-                        "Name" to UnoArgValue.Str(intent.newName.trim()),
-                        "Index" to UnoArgValue.Int32(intent.partIndex + 1),
-                    ),
-                )
+                editUno(EngineCommands.renameSheet(intent.partIndex, intent.newName))
             }
             is EditorIntent.DuplicateCalcSheet -> {
-                editUnoOnPart(
-                    intent.partIndex,
-                    UnoCommand.CALC_MOVE_OR_COPY_SHEET,
-                    placeSheetBeforeArgs(beforeIndex = intent.partIndex + 1, copy = true),
-                )
+                editUnoOnPart(intent.partIndex, EngineCommands.duplicateSheet(intent.partIndex))
             }
             is EditorIntent.MoveCalcSheet -> {
                 if (intent.fromIndex == intent.toIndex) return
-                editUnoOnPart(
-                    intent.fromIndex,
-                    UnoCommand.CALC_MOVE_OR_COPY_SHEET,
-                    // The moved sheet still occupies its old place while the engine counts, so
-                    // moving right means "before the sheet after the target".
-                    placeSheetBeforeArgs(
-                        beforeIndex = if (intent.toIndex > intent.fromIndex) intent.toIndex + 1 else intent.toIndex,
-                        copy = false,
-                    ),
-                )
+                editUnoOnPart(intent.fromIndex, EngineCommands.moveSheet(from = intent.fromIndex, to = intent.toIndex))
             }
             is EditorIntent.SetCalcSheetTabColor -> {
-                val rgbInt = intent.colorHex?.trim()?.removePrefix("#")?.toIntOrNull(16) ?: -1
-                editUnoOnPart(
-                    intent.partIndex,
-                    UnoCommand.CALC_SET_TAB_BG_COLOR,
-                    mapOf("TabBgColor" to UnoArgValue.Int32(rgbInt)),
-                )
+                editUnoOnPart(intent.partIndex, EngineCommands.sheetTabColor(intent.colorHex))
             }
             is EditorIntent.ToggleCalcSheetProtection -> {
                 val session = editableSession() ?: return
@@ -137,10 +107,7 @@ internal class EditorCalcHandler(
             is EditorIntent.DeleteCalcSheet -> {
                 val session = editableSession() ?: return
                 if (session.parts.size <= 1) return
-                editUno(
-                    UnoCommand.CALC_DELETE_SHEET,
-                    mapOf("Index" to UnoArgValue.Int32(intent.partIndex + 1)),
-                )
+                editUno(EngineCommands.deleteSheet(intent.partIndex))
             }
         }
     }
@@ -148,17 +115,6 @@ internal class EditorCalcHandler(
     private inline fun updateCalc(crossinline transform: (CalcSpreadsheetState) -> CalcSpreadsheetState) {
         uiState.update { current -> current.copy(calcState = transform(current.calcState)) }
     }
-
-    /**
-     * `.uno:Move` arguments that put the current sheet before the 0-based [beforeIndex] of the same
-     * document (past the last sheet appends). Without `UseCurrentDocument` the engine takes an empty
-     * `DocName` for "a new document": a move would then remove the sheet from this one.
-     */
-    private fun placeSheetBeforeArgs(beforeIndex: Int, copy: Boolean): Map<String, UnoArgValue> = mapOf(
-        "UseCurrentDocument" to UnoArgValue.Bool(true),
-        "Index" to UnoArgValue.Int32(beforeIndex + 1),
-        "Copy" to UnoArgValue.Bool(copy),
-    )
 
     /** The first keystroke of an edit pins the cell it belongs to. */
     private fun beginFormulaEdit(calc: CalcSpreadsheetState, session: DocumentSession): CalcSpreadsheetState =
@@ -239,33 +195,17 @@ internal class EditorCalcHandler(
     }
 
     private fun resizeHeader(intent: EditorIntent.ResizeCalcHeader) {
-        val session = editableSession() ?: return
+        if (editableSession() == null) return
         val sizeTwips = intent.newSizeTwips.value
-        val hundredthsMm = CalcSpreadsheetState.twipsToHundredthsMm(sizeTwips)
         updateCalc { calc ->
             when (intent.axis) {
                 CalcHeaderAxis.COLUMN -> calc.copy(columnWidthsTwips = calc.columnWidthsTwips + (intent.index to sizeTwips))
                 CalcHeaderAxis.ROW -> calc.copy(rowHeightsTwips = calc.rowHeightsTwips + (intent.index to sizeTwips))
             }
         }
-        val (command, args) = when (intent.axis) {
-            CalcHeaderAxis.COLUMN -> UnoCommand.CALC_COLUMN_WIDTH to mapOf(
-                "Column" to UnoArgValue.Int32(intent.index + 1),
-                "ColumnWidth" to UnoArgValue.UnsignedInt32(hundredthsMm),
-            )
-            CalcHeaderAxis.ROW -> UnoCommand.CALC_ROW_HEIGHT to mapOf(
-                "Row" to UnoArgValue.Int32(intent.index + 1),
-                "RowHeight" to UnoArgValue.UnsignedInt32(hundredthsMm),
-            )
-        }
-        postUno(session, command, args)
-        markModified()
+        editUno(EngineCommands.resizeHeader(intent.axis, intent.index, intent.newSizeTwips))
     }
 
-    /**
-     * Sets how many leading columns and rows stay fixed. Both counts are always sent, so the result
-     * does not depend on what was frozen before (`.uno:FreezePanes` alone is a toggle).
-     */
     private fun freezePanes(mode: CalcFreezeMode) {
         val session = uiState.value.session ?: return
         val cursor = uiState.value.selectionOverlay.cellCursor
@@ -279,17 +219,7 @@ internal class EditorCalcHandler(
         if (mode == CalcFreezeMode.AT_CURSOR && columns == 0 && rows == 0) return
 
         launchEngine {
-            for ((command, count) in listOf(
-                UnoCommand.CALC_FREEZE_PANES_COLUMN to columns,
-                UnoCommand.CALC_FREEZE_PANES_ROW to rows,
-            )) {
-                gateway.postUnoCommand(
-                    sessionId = session.sessionId,
-                    viewId = session.primaryViewId,
-                    command = command,
-                    args = mapOf("Index" to UnoArgValue.Int32(count)),
-                )
-            }
+            for (call in EngineCommands.freezePanes(columns, rows)) gateway.postUnoCall(session, call)
         }
         updateCalc { it.withFrozenPanes(columns, rows) }
     }
