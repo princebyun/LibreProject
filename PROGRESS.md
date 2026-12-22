@@ -7,26 +7,42 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-22 — 제미나이가 중단한 "프로젝트 전체 분석"을 클로드(Claude Code)가 이어받아 완료. 코드 수정은 아직 없음 (Windows PC)**
-  - **경위**: 제미나이가 08:19에 전체 분석(중복·추상화, 오류·취약점, 리팩토링·고도화, 기능 아이디어)을 시작했으나 08:29~08:33에 개인 사용량 한도 소진(`RESOURCE_EXHAUSTED 429`)으로 중단됨. 같은 날 클로드가 이어받아 끝냄.
+- **★ [현재 상태] 2026-12-22 — 프로젝트 전체 분석 완료(제미나이 시작 → 클로드 완료 및 재분석). 코드 수정은 아직 없음 (Windows PC)**
+  - **한눈에 보기**
+    - 코드는 `51a8fe9` 그대로임(56개 스위트 · 407건). 이후 커밋은 `PROGRESS.md`·`GEMINI.md`만 바꿨고 빌드·테스트는 실행하지 않음.
+    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. **모든 항목이 미수정 상태.**
+    - 다음에 할 일은 리포트의 **[권장 작업 순서]** 1번부터임.
+  - **경위**: 제미나이가 08:19에 전체 분석(중복·추상화, 오류·취약점, 리팩토링·고도화, 기능 아이디어)을 시작했으나 08:29~08:33에 개인 사용량 한도 소진(`RESOURCE_EXHAUSTED 429`)으로 중단됨. 같은 날 클로드(Claude Code)가 이어받아 끝냄.
 
     | 영역 | 제미나이 | 클로드 |
     |---|---|---|
     | `core/data` | 보고서 제출 | 실제 코드와 대조해 정정 |
     | `core/lok-engine`·`document-canvas`·`jsdialog-compose` | 보고서 제출 | 코드 및 LibreOffice 26.2.7.3 원본과 대조해 정정 |
     | `feature/*` 4개 모듈, `app` | 보고서 없이 중단 | 새로 분석해 완료 |
-    | 통합 리포트 | 작성 못 함 | 아래 **[전체 분석 통합 리포트 (2026-12-22)]**로 완료 |
+    | 추상화·중복·리팩토링·고도화·기능 아이디어 | 일부 제안만 있음 | 1차 정리가 부실해 전 모듈을 다시 분석하고 교차 검증 |
+    | 통합 리포트 | 작성 못 함 | 완료 |
 
-  - **제미나이가 이어서 작업할 때**:
-    - 전체 분석을 다시 돌리지 말 것. 멈춘 서브에이전트 3개(Data and Security / Engine and Canvas / Feature and UI Auditor)도 재개할 필요 없음.
-    - 이전 대화에 남은 감사 보고서 2개 대신 **아래 통합 리포트를 기준으로** 할 것. 두 보고서에는 틀린 항목과 어긋난 줄 번호가 있음(리포트의 "제미나이 보고서 정정" 참조).
-  - **코드 기준선**: `51a8fe9`와 동일(56개 스위트 · 407건). 이번 작업에서 바뀐 파일은 `PROGRESS.md`와 `GEMINI.md`뿐이며, 빌드·테스트는 실행하지 않음.
-  - **클로드가 한 일**
-    - 제미나이 보고서 2개를 코드·원본과 대조: `core/data` 23개 항목은 확정 7 · 부분 14 · 오류 2로 정리
-    - `feature/*` 4개 모듈과 `app` 신규 분석, 심각도 높은 항목 재확인
-    - 수정 대상을 R10~R14로 묶고, 고치지 말아야 할 항목을 정정표로 정리
-  - **운영 규칙 추가 (사용자 지시)**: 실기기 테스트는 사용자가 직접 진행함. 보고·계획·인수인계서에 실기기 테스트 항목을 넣지 않음(`GEMINI.md` 4절 5항). 아래 과거 기록에 남은 실기기 확인 항목도 다음 작업으로 옮기지 말 것.
-  - **다음 작업 (사용자 요청 시)**: 통합 리포트의 **R10 → R11 → R12 → R13 → R14** 순서로 수정.
+  - **커밋 흐름**
+    - `cb50f4a`: 1차 통합 리포트(R10~R14), 제미나이 보고서 정정표, 실기기 테스트 항목 제외 규칙
+    - 이번 커밋: 추상화·중복·리팩토링·고도화·기능 아이디어 재분석 반영
+  - **이번 재분석에서 바뀐 점**
+    - **R14 재작성**: 추상화 5건(A), 중복 12건(D), 파일 분리 10건(F)과 그대로 둘 파일 목록
+    - **고도화(E) 신설**: 13건. 근거가 없던 제미나이 성능 제안 3건도 판정함
+    - **기능 아이디어(N) 재평가**: 18건과 보류 1건. 엔진 지원 여부·난이도·선행 작업을 적고, 현재 구조로 어려운 기능을 따로 정리
+    - **새 결함 5건 추가**: R10-14~17, R12-17
+    - **1차 리포트의 오류 정정**: UNO 계약 테스트는 R10-3을 막지 못함, 미사용 문자열 38개 → 80개, ODF ZIP 쓰기 중복 2곳 → 5곳, 저장 완료 처리 3곳 → 4곳
+    - **작업 순서 변경**: R14는 맨 뒤가 아니라 관련 결함을 고치기 직전에 진행
+  - **다음 작업자가 지킬 것 (제미나이·클로드 공통)**
+    - 전체 분석을 다시 돌리지 말 것. 제미나이의 멈춘 서브에이전트 3개(Data and Security / Engine and Canvas / Feature and UI Auditor)와 이전 대화의 감사 보고서 2개도 쓰지 말 것(틀린 항목과 어긋난 줄 번호가 있음).
+    - 리포트의 "제미나이 보고서 정정", "그대로 둘 파일", "보류 또는 하지 않음" 항목은 고치지 말 것.
+    - 줄 번호는 `51a8fe9` 기준임. 코드를 고친 뒤에는 함수 이름으로 위치를 다시 찾을 것.
+    - 코드 이동, 중복 제거, 동작이 바뀌는 수정은 커밋을 나눌 것. 묶음을 고치면 리포트 제목에 ✅와 커밋을 적을 것.
+    - 실기기 테스트는 사용자가 직접 진행함(`GEMINI.md` 4절 5항). 보고·계획·인수인계서에 넣지 말고, 아래 과거 기록에 남은 실기기 확인 항목도 옮기지 말 것.
+  - **다음 작업 (사용자 요청 시)**
+    1. 준비: D1(테스트 공용화), F3(`UnoCommand` 분리)
+    2. 데이터 손실 수정: R10-3·7·8·9
+    3. 엔진 명령 정리: A1(계약 테스트)과 R10 나머지
+    4. 이후는 [권장 작업 순서] 4번부터. 사용자가 정할 내용은 리포트의 [사용자 결정이 필요한 항목] 참조.
 
 - **[R8·R9 완료 기준선] 2026-12-22 — R8 + R9 완료 및 `origin/main` 푸시 완료, Release APK 빌드 대기 (Windows PC)**
   - **기준 코드 커밋**: `51a8fe9` (베이스 `be2ce7f` + R8/R9 39개 파일 반영, 미완성 코드 없음, 워킹 트리 클린).
@@ -552,6 +568,8 @@
 >
 > - **확정**: 코드 경로를 확인함. **◎**: 확정 항목 중 두 번 확인한 것. **추정**: 코드만으로는 단정할 수 없음.
 > - "원본"은 LibreOffice 태그 `libreoffice-26.2.7.3`의 소스를 뜻한다.
+>
+> **구성**: R10~R13 결함 → 새로 찾은 결함(R10-14~17, R12-17) → R14 구조 정리(A 추상화 · D 중복 · F 파일 분리) → E 고도화 → N 기능 아이디어 → 권장 작업 순서 → 보고서 정정 → 사용자 결정 항목
 
 ### 공통 원인
 
@@ -560,6 +578,8 @@
 3. **실패가 사용자에게 보이지 않음**: WebDAV 실패, 매크로 미실행, 체크포인트 실패가 성공처럼 표시되거나 조용히 끝난다.
 
 ### 묶음 R10 — 엔진 명령 계약·데이터 손실 (최우선)
+
+> R10-14~17과 R10-4의 해결 방법은 아래 "재분석에서 새로 찾은 결함"에 있다.
 
 | # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
 |---|---|---|---|---|---|
@@ -577,7 +597,7 @@
 | 12 | 중간 | `DocumentActivity.kt:127-133` | 다른 이름 저장 대상이 다른 창에서 열려 있어도 `claim` 결과를 무시해 두 창이 같은 원본에 씀 | 저장 전 레지스트리 확인 후 거절 | 확정 ◎ |
 | 13 | 중간 | `EditorRoute.kt:85-163`, `EditorPersistence.kt:159` | 파일 선택 중 프로세스가 종료되면, 복원 직후 세션이 없어 저장·이미지 삽입·비교 요청이 조용히 사라짐 | 세션이 준비될 때까지 요청 보관 | 확정 |
 
-**R10의 핵심 작업은 UNO 계약 테스트다.** 명령 이름·인자 이름·JSON 타입을 원본 `.sdi`에서 뽑은 표와 대조하는 단위 테스트를 먼저 두면 1·2·3·5·6번 같은 결함이 다시 생기는 것을 막을 수 있다.
+**R10의 핵심 작업은 UNO 계약 테스트다.** 명령 이름·인자 이름·JSON 타입을 원본 `.sdi`에서 뽑은 표와 대조하는 단위 테스트를 먼저 두면 1·2·5·6번 같은 결함이 다시 생기는 것을 막을 수 있다. 3번은 인자 이름이 맞고 값과 누락이 문제라 이 테스트로 막지 못하므로 빌더 단위 테스트(A2)를 따로 둔다.
 
 ### 묶음 R11 — 엔진 상태 읽기·댓글·Calc 눈금
 
@@ -593,6 +613,8 @@
 | 8 | 중간 | `EditorPresentationHandler.kt:341-379` | 노트·마스터 보기에서 기본 보기로 돌아오는 명령이 없고, 그 상태로 슬라이드쇼가 시작됨 | 보기 모드를 상태로 관리하고 시작 전 기본 보기로 복귀 | 확정(렌더 결과는 추정) |
 
 ### 묶음 R12 — 데이터·보안·WebDAV·Base
+
+> R12-17과 R12-10 보충 내용은 아래 "재분석에서 새로 찾은 결함"에 있다.
 
 | # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
 |---|---|---|---|---|---|
@@ -633,32 +655,146 @@
   - Base: 표 머리글과 행 폭 불일치(`BaseTablesTab.kt:109-151`), 쿼리 템플릿이 `QTY`·`ID`로 고정(`BaseSqlQueriesTab.kt:56-57`), 삭제·WHERE 없는 변경에 확인 없음
   - 문자열·접근성: `"Author"` 하드코딩(`SharedInspectorDecks.kt:346`), 보안 화면 하드코딩(`EditorSecurityDialogs.kt:130, 160`), 홈의 여러 오류가 "문서를 생성하지 못했습니다"로 표시(`HomeScreen.kt:197`), 삭제 아이콘·색 견본·서식 기호에 설명 없음
 
-### 묶음 R14 — 중복·추상화·리팩토링 (동작 변화 없음, R10~R13 뒤)
+### 재분석에서 새로 찾은 결함 (해당 묶음에서 함께 수정)
 
-- **테스트**: DAO·connector·DataStore fake가 여러 스위트에 반복됨. `core:data`의 `testFixtures`(불가하면 `:core:testing`)와 `MainDispatcherRule`로 통합. DER 인증서 빌더도 공용화.
-- **`core`**
-  - `OdfPackage`의 ZIP 쓰기 2종 통합, `SafeOriginWriter.writeLocalFileAtomically`는 `AtomicFiles` 사용
-  - `.odb` 직렬화 변환을 `SerializedOdbTable`에 모음
-  - `EmbeddedDocumentParser.parseXml`→`XmlText.parseDocument`(DOCTYPE 방어 포함), 열 이름 변환은 `CalcSpreadsheetState.columnIndexToLabel` 사용
-  - 색 파싱은 `HexColor`로 통합. `jsdialog-compose`·`suite-editors`에 `:core:common` 의존 추가가 먼저 필요하며, 허용 목록에는 이미 있음
-  - `WorkingCopyCoordinator.observeRecentDocuments`·`togglePinRecent`는 운영 호출처가 없어 제거 가능
-- **`feature`**
-  - `EditorPersistence`의 다른 이름 저장 2종(R10-7과 함께)과 `SaveOriginOutcome` 처리 3곳
-  - `UndoRedoButtons`, 글자·정렬 토글, 차트 바, Base 표 3곳(`OdbGrid`), 홈 문서 생성 함수
-  - 죽은 매개변수(`onUpdateLaser`, `onDeleteDrawLayer`, `LokSearchCommand.FIND_ALL` 등)와 미사용 문자열 약 38개
-- **대형 파일**: `DocumentSecurityInspector.kt`는 서명 검증·봉인·매크로 스캔으로, `DocumentTiledSurface.kt`는 타일 합성·포인터 제스처로 분리.
-- **성능 (제미나이 제안, 미검증)**: 드로우 단계 할당 감소, `core:model` Compose 안정성 설정, 글꼴·ZIP 스트리밍.
+R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 대조했다.
 
-### 기능 아이디어 (우선 추천 순)
+| # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
+|---|---|---|---|---|---|
+| R10-14 | 높음 | `EditorWriterHandler.kt:126-148`, `UnoDialogPolicy.kt:92` | 문서 비교가 번들에 없는 변경 내용 대화상자를 염(ADR-05 위반). Writer는 차이가 있을 때, Calc는 비교 후 항상. 충돌 해결의 "비교"도 같은 경로 | Writer는 `NoAcceptDialog=true` 추가. Calc는 끄는 인자가 없으므로 비교를 숨기고 두 사본을 각각 열게 함 | 경로 확정 ◎, 증상 추정 |
+| R10-15 | 중간 | `LibreMenuCatalog.kt:121-126`, `CalcInspectorDecks.kt:127-133`, `SharedInspectorDecks.kt:454-532` | Calc 변경 추적 4개(`TrackChanges`, `ShowTrackedChanges`, `AcceptAll…`, `RejectAll…`)는 Writer 전용 명령이라 Calc에서 동작하지 않음 | 우선 Calc에서 숨김. 기록만 살리려면 `TraceChangeMode`를 **반드시 인자와 함께** 보냄(끄면 기록이 삭제되므로 먼저 확인). `ShowChanges`는 대화상자 명령이므로 쓰지 말 것 | 확정 ◎ |
+| R10-16 | 중간 | `LibreMenuCatalog.kt:118, 119, 177, 222`, `DrawShapeToolbarStrip.kt:213`, `ImpressDrawDeckPanels.kt:106` | Impress/Draw의 수식 삽입(`InsertObjectStarMath`)과 서식 지우기(`ResetAttributes`)는 Writer/Calc 전용. Math의 "서식 없이 붙여넣기"·"전체 선택"도 해당 명령 없음 | Impress/Draw는 `InsertMath`·`SetDefault` 사용, Math에서는 두 메뉴 숨김 | 확정 ◎ |
+| R10-17 | 높음 | `lok_bridge_jni.cpp:520-530` | CSV를 옵션 없이 엶. 원본은 LOK에서 CSV 옵션 대화상자를 항상 요청하는데 해당 `.ui`가 번들에 없어 열기가 실패할 수 있음. "CSV로 다른 이름 저장" 뒤 다시 열 때도 같음 | CSV/TSV만 `documentLoadWithOptions`에 `구분자,34,인코딩,1,…,Batch=true` 전달. BOM → UTF-8 → CP949 순으로 판별 | 경로 확정, 증상 추정 |
+| R12-17 | 중간 | `DocumentSecurityInspector.kt:783-791, 828-831` | 서명 대상이 항목당 64MiB나 합계 128MiB를 넘으면 예외가 빈 목록으로 바뀌어 "변조됨"으로 표시 | 스트리밍으로 해시하고, 검사하지 못한 경우를 별도 상태로 표시 | 확정 ◎ |
 
-1. 실제로 고정되는 틀 고정과 숨긴 행·열 표시(R11-4·5 기반)
-2. 앱 내부 문서 보관함과 충돌·복구 사본 관리 화면(R10-10도 해결)
-3. Android 클립보드 연동: 서식·표·이미지 복사·붙여넣기
-4. Base CSV 가져오기·내보내기, 편집 실행 취소
-5. WebDAV 문서 선택·동기화 상태 표시, 이후 양방향 동기화
-6. Impress 보기 전환기, 발표 중 슬라이드 점프·화면 가리기
-7. Calc 함수 자동 완성, 이름 상자 주소 직접 입력
-8. DOCX 콘텐츠 컨트롤·PDF 양식 입력, TalkBack 문단 탐색 *(3·8과 7의 자동 완성은 제미나이 제안이며 실현 가능성은 미검증)*
+기존 항목 보충:
+
+- **R10-4**: 수식 전체 교체는 `.uno:ConfigName`에 같은 이름의 문자열 인자를 보내면 된다(`smath.sdi:127`, starmath `document.cxx:984-990`). `SelectAll`과 IME 전송은 제거한다. Writer·Calc·Impress에는 없는 명령이라 본문을 덮어쓸 위험이 없다. 기존 수식을 읽는 경로는 아직 확인하지 못했다. (실행 결과는 추정)
+- **R12-10**: 에디터에도 같은 문제가 있다. `WorkingCopyCoordinator.kt:407-420`의 `checkpointWorkingCopy`가 Room 쓰기를 감싸지 않아 자동 저장 중 DB 오류로 앱이 종료될 수 있다. 여기부터 `suspendRunCatching`으로 감싼다.
+
+### 묶음 R14 — 추상화·중복·리팩토링 (재분석 반영)
+
+> 분석한 제안을 다른 에이전트가 코드와 다시 대조해 정정한 결과다. 줄 수 증감은 모두 추정이다.
+>
+> **적용 시점 변경**: R14를 맨 뒤에 몰아서 하지 않고, **관련 결함을 고치기 직전에** 한다. 같은 줄을 두 번 고치지 않기 위해서다. 단, 데이터 손실(R10-3·7·8·9)은 구조 정리를 기다리지 않는다.
+>
+> **커밋 분리**: ① 코드 이동만 → ② 중복 제거 → ③ 동작이 바뀌는 결함 수정.
+
+#### 추상화
+
+| # | 우선 | 내용 | 막거나 돕는 결함 | 주의 |
+|---|---|---|---|---|
+| A1 | 높음 | **UNO 계약표와 테스트**: 원본 `.sdi`에서 명령 이름·지원 앱·인자 이름·타입을 뽑아 테스트 자료로 둔다. 명령 상수, 앱별 메뉴, `LokJson` 타입을 대조하고, `EditorViewModelTest`의 가짜 `postUnoCommand`로 들어온 모든 호출도 대조한다 | R10-1·2·5·6·15·16 | 표는 `core:model`의 `testFixtures`에 둔다(일반 테스트 리소스는 다른 모듈에서 읽을 수 없음). **R10-3·4는 막지 못함.** 차트 명령은 `.sdi`에 없어 예외 목록 필요 |
+| A2 | 중간 | **계산이 있는 명령만 빌더로**: 시트 이동·복제·이름 변경, 열 너비·행 높이, 틀 고정, 레이어, 파일 URL 등 약 12종. 기존 `NativeInsertCommands`를 확장한다. 3개 파일에 흩어진 명령 분류 집합 6개는 `effect`·`dialog`·`allowedReadOnly`를 가진 표 하나로 모은다 | R10-2·3·5 | 인자 있는 32종 전체를 옮기면 단순 전달 계층이 됨(ADR-03). `DataSort` 정책을 바꾸면 `ARCHITECTURE.md` 3.3절도 수정 |
+| A3 | 높음 | **엔진 상태는 엔진에서만 읽기**: ① 이미 오는 `FreezePanesColumn/Row` 상태를 해석하고 추측 갱신 제거 ② `getPartInfo` JNI 연결(숨김·보호·보기 모드) ③ `SheetGeometryData`를 시트별로 저장 | R10-5, R11-1·4·5·8 | ③은 행별로 펼치지 말고 원본처럼 **구간 목록**으로 보관(최대 1,048,576행). `CalcAxisLayoutIndex`도 구간 기반으로 바꿔야 해 별도 작업으로 나눔. 현재 시트 값만 조회됨 |
+| A4 | 중간 | **실패 보고 통일**: `core:common`에 `CoroutineScope.launchReporting(onFailure, onFinally, block)`을 두고 처리 없는 `launch`를 교체. 홈 12곳, Base 5곳, 에디터 13곳(일부는 이미 내부에서 처리) | R12-10·16, R13 오류 문구 | 취소 예외는 다시 던짐. 효과 타입은 기능별로 유지. 업로드 실패(R12-8)는 `WorkInfo` 관찰이 따로 필요 |
+| A5 | 중간 | **작업 사본 공통 부품**: 최근 문서 등록과 권한 해제를 `RecentDocumentsStore`로 모으고, 원본별 대기 작업만 작은 `internal` 클래스로 추출. 최근 목록 확인 3곳은 DAO 단건 조회로 변경 | R12-4·13 | `WorkingCopyCoordinator`와 `OdbWorkingCopyStore`는 잠금 단위와 파일 형식이 달라 **합치지 않음**. 정상 닫기가 아닌 격리·열기 취소에서는 권한을 해제하면 안 됨 |
+
+#### 중복
+
+| # | 우선 | 중복 내용 | 합칠 곳 | 함께 할 결함 | 합치면 안 되는 차이 |
+|---|---|---|---|---|---|
+| D1 | 높음 | 테스트 fake: connector 12, RecentDocumentDao 5, SessionJournalDao 5, DataStore 4. DER 인증서 빌더 2. `EditorViewModelTest`의 준비 코드 50곳 이상 | `core:data` 테스트 공용 패키지 → `testFixtures`, `EditorFixture`. 테스트 약 -450줄 | 모든 수정의 준비 작업 | 시각 조작·고의 실패·호출 기록용 fake는 유지 |
+| D2 | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
+| D3 | 중간 | 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
+| D4 | 중간 | 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
+| D5 | 중간 | ODF ZIP 쓰기 **5곳**, 항목 열거 6곳, 제한 읽기 2곳 | `OdfPackage.writeOdf`, `BoundedZipReader.listEntries` | F1 직후 | OOXML은 `mimetype` 항목이 없어야 함. `.odb`의 스트리밍 복사 유지 |
+| D6 | 중간 | `.odb` 표 변환 2쌍, 속성 정규식 10곳, 폼·보고서 읽기 2벌 | `OdbSerialization.kt`, `OdbContentXml` | R12-15 | 전체 검색·태그 안 검색, 빈 값 허용 여부가 다름 |
+| D7 | 중간 | 홈 문서 생성 3종, 가져오기 2종. 템플릿 경로만 연속 탭 방지가 없음 | `launchCreate`, 기존 `launchReportingFailure` | R12-10, R13 | — |
+| D8 | 중간 | 도구막대: 실행 취소 3벌, 글자·정렬 토글 2벌, 띠 틀 7곳, 차트 바 2벌, 메뉴 항목. 폰·태블릿 연결 코드 2벌 | `ToolbarParts.kt`, `SuiteToolbarSlots.kt` | R13 접근성 앞 | 간격과 읽기 전용 표시 조건이 다름 |
+| D9 | 중간 | Writer·Calc·Impress 인스펙터 덱의 같은 매개변수 16개, 댓글 분기 3벌 | `InspectorCommonState`/`InspectorCommonActions` 약 -100줄 | R13 | 묶음은 `remember`로 한 번만 생성 |
+| D10 | 중간 | `AlertDialog` 17곳의 틀, Base 표 3벌 | `designsystem`의 `LibreFormDialog`(세로 스크롤 기본), `OdbGrid` | R13 대화상자 잘림·많은 행 그리기 | 암호·충돌 창은 유지. 스크롤 본문 안에 높이 제한 없는 `LazyColumn` 금지 |
+| D11 | 낮음 | `SafeOriginWriter`의 원자적 쓰기, `parseXml`·열 이름 변환, 색 파싱 4곳 | `AtomicFiles`, `XmlText`, `columnIndexToLabel`, `HexColor` | 해당 파일을 고칠 때 | 빈 원본 거부 유지. 서명 정규화 이스케이프와 "색 없음"(-1) 처리는 제외 |
+| D12 | 낮음 | 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, `onUpdateLaser`와 `laserPoint` 연쇄, `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, `observeRecentDocuments`·`togglePinRecent` | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13 폰 체크박스 수정 방향에 따라 연결하거나 삭제 |
+
+#### 파일 분리
+
+약 400줄 이상인 운영 파일을 책임·결합·변경 빈도·테스트 기준으로 검토했다.
+
+| # | 우선 | 파일 | 분리안 | 시점 |
+|---|---|---|---|---|
+| F1 | 높음 | `DocumentSecurityInspector.kt`(1,256줄) | `OdfArchiveSealer`, `OdfSignatureVerifier`, `StarBasicMacroScanner`(주입하지 않는 `internal object`) | R12-1·3·17 앞 |
+| F2 | 높음 | `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
+| F3 | 중간 | `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
+| F4 | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
+| F5 | 중간 | `EditorRoute.kt`(468줄 함수) | `EditorDocumentPickers`, `EditorCanvasHost` | R10-13과 함께 |
+| F6 | 중간 | `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
+| F7 | 중간 | `DefaultLokEngineGateway.kt`(883줄) | 파일은 유지. `loadDocument`(142줄)를 둘로 나누고 이벤트 순번 처리만 `LokEventStream`으로 이동 | R11-1·4 앞 |
+| F8 | 중간 | `OdbSqlEngine.kt`(775줄) | 따옴표 스캐너 5개를 토크나이저 하나로 통합. 전체 재작성은 하지 않음 | R12-11과 함께 |
+| F9 | 중간 | `ImpressSlideshowOverlay.kt`(504줄 함수), `ImpressSlideSorter.kt`(820줄) | 창 효과·외부 화면·조작부 / 폰 막대·썸네일 카드 | R13 슬라이드 항목과 함께 |
+| F10 | 낮음 | `HomeScreen.kt`, `SelectionOverlayCanvas.kt`, Calc 도구막대·시트 탭 | 해당 화면을 고칠 때만 | N3, R13 |
+
+**그대로 둘 파일**: `lok_bridge_jni.cpp`(공통 틀이 있고 네이티브 테스트가 없음), `NativeLokBridge`, `EditorViewModel`과 나머지 핸들러, `WorkingCopyCoordinator`(A5만 적용), `ViewportController`, `TileRenderScheduler`, `LokInputController`, `SelectionHandleGeometry`, `CalcHeaderGeometry`, `LokSelectionCallbackParser`, `EditorScreen`, `EditorAdaptiveWorkspace`, JSDialog 관련 파일(현재 도달하지 않음).
+
+### 고도화 (E) — 이미 동작하는 기능의 품질·성능 개선
+
+| # | 우선 | 내용 | 근거와 방법 | 시점 |
+|---|---|---|---|---|
+| E1 | 높음 | **CI 자동 검증** | `.github`가 없음. main push마다 기준 검증 명령을 실행. 컴파일 오류가 커밋된 사고(`a95e815`) 재발을 바로 발견. GitHub Actions 사용은 사용자 결정 | R10 앞 |
+| E2 | 중간 | **엔진 메모리 회수 정상화** | Android 레벨(최대 80)을 그대로 넘기지만 LOK는 1000 이상에서만 동작해 **현재 호출이 모두 무효**. `nativeTrimMemory` 바로 앞에서 변환. `malloc_trim`은 Android에서 쓰이지 않으므로 힙 반환은 `mallopt(M_PURGE)`(API 28+)가 따로 필요 | 독립 |
+| E3 | 중간 | **마우스 휠 스크롤·Ctrl+휠 확대** | 휠 처리 코드 0곳. 멈춘 뒤 `endZoomGesture`를 지연 호출해야 함 | 독립 |
+| E4 | 중간 | **커서 이동 때 불필요한 화면 재실행 제거** | 태블릿에서 `EditorScreen.kt:102`(새 람다)와 `EditorAdaptiveWorkspace.kt:196`(새 Set)이 메뉴 막대·슬라이드 목록의 건너뛰기를 깸. 약 10줄 | 독립 |
+| E5 | 중간 | **구간 추적** | 엔진 초기화·열기·타일·저장에 `android.os.Trace`. 의존성 불필요. Macrobenchmark·Baseline Profile은 새 의존성이라 승인 필요 | 성능 작업 앞 |
+| E6 | 중간 | **보이게 된 타일의 우선순위 승격** | 미리 요청한 타일이 화면에 들어와도 낮은 순위(P2)로 남음(`TileRenderScheduler.kt:307-312, 351-366`) | E5 뒤 |
+| E7 | 중간 | **최신 타일을 버리고 다시 그리는 낭비 제거** | 무효화 번호를 그리기 직전이 아닌 큐에 넣을 때 기록(`:358`). 스케줄러와 `HardwareBufferTileCache.invalidate`를 함께 수정 | E6 뒤 |
+| E8 | 중간 | **슬라이드 이미지를 실제 비율로 렌더** | 정사각형으로 그린 뒤 잘라 16:9에서 약 44%를 버림. 직사각형 렌더와 썸네일 캐시 도입 | R13과 함께 |
+| E9 | 중간 | **서명 검증·생성 스트리밍** | 패키지나 서명 항목 전체를 메모리에 적재. 스트리밍 해시로 바꾸면 R12-17도 해결 | R12-1·3과 함께 |
+| E10 | 중간 | **가려진 문서 창의 타일 캐시 회수** | 창이 가려져도 창당 24~64MiB 유지. 일정 시간 뒤 비움 | E2와 함께 |
+| E11 | 중간 | **엔진 실패 원인 표시** | `lastInitDiagnostic`을 읽는 화면이 0곳이라 미리보기로 전환된 이유가 보이지 않음. 먼저 안내에 문구만 추가(약 20줄) | 독립 |
+| E12 | 중간 | **마우스 드래그 선택과 단축키 도움말** | 마우스 드래그도 화면을 밀기만 함. 길게 누르기 경로를 재사용하지 말고 마우스 이벤트를 따로 전달 | E3 뒤 |
+| E13 | 낮음 | 화면 밖 강조 사각형 생략(약 10줄), 쓰지 않는 상태 콜백 걸러내기, `ORDER BY` 숫자 변환 재사용, 파일 크기 단위 표시 | 작은 정리. 상태 콜백은 R11 뒤에 | 관련 파일을 고칠 때 |
+
+**제미나이 성능 제안 3건 판정**: 드로우 단계 할당은 사실이나 효과가 작음(E13의 사각형 생략만 채택). Compose 안정성 설정은 Kotlin 2.1.21의 강한 건너뛰기 때문에 효과가 거의 없어 제외하고 E4로 대체. 글꼴 전체 읽기는 사실(R12-14), ZIP은 서명·검증·템플릿 생성만 사실(E9).
+
+**보류 또는 하지 않음**
+
+- 타일 묶음 렌더: 효과 미측정, 입력 지연 우려. E5 측정 뒤 결정
+- 홈에서 엔진 미리 초기화: 홈에서 등록한 글꼴이 앱을 다시 시작할 때까지 보이지 않게 됨
+- 타일 비트맵 재사용, 512px 타일, 엔진 다중 스레드: ADR-04 또는 LibreOffice 구조와 충돌
+- 영어 번역: 배포 지역을 정한 뒤 결정
+
+### 기능 아이디어 (재평가 순위)
+
+난이도는 추정이다. "엔진"은 LibreOffice 26.2.7.3 원본에서 확인한 지원 여부다.
+
+| 순위 | 기능 | 난이도 | 엔진 | 첫 버전과 주의점 | 선행 |
+|---|---|---|---|---|---|
+| N1 | **글자색·형광펜·셀 배경·줄 간격** | 작음~중간 | 지원: `.uno:Color`, `CharBackColor`, `BackgroundColor`(RGB `long`), `SpacePara1/15/2` | 현재 명령 사용 0곳으로 가장 큰 공백. 시트 탭 색 대화상자와 견본 UI를 공유. 도형 색은 다음 단계(상태가 JSON이라 라우터 수정 필요) | A1 |
+| N2 | **단어 수·선택 셀 합계** | 작음 | 지원: `StateWordCount`, `StateTableCell`이 이미 전달됨 | 영어 문장에서 숫자만 추출. 선택이 있을 때의 형식도 처리 | — |
+| N3 | **앱 내부 문서 보관함, 충돌·복구 사본 관리** | 중간 | 불필요 | R10-10을 해결. 복구 사본은 `DocumentIntentValidator` 허용 폴더에 없고 원래 이름도 기록되지 않아 함께 보완. 이후 문서당 5개 버전 기록 | R10-10 |
+| N4 | **PDF 옵션과 공유**: 페이지 범위·화질·암호, 원본·PDF 보내기 | 작음~중간 | 지원: `saveAs` 옵션 JSON. 현재 항상 `nullptr` | **PDF/A와 암호는 동시 선택 금지**(엔진이 암호를 조용히 끔). 쉼표가 든 암호는 이스케이프. 암호 문서 공유 시 안내 | R10-17과 같은 옵션 전달 구조 |
+| N5 | **Android 클립보드 연동** | 중간 | 지원: `getClipboard`, `setClipboard`, `paste` | 텍스트·HTML 양방향부터, 이후 이미지. ABI 순서를 원본 헤더와 대조 | — |
+| N6 | **설정 화면**: 작성자 이름·테마·자동 저장 간격·기본 배율 | 작음 | 불필요 | 저장 코드는 있으나 사용처 0곳 | R12-10 |
+| N7 | **Calc 다중 기준 정렬** | 작음~중간 | 지원: 인자 있는 `.uno:DataSort` | `Col1~3`은 선택 범위 순번이 아니라 **시트 전체 열 번호**(A=1). 대화상자 정책 변경 필요 | A2 |
+| N8 | **Writer 용지 방향·크기·여백** | 작음~중간 | 지원: `Orientation`, `AttributePageSize`, `PageLRMargin`, `PageULMargin` | 같은 쪽 스타일 전체에 적용됨을 안내 | A1 |
+| N9 | **변경 내용 목록과 개별 수락·거절**(Writer) | 중간 | 지원: `getCommandValues`의 `redlines`, id 인자 | Calc는 개별 처리 명령이 없어 제외 | N6(작성자 이름) |
+| N10 | **문서의 전체 스타일 선택** | 작음~중간 | 지원: `getCommandValues(".uno:StyleApply")` | Writer·Calc부터. `Commands`·`HeaderFooter` 묶음 제외 | — |
+| N11 | **폰 이름 상자 입력, 함수 추천** | 작음~중간 | 불필요 | 넓은 화면에는 주소 입력이 이미 있음 | R13 함수 마법사 커서 |
+| N12 | **발표 중 슬라이드 점프·화면 가리기** | 작음~중간 | 불필요 | `onGoToSlide`가 이미 있어 격자 UI만 추가. 보기 전환은 R11-8에서 처리 | R11-1 |
+| N13 | **실제로 고정되는 틀 고정, 숨긴 행·열 표시** | 큼 | 지원 | 필요성은 높지만 선행 수정이 많아 순위만 뒤로 둠 | R10-5 → R11-4 → R11-5 |
+| N14 | **Base 실행 취소, CSV 가져오기·내보내기** | 중간 | 불필요 | 실행 취소부터. 내보낼 때 `=`·`+`·`-`·`@`로 시작하는 값 처리 | R10-8·9 |
+| N15 | **Writer 제목 개요 이동** | 중간 | 이동만 지원: `.uno:JumpToMark` | 목록은 임시 ODT에서 읽음. 읽기 전용 허용 목록에 추가 | — |
+| N16 | 템플릿으로 저장, Markdown 내보내기 | 작음 | 지원 | R12-12를 고치지 않으면 만든 템플릿이 모두 결함 경로를 탐 | R12-12 |
+| N17 | WebDAV 폴더 열기·내려받기, 이후 양방향 동기화 | 큼 | 불필요 | 문서 선택·상태 표시는 R12-6·8에서 처리 | R12-5~9 |
+| N18 | DOCX 콘텐츠 컨트롤 입력 | 중간 | Writer만 지원: 콜백 55, `sendContentControlEvent` | 드롭다운부터 | N5 |
+| 보류 | TalkBack 문단 탐색 | 큼 | API는 있으나 번들에서 켜져 있는지 미확인 | R13 접근성 항목을 먼저 처리 | R13 |
+
+**현재 구조로는 어려운 기능**
+
+- 번들에 대화상자 파일이 없음(ADR-05): 조건부 서식·유효성 검사 만들기, 피벗 생성, 차트 종류·범위 편집, 슬라이드 전환·애니메이션 설정, 필터 값 목록
+- 별도 라이브러리나 사전 필요: PDF 양식 입력, OCR, 최신 HWP/HWPX, 맞춤법 검사(번들 사전 0개)
+- 문서가 외부 서버로 전송됨: 클라우드 AI 요약·번역, 원격 문법 검사
+
+### 권장 작업 순서 (R10~R14·E·N 통합)
+
+1. **준비**: D1(테스트 공용화), E1(CI, 승인 시), F3(`UnoCommand` 분리)
+2. **데이터 손실 먼저**: R10-3·7·8·9 (D2, F4와 함께)
+3. **엔진 명령 정리**: A1 → R10-1·2·5·6·14·15·16 → R10-4·17 → A2, 이어서 나머지 R10
+4. **효과가 큰 작은 기능**: N1, N2, E2, E3, E4
+5. **R11**: F2·F6·F7·D4 → A3
+6. **R12**: F1·D5·E9 → A4·A5·D6·D7·F8
+7. **R13**: F9·D8·D9·D10·E8
+8. **나머지**: 기능 N3부터 순위대로, E5 측정 뒤 E6·E7
 
 ### 제미나이 보고서 정정 (이 항목은 고치지 말 것)
 
@@ -681,6 +817,8 @@
 
 - Calc 셀을 한 번 눌렀을 때 키보드를 계속 띄울지. 현재는 과거 기록에 따른 의도된 동작임.
 - 발표 중 홈으로 나갔을 때 외부 화면을 유지할지.
+- GitHub Actions로 main push마다 자동 검증을 돌릴지(E1).
+- 성능 측정용 `androidx.benchmark`·`profileinstaller` 의존성을 추가할지(E5).
 
 ---
 
