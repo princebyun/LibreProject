@@ -5,7 +5,9 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.feature.suite.inspectorDecksFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SlideGestureMathTest {
@@ -43,6 +45,50 @@ class SlideGestureMathTest {
         assertEquals(0, SlideGestureMath.reorderTarget(2, -400f, spans))
         assertEquals(2, SlideGestureMath.reorderTarget(0, 2000f, spans))
         assertEquals(5, SlideGestureMath.reorderTarget(5, 10f, emptyList()))
+    }
+
+    @Test
+    fun edgeScrollStep_scrollsOnlyWhileTheDraggedSlideCrossesAnEdge() {
+        assertEquals(0f, SlideGestureMath.edgeScrollStep(0f, 100f, 500f, 12f), 0f)
+        assertEquals(0f, SlideGestureMath.edgeScrollStep(400f, 500f, 500f, 12f), 0f)
+        // Half over the edge: half speed; far beyond it: never faster than the limit.
+        assertEquals(6f, SlideGestureMath.edgeScrollStep(450f, 550f, 500f, 12f), 0.01f)
+        assertEquals(-6f, SlideGestureMath.edgeScrollStep(-50f, 50f, 500f, 12f), 0.01f)
+        assertEquals(12f, SlideGestureMath.edgeScrollStep(900f, 1000f, 500f, 12f), 0f)
+        assertEquals(-12f, SlideGestureMath.edgeScrollStep(-900f, -800f, 500f, 12f), 0f)
+    }
+
+    @Test
+    fun stackedStageHeight_leavesRoomForTheConsole() {
+        // Upright phone: the slide is as wide as the screen.
+        assertEquals(202.5f, SlideGestureMath.stackedStageHeight(360f, 600f, 16f / 9f), 0.1f)
+        // Keyboard open, or a square slide: the console keeps its share.
+        assertEquals(137.5f, SlideGestureMath.stackedStageHeight(360f, 250f, 16f / 9f), 0.1f)
+        assertEquals(330f, SlideGestureMath.stackedStageHeight(360f, 600f, 1f), 0.1f)
+    }
+
+    @Test
+    fun deletableSlideCount_alwaysLeavesOneSlide() {
+        assertEquals(2, deletableSlideCount(selected = 2, total = 5))
+        assertEquals(4, deletableSlideCount(selected = 5, total = 5))
+        assertEquals(0, deletableSlideCount(selected = 1, total = 1))
+    }
+
+    @Test
+    fun slideImages_renderAgainOnlyForALargerScreen() {
+        assertTrue(SlideImages.needsRender(renderedWidthPx = null, wantedWidthPx = 800))
+        assertTrue(SlideImages.needsRender(renderedWidthPx = 800, wantedWidthPx = 1920))
+        // Keyboard opened: the picture on show is still good enough.
+        assertFalse(SlideImages.needsRender(renderedWidthPx = 800, wantedWidthPx = 500))
+        assertFalse(SlideImages.needsRender(renderedWidthPx = null, wantedWidthPx = 0))
+    }
+
+    @Test
+    fun annotationScale_keepsInkAsWideOnTheExternalDisplayAsOnTheStage() {
+        // A 3dp line on a 360dp wide stage covers 1/120 of the slide, whatever the display.
+        assertEquals(16f, 3f * annotationPxPerDp(1920f, 360f), 0.01f)
+        assertEquals(32f, 3f * annotationPxPerDp(3840f, 360f), 0.01f)
+        assertEquals(3f, annotationPxPerDp(1920f, 0f), 0.01f)
     }
 
     @Test

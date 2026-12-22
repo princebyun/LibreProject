@@ -10,10 +10,12 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +53,10 @@ import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.PresentationStrokePoint
 import com.libreproject.feature.suite.R
 
+/** Laser pointer size on the presenter's stage; the external display scales it with the slide. */
+internal const val LASER_HALO_RADIUS_DP = 16f
+internal const val LASER_CORE_RADIUS_DP = 6f
+
 /**
  * Draw-phase state for transient slideshow laser and ink strokes.
  * Reading these snapshot properties ONLY inside `Canvas { ... }` guarantees pointer drag frames
@@ -74,7 +80,6 @@ internal fun InteractiveSlideStage(
     totalSlides: Int,
     slideName: String,
     isLaserActive: Boolean,
-    fallbackLaserPoint: PresentationLaserPoint?,
     isInkActive: Boolean,
     activeInkColorHex: String,
     strokes: List<PresentationInkStroke>,
@@ -89,6 +94,7 @@ internal fun InteractiveSlideStage(
     val latestIsLaser by rememberUpdatedState(isLaserActive)
     val latestIsInk by rememberUpdatedState(isInkActive)
     val latestOnStep by rememberUpdatedState(onStep)
+    val latestOnFinishStroke by rememberUpdatedState(onFinishStroke)
     val latestOnLiveChanged by rememberUpdatedState(onLiveAnnotationChanged)
 
     Surface(
@@ -97,7 +103,7 @@ internal fun InteractiveSlideStage(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         // Largest slide-shaped box that fits: letterboxed rather than cropped or overflowing.
         modifier = Modifier
-            .aspectRatio(aspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f))
+            .aspectRatio(aspectRatio)
             .onSizeChanged { onStageWidthChanged(it.width) },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -201,7 +207,7 @@ internal fun InteractiveSlideStage(
                                     val finished = liveAnnotations.draftPoints.toList()
                                     liveAnnotations.draftPoints.clear()
                                     latestOnLiveChanged()
-                                    onFinishStroke(finished)
+                                    latestOnFinishStroke(finished)
                                 }
                             }
                         }
@@ -234,12 +240,12 @@ internal fun InteractiveSlideStage(
                     drawInkList(draftPoints, activeInkColorHex, 3f)
                 }
 
-                val activeLaser = if (isLaserActive) liveAnnotations.laserPoint ?: fallbackLaserPoint else null
+                val activeLaser = if (isLaserActive) liveAnnotations.laserPoint else null
                 if (activeLaser != null) {
                     val cx = activeLaser.normX * size.width
                     val cy = activeLaser.normY * size.height
-                    drawCircle(color = SlideshowColorTokens.LaserHalo, radius = 16.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(color = SlideshowColorTokens.Laser, radius = 6.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(color = SlideshowColorTokens.LaserHalo, radius = LASER_HALO_RADIUS_DP.dp.toPx(), center = Offset(cx, cy))
+                    drawCircle(color = SlideshowColorTokens.Laser, radius = LASER_CORE_RADIUS_DP.dp.toPx(), center = Offset(cx, cy))
                     drawCircle(color = SlideshowColorTokens.OnStage, radius = 2.dp.toPx(), center = Offset(cx, cy))
                 }
             }
@@ -247,11 +253,13 @@ internal fun InteractiveSlideStage(
     }
 }
 
+/** Next slide and speaker notes, beside the slide or ([isStacked], on a phone) below it. */
 @Composable
-internal fun PresenterConsoleSideColumn(
+internal fun PresenterConsole(
     nextSlide: DocumentPart?,
     nextImage: ImageBitmap?,
     aspectRatio: Float,
+    isStacked: Boolean,
     speakerNotes: String,
     isReadOnly: Boolean,
     onUpdateSpeakerNotes: (String) -> Unit,
@@ -275,28 +283,40 @@ internal fun PresenterConsoleSideColumn(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(6.dp))
-                        .padding(LibreSpacing.sm),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs)) {
-                        if (nextImage != null) {
-                            Image(
-                                bitmap = nextImage,
-                                contentDescription = null,
-                                contentScale = ContentScale.FillBounds,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(aspectRatio.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)),
-                            )
-                        }
-                        Text(
-                            text = nextSlide?.let { "#${it.index + 1} · ${it.name}" }
-                                ?: stringResource(R.string.suite_slideshow_last_slide),
-                            style = MaterialTheme.typography.bodyMedium,
+                val preview: @Composable (Modifier) -> Unit = { previewModifier ->
+                    if (nextImage != null) {
+                        Image(
+                            bitmap = nextImage,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = previewModifier.aspectRatio(aspectRatio),
                         )
+                    }
+                }
+                val label: @Composable () -> Unit = {
+                    Text(
+                        text = nextSlide?.let { "#${it.index + 1} · ${it.name}" }
+                            ?: stringResource(R.string.suite_slideshow_last_slide),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                val frame = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(6.dp))
+                    .padding(LibreSpacing.sm)
+                if (isStacked) {
+                    Row(
+                        modifier = frame,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+                    ) {
+                        preview(Modifier.width(120.dp))
+                        label()
+                    }
+                } else {
+                    Column(modifier = frame, verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs)) {
+                        preview(Modifier.fillMaxWidth())
+                        label()
                     }
                 }
             }

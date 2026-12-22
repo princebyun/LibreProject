@@ -32,7 +32,6 @@ import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.JsWidgetNode
 import com.libreproject.core.model.PresentationInkStroke
-import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.PresentationStrokePoint
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
@@ -828,11 +827,11 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.StartSlideshow)
         runCurrent()
         assertEquals(SlideViewMode.NORMAL, viewModel.uiState.value.impressDrawState.viewMode)
+        val slideHash = viewModel.uiState.value.session!!.parts.first().hash
         viewModel.onIntent(EditorIntent.TickSlideshowTimer)
         viewModel.onIntent(EditorIntent.UpdateExternalDisplayName("HDMI-1"))
-        viewModel.onIntent(EditorIntent.UpdateSpeakerNotes(0, "Key talking point"))
+        viewModel.onIntent(EditorIntent.UpdateSpeakerNotes(slideHash, "Key talking point"))
         viewModel.onIntent(EditorIntent.ToggleSlideshowLaser)
-        viewModel.onIntent(EditorIntent.UpdateSlideshowLaser(PresentationLaserPoint(0.5f, 0.5f)))
         assertTrue(viewModel.uiState.value.impressDrawState.slideshow.isLaserActive)
         assertEquals(1L, viewModel.uiState.value.impressDrawState.slideshow.elapsedSeconds)
         assertEquals("HDMI-1", viewModel.uiState.value.impressDrawState.slideshow.externalDisplayName)
@@ -845,8 +844,8 @@ class EditorViewModelTest {
             points = listOf(PresentationStrokePoint(0.1f, 0.1f), PresentationStrokePoint(0.4f, 0.4f)),
             colorHex = "#1976D2",
         )
-        viewModel.onIntent(EditorIntent.AppendSlideshowInkStroke(0, stroke))
-        assertEquals(1, viewModel.uiState.value.impressDrawState.slideshow.strokesBySlide[0]?.size)
+        viewModel.onIntent(EditorIntent.AppendSlideshowInkStroke(slideHash, stroke))
+        assertEquals(1, viewModel.uiState.value.impressDrawState.slideshow.strokesBySlide[slideHash]?.size)
 
         // Back exits slideshow first without closing document
         viewModel.onIntent(EditorIntent.RequestNavigateBack)
@@ -1927,7 +1926,7 @@ class EditorViewModelTest {
         // Opening slideshow reads authentic speaker notes from the ODP working copy.
         viewModel.onIntent(EditorIntent.StartSlideshow)
         runCurrent()
-        assertEquals("Opening keynote note", viewModel.uiState.value.impressDrawState.slideshow.speakerNotesBySlide[0])
+        assertEquals("Opening keynote note", viewModel.uiState.value.impressDrawState.slideshow.notesOf("s0"))
 
         // EditSlideNotesInDocument exits slideshow and shows the notes page of that slide.
         fakeLok.unoLog.clear()
@@ -1935,6 +1934,75 @@ class EditorViewModelTest {
         runCurrent()
         assertFalse(viewModel.uiState.value.impressDrawState.slideshow.isActive)
         assertEquals(listOf(SlideViewMode.NOTES), fakeLok.viewModeLog)
+    }
+
+    @Test
+    fun slideshowInkAndNotes_followTheirSlideWhenItIsMoved() = runTest(testDispatcher) {
+        val odpFile = tempFolder.newFile("moved_deck.odp")
+        writeOdpWithNotes(odpFile, listOf("Opening", null, "Closing"))
+        val slides = listOf(DocumentPart(0, "A", "s0"), DocumentPart(1, "B", "s1"), DocumentPart(2, "C", "s2"))
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS, initialParts = slides)
+        val viewModel = newEditor(odpFile, fakeLok)
+        viewModel.open(odpFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.StartSlideshow)
+        runCurrent()
+        val stroke = PresentationInkStroke(
+            points = listOf(PresentationStrokePoint(0.1f, 0.1f), PresentationStrokePoint(0.4f, 0.4f)),
+            colorHex = "#1976D2",
+        )
+        viewModel.onIntent(EditorIntent.AppendSlideshowInkStroke("s0", stroke))
+        viewModel.onIntent(EditorIntent.UpdateSpeakerNotes("s1", "Typed in the console"))
+        viewModel.onIntent(EditorIntent.UpdateSpeakerNotes("s2", ""))
+        viewModel.onIntent(EditorIntent.StopSlideshow)
+
+        // The first slide goes last; the file only learns of it with the next checkpoint.
+        viewModel.onIntent(EditorIntent.MoveSlide(0, 2))
+        val moved = listOf(DocumentPart(0, "B", "s1"), DocumentPart(1, "C", "s2"), DocumentPart(2, "A", "s0"))
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.DocumentSizeOrPartsChanged(
+                sessionId = viewModel.uiState.value.session!!.sessionId,
+                viewId = ViewId(0),
+                sizeTwips = TwipRect.A4_PAGE,
+                currentPart = 0,
+                parts = moved,
+            ),
+        )
+        fakeLok.onSaveWorkingCopy = { writeOdpWithNotes(File(it), listOf(null, "Closing, revised", "Opening")) }
+        viewModel.onIntent(EditorIntent.StartSlideshow)
+        runCurrent()
+
+        val slideshow = viewModel.uiState.value.impressDrawState.slideshow
+        assertEquals("Opening", slideshow.notesOf("s0"))
+        assertEquals("Typed in the console", slideshow.notesOf("s1"))
+        // Emptied in the last show and edited in the document since: the document's note is back.
+        assertEquals("Closing, revised", slideshow.notesOf("s2"))
+        assertEquals(setOf("s0"), slideshow.strokesBySlide.keys)
+    }
+
+    private fun writeOdpWithNotes(file: File, notes: List<String?>) {
+        val pages = notes.joinToString("") { note ->
+            val notesXml = note?.let {
+                """<presentation:notes><draw:frame presentation:class="notes"><draw:text-box>""" +
+                    """<text:p>$it</text:p></draw:text-box></draw:frame></presentation:notes>"""
+            }
+            "<draw:page>${notesXml.orEmpty()}</draw:page>"
+        }
+        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+            zip.write(
+                """
+                <office:document-content
+                    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                    xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+                    xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+                    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+                  <office:body><office:presentation>$pages</office:presentation></office:body>
+                </office:document-content>
+                """.trimIndent().toByteArray(),
+            )
+            zip.closeEntry()
+        }
     }
 
     @Test
@@ -2571,6 +2639,7 @@ class EditorViewModelTest {
 
         /** When set, the next working-copy saves suspend until it completes (simulates slow native I/O). */
         var saveGate: CompletableDeferred<Unit>? = null
+        var onSaveWorkingCopy: ((workingPath: String) -> Unit)? = null
         var lastExportFormat: String? = null
         private val workingPaths = mutableMapOf<SessionId, String>()
         override val events: Flow<LokCallbackEvent> = eventsFlow
@@ -2699,6 +2768,7 @@ class EditorViewModelTest {
             saveWorkingCopyCount++
             lastExportFormat = exportFormatFilter
             val workingPath = workingPaths[sessionId]
+            if (targetPath == null && workingPath != null) onSaveWorkingCopy?.invoke(workingPath)
             if (targetPath != null && exportFormatFilter == null && workingPath != null) {
                 // An engine copy save into a sealing staging file: the document as loaded.
                 File(workingPath).copyTo(File(targetPath), overwrite = true)

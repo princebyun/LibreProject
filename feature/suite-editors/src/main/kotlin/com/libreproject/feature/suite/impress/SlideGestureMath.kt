@@ -62,6 +62,25 @@ object SlideGestureMath {
         return if (upX < stageWidthPx / 3f) -1 else 1
     }
 
+    /** Slide height with the presenter console below it: full width, but the console keeps its share. */
+    fun stackedStageHeight(availableWidth: Float, availableHeight: Float, aspectRatio: Float): Float =
+        minOf(availableWidth / aspectRatio, availableHeight * MAX_STACKED_STAGE_SHARE)
+
+    /**
+     * List scroll per frame while a dragged item overlaps the top (negative) or bottom (positive)
+     * edge of the list: faster the further it is past the edge, at most [maxStep].
+     */
+    fun edgeScrollStep(itemTop: Float, itemBottom: Float, listHeight: Float, maxStep: Float): Float {
+        val itemHeight = (itemBottom - itemTop).coerceAtLeast(1f)
+        val above = -itemTop
+        val below = itemBottom - listHeight
+        return when {
+            above > 0f && above >= below -> -maxStep * (above / itemHeight).coerceAtMost(1f)
+            below > 0f -> maxStep * (below / itemHeight).coerceAtMost(1f)
+            else -> 0f
+        }
+    }
+
     /** The slide index after a step, staying inside `0..lastIndex`. */
     fun steppedIndex(current: Int, step: Int, lastIndex: Int): Int =
         (current + step).coerceIn(0, lastIndex.coerceAtLeast(0))
@@ -73,4 +92,6 @@ object SlideGestureMath {
      */
     fun reorderTarget(fromIndex: Int, draggedCenterY: Float, itemSpans: List<Triple<Int, Float, Float>>): Int =
         itemSpans.minByOrNull { (_, top, bottom) -> abs((top + bottom) / 2f - draggedCenterY) }?.first ?: fromIndex
+
+    private const val MAX_STACKED_STAGE_SHARE = 0.55f
 }

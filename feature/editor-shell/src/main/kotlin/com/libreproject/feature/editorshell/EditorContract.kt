@@ -20,7 +20,6 @@ import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.PresentationInkStroke
-import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SlideViewMode
@@ -200,12 +199,11 @@ sealed interface EditorIntent {
     data object ResetSlideshowTimer : Slideshow
     data object TickSlideshowTimer : Slideshow
     data object ToggleSlideshowLaser : Slideshow
-    data class UpdateSlideshowLaser(val point: PresentationLaserPoint?) : Slideshow
     data object ToggleSlideshowInk : Slideshow
     data class SelectSlideshowInkColor(val colorHex: String) : Slideshow
-    data class AppendSlideshowInkStroke(val slideIndex: Int, val stroke: PresentationInkStroke) : Slideshow
-    data class ClearSlideshowInk(val slideIndex: Int) : Slideshow
-    data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : Slideshow
+    data class AppendSlideshowInkStroke(val slideHash: String, val stroke: PresentationInkStroke) : Slideshow
+    data class ClearSlideshowInk(val slideHash: String) : Slideshow
+    data class UpdateSpeakerNotes(val slideHash: String, val notes: String) : Slideshow
     data class EditSlideNotesInDocument(val partIndex: Int) : Slideshow
     data class UpdateExternalDisplayName(val displayName: String?) : Slideshow
     data class UpdateStarMathMarkup(val markup: String) : Formula

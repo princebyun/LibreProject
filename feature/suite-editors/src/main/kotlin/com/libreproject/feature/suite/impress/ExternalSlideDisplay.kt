@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.view.Display
 import android.view.View
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntSize
 import com.libreproject.core.designsystem.SlideshowColorTokens
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
@@ -23,7 +24,15 @@ internal data class ExternalSlideFrame(
     val strokes: List<PresentationInkStroke>,
     val slideBitmap: android.graphics.Bitmap? = null,
     val slideAspectRatio: Float = 16f / 9f,
+    /** Width of the presenter's own stage; ink and laser take the same share of the slide out here. */
+    val presenterStageWidthDp: Float = 0f,
 )
+
+/** Pixels on a slide drawn [slideWidthPx] wide for one dp on the presenter's stage. */
+internal fun annotationPxPerDp(slideWidthPx: Float, presenterStageWidthDp: Float): Float =
+    slideWidthPx / (presenterStageWidthDp.takeIf { it > 0f } ?: DEFAULT_STAGE_WIDTH_DP)
+
+private const val DEFAULT_STAGE_WIDTH_DP = 640f
 
 /** Pixel rectangle of the letterboxed slide inside an external monitor canvas. */
 internal data class SlideDisplayBounds(
@@ -85,6 +94,7 @@ internal fun mapNormalizedPointToSlideBounds(
 internal class ExternalSlidePresentation(
     outerContext: Context,
     display: Display,
+    private val onStageSize: (IntSize) -> Unit,
 ) : Presentation(outerContext, display) {
 
     private var stageView: ExternalSlideStageView? = null
@@ -92,7 +102,7 @@ internal class ExternalSlidePresentation(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val view = ExternalSlideStageView(context)
+        val view = ExternalSlideStageView(context, onStageSize)
         stageView = view
         setContentView(view)
         pendingFrame?.let { view.setFrame(it) }
@@ -104,7 +114,10 @@ internal class ExternalSlidePresentation(
     }
 }
 
-private class ExternalSlideStageView(context: Context) : View(context) {
+private class ExternalSlideStageView(
+    context: Context,
+    private val onStageSize: (IntSize) -> Unit,
+) : View(context) {
     private var frame: ExternalSlideFrame? = null
     private val titlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = SlideshowColorTokens.OnStage.toArgb()
@@ -135,6 +148,11 @@ private class ExternalSlideStageView(context: Context) : View(context) {
     fun setFrame(next: ExternalSlideFrame) {
         frame = next
         invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        onStageSize(IntSize(w, h))
     }
 
     override fun onDraw(canvas: AndroidCanvas) {
@@ -174,13 +192,14 @@ private class ExternalSlideStageView(context: Context) : View(context) {
         // Clip annotations to the letterboxed slide area so strokes and laser stay aligned to content.
         canvas.save()
         canvas.clipRect(slideRect)
+        val pxPerDp = annotationPxPerDp(bounds.width, f.presenterStageWidthDp)
 
         for (stroke in f.strokes) {
             if (stroke.points.size < 2) continue
             val cleanHex = stroke.colorHex.trim().removePrefix("#")
             val rgb = cleanHex.toLongOrNull(16) ?: 0xD32F2FL
             inkPaint.color = (0xFF000000L or (rgb and 0xFFFFFFL)).toInt()
-            inkPaint.strokeWidth = stroke.strokeWidthDp * 2.5f
+            inkPaint.strokeWidth = stroke.strokeWidthDp * pxPerDp
             val path = AndroidPath().apply {
                 val (sx, sy) = mapNormalizedPointToSlideBounds(stroke.points[0].normX, stroke.points[0].normY, bounds)
                 moveTo(sx, sy)
@@ -194,8 +213,8 @@ private class ExternalSlideStageView(context: Context) : View(context) {
 
         f.laserPoint?.let { lp ->
             val (lx, ly) = mapNormalizedPointToSlideBounds(lp.normX, lp.normY, bounds)
-            canvas.drawCircle(lx, ly, 26f, laserGlowPaint)
-            canvas.drawCircle(lx, ly, 10f, laserCorePaint)
+            canvas.drawCircle(lx, ly, LASER_HALO_RADIUS_DP * pxPerDp, laserGlowPaint)
+            canvas.drawCircle(lx, ly, LASER_CORE_RADIUS_DP * pxPerDp, laserCorePaint)
         }
 
         canvas.restore()

@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
@@ -14,13 +15,15 @@ internal class EditorSlideshowHandler(
     host: EditorHost,
     markModified: () -> Unit,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
+    /** Writes pending edits to the working copy. */
+    private val checkpointEdits: suspend () -> Unit,
 ) : EditorDomainHandler(host, markModified) {
 
     fun handle(intent: EditorIntent.Slideshow) {
         when (intent) {
             EditorIntent.StartSlideshow -> startSlideshow()
             EditorIntent.StopSlideshow -> {
-                updateSlideshow { it.copy(isActive = false, isTimerRunning = false, laserPoint = null) }
+                updateSlideshow { it.copy(isActive = false, isTimerRunning = false) }
             }
             is EditorIntent.SlideshowGoToSlide -> slideshowGoToSlide(intent.slideIndex)
             EditorIntent.ToggleSlideshowTimer -> updateSlideshow { it.copy(isTimerRunning = !it.isTimerRunning) }
@@ -36,34 +39,31 @@ internal class EditorSlideshowHandler(
                     show.copy(
                         isLaserActive = nextLaser,
                         isInkModeActive = if (nextLaser) false else show.isInkModeActive,
-                        laserPoint = if (!nextLaser) null else show.laserPoint,
                     )
                 }
             }
-            is EditorIntent.UpdateSlideshowLaser -> updateSlideshow { it.copy(laserPoint = intent.point) }
             EditorIntent.ToggleSlideshowInk -> {
                 updateSlideshow { show ->
                     val nextInk = !show.isInkModeActive
                     show.copy(
                         isInkModeActive = nextInk,
                         isLaserActive = if (nextInk) false else show.isLaserActive,
-                        laserPoint = if (nextInk) null else show.laserPoint,
                     )
                 }
             }
             is EditorIntent.SelectSlideshowInkColor -> updateSlideshow { it.copy(activeInkColorHex = intent.colorHex) }
             is EditorIntent.AppendSlideshowInkStroke -> {
                 updateSlideshow { show ->
-                    val existing = show.strokesBySlide[intent.slideIndex].orEmpty()
-                    show.copy(strokesBySlide = show.strokesBySlide + (intent.slideIndex to (existing + intent.stroke)))
+                    val existing = show.strokesBySlide[intent.slideHash].orEmpty()
+                    show.copy(strokesBySlide = show.strokesBySlide + (intent.slideHash to (existing + intent.stroke)))
                 }
             }
             is EditorIntent.ClearSlideshowInk -> {
-                updateSlideshow { show -> show.copy(strokesBySlide = show.strokesBySlide - intent.slideIndex) }
+                updateSlideshow { show -> show.copy(strokesBySlide = show.strokesBySlide - intent.slideHash) }
             }
             is EditorIntent.UpdateSpeakerNotes -> {
                 updateSlideshow { show ->
-                    show.copy(speakerNotesBySlide = show.speakerNotesBySlide + (intent.slideIndex to intent.notes))
+                    show.copy(editedNotesBySlide = show.editedNotesBySlide + (intent.slideHash to intent.notes))
                 }
             }
             is EditorIntent.EditSlideNotesInDocument -> editSlideNotesInDocument(intent.partIndex)
@@ -107,33 +107,34 @@ internal class EditorSlideshowHandler(
                 isActive = true,
                 currentSlideIndex = startSlideIdx,
                 isTimerRunning = true,
-                laserPoint = null,
+                // An emptied note shows the document's again.
+                editedNotesBySlide = it.editedNotesBySlide.filterValues(String::isNotBlank),
             )
         }
-        // Populate Presenter Console speaker notes from the presentation file without overwriting in-session edits.
-        val sessionId = session.sessionId
-        val workingPath = session.workingFilePath
-        launchEngine {
-            val docNotes = runCatching { workingCopyCoordinator.readPresentationSpeakerNotes(workingPath) }
-                .getOrDefault(emptyMap())
-            if (docNotes.isEmpty()) return@launchEngine
-            if (uiState.value.session?.sessionId != sessionId) return@launchEngine
-            updateSlideshow { show ->
-                val merged = docNotes.toMutableMap()
-                show.speakerNotesBySlide.forEach { (idx, existingNote) ->
-                    if (existingNote.isNotBlank()) merged[idx] = existingNote
-                }
-                show.copy(speakerNotesBySlide = merged)
-            }
-        }
+        loadDocumentNotes(session)
+    }
+
+    /**
+     * The file lists the notes by slide position, so it must first catch up with slides that were
+     * moved or edited since the last checkpoint.
+     */
+    private fun loadDocumentNotes(session: DocumentSession) = launchEngine {
+        checkpointEdits()
+        val slides = uiState.value.session?.takeIf { it.sessionId == session.sessionId }?.parts ?: return@launchEngine
+        val notesByIndex = suspendRunCatching {
+            workingCopyCoordinator.readPresentationSpeakerNotes(session.workingFilePath)
+        }.getOrDefault(emptyMap())
+        if (uiState.value.session?.sessionId != session.sessionId) return@launchEngine
+        val notesBySlide = slides.mapNotNull { slide -> notesByIndex[slide.index]?.let { slide.hash to it } }.toMap()
+        updateSlideshow { it.copy(documentNotesBySlide = notesBySlide) }
     }
 
     private fun editSlideNotesInDocument(partIndex: Int) {
         val session = editableSession() ?: return
         if (session.family != DocumentFamily.IMPRESS) return
-        updateSlideshow { it.copy(isActive = false, isTimerRunning = false, laserPoint = null) }
+        updateSlideshow { it.copy(isActive = false, isTimerRunning = false) }
         launchEngine {
-            gateway.selectPart(session.sessionId, partIndex).getOrThrow()
+            host.selectPart(session.sessionId, partIndex)
             gateway.setSlideViewMode(session.sessionId, SlideViewMode.NOTES).getOrThrow()
         }
     }
@@ -144,9 +145,9 @@ internal class EditorSlideshowHandler(
         val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
         val bounded = slideIndex.coerceIn(0, (visibleSlides.size - 1).coerceAtLeast(0))
         val targetPart = visibleSlides.getOrNull(bounded)
-        updateSlideshow { it.copy(currentSlideIndex = bounded, laserPoint = null) }
+        updateSlideshow { it.copy(currentSlideIndex = bounded) }
         if (targetPart != null) {
-            launchEngine { gateway.selectPart(session.sessionId, targetPart.index).getOrThrow() }
+            launchEngine { host.selectPart(session.sessionId, targetPart.index) }
         }
     }
 

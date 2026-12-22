@@ -8,6 +8,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
+import kotlin.math.roundToInt
 
 /**
  * Renders a whole slide/page as one engine tile, for the slideshow stage, its next-slide preview
@@ -22,25 +23,26 @@ internal object PartImageRenderer {
     enum class Purpose { SLIDESHOW, THUMBNAIL }
 
     const val MIN_PIXELS = 64
-    const val MAX_PIXELS = 2048
 
-    /**
-     * One square tile covers the part from its origin; [cropWidth] x [cropHeight] of it is the part.
-     * Null when the part has no size yet.
-     */
-    data class Plan(val squareTwips: Long, val tilePixels: Int, val cropWidth: Int, val cropHeight: Int)
+    /** The longer side of a slide on a 4K external display. */
+    const val MAX_PIXELS = 3840
 
-    fun plan(partSizeTwips: TwipRect, targetWidthPx: Int): Plan? {
-        val w = partSizeTwips.width.value
-        val h = partSizeTwips.height.value
-        if (w <= 0L || h <= 0L || targetWidthPx <= 0) return null
-        val square = maxOf(w, h)
-        val tilePixels = (targetWidthPx.toDouble() * square / w).toInt().coerceIn(MIN_PIXELS, MAX_PIXELS)
-        val cropWidth = (tilePixels.toDouble() * w / square).toInt().coerceIn(1, tilePixels)
-        val cropHeight = (tilePixels.toDouble() * h / square).toInt().coerceIn(1, tilePixels)
-        return Plan(square, tilePixels, cropWidth, cropHeight)
+    data class PixelSize(val width: Int, val height: Int)
+
+    /** The part's own shape, [targetWidthPx] wide where the limits allow; null while it has no size. */
+    fun pixelSize(partSizeTwips: TwipRect, targetWidthPx: Int): PixelSize? {
+        val w = partSizeTwips.width.value.toDouble()
+        val h = partSizeTwips.height.value.toDouble()
+        if (w <= 0.0 || h <= 0.0 || targetWidthPx <= 0) return null
+        val longerSide = targetWidthPx * maxOf(w, h) / w
+        val scale = longerSide.coerceIn(MIN_PIXELS.toDouble(), MAX_PIXELS.toDouble()) / maxOf(w, h)
+        return PixelSize(
+            width = (w * scale).roundToInt().coerceAtLeast(1),
+            height = (h * scale).roundToInt().coerceAtLeast(1),
+        )
     }
 
+    /** Null when the engine cannot render the part or the image does not fit in memory. */
     suspend fun render(
         gateway: LokEngineGateway,
         session: DocumentSession,
@@ -48,41 +50,28 @@ internal object PartImageRenderer {
         targetWidthPx: Int,
         purpose: Purpose = Purpose.SLIDESHOW,
     ): ImageBitmap? {
-        val plan = plan(session.documentSizeTwips, targetWidthPx) ?: return null
+        val partSize = session.documentSizeTwips
+        val pixels = pixelSize(partSize, targetWidthPx) ?: return null
+        val bitmap = try {
+            Bitmap.createBitmap(pixels.width, pixels.height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
         val key = TileKey(
             viewId = session.primaryViewId,
             partIndex = partIndex,
             zoomMilli = TileKey.WHOLE_PART_ZOOM_MILLI,
-            tileTwipRect = TwipRect(Twip.ZERO, Twip.ZERO, Twip(plan.squareTwips), Twip(plan.squareTwips)),
-            pixelSize = plan.tilePixels,
+            tileTwipRect = TwipRect(Twip.ZERO, Twip.ZERO, partSize.width, partSize.height),
+            pixelSize = pixels.width,
         )
-        val software = renderViaSoftwareBitmap(gateway, session, key, plan, purpose) ?: return null
-
-        val cropped = if (plan.cropWidth == plan.tilePixels && plan.cropHeight == plan.tilePixels) {
-            software
-        } else {
-            Bitmap.createBitmap(software, 0, 0, plan.cropWidth, plan.cropHeight)
-        }
-        return cropped.asImageBitmap()
-    }
-
-    private suspend fun renderViaSoftwareBitmap(
-        gateway: LokEngineGateway,
-        session: DocumentSession,
-        key: TileKey,
-        plan: Plan,
-        purpose: Purpose,
-    ): Bitmap? {
-        val software = Bitmap.createBitmap(plan.tilePixels, plan.tilePixels, Bitmap.Config.ARGB_8888)
         val rendered = gateway.renderTileToBitmap(
             session.sessionId,
             key,
-            software,
+            bitmap,
             isSpeculativePrefetch = purpose == Purpose.THUMBNAIL,
         )
         // Drop uncommitted Bitmaps without calling recycle() so ART NativeAllocationRegistry frees
         // native pixel memory safely without risking a Use-After-Recycle race with LokNativeCommandThread.
-        if (rendered.isFailure) return null
-        return software
+        return if (rendered.isSuccess) bitmap.asImageBitmap() else null
     }
 }

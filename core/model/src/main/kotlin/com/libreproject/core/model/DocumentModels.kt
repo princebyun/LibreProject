@@ -475,13 +475,19 @@ data class SlideshowState(
     val elapsedSeconds: Long = 0L,
     val isTimerRunning: Boolean = true,
     val isLaserActive: Boolean = false,
-    val laserPoint: PresentationLaserPoint? = null,
     val isInkModeActive: Boolean = false,
     val activeInkColorHex: String = "#D32F2F",
-    val strokesBySlide: Map<Int, List<PresentationInkStroke>> = emptyMap(),
-    val speakerNotesBySlide: Map<Int, String> = emptyMap(),
+    // Per slide by [DocumentPart.hash], so ink and notes stay with a slide that is moved.
+    val strokesBySlide: Map<String, List<PresentationInkStroke>> = emptyMap(),
+    /** Speaker notes in the document, read when the show starts. */
+    val documentNotesBySlide: Map<String, String> = emptyMap(),
+    /** Notes typed into the presenter console; they are not written to the document. */
+    val editedNotesBySlide: Map<String, String> = emptyMap(),
     val externalDisplayName: String? = null,
-)
+) {
+    fun notesOf(slideHash: String): String =
+        editedNotesBySlide[slideHash] ?: documentNotesBySlide[slideHash].orEmpty()
+}
 
 data class ImpressDrawState(
     /** What the engine shows for each part, as it last reported. */

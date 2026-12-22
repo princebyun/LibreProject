@@ -154,15 +154,14 @@ fun EditorScreen(
             onResetTimer = { onIntent(EditorIntent.ResetSlideshowTimer) },
             onTickTimer = { onIntent(EditorIntent.TickSlideshowTimer) },
             onToggleLaser = { onIntent(EditorIntent.ToggleSlideshowLaser) },
-            onUpdateLaser = { onIntent(EditorIntent.UpdateSlideshowLaser(it)) },
             onToggleInk = { onIntent(EditorIntent.ToggleSlideshowInk) },
             onSelectInkColor = { onIntent(EditorIntent.SelectSlideshowInkColor(it)) },
-            onAppendInkStroke = { slideIdx, stroke ->
-                onIntent(EditorIntent.AppendSlideshowInkStroke(slideIdx, stroke))
+            onAppendInkStroke = { slideHash, stroke ->
+                onIntent(EditorIntent.AppendSlideshowInkStroke(slideHash, stroke))
             },
             onClearInk = { onIntent(EditorIntent.ClearSlideshowInk(it)) },
-            onUpdateSpeakerNotes = { slideIdx, notes ->
-                onIntent(EditorIntent.UpdateSpeakerNotes(slideIdx, notes))
+            onUpdateSpeakerNotes = { slideHash, notes ->
+                onIntent(EditorIntent.UpdateSpeakerNotes(slideHash, notes))
             },
             onExternalDisplayChanged = { onIntent(EditorIntent.UpdateExternalDisplayName(it)) },
             onExitSlideshow = { onIntent(EditorIntent.StopSlideshow) },

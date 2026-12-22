@@ -64,7 +64,12 @@ class EditorViewModel @Inject constructor(
     private val writer = EditorWriterHandler(host, markModified, workingCopyCoordinator)
     private val calc = EditorCalcHandler(host, markModified, workingCopyCoordinator)
     private val presentation = EditorPresentationHandler(host, markModified)
-    private val slideshow = EditorSlideshowHandler(host, markModified, workingCopyCoordinator)
+    private val slideshow = EditorSlideshowHandler(
+        host = host,
+        markModified = markModified,
+        workingCopyCoordinator = workingCopyCoordinator,
+        checkpointEdits = persistence::checkpointIfNeeded,
+    )
     private val formula = EditorMathHandler(host, markModified)
     private val services = EditorDocumentServicesHandler(
         host = host,

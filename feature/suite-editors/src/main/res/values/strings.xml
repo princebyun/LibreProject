@@ -190,6 +190,8 @@
     <string name="suite_impress_delete_confirm_title">슬라이드 삭제</string>
     <string name="suite_impress_delete_confirm_message">\'%1$s\' 항목을 삭제하시겠습니까?</string>
     <string name="suite_impress_batch_delete_confirm_message">선택한 %1$d개 항목을 삭제하시겠습니까?</string>
+    <string name="suite_impress_batch_delete_all_confirm_message">선택한 항목 중 %1$d개를 삭제하시겠습니까? 문서에는 한 장이 있어야 하므로 맨 앞의 한 장은 남습니다.</string>
+    <string name="suite_impress_select_slide">%1$d번 선택</string>
     <string name="suite_impress_delete_confirm_action">삭제</string>
     <string name="suite_impress_hide_slide">슬라이드 숨기기</string>
     <string name="suite_impress_show_slide">슬라이드 표시</string>

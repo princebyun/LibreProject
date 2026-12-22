@@ -12,8 +12,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.libreproject.core.model.DocumentFamily
@@ -149,19 +148,29 @@ internal fun EditorBottomChrome(
                 )
             }
             isImpressOrDraw && isCompact -> {
+                val selectedSlideHashes = uiState.impressDrawState.selectedSlideHashes
+                val selectedSlideIndices = remember(selectedSlideHashes, session.parts) {
+                    uiState.impressDrawState.selectedSlideIndices(session.parts)
+                }
                 ImpressCompactSlidePillBar(
                     family = session.family,
                     parts = session.parts,
                     currentPartIndex = session.currentPartIndex,
+                    selectedSlideIndices = selectedSlideIndices,
                     viewMode = uiState.impressDrawState.viewMode,
                     isReadOnly = session.isReadOnly,
                     onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                    onToggleSelectSlide = { idx -> onIntent(EditorIntent.ToggleSlideSelection(idx)) },
                     onAddSlide = { onIntent(EditorIntent.AddSlide) },
                     onDuplicateSlide = { idx -> onIntent(EditorIntent.DuplicateSlide(idx)) },
                     onDeleteSlide = { idx -> onIntent(EditorIntent.DeleteSlide(idx)) },
                     onMoveSlide = { from, to -> onIntent(EditorIntent.MoveSlide(from, to)) },
                     onToggleHideSlide = { idx -> onIntent(EditorIntent.ToggleHideSlide(idx)) },
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
+                    onDuplicateSelectedSlides = { onIntent(EditorIntent.DuplicateSelectedSlides) },
+                    onToggleHideSelectedSlides = { onIntent(EditorIntent.ToggleHideSelectedSlides) },
+                    onDeleteSelectedSlides = { onIntent(EditorIntent.DeleteSelectedSlides) },
+                    onClearSlideSelection = { onIntent(EditorIntent.ClearSlideSelection) },
                     slideAspectRatio = slideAspectRatio,
                     loadSlideThumbnail = renderPartImage,
                     thumbnailRevisions = uiState.impressDrawState.thumbnailRevisions,

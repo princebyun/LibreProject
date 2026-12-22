@@ -109,7 +109,7 @@ internal class EditorPersistence(
 
     private fun launchCheckpoint() {
         scope.launchReporting(onFailure = { host.emitError(R.string.editor_error_autosave, it.message) }) {
-            performCheckpointIfNeeded()
+            checkpointIfNeeded()
         }
     }
 
@@ -140,7 +140,8 @@ internal class EditorPersistence(
         if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
     }
 
-    private suspend fun performCheckpointIfNeeded() {
+    /** Writes edits made since the last checkpoint to the working copy; a failure is shown to the user. */
+    suspend fun checkpointIfNeeded() {
         persistenceMutex.withLock {
             val session = uiState.value.session ?: return
             if (sessionReleased || session.isReadOnly || !editTracker.hasUncheckpointedEdits) return
