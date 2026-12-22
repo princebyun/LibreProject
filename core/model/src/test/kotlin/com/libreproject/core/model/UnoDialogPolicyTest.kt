@@ -17,6 +17,7 @@ class UnoDialogPolicyTest {
             UnoCommand.IMPRESS_SLIDE_TRANSITION,
             UnoCommand.DRAW_DELETE_LAYER,
             UnoCommand.SIGNATURE_DIALOG,
+            UnoCommand.RUN_MACRO,
         ).forEach { command ->
             assertTrue(command.command, UnoDialogPolicy.opensUnbundledDialog(command))
             assertTrue(command.command, UnoDialogPolicy.opensUnbundledDialog(command, args))

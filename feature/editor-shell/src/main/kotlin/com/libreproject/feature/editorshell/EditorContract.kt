@@ -239,7 +239,6 @@ sealed interface EditorSideEffect {
     data object ShowSavedToast : EditorSideEffect
     data object ShowEncryptedToast : EditorSideEffect
     data object ShowSignedToast : EditorSideEffect
-    data class ShowMacroExecutedToast(val macroName: String) : EditorSideEffect
     data class ShowSavedAsToast(val format: ExportFormat) : EditorSideEffect
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
     data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect

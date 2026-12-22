@@ -209,9 +209,6 @@ fun EditorRoute(
             EditorSideEffect.ShowSignedToast -> {
                 show(context.getString(R.string.editor_signed_notice))
             }
-            is EditorSideEffect.ShowMacroExecutedToast -> {
-                show(context.getString(R.string.editor_macro_executed_notice, effect.macroName))
-            }
             is EditorSideEffect.ShowSavedAsToast -> {
                 show(context.getString(R.string.editor_saved_as_notice, effect.format.extension.uppercase()))
             }

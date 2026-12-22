@@ -207,7 +207,6 @@
     <string name="editor_macro_policy_trusted">신뢰 서명만</string>
     <string name="editor_macro_none_detected">이 문서에서 탐지된 StarBasic 매크로가 없습니다.</string>
     <string name="editor_macro_approve_run">신뢰하고 실행</string>
-    <string name="editor_macro_executed_notice">승인된 매크로를 실행했습니다: %1$s</string>
     <string name="editor_conflict_title">외부 수정 충돌 감지</string>
     <string name="editor_conflict_message">원본 문서(%1$s)가 오프라인 편집 중 외부에서 변경되었습니다. 데이터 손실 방지를 위해 로컬 편집본을 충돌 사본(%2$s)으로 안전하게 보존했습니다.</string>
     <string name="editor_conflict_compare_action">변경 내용 비교</string>
@@ -237,6 +236,7 @@
     <string name="editor_error_with_detail">%1$s (%2$s)</string>
     <string name="editor_error_dialog_unavailable">이 기능의 대화상자는 모바일 편집 엔진에 포함되어 있지 않아 사용할 수 없습니다.</string>
     <string name="editor_error_macro_blocked">현재 매크로 정책에 따라 실행이 차단되었습니다.</string>
+    <string name="editor_error_macro_unsupported">이 앱의 편집 엔진은 매크로 실행을 지원하지 않습니다. 매크로는 문서에 그대로 보존됩니다.</string>
     <string name="editor_error_macro_read_only">읽기 전용 문서에서는 매크로를 실행할 수 없습니다.</string>
     <string name="editor_error_macro_untrusted_signature">신뢰할 수 있는 유효한 전자서명이 없는 문서에서는 매크로를 실행할 수 없습니다.</string>
     <string name="editor_error_compare_stage">비교할 문서를 준비하지 못했습니다.</string>

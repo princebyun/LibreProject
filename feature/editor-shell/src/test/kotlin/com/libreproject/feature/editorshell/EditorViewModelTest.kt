@@ -934,8 +934,9 @@ class EditorViewModelTest {
             viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.PROMPT_ALWAYS))
             viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
             runCurrent()
-            assertEquals(EditorSideEffect.ShowMacroExecutedToast("FormatDoc"), awaitItem())
-            assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") && "FormatDoc" in it })
+            // The bundled engine cannot run macros: say so, never claim success.
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_macro_unsupported), awaitItem())
+            assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
 
             // 5. External origin modification triggers Conflict Copy preservation & .uno:CompareDocuments
             originModifiedMillis = 9_999_999_999L

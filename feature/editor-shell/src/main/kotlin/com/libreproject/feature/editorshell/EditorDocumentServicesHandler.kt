@@ -50,15 +50,8 @@ internal class EditorDocumentServicesHandler(
                     emitError(errorRes)
                     return
                 }
-                launchEngine {
-                    gateway.postUnoCommand(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        command = UnoCommand.RUN_MACRO,
-                        args = mapOf("ScriptUri" to UnoArgValue.Str(intent.macro.scriptUri)),
-                    )
-                    sideEffects.trySend(EditorSideEffect.ShowMacroExecutedToast(intent.macro.macroName))
-                }
+                // The bundled engine has no way to run a document macro (UnoDialogPolicy.ALWAYS_DIALOG).
+                emitError(R.string.editor_error_macro_unsupported)
             }
             EditorIntent.ResolveConflictByCompare -> resolveConflictByCompare()
             EditorIntent.ResolveConflictKeepMine -> persistence.resolveConflictKeepMine()

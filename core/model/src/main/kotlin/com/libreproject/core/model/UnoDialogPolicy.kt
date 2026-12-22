@@ -64,6 +64,9 @@ object UnoDialogPolicy {
         // Document services
         ".uno:Signature",
         ".uno:MacroDialog",
+        // Opens the macro picker and takes no argument. The bundled engine also lacks the script
+        // protocol handler and macro loader, so no other route runs a document macro either.
+        ".uno:RunMacro",
         ".uno:SetDocumentProperties",
         ".uno:SaveAs",
     )
