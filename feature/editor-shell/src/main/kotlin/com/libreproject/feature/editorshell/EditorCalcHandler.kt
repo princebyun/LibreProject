@@ -3,6 +3,7 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.FormulaEditTarget
 import com.libreproject.core.model.UnoArgValue
@@ -15,6 +16,26 @@ internal class EditorCalcHandler(
     host: EditorHost,
     markModified: () -> Unit,
 ) : EditorDomainHandler(host, markModified) {
+
+    private val typingTracker = CellTypingTracker()
+
+    /** The user typed on the canvas, which in Calc edits the current cell inside the engine. */
+    fun onCanvasTyped() = typingTracker.onTyped()
+
+    /** The engine reported the current cell's address or text, also after every typed character. */
+    fun onCurrentCellReported() {
+        val state = uiState.value
+        val session = editableSession()?.takeIf { it.family == DocumentFamily.CALC } ?: return
+        val address = state.calcState.activeAddressLabel
+        val needsTextFormat = typingTracker.needsTextFormat(
+            cell = Triple(session.sessionId, session.currentPartIndex, address),
+            text = state.calcState.engineFormulaText,
+            isCaretVisible = state.selectionOverlay.isCaretVisible,
+        )
+        if (needsTextFormat && CellTextEntry.isSingleCell(address)) {
+            postUno(session, UnoCommand.CALC_NUMBER_FORMAT_VALUE, CellTextEntry.TEXT_FORMAT_ARGS)
+        }
+    }
 
     fun handle(intent: EditorIntent.Calc) {
         when (intent) {
@@ -167,6 +188,15 @@ internal class EditorCalcHandler(
                         args = mapOf("ToPoint" to UnoArgValue.Str(target.addressLabel)),
                     )
                 }
+            }
+            val address = target?.addressLabel ?: calc.activeAddressLabel
+            if (CellTextEntry.isTextWhenComplete(formula) && CellTextEntry.isSingleCell(address)) {
+                gateway.postUnoCommand(
+                    sessionId = session.sessionId,
+                    viewId = session.primaryViewId,
+                    command = UnoCommand.CALC_NUMBER_FORMAT_VALUE,
+                    args = CellTextEntry.TEXT_FORMAT_ARGS,
+                )
             }
             gateway.postUnoCommand(
                 sessionId = session.sessionId,

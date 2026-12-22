@@ -2074,6 +2074,77 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun calcFormulaBar_keepsLeadingZerosByFormattingTheCellAsTextFirst() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("phones.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.CommitFormulaBarText("01012345678"))
+        runCurrent()
+        val sent = fakeLok.unoLog.map { it.removePrefix(".uno:").substringBefore(':') }
+        assertEquals(listOf("NumberFormatValue", "EnterString"), sent.takeLast(2))
+        assertTrue("StringName" in fakeLok.unoLog.last() && "01012345678" in fakeLok.unoLog.last())
+
+        fakeLok.unoLog.clear()
+        for (text in listOf("1200", "0", "0.5", "09:30", "=A1", "+5", "")) {
+            viewModel.onIntent(EditorIntent.CommitFormulaBarText(text))
+        }
+        runCurrent()
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:NumberFormatValue") })
+    }
+
+    @Test
+    fun calcCanvasTyping_formatsTheCellAsTextOnceItIsAPhoneNumber() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("typing.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        fun formatCount() = fakeLok.unoLog.count { it.startsWith(".uno:NumberFormatValue") }
+        suspend fun report(formula: String? = null, address: String? = null) {
+            fakeLok.eventsFlow.emit(
+                LokCallbackEvent.CalcFormulaOrAddressChanged(
+                    session.sessionId,
+                    ViewId(0),
+                    addressLabel = address,
+                    formulaText = formula,
+                ),
+            )
+            runCurrent()
+        }
+        suspend fun type(vararg texts: String) = texts.forEach {
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            report(formula = it)
+        }
+
+        report(formula = "", address = "B2")
+        type("0", "01")
+        assertEquals("01 may still become a date or a time", 0, formatCount())
+        type("010", "0101", "01012345678")
+        assertEquals(1, formatCount())
+
+        // Moving on: the engine reports the next cell's text before its address.
+        report(formula = "")
+        report(address = "B3")
+        type("0", "09", "09:", "09:30")
+        assertEquals(1, formatCount())
+
+        // Only looking at a cell that holds such a text changes nothing.
+        report(formula = "01099998888")
+        report(address = "B4")
+        assertEquals(1, formatCount())
+
+        // The format would hit the whole selection.
+        report(formula = "")
+        report(address = "C1:C9")
+        type("0", "01", "010")
+        assertEquals(1, formatCount())
+    }
+
+    @Test
     fun comments_sendTheOpenApplicationsOwnCommands() = runTest(testDispatcher) {
         val calcFile = tempFolder.newFile("notes.ods").apply { writeText("sheet") }
         val calcLok = TestLokGateway(family = DocumentFamily.CALC)

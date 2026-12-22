@@ -47,8 +47,13 @@ class EditorViewModel @Inject constructor(
     private val host = EditorHost(viewModelScope, lokEngineGateway, _uiState, _sideEffects)
 
     private val persistence = EditorPersistence(host, workingCopyCoordinator, securityInspector)
-    private val sessionController =
-        EditorSessionController(host, persistence, workingCopyCoordinator, securityInspector)
+    private val sessionController = EditorSessionController(
+        host = host,
+        persistence = persistence,
+        workingCopyCoordinator = workingCopyCoordinator,
+        securityInspector = securityInspector,
+        onCurrentCellReported = { calc.onCurrentCellReported() },
+    )
 
     private val markModified: () -> Unit = persistence::markModifiedAndScheduleCheckpoint
     private val canvas = EditorCanvasInputHandler(host, markModified)
@@ -119,7 +124,10 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.UpdateZoomMilli -> {
                 _uiState.update { it.copy(zoomPercent = (intent.zoomMilli / 10).coerceIn(25, 400)) }
             }
-            EditorIntent.MarkDocumentModified -> persistence.markModifiedAndScheduleCheckpoint()
+            EditorIntent.MarkDocumentModified -> {
+                calc.onCanvasTyped()
+                persistence.markModifiedAndScheduleCheckpoint()
+            }
             EditorIntent.SaveToOrigin -> persistence.saveToOrigin()
             is EditorIntent.SaveAsDocument -> {
                 persistence.saveAs(intent.format, intent.targetUri, sessionController::reloadDocument)

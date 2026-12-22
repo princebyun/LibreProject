@@ -85,6 +85,8 @@ value class UnoCommand(val command: String) {
         val CALC_NUMBER_FORMAT_DATE = UnoCommand(".uno:NumberFormatDate")
         val CALC_NUMBER_FORMAT_INC_DECIMALS = UnoCommand(".uno:NumberFormatIncDecimals")
         val CALC_NUMBER_FORMAT_DEC_DECIMALS = UnoCommand(".uno:NumberFormatDecDecimals")
+        /** Sets the number format by its index. Unlike the commands above it does not end a cell edit. */
+        val CALC_NUMBER_FORMAT_VALUE = UnoCommand(".uno:NumberFormatValue")
         val CALC_WRAP_TEXT = UnoCommand(".uno:WrapText")
         val CALC_TOGGLE_MERGE_CELLS = UnoCommand(".uno:ToggleMergeCells")
 

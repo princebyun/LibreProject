@@ -32,6 +32,7 @@ internal class EditorSessionController(
     private val persistence: EditorPersistence,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
+    private val onCurrentCellReported: () -> Unit,
 ) {
     private val uiState = host.uiState
     private val scope = host.scope
@@ -244,6 +245,9 @@ internal class EditorSessionController(
             else -> {
                 if (event is LokCallbackEvent.InvalidateTiles) markThumbnailDirty(event.partIndex)
                 uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
+                if (event is LokCallbackEvent.CalcFormulaOrAddressChanged || event is LokCallbackEvent.SelectionChanged) {
+                    onCurrentCellReported()
+                }
             }
         }
     }
