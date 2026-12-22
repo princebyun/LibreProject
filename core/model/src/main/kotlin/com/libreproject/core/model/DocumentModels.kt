@@ -308,6 +308,12 @@ data class CalcSpreadsheetState(
     val columnWidthsTwips: Map<Int, Long> = emptyMap(),
     val rowHeightsTwips: Map<Int, Long> = emptyMap(),
 ) {
+    fun withFrozenPanes(columns: Int, rows: Int): CalcSpreadsheetState = copy(
+        isFrozenPanes = columns > 0 || rows > 0,
+        frozenColumnCount = columns,
+        frozenRowCount = rows,
+    )
+
     fun columnWidthTwips(columnIndex: Int): Long =
         columnWidthsTwips[columnIndex] ?: DEFAULT_COLUMN_WIDTH_TWIPS
 

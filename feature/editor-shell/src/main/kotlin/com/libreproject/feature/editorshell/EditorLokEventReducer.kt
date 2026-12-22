@@ -145,12 +145,20 @@ internal object EditorLokEventReducer {
                 calcState = current.calcState.copy(isAutoFilterActive = boolVal),
             )
             UnoCommand.CALC_FREEZE_PANES -> current.copy(
-                calcState = current.calcState.copy(
-                    isFrozenPanes = boolVal,
-                    frozenColumnCount = if (boolVal) current.calcState.frozenColumnCount else 0,
-                    frozenRowCount = if (boolVal) current.calcState.frozenRowCount else 0,
-                ),
+                calcState = if (boolVal) {
+                    current.calcState.copy(isFrozenPanes = true)
+                } else {
+                    current.calcState.withFrozenPanes(columns = 0, rows = 0)
+                },
             )
+            UnoCommand.CALC_FREEZE_PANES_COLUMN -> {
+                val columns = frozenCount(trimmed) ?: return current
+                current.copy(calcState = current.calcState.withFrozenPanes(columns, current.calcState.frozenRowCount))
+            }
+            UnoCommand.CALC_FREEZE_PANES_ROW -> {
+                val rows = frozenCount(trimmed) ?: return current
+                current.copy(calcState = current.calcState.withFrozenPanes(current.calcState.frozenColumnCount, rows))
+            }
             UnoCommand.TOGGLE_OBJECT_ROTATE_MODE -> {
                 val activeGraphic = current.selectionOverlay.graphicSelection
                 val effectiveRotate = boolVal || activeGraphic?.rotationPivot != null
@@ -168,6 +176,9 @@ internal object EditorLokEventReducer {
             else -> current.copy(formattingState = applyFormattingState(current, command, trimmed, boolVal))
         }
     }
+
+    /** `<frozen count> / <sheet index>`; null when the engine reports no value. */
+    private fun frozenCount(state: String): Int? = state.substringBefore('/').trim().toIntOrNull()
 
     private fun applyFormattingState(
         current: EditorUiState,

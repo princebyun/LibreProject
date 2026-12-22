@@ -13,7 +13,11 @@ import kotlinx.serialization.json.putJsonObject
  */
 internal object LokJson {
 
-    /** `.uno:` command arguments: `{"Name":{"type":"string","value":"…"}, …}`; empty for none. */
+    /**
+     * `.uno:` command arguments: `{"Name":{"type":"string","value":"…"}, …}`; empty for none.
+     * The engine silently drops a value whose type it does not know (it has no `double` or
+     * `unsigned long`): see `JsonToPropertyValues` in LibreOffice `comphelper`.
+     */
     fun unoArgs(args: Map<String, UnoArgValue>): String {
         if (args.isEmpty()) return ""
         return buildJsonObject {
@@ -29,7 +33,7 @@ internal object LokJson {
                             put("value", value.value)
                         }
                         is UnoArgValue.Float64 -> {
-                            put("type", "double")
+                            put("type", "float")
                             // JSON has no NaN/Infinity; LOK would reject the whole command.
                             put("value", JsonPrimitive(value.value.takeIf { it.isFinite() } ?: 0.0))
                         }
@@ -38,7 +42,7 @@ internal object LokJson {
                             put("value", value.value)
                         }
                         is UnoArgValue.UnsignedInt32 -> {
-                            put("type", "unsigned long")
+                            put("type", "uint32")
                             put("value", JsonPrimitive(value.value.toLong()))
                         }
                     }

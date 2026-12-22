@@ -106,6 +106,20 @@ class EditorLokEventReducerTest {
     }
 
     @Test
+    fun `frozen counts come from the engine and ignore a missing value`() {
+        var state = EditorLokEventReducer.applyUnoState(EditorUiState(), UnoCommand.CALC_FREEZE_PANES_COLUMN, "2 / 0")
+        state = EditorLokEventReducer.applyUnoState(state, UnoCommand.CALC_FREEZE_PANES_ROW, "3 / 0")
+        state = EditorLokEventReducer.applyUnoState(state, UnoCommand.CALC_FREEZE_PANES_ROW, "")
+        assertTrue(state.calcState.isFrozenPanes)
+        assertEquals(2, state.calcState.frozenColumnCount)
+        assertEquals(3, state.calcState.frozenRowCount)
+
+        state = EditorLokEventReducer.applyUnoState(state, UnoCommand.CALC_FREEZE_PANES_COLUMN, "0 / 0")
+        state = EditorLokEventReducer.applyUnoState(state, UnoCommand.CALC_FREEZE_PANES_ROW, "0 / 0")
+        assertFalse(state.calcState.isFrozenPanes)
+    }
+
+    @Test
     fun `events without a state change leave the state untouched`() {
         val state = EditorUiState()
         val reduced = EditorLokEventReducer.reduce(

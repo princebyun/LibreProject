@@ -54,7 +54,7 @@ internal class EditorCalcHandler(
                 val session = uiState.value.session ?: return
                 postUno(session, UnoCommand.SELECT_ALL)
             }
-            is EditorIntent.ToggleCalcFreezePanes -> toggleFreezePanes(intent.mode)
+            is EditorIntent.ToggleCalcFreezePanes -> freezePanes(intent.mode)
             is EditorIntent.AddCalcSheet -> {
                 val session = editableSession() ?: return
                 if (intent.name.isBlank()) return
@@ -128,7 +128,6 @@ internal class EditorCalcHandler(
         uiState.update { current -> current.copy(calcState = transform(current.calcState)) }
     }
 
-    /** The first keystroke of an edit pins the cell it belongs to. */
     /**
      * `.uno:Move` arguments that put the current sheet before the 0-based [beforeIndex] of the same
      * document (past the last sheet appends). Without `UseCurrentDocument` the engine takes an empty
@@ -140,6 +139,7 @@ internal class EditorCalcHandler(
         "Copy" to UnoArgValue.Bool(copy),
     )
 
+    /** The first keystroke of an edit pins the cell it belongs to. */
     private fun beginFormulaEdit(calc: CalcSpreadsheetState, session: DocumentSession): CalcSpreadsheetState =
         calc.copy(
             isFormulaEditing = true,
@@ -221,7 +221,7 @@ internal class EditorCalcHandler(
         val (command, args) = when (intent.axis) {
             CalcHeaderAxis.COLUMN -> UnoCommand.CALC_COLUMN_WIDTH to mapOf(
                 "Column" to UnoArgValue.Int32(intent.index + 1),
-                "Width" to UnoArgValue.UnsignedInt32(hundredthsMm),
+                "ColumnWidth" to UnoArgValue.UnsignedInt32(hundredthsMm),
             )
             CalcHeaderAxis.ROW -> UnoCommand.CALC_ROW_HEIGHT to mapOf(
                 "Row" to UnoArgValue.Int32(intent.index + 1),
@@ -232,58 +232,35 @@ internal class EditorCalcHandler(
         markModified()
     }
 
-    private fun toggleFreezePanes(mode: CalcFreezeMode) {
+    /**
+     * Sets how many leading columns and rows stay fixed. Both counts are always sent, so the result
+     * does not depend on what was frozen before (`.uno:FreezePanes` alone is a toggle).
+     */
+    private fun freezePanes(mode: CalcFreezeMode) {
         val session = uiState.value.session ?: return
-        val wasFrozen = uiState.value.calcState.isFrozenPanes
         val cursor = uiState.value.selectionOverlay.cellCursor
-
-        // `.uno:FreezePanes` is a toggle in LibreOffice Calc: sending it while unfrozen would
-        // turn freeze ON, and sending it once while already frozen would unfreeze instead of moving.
-        if (mode == CalcFreezeMode.UNFREEZE) {
-            if (!wasFrozen) return
-            postUno(session, UnoCommand.CALC_FREEZE_PANES)
-            updateCalc { it.copy(isFrozenPanes = false, frozenColumnCount = 0, frozenRowCount = 0) }
-            return
+        val (columns, rows) = when (mode) {
+            CalcFreezeMode.AT_CURSOR -> (cursor?.column ?: 0) to (cursor?.row ?: 0)
+            CalcFreezeMode.FIRST_ROW -> 0 to 1
+            CalcFreezeMode.FIRST_COLUMN -> 1 to 0
+            CalcFreezeMode.UNFREEZE -> 0 to 0
         }
-
-        val (commands, cols, rows) = when (mode) {
-            CalcFreezeMode.AT_CURSOR -> Triple(
-                if (wasFrozen) {
-                    listOf(UnoCommand.CALC_FREEZE_PANES, UnoCommand.CALC_FREEZE_PANES)
-                } else {
-                    listOf(UnoCommand.CALC_FREEZE_PANES)
-                },
-                (cursor?.column ?: 0).coerceAtLeast(0),
-                (cursor?.row ?: 1).coerceAtLeast(1),
-            )
-            CalcFreezeMode.FIRST_ROW -> Triple(
-                listOf(UnoCommand.CALC_FREEZE_PANES_FIRST_ROW),
-                0,
-                1,
-            )
-            CalcFreezeMode.FIRST_COLUMN -> Triple(
-                listOf(UnoCommand.CALC_FREEZE_PANES_FIRST_COLUMN),
-                1,
-                0,
-            )
-            CalcFreezeMode.UNFREEZE -> return
-        }
+        // Nothing lies above or left of A1: there is nothing to freeze there.
+        if (mode == CalcFreezeMode.AT_CURSOR && columns == 0 && rows == 0) return
 
         launchEngine {
-            for (command in commands) {
+            for ((command, count) in listOf(
+                UnoCommand.CALC_FREEZE_PANES_COLUMN to columns,
+                UnoCommand.CALC_FREEZE_PANES_ROW to rows,
+            )) {
                 gateway.postUnoCommand(
                     sessionId = session.sessionId,
                     viewId = session.primaryViewId,
                     command = command,
+                    args = mapOf("Index" to UnoArgValue.Int32(count)),
                 )
             }
         }
-        updateCalc {
-            it.copy(
-                isFrozenPanes = true,
-                frozenColumnCount = cols,
-                frozenRowCount = rows,
-            )
-        }
+        updateCalc { it.withFrozenPanes(columns, rows) }
     }
 }

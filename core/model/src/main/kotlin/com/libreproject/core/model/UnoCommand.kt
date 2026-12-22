@@ -74,9 +74,12 @@ value class UnoCommand(val command: String) {
         val CALC_INSERT_COLUMNS_BEFORE = UnoCommand(".uno:InsertColumnsBefore")
         val CALC_DELETE_ROWS = UnoCommand(".uno:DeleteRows")
         val CALC_DELETE_COLUMNS = UnoCommand(".uno:DeleteColumns")
+        /** A toggle that freezes at the cell cursor; the app reads its state and sends the two below. */
         val CALC_FREEZE_PANES = UnoCommand(".uno:FreezePanes")
-        val CALC_FREEZE_PANES_FIRST_ROW = UnoCommand(".uno:FreezePanesFirstRow")
-        val CALC_FREEZE_PANES_FIRST_COLUMN = UnoCommand(".uno:FreezePanesFirstColumn")
+        /** Freezes the first `Index` columns; 0 unfreezes them. */
+        val CALC_FREEZE_PANES_COLUMN = UnoCommand(".uno:FreezePanesColumn")
+        /** Freezes the first `Index` rows; 0 unfreezes them. */
+        val CALC_FREEZE_PANES_ROW = UnoCommand(".uno:FreezePanesRow")
         val CALC_NUMBER_FORMAT_CURRENCY = UnoCommand(".uno:NumberFormatCurrency")
         val CALC_NUMBER_FORMAT_PERCENT = UnoCommand(".uno:NumberFormatPercent")
         val CALC_NUMBER_FORMAT_DATE = UnoCommand(".uno:NumberFormatDate")

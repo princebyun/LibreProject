@@ -671,10 +671,11 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.AT_CURSOR))
         runCurrent()
         assertEquals(1440L, viewModel.uiState.value.calcState.columnWidthTwips(1))
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ColumnWidth:") && "Width=UnsignedInt32(value=2540)" in it })
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:ColumnWidth:") && "ColumnWidth=UnsignedInt32(value=2540)" in it })
         assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
         assertEquals(1, viewModel.uiState.value.calcState.frozenColumnCount)
         assertEquals(2, viewModel.uiState.value.calcState.frozenRowCount)
+        assertEquals(freezeCommands(columns = 1, rows = 2), fakeLok.unoLog.filter { it.startsWith(".uno:FreezePanes") })
 
         // 3. Sheet lifecycle intents (add, rename, duplicate, color, protect, delete)
         viewModel.onIntent(EditorIntent.AddCalcSheet("Q2_Sales"))
@@ -1623,39 +1624,50 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun calcFreezePanes_guardsUnfreezeWhenUnfrozenAndRefreezesAtCursorCleanly() = runTest(testDispatcher) {
+    fun calcFreezePanes_alwaysSendsBothCountsSoTheResultDoesNotDependOnThePreviousFreeze() = runTest(testDispatcher) {
         val sheetFile = tempFolder.newFile("budget.ods").apply { writeText("sheet") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
         val viewModel = newEditor(sheetFile, fakeLok)
 
         viewModel.open(sheetFile)
         runCurrent()
+        val session = viewModel.uiState.value.session!!
 
-        // UNFREEZE while not frozen must NOT send the .uno:FreezePanes toggle (would accidentally turn freeze ON).
-        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.UNFREEZE))
+        // The cursor is still on A1: nothing to freeze, and nothing must be claimed frozen.
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.AT_CURSOR))
         runCurrent()
         assertTrue(fakeLok.unoLog.isEmpty())
         assertFalse(viewModel.uiState.value.calcState.isFrozenPanes)
 
-        // Freeze first row -> then AT_CURSOR while already frozen must toggle off then back on (2x FreezePanes).
         viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.FIRST_ROW))
         runCurrent()
-        assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
-        assertEquals(listOf(".uno:FreezePanesFirstRow:{}"), fakeLok.unoLog)
+        assertEquals(freezeCommands(columns = 0, rows = 1), fakeLok.unoLog)
+        assertEquals(1, viewModel.uiState.value.calcState.frozenRowCount)
 
+        // First column replaces first row instead of adding to it.
         fakeLok.unoLog.clear()
-        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.AT_CURSOR))
+        viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.FIRST_COLUMN))
         runCurrent()
-        assertEquals(listOf(".uno:FreezePanes:{}", ".uno:FreezePanes:{}"), fakeLok.unoLog)
-        assertTrue(viewModel.uiState.value.calcState.isFrozenPanes)
+        assertEquals(freezeCommands(columns = 1, rows = 0), fakeLok.unoLog)
+        assertEquals(1, viewModel.uiState.value.calcState.frozenColumnCount)
+        assertEquals(0, viewModel.uiState.value.calcState.frozenRowCount)
 
-        // Now UNFREEZE sends .uno:FreezePanes exactly once and resets freeze counts.
+        // Unfreezing works even when the app did not know the file was opened frozen.
         fakeLok.unoLog.clear()
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.UnoStateChanged(session.sessionId, ViewId(0), UnoCommand.CALC_FREEZE_PANES, "false"),
+        )
+        runCurrent()
         viewModel.onIntent(EditorIntent.ToggleCalcFreezePanes(CalcFreezeMode.UNFREEZE))
         runCurrent()
-        assertEquals(listOf(".uno:FreezePanes:{}"), fakeLok.unoLog)
+        assertEquals(freezeCommands(columns = 0, rows = 0), fakeLok.unoLog)
         assertFalse(viewModel.uiState.value.calcState.isFrozenPanes)
     }
+
+    private fun freezeCommands(columns: Int, rows: Int): List<String> = listOf(
+        ".uno:FreezePanesColumn:{Index=Int32(value=$columns)}",
+        ".uno:FreezePanesRow:{Index=Int32(value=$rows)}",
+    )
 
     @Test
     fun impressMultiSelectBatch_speakerNotesFromOdp_andTrackChangesGuard_workCleanly() = runTest(testDispatcher) {
