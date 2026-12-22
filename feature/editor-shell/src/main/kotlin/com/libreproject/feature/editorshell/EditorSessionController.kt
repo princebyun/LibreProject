@@ -149,7 +149,6 @@ internal class EditorSessionController(
         )
         val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
         val security = securityInspector.inspectSecurity(session.workingFilePath)
-        val macros = securityInspector.scanStarBasicMacros(session.workingFilePath)
         val enrichedSession = session.copy(signatureState = security.signatureState)
         uiState.update {
             it.copy(
@@ -157,7 +156,6 @@ internal class EditorSessionController(
                 session = enrichedSession,
                 recoveredFromCrash = acquired.recoveredFromCrash,
                 securityState = security,
-                detectedMacros = macros,
                 syncStatus = if (acquired.recoveredFromCrash) {
                     SyncBadgeState.MODIFIED_LOCAL
                 } else {
@@ -265,7 +263,6 @@ internal class EditorSessionController(
         fun stateForOpening(previous: EditorUiState): EditorUiState = EditorUiState(
             loadingPhase = EditorUiState.LoadingPhase.Initializing,
             customFontFamilies = previous.customFontFamilies,
-            macroPolicy = previous.macroPolicy,
             // Mirrors the viewport, which outlives the document.
             zoomPercent = previous.zoomPercent,
         )

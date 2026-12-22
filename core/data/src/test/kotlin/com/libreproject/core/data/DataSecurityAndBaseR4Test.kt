@@ -181,40 +181,6 @@ class DataSecurityAndBaseR4Test {
     }
 
     @Test
-    fun scanStarBasicMacros_preservesComparisonOperatorsAndDetectsAccessModifiers() = runTest(testDispatcher) {
-        val macroXml = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <script:module xmlns:script="http://openoffice.org/2000/script" script:name="Module1">
-            Public Sub CheckBounds()
-              If a &lt; b And c &lt;&gt; d Then
-                MsgBox "ok"
-              End If
-            End Sub
-            Private Function ComputeTotal(x As Integer) As Integer
-              ComputeTotal = x
-            End Function
-            </script:module>
-        """.trimIndent()
-        val odt = tempFolder.newFile("macros_dom.odt")
-        OdfPackage.write(
-            odt,
-            "application/vnd.oasis.opendocument.text",
-            listOf(
-                OdfPackage.Entry("content.xml", "<office:document-content/>".toByteArray()),
-                OdfPackage.Entry("Basic/Standard/Module1.xml", macroXml.toByteArray(Charsets.UTF_8)),
-            ),
-        )
-
-        val inspector = DocumentSecurityInspector(testDispatcher)
-        val macros = inspector.scanStarBasicMacros(odt.absolutePath)
-        assertEquals(listOf("CheckBounds", "ComputeTotal"), macros.map { it.macroName })
-        assertTrue(
-            "StarBasic `<` and `<>` comparisons must survive DOM extraction",
-            macros.first().sourcePreview.contains("If a < b And c <> d Then"),
-        )
-    }
-
-    @Test
     fun templateVault_createsStandardOdfWithStoredMimetypeAndRewrittenManifest() = runTest(testDispatcher) {
         val sessionsDir = tempFolder.newFolder("working_sessions")
         val connector = FileOriginConnector(sessionsDir)

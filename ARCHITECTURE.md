@@ -14,7 +14,7 @@
 | **Q2** | **오픈소스 라이선스(MPL 2.0) 공개 범위 정책은 무엇인가?** | 네이티브 브릿지 모듈과 상용/독자 UI·클라우드 모듈의 물리적 분리 구조 | `LibreOffice/core`는 파일 단위 카피레프트인 **MPLv2**를 따른다. C++/JNI 연동 계층(`:core:lok-engine`)과 코어 패치 소스는 MPLv2 공개가 용이하도록 격리하고, 순수 Kotlin UI·클라우드 동기화 모듈은 독립 라이선스 유지가 가능하도록 헤더/소스 경계를 분리한다. |
 | **Q3** | **Google Play 배포 시 AAB 용량 제한(기본 200MB) 및 지원 ABI 정책은?** | 번들 폰트, 다국어 리소스, Base 내장 DB 엔진의 동적 모듈 분리 여부 | **64비트 전용(`arm64-v8a` 필수, 에뮬레이터·크롬북용 `x86_64` ABI Split)**으로 빌드한다. 핵심 5대 편집기(Writer/Calc/Impress/Draw/Math)는 기본 설치에 포함하고, **Base(Firebird 엔진), 확장 호환 폰트 팩, 오프라인 도움말**은 **Play Asset Delivery(On-Demand/Install-Time)**로 분리 로드할 수 있게 에셋 경로를 추상화한다. |
 | **Q4** | **LibreOffice Base(`.odb`)의 외부 DB 드라이버 및 레거시 HSQLDB 지원 정책은?** | Android 런타임(ART) 내 Desktop JRE 의존성 제거 및 DB 커넥터 설계 | Desktop JRE(`java.awt`/Desktop JDBC)에 의존하는 레거시 Embedded HSQLDB 대신 LibreOffice 모던 표준인 **NDK 컴파일 Embedded Firebird 엔진**을 기본 구동하며, 레거시 HSQLDB `.odb` 열람 시 내장 마이그레이션 필터로 자동 변환한다. 외부 원격 DB는 Android 네트워크 기반 PostgreSQL/MySQL/MariaDB 및 로컬 SQLite 연결로 지원한다. |
-| **Q5** | **문서 내 매크로(StarBasic, Python 등) 및 확장 기능(`.oxt`) 실행 보안 정책은?** | 샌드박스 권한 제어, 스크립트 런타임 번들링 범위 | **StarBasic(`basic` 모듈)** 인터프리터를 기본 내장하여 100% 매크로 호환성을 확보하되, 악성 문서 실행 방지를 위해 **기본 비활성화(Read-safe) 후 사용자가 명시적으로 신뢰 승인한 문서에서만 샌드박스 실행**한다(외부 쉘 실행 및 앱 샌드박스 외부 파일 접근 차단). |
+| **Q5** | **문서 내 매크로(StarBasic, Python 등) 및 확장 기능(`.oxt`) 실행 보안 정책은?** | 샌드박스 권한 제어, 스크립트 런타임 번들링 범위 | **매크로를 실행하지 않는다.** 번들 엔진에 문서 매크로 실행에 필요한 `ScriptProtocolHandler`·`SfxMacroLoader`가 없어 실행 경로가 없고, 앱에도 매크로 화면을 두지 않는다(2026-12-22 결정, `PROGRESS.md` R10-19). 문서 안의 매크로(`Basic/`)는 지우지 않고 그대로 보존한다. |
 | **Q6** | **클라우드/원격 저장소 연동 인증 및 오프라인 편집 충돌(Conflict) 해결 기준은?** | 백그라운드 동기화 큐, 토큰 갱신 및 파일 병합 UX | OS에 설치된 타 클라우드 앱(Google Drive, OneDrive, Dropbox 등)은 **Android SAF(`Storage Access Framework`)**를 1차 표준으로 위임한다. 직접 연결하는 **WebDAV / Nextcloud(OAuth2·App Password)**는 Android Keystore 암호화 저장소로 토큰을 관리하며, 오프라인 편집 후 원격 `ETag` 불일치 발생 시 **자동 덮어쓰기를 금지하고 `충돌 사본(Conflict Copy)` 별도 생성 후 `.uno:CompareDocuments`(문서 비교) 화면으로 연결**한다. |
 
 ---
@@ -776,11 +776,11 @@ sealed interface EditorSideEffect {
 - **완료 조건 (DoD)**:
   - 프레젠테이션 생성·애니메이션 설정·외부 디스플레이 발표자 콘솔 출력이 정상 동작하며, Writer 문서 내 Math 수식과 Chart 객체를 화면 이탈 없이 인플레이스로 편집 가능함을 검증.
 
-### Milestone 6: LibreOffice Base 스튜디오, 보안(암호화·전자서명), 매크로 및 인쇄/클라우드 통합
+### Milestone 6: LibreOffice Base 스튜디오, 보안(암호화·전자서명) 및 인쇄/클라우드 통합
 - **구현 범위**:
   - `:feature:base-studio` 및 내장 Firebird 엔진 연동: `.odb` 파일 열기/생성, 테이블 데이터 그리드 편집, SQL 쿼리 빌더/실행기, 내장 폼(Form) 및 리포트(Report) 문서 구동.
   - 비밀번호 암호화 문서 열람/저장(`PasswordRequired` 플로우) 및 X.509 인증서 기반 전자서명 검증·서명(`xmlsecurity`).
-  - 사용자 명시적 승인 샌드박스 기반 StarBasic 매크로 실행기 및 템플릿(`.ott`/`.ots`/`.otp`)·커스텀 폰트 보관함 관리.
+  - 템플릿(`.ott`/`.ots`/`.otp`)·커스텀 폰트 보관함 관리.
   - Android `PrintManager` 시스템 인쇄 연동 및 WebDAV/Nextcloud 백그라운드 동기화(`WorkManager`) + 오프라인 충돌 사본 비교 플로우 완성.
 - **완료 조건 (DoD)**:
   - `.odb` 데이터베이스 테이블 조회·쿼리·폼 실행, 암호화 문서 저장, 시스템 프린터 스풀링, 오프라인 편집 후 원격 충돌 감지 및 사본 보존 시나리오가 모두 통과됨을 검증.

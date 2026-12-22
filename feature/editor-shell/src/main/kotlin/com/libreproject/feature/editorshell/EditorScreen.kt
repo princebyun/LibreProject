@@ -109,7 +109,6 @@ fun EditorScreen(
             LibreMenuAction.Print -> onIntent(EditorIntent.PrintDocument)
             LibreMenuAction.OpenEncryptDialog -> dialogs.showEncryptDialog = true
             LibreMenuAction.OpenSignatureSheet -> dialogs.showSignatureSheet = true
-            LibreMenuAction.OpenMacroSheet -> dialogs.showMacroSandboxSheet = true
             LibreMenuAction.ToggleSearchBar -> onIntent(EditorIntent.ToggleSearchBar)
             LibreMenuAction.CompareDocument -> onRequestCompareDocument()
             LibreMenuAction.PickImageToInsert -> onRequestInsertImage()

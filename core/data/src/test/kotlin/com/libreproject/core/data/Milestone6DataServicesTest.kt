@@ -68,7 +68,7 @@ class Milestone6DataServicesTest {
     }
 
     @Test
-    fun documentSecurityInspector_encryptDecryptSignVerifyAndMacroScan() = runTest(testDispatcher) {
+    fun documentSecurityInspector_encryptDecryptSignVerify() = runTest(testDispatcher) {
         val inspector = DocumentSecurityInspector(testDispatcher)
         val odtFile = tempFolder.newFile("secure_macro.odt")
         ZipOutputStream(odtFile.outputStream().buffered()).use { zip ->
@@ -87,20 +87,14 @@ End Sub</script:module>""".toByteArray(),
             zip.closeEntry()
         }
 
-        // 1. StarBasic macro scan
-        val macros = inspector.scanStarBasicMacros(odtFile.absolutePath)
-        assertEquals(1, macros.size)
-        assertEquals("AutoFormatReport", macros[0].macroName)
-        assertTrue(macros[0].scriptUri.contains("Standard.Module1.AutoFormatReport"))
-
-        // 2. Local self-issued X.509 summary embed + verify (tamper-evident digest, not CA-trusted)
+        // 1. Local self-issued X.509 summary embed + verify (tamper-evident digest, not CA-trusted)
         val signedState = inspector.signDocumentArchive(odtFile.absolutePath, "Alice Kim").getOrThrow()
         assertEquals(SignatureState.UNTRUSTED_CERT, signedState.signatureState)
         assertEquals(1, signedState.signatures.size)
         assertFalse(signedState.signatures[0].isTrusted)
         assertTrue(signedState.signatures[0].subjectDn.contains("Alice Kim"))
 
-        // 3. AES-256-GCM password encryption round-trip (valid password vs wrong password)
+        // 2. AES-256-GCM password encryption round-trip (valid password vs wrong password)
         val encryptedFile = tempFolder.newFile("encrypted.odt")
         inspector.savePasswordProtectedArchive(odtFile, encryptedFile, "S3curePass!").getOrThrow()
         val encState = inspector.inspectSecurity(encryptedFile.absolutePath)

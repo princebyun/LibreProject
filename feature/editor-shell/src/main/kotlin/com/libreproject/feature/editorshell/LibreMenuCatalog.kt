@@ -31,7 +31,6 @@ internal sealed interface LibreMenuAction {
     data object Print : LibreMenuAction
     data object OpenEncryptDialog : LibreMenuAction
     data object OpenSignatureSheet : LibreMenuAction
-    data object OpenMacroSheet : LibreMenuAction
     data object ToggleSearchBar : LibreMenuAction
     data object CompareDocument : LibreMenuAction
     data object PickImageToInsert : LibreMenuAction
@@ -320,7 +319,6 @@ internal object LibreMenuCatalog {
             if (family == DocumentFamily.CALC) {
                 add(LibreMenuItem(R.string.editor_menu_item_tools_protect_sheet, LibreMenuAction.ToggleCurrentSheetProtection, requiresWritable = true))
             }
-            add(LibreMenuItem(R.string.editor_menu_item_tools_macro_sandbox, LibreMenuAction.OpenMacroSheet, dividerBefore = family == DocumentFamily.CALC))
         },
     )
 }

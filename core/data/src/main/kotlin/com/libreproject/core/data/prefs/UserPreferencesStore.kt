@@ -4,7 +4,6 @@ import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.Serializer
 import com.libreproject.core.model.DocumentFormatPreference
-import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -54,13 +53,8 @@ data class UserPreferences(
     val defaultZoomMilli: Int = 1000,
     val customFontPaths: List<String> = emptyList(),
     val webDavAccounts: List<StoredWebDavAccount> = emptyList(),
-    val macroPolicyName: String = MacroExecutionPolicy.PROMPT_ALWAYS.name,
     val defaultFormatPreferenceName: String = DocumentFormatPreference.OFFICE_OPEN_XML.name,
 ) {
-    fun resolvedMacroPolicy(): MacroExecutionPolicy =
-        runCatching { MacroExecutionPolicy.valueOf(macroPolicyName) }
-            .getOrDefault(MacroExecutionPolicy.PROMPT_ALWAYS)
-
     fun resolvedDefaultFormatPreference(): DocumentFormatPreference =
         runCatching { DocumentFormatPreference.valueOf(defaultFormatPreferenceName) }
             .getOrDefault(DocumentFormatPreference.OFFICE_OPEN_XML)
@@ -127,10 +121,6 @@ class UserPreferencesStore @Inject constructor(
         dataStore.updateData { prefs ->
             prefs.copy(webDavAccounts = prefs.webDavAccounts.filterNot { it.id == accountId })
         }
-    }
-
-    suspend fun setMacroPolicy(policy: MacroExecutionPolicy) {
-        dataStore.updateData { it.copy(macroPolicyName = policy.name) }
     }
 
     suspend fun setDefaultFormatPreference(preference: DocumentFormatPreference) {

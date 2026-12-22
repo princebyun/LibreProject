@@ -35,7 +35,6 @@ internal class EditorDialogState {
     var showCalcFunctionWizard by mutableStateOf(false)
     var showEncryptDialog by mutableStateOf(false)
     var showSignatureSheet by mutableStateOf(false)
-    var showMacroSandboxSheet by mutableStateOf(false)
     var showSaveAsSheet by mutableStateOf(false)
     var showLibreMenuSheet by mutableStateOf(false)
 
@@ -46,7 +45,7 @@ internal class EditorDialogState {
     var showBookmarkDialog by mutableStateOf(false)
 }
 
-/** Function wizard, engine (JSDialog) modal, encryption, signature, macro sandbox, Save As and menu sheets. */
+/** Function wizard, engine (JSDialog) modal, encryption, signature, Save As and menu sheets. */
 @Composable
 internal fun EditorSheetsAndDialogs(
     uiState: EditorUiState,
@@ -130,21 +129,6 @@ internal fun EditorSheetsAndDialogs(
             },
             onDismiss = { dialogs.showSignatureSheet = false },
             isOpenDocument = isOpenDocument,
-        )
-    }
-
-    if (dialogs.showMacroSandboxSheet) {
-        MacroSandboxSheet(
-            macros = uiState.detectedMacros,
-            policy = uiState.macroPolicy,
-            signatureState = uiState.securityState.signatureState,
-            isReadOnly = uiState.session?.isReadOnly == true,
-            onChangePolicy = { onIntent(EditorIntent.SetMacroPolicy(it)) },
-            onApproveAndRun = { macro ->
-                dialogs.showMacroSandboxSheet = false
-                onIntent(EditorIntent.ApproveAndRunMacro(macro))
-            },
-            onDismiss = { dialogs.showMacroSandboxSheet = false },
         )
     }
 

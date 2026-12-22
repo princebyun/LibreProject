@@ -1,6 +1,5 @@
 package com.libreproject.feature.editorshell
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,14 +10,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,9 +43,7 @@ import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentSecurityState
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.StarBasicMacroEntry
 import com.libreproject.core.model.X509CertificateSummary
 
 @Composable
@@ -234,136 +229,6 @@ fun DigitalSignatureSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun MacroSandboxSheet(
-    macros: List<StarBasicMacroEntry>,
-    policy: MacroExecutionPolicy,
-    signatureState: SignatureState = SignatureState.NONE,
-    isReadOnly: Boolean = false,
-    onChangePolicy: (MacroExecutionPolicy) -> Unit,
-    onApproveAndRun: (StarBasicMacroEntry) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val macroRunAllowed = !isReadOnly && isMacroExecutionAllowed(policy, signatureState)
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LibreSpacing.md)
-                .padding(bottom = LibreSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.WarningAmber,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                )
-                Text(
-                    text = stringResource(R.string.editor_macro_sandbox_title),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-
-            Text(
-                text = stringResource(R.string.editor_macro_sandbox_warning),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
-                MacroExecutionPolicy.entries.forEach { item ->
-                    FilterChip(
-                        selected = item == policy,
-                        onClick = { onChangePolicy(item) },
-                        label = { Text(stringResource(item.labelRes())) },
-                    )
-                }
-            }
-
-            if (isReadOnly) {
-                Text(
-                    text = stringResource(R.string.editor_error_macro_read_only),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            } else if (policy == MacroExecutionPolicy.TRUSTED_ONLY && !macroRunAllowed) {
-                Text(
-                    text = stringResource(R.string.editor_error_macro_untrusted_signature),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            HorizontalDivider()
-
-            if (macros.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.editor_macro_none_detected),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 300.dp),
-                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    items(macros, key = { it.scriptUri }) { macro ->
-                        OutlinedCard(
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(LibreSpacing.sm),
-                                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                            ) {
-                                Text(
-                                    text = "${macro.library}.${macro.module}.${macro.macroName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = macro.sourcePreview,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.padding(LibreSpacing.xs),
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = { onApproveAndRun(macro) },
-                                        enabled = macroRunAllowed,
-                                    ) {
-                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null)
-                                        Text(
-                                            text = stringResource(R.string.editor_macro_approve_run),
-                                            modifier = Modifier.padding(start = LibreSpacing.xxs),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 fun SyncConflictDialog(
     conflict: CloudSyncConflict,
@@ -415,12 +280,6 @@ fun SyncConflictDialog(
             }
         },
     )
-}
-
-private fun MacroExecutionPolicy.labelRes(): Int = when (this) {
-    MacroExecutionPolicy.BLOCK_ALL -> R.string.editor_macro_policy_block
-    MacroExecutionPolicy.PROMPT_ALWAYS -> R.string.editor_macro_policy_prompt
-    MacroExecutionPolicy.TRUSTED_ONLY -> R.string.editor_macro_policy_trusted
 }
 
 @Preview(showBackground = true)

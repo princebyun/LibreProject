@@ -26,7 +26,7 @@
 | **Draw** (벡터 드로잉) | `.odg`/`.pdf` 벡터 도형, 베지어 곡선, 커넥터, 다중 레이어 관리, 정밀 정렬/배분, 스타일러스 필기 |
 | **Math** (수식 편집기) | `.odf`/MathML StarMath 마크업 편집기, 시각적 수식 기호 팔레트, Writer/Impress/Calc 내 **인플레이스(In-Place) OLE 수식 편집** |
 | **Base** (데이터베이스) | `.odb` 내장 **Firebird** 네이티브 구동(레거시 HSQLDB 자동 마이그레이션 포함), 테이블 그리드, SQL 쿼리 빌더, 내장 폼(Form)·리포트(Report) |
-| **공통 고급 기능** | 비밀번호 암호화 문서 열람/저장, X.509 전자서명(`xmlsecurity`), 샌드박스 승인 기반 StarBasic 매크로 실행, 시스템 인쇄(`PrintManager`), WebDAV/Nextcloud 오프라인 동기화 및 충돌 사본 비교 |
+| **공통 고급 기능** | 비밀번호 암호화 문서 열람/저장, X.509 전자서명(`xmlsecurity`), 시스템 인쇄(`PrintManager`), WebDAV/Nextcloud 오프라인 동기화 및 충돌 사본 비교 |
 
 ### ② 모바일과 태블릿·대화면 모두에 최적화된 네이티브 UX
 - **스마트폰 (Compact)**: 한 손 조작에 맞춘 하단 컨텍스트 바, `ModalBottomSheet` 인스펙터, 소프트 키보드 상단 밀착 수식·서식 바, 터치 돋보기 루페 및 물방울 선택 핸들, **한글/CJK 조합형 IME 무결성**(`postWindowExtTextInputEvent`).
@@ -97,7 +97,7 @@ LibreProject/
 - [x] **Milestone 3**: `JSDialog` 동적 Compose 엔진 완성 및 Writer 100% 고급 기능(탐색기, 찾기/바꾸기, 주석, 변경 내용 추적, 문서 비교)
 - [x] **Milestone 4**: Calc 스프레드시트 전체 기능(시트 탭, 수식 입력줄, 자동 채우기, 틀 고정, 피벗 테이블, 조건부 서식, `chart2` 차트)
 - [x] **Milestone 5**: Impress·Draw·Math 전체 기능(마스터 슬라이드, 애니메이션, 듀얼 화면 발표자 콘솔, 벡터 레이어, StarMath 수식, 인플레이스 OLE 편집)
-- [x] **Milestone 6**: Base 스튜디오(Embedded Firebird), 암호화·X.509 전자서명, StarBasic 매크로 샌드박스, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
+- [x] **Milestone 6**: Base 스튜디오(Embedded Firebird), 암호화·X.509 전자서명, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
 - [x] **Milestone 7**: 태블릿/폴더블/DeX 멀티윈도우 고도화, 1,000페이지/10만 행 스트레스 튜닝, Play Asset Delivery 패키징 및 최종 릴리즈 검증
 - [ ] **감사(Audit) 후속 수정**: 묶음 1~3(데이터 무결성·입력·엔진 ABI·UX·기능 연결) 완료, 묶음 4(아키텍처 준수·대형 파일 분할) 진행 중 — 세부 현황은 PROGRESS.md 참고
 

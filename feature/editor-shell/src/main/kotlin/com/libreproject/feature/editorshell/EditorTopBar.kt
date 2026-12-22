@@ -225,7 +225,7 @@ private fun EditorTopBarTitle(
     }
 }
 
-/** Save As, PDF, print and the security/macro sheets behind the overflow icon. */
+/** Save As, PDF, print and the security sheets behind the overflow icon. */
 @Composable
 private fun EditorOverflowMenu(
     uiState: EditorUiState,
@@ -289,15 +289,6 @@ private fun EditorOverflowMenu(
                 onClick = {
                     showMoreMenu = false
                     dialogs.showSignatureSheet = true
-                },
-            )
-            DropdownMenuItem(
-                text = {
-                    Text(stringResource(R.string.editor_action_macros, uiState.detectedMacros.size))
-                },
-                onClick = {
-                    showMoreMenu = false
-                    dialogs.showMacroSandboxSheet = true
                 },
             )
         }

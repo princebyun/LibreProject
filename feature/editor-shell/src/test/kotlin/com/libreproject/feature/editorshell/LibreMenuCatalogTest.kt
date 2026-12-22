@@ -23,7 +23,6 @@ class LibreMenuCatalogTest {
                 LibreMenuCategory.INSERT,
                 LibreMenuCategory.FORMAT,
                 LibreMenuCategory.DOMAIN,
-                LibreMenuCategory.TOOLS,
             ),
             writerSections.map { it.category },
         )
@@ -31,7 +30,10 @@ class LibreMenuCatalogTest {
 
         val calcSections = LibreMenuCatalog.sectionsFor(DocumentFamily.CALC)
         assertEquals(R.string.editor_menu_data, calcSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)
-        assertTrue(calcSections.flatMap { it.items }.any { it.action == LibreMenuAction.ToggleCurrentSheetProtection })
+        assertEquals(
+            listOf(LibreMenuAction.ToggleCurrentSheetProtection),
+            calcSections.first { it.category == LibreMenuCategory.TOOLS }.items.map { it.action },
+        )
 
         val impressSections = LibreMenuCatalog.sectionsFor(DocumentFamily.IMPRESS)
         assertEquals(R.string.editor_menu_slide, impressSections.first { it.category == LibreMenuCategory.DOMAIN }.titleRes)

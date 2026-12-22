@@ -155,8 +155,6 @@
     <string name="editor_menu_item_tools_autocorrect">자동 고침 옵션…</string>
     <string name="editor_menu_item_tools_mail_merge">편지 병합 마법사…</string>
     <string name="editor_menu_item_tools_protect_sheet">시트 보호…</string>
-    <string name="editor_menu_item_tools_macro_sandbox">StarBasic 매크로 샌드박스…</string>
-    <string name="editor_menu_item_tools_macro_dialog">매크로 구성 대화상자…</string>
     <string name="editor_action_zoom_in">확대</string>
     <string name="editor_action_zoom_out">축소</string>
     <string name="editor_action_inspector">문서 속성</string>
@@ -184,7 +182,6 @@
     <string name="editor_action_print">시스템 인쇄 (PrintManager)</string>
     <string name="editor_action_encrypt">암호화 저장 (AES-256)</string>
     <string name="editor_action_signature">X.509 전자서명 검증 · 서명</string>
-    <string name="editor_action_macros">StarBasic 매크로 샌드박스 (%1$d)</string>
     <string name="editor_dialog_cancel">닫기</string>
     <string name="editor_encrypt_title">비밀번호 암호화 저장</string>
     <string name="editor_encrypt_desc">문서 본문을 PBKDF2-HMAC-SHA256 및 AES-256-GCM으로 암호화해 안전하게 보호합니다.</string>
@@ -200,13 +197,6 @@
     <string name="editor_signature_signer_hint">서명자 이름 (CN)</string>
     <string name="editor_signature_sign_button">문서에 서명</string>
     <string name="editor_signed_notice">X.509 전자서명이 문서에 기록되었습니다.</string>
-    <string name="editor_macro_sandbox_title">StarBasic 매크로 승인 샌드박스</string>
-    <string name="editor_macro_sandbox_warning">보안을 위해 문서 내 매크로는 자동 실행되지 않습니다. 소스를 확인한 뒤 명시적으로 승인한 항목만 실행하세요.</string>
-    <string name="editor_macro_policy_block">모두 차단</string>
-    <string name="editor_macro_policy_prompt">항상 확인</string>
-    <string name="editor_macro_policy_trusted">신뢰 서명만</string>
-    <string name="editor_macro_none_detected">이 문서에서 탐지된 StarBasic 매크로가 없습니다.</string>
-    <string name="editor_macro_approve_run">신뢰하고 실행</string>
     <string name="editor_conflict_title">외부 수정 충돌 감지</string>
     <string name="editor_conflict_message">원본 문서(%1$s)가 오프라인 편집 중 외부에서 변경되었습니다. 데이터 손실 방지를 위해 로컬 편집본을 충돌 사본(%2$s)으로 안전하게 보존했습니다.</string>
     <string name="editor_conflict_compare_action">변경 내용 비교</string>
@@ -235,10 +225,6 @@
     <string name="editor_error_unknown">알 수 없는 문서 오류입니다.</string>
     <string name="editor_error_with_detail">%1$s (%2$s)</string>
     <string name="editor_error_dialog_unavailable">이 기능의 대화상자는 모바일 편집 엔진에 포함되어 있지 않아 사용할 수 없습니다.</string>
-    <string name="editor_error_macro_blocked">현재 매크로 정책에 따라 실행이 차단되었습니다.</string>
-    <string name="editor_error_macro_unsupported">이 앱의 편집 엔진은 매크로 실행을 지원하지 않습니다. 매크로는 문서에 그대로 보존됩니다.</string>
-    <string name="editor_error_macro_read_only">읽기 전용 문서에서는 매크로를 실행할 수 없습니다.</string>
-    <string name="editor_error_macro_untrusted_signature">신뢰할 수 있는 유효한 전자서명이 없는 문서에서는 매크로를 실행할 수 없습니다.</string>
     <string name="editor_error_compare_stage">비교할 문서를 준비하지 못했습니다.</string>
     <string name="editor_error_autosave">자동 저장에 실패했습니다.</string>
     <string name="editor_error_save">문서를 저장하지 못했습니다.</string>

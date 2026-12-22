@@ -19,12 +19,10 @@ import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
-import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
-import com.libreproject.core.model.StarBasicMacroEntry
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TrackChangesState
@@ -63,8 +61,6 @@ data class EditorUiState(
     val searchBarState: SearchBarState? = null,
     val recoveredFromCrash: Boolean = false,
     val securityState: DocumentSecurityState = DocumentSecurityState(),
-    val detectedMacros: List<StarBasicMacroEntry> = emptyList(),
-    val macroPolicy: MacroExecutionPolicy = MacroExecutionPolicy.PROMPT_ALWAYS,
     val activeConflict: CloudSyncConflict? = null,
     /** Remembered after dismissing the conflict dialog so tapping the Conflict badge reopens it. */
     val latestConflict: CloudSyncConflict? = null,
@@ -96,7 +92,7 @@ sealed interface EditorIntent {
     /** Taps, long-press drags and selection handles on the canvas ([EditorCanvasInputHandler]). */
     sealed interface Canvas : EditorIntent
 
-    /** Print, encryption/signing, macros, save conflicts and drops ([EditorDocumentServicesHandler]). */
+    /** Print, encryption/signing, save conflicts and drops ([EditorDocumentServicesHandler]). */
     sealed interface DocumentServices : EditorIntent
 
     data class OpenDocument(val uri: DocumentUri) : EditorIntent
@@ -193,12 +189,10 @@ sealed interface EditorIntent {
     data class UpdateStarMathCursor(val cursorPosition: Int) : Presentation
     data class InsertStarMathSymbol(val token: String) : Presentation
     data class CommitStarMathMarkup(val markup: String) : Presentation
-    // Milestone 6: Security, X.509 Signatures, StarBasic Macros, Print & Conflict Compare
+    // Milestone 6: Security, X.509 Signatures, Print & Conflict Compare
     data object PrintDocument : DocumentServices
     data class SaveEncryptedCopy(val password: String) : DocumentServices
     data class SignDocumentWithX509(val signerCommonName: String) : DocumentServices
-    data class SetMacroPolicy(val policy: MacroExecutionPolicy) : DocumentServices
-    data class ApproveAndRunMacro(val macro: StarBasicMacroEntry) : DocumentServices
     data object ResolveConflictByCompare : DocumentServices
     data object ResolveConflictKeepMine : DocumentServices
     data object ResolveConflictReloadOrigin : DocumentServices

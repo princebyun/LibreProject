@@ -281,9 +281,6 @@ class DocumentSecurityHardeningTest {
         assertEquals(originalEntries.size, ivs.size)
         assertEquals("Every encrypted entry must have a unique GCM IV", originalEntries.size, ivs.toSet().size)
 
-        // Macros are NOT readable in plaintext from the sealed package
-        assertTrue(inspector.scanStarBasicMacros(sealedOdt.absolutePath).isEmpty())
-
         // Swapping ciphertext between two entries must fail GCM AAD authentication
         val swappedOdt = tempFolder.newFile("swapped.odt")
         val swappedEntries = OdfPackage.readEntries(sealedOdt).map { entry ->

@@ -10,7 +10,6 @@ import com.libreproject.core.common.ZipReadLimits
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.DocumentSecurityState
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.StarBasicMacroEntry
 import com.libreproject.core.model.X509CertificateSummary
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -67,7 +66,6 @@ internal data class SealingKeyMaterial(
  * 1. ODF `META-INF/documentsignatures.xml` X.509 XMLDSig / XAdES verification (with Inclusive/Exclusive C14N,
  *    same-document `#id` references, XAdES certificate binding, and package coverage) & local signing
  * 2. Streaming full-package password-based AES-256-GCM ODF encryption (`META-INF/manifest.xml` metadata)
- * 3. XXE-safe StarBasic macro discovery (`Basic/<Lib>/<Mod>.xml`) for explicit user-approval sandboxing
  */
 @Singleton
 class DocumentSecurityInspector private constructor(
@@ -153,50 +151,6 @@ class DocumentSecurityInspector private constructor(
             signatureState = signatureState,
             signatures = evaluation.summaries,
         )
-    }
-
-    suspend fun scanStarBasicMacros(workingFilePath: String): List<StarBasicMacroEntry> = withContext(ioDispatcher) {
-        val file = File(workingFilePath)
-        if (!file.exists()) return@withContext emptyList()
-
-        val macroEntries = runCatching {
-            BoundedZipReader.readFilteredEntries(file, ZipReadLimits.METADATA_LIMITS) { path ->
-                isMacroSourcePath(path)
-            }
-        }.getOrDefault(emptyMap())
-
-        val result = mutableListOf<StarBasicMacroEntry>()
-
-        for ((path, bytes) in macroEntries) {
-            val segments = path.removePrefix("Scripts/").split('/')
-            val library = segments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "Standard"
-            val module = segments.last().substringBeforeLast('.').ifBlank { "Module1" }
-            val sourceText = extractStarBasicSource(bytes)
-            val names = STARBASIC_PROC_REGEX.findAll(sourceText).map { it.groupValues[1] }.distinct().toList()
-            val macroNames = names.ifEmpty { listOf("Main") }
-            val preview = sourceText.lines().take(10).joinToString("\n").ifBlank { "Sub Main\nEnd Sub" }
-
-            for (macroName in macroNames) {
-                result += StarBasicMacroEntry(
-                    library = library,
-                    module = module,
-                    macroName = macroName,
-                    scriptUri = "vnd.sun.star.script:$library.$module.$macroName?language=Basic&location=document",
-                    sourcePreview = preview,
-                )
-            }
-        }
-        result
-    }
-
-    private fun extractStarBasicSource(bytes: ByteArray): String {
-        val domText = runCatching {
-            XmlText.parseDocument(bytes, namespaceAware = false).documentElement?.textContent
-        }.getOrNull()
-        if (domText != null) return domText.trim()
-        // Fallback for malformed XML: strip tags BEFORE unescaping so StarBasic `<`/`>` operators survive.
-        val strippedTags = bytes.toString(Charsets.UTF_8).replace(Regex("<[^>]+>"), "")
-        return XmlText.unescape(strippedTags).trim()
     }
 
     /**
@@ -1156,21 +1110,6 @@ class DocumentSecurityInspector private constructor(
     private fun isRequiredSignedEntry(name: String): Boolean =
         name != OdfPackage.MIMETYPE_ENTRY && !name.startsWith("META-INF/")
 
-    private fun isMacroSourcePath(path: String): Boolean {
-        if (!path.startsWith("Basic/", ignoreCase = true) &&
-            !path.startsWith("Scripts/Basic/", ignoreCase = true)
-        ) {
-            return false
-        }
-        if (!path.endsWith(".xml", ignoreCase = true) && !path.endsWith(".xba", ignoreCase = true)) {
-            return false
-        }
-        val module = path.substringAfterLast('/').substringBeforeLast('.')
-        return !module.equals("script-lc", ignoreCase = true) &&
-            !module.equals("dialog-lc", ignoreCase = true) &&
-            !module.equals("script-lb", ignoreCase = true)
-    }
-
     private fun resolveDigestAlgorithm(algorithmUri: String?): String? = when {
         algorithmUri.isNullOrBlank() -> "SHA-256"
         algorithmUri.endsWith("#sha256", ignoreCase = true) -> "SHA-256"
@@ -1234,8 +1173,6 @@ class DocumentSecurityInspector private constructor(
         /** Iterations one archive may spend across all of its distinct (salt, count) keys. */
         internal const val MAX_TOTAL_PBKDF2_ITERATIONS = MAX_PBKDF2_ITERATIONS.toLong()
 
-        private val STARBASIC_PROC_REGEX =
-            Regex("""(?im)^\s*(?:(?:Public|Private|Static|Global)\s+)*(?:Sub|Function)\s+([A-Za-z_][A-Za-z0-9_]*)\b""")
         private val SEALED_MANIFEST_ENTRY_REGEX =
             Regex("""[ \t]*<manifest:file-entry\b(?:[^>"']|"[^"]*")*libre:sealed="true"(?:[^>"']|"[^"]*")*(?<!/)>[\s\S]*?</manifest:file-entry>\s*""")
         private val LEGACY_ENCRYPTION_ENTRY_REGEX =

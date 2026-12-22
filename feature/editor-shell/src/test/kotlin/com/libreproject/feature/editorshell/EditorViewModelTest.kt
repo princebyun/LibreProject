@@ -31,7 +31,6 @@ import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.JsWidgetNode
-import com.libreproject.core.model.MacroExecutionPolicy
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.core.model.PresentationStrokePoint
@@ -39,7 +38,6 @@ import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.StarBasicMacroEntry
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.Twip
@@ -878,7 +876,7 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun securityEncryptionX509MacrosPrintAndConflictCopy_workEndToEnd() = runTest(testDispatcher) {
+    fun securityEncryptionX509PrintAndConflictCopy_workEndToEnd() = runTest(testDispatcher) {
         val docFile = tempFolder.newFile("contract.odt")
         java.util.zip.ZipOutputStream(docFile.outputStream().buffered()).use { zip ->
             zip.putNextEntry(java.util.zip.ZipEntry("mimetype"))
@@ -919,36 +917,7 @@ class EditorViewModelTest {
             assertEquals(EditorSideEffect.ShowEncryptedToast, awaitItem())
             assertTrue(viewModel.uiState.value.securityState.isPasswordEncrypted)
 
-            // 4. StarBasic Macro approval sandbox policy enforcement
-            val macro = StarBasicMacroEntry(
-                library = "Standard",
-                module = "Mod1",
-                macroName = "FormatDoc",
-                scriptUri = "vnd.sun.star.script:Standard.Mod1.FormatDoc?language=Basic&location=document",
-                sourcePreview = "Sub FormatDoc\nEnd Sub",
-            )
-            viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.BLOCK_ALL))
-            viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
-            runCurrent()
-            assertTrue(awaitItem() is EditorSideEffect.ShowError)
-            assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
-
-            // TRUSTED_ONLY blocks macros when the document only has an untrusted local signature
-            viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.TRUSTED_ONLY))
-            viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
-            runCurrent()
-            val trustedErr = awaitItem() as EditorSideEffect.ShowError
-            assertEquals(R.string.editor_error_macro_untrusted_signature, trustedErr.messageRes)
-            assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
-
-            viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.PROMPT_ALWAYS))
-            viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
-            runCurrent()
-            // The bundled engine cannot run macros: say so, never claim success.
-            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_macro_unsupported), awaitItem())
-            assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
-
-            // 5. External origin modification triggers Conflict Copy preservation & .uno:CompareDocuments
+            // 4. External origin modification triggers Conflict Copy preservation & .uno:CompareDocuments
             originModifiedMillis = 9_999_999_999L
             viewModel.onIntent(EditorIntent.MarkDocumentModified)
             viewModel.onIntent(EditorIntent.SaveToOrigin)
@@ -1353,18 +1322,6 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun macroExecutionPolicy_trustedOnlyRequiresValidSignature() {
-        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.BLOCK_ALL, SignatureState.VALID))
-        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.NONE))
-        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.UNTRUSTED_CERT))
-        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.PARTIAL))
-        assertFalse(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.INVALID))
-        assertTrue(isMacroExecutionAllowed(MacroExecutionPolicy.TRUSTED_ONLY, SignatureState.VALID))
-        assertTrue(isMacroExecutionAllowed(MacroExecutionPolicy.PROMPT_ALWAYS, SignatureState.NONE))
-        assertTrue(isMacroExecutionAllowed(MacroExecutionPolicy.PROMPT_ALWAYS, SignatureState.UNTRUSTED_CERT))
-    }
-
-    @Test
     fun droppedImageWithoutAnOpenDocument_releasesTheGrantAtOnce() = runTest {
         val docFile = tempFolder.newFile("none.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
@@ -1494,7 +1451,7 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun readOnlySession_blocksMutatingUnoJsDialogMacrosBezierAndLayers_whileAllowingReadAndClose() = runTest(testDispatcher) {
+    fun readOnlySession_blocksMutatingUnoJsDialogBezierAndLayers_whileAllowingReadAndClose() = runTest(testDispatcher) {
         val drawFile = tempFolder.newFile("locked.odg").apply { writeText("drawing") }
         val fakeLok = TestLokGateway(family = DocumentFamily.DRAW, forceReadOnly = true)
         val viewModel = newEditor(drawFile, fakeLok)
@@ -1528,18 +1485,6 @@ class EditorViewModelTest {
         assertTrue(viewModel.uiState.value.impressDrawState.layers.first().isVisible)
         assertFalse(viewModel.uiState.value.calcState.isFormulaEditing)
         assertFalse(viewModel.uiState.value.starMathState.isDirty)
-
-        // Running a macro on a read-only document is rejected even under PROMPT_ALWAYS.
-        val macro = StarBasicMacroEntry("Standard", "Mod1", "Mutate", "vnd.sun.star.script:Standard.Mod1.Mutate", "Sub Mutate")
-        viewModel.onIntent(EditorIntent.SetMacroPolicy(MacroExecutionPolicy.PROMPT_ALWAYS))
-        viewModel.sideEffects.test {
-            viewModel.onIntent(EditorIntent.ApproveAndRunMacro(macro))
-            runCurrent()
-            val err = awaitItem() as EditorSideEffect.ShowError
-            assertEquals(R.string.editor_error_macro_read_only, err.messageRes)
-            cancelAndIgnoreRemainingEvents()
-        }
-        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:RunMacro:") })
     }
 
     @Test
@@ -2163,7 +2108,6 @@ class EditorViewModelTest {
             calcState = CalcSpreadsheetState(activeAddressLabel = "Z9", isFormulaEditing = true),
             impressDrawState = ImpressDrawState(selectedSlideHashes = setOf("s1")),
             customFontFamilies = listOf("Pretendard"),
-            macroPolicy = MacroExecutionPolicy.BLOCK_ALL,
             zoomPercent = 150,
             isExporting = true,
         )
@@ -2179,7 +2123,6 @@ class EditorViewModelTest {
         assertFalse(opening.isExporting)
         // App- and window-level settings stay.
         assertEquals(listOf("Pretendard"), opening.customFontFamilies)
-        assertEquals(MacroExecutionPolicy.BLOCK_ALL, opening.macroPolicy)
         assertEquals(150, opening.zoomPercent)
     }
 

@@ -451,7 +451,7 @@ data class StarMathState(
     val isDirty: Boolean = false,
 )
 
-// --- Milestone 6: Base Studio (.odb), Security/X.509, StarBasic Macros, Vaults & WebDAV ---
+// --- Milestone 6: Base Studio (.odb), Security/X.509, Vaults & WebDAV ---
 
 data class OdbColumnSpec(
     val name: String,
@@ -519,20 +519,6 @@ data class DocumentSecurityState(
     val hasModifyPassword: Boolean = false,
     val signatureState: SignatureState = SignatureState.NONE,
     val signatures: List<X509CertificateSummary> = emptyList(),
-)
-
-enum class MacroExecutionPolicy {
-    BLOCK_ALL,
-    PROMPT_ALWAYS,
-    TRUSTED_ONLY,
-}
-
-data class StarBasicMacroEntry(
-    val library: String,
-    val module: String,
-    val macroName: String,
-    val scriptUri: String,
-    val sourcePreview: String,
 )
 
 data class DocumentTemplateItem(
