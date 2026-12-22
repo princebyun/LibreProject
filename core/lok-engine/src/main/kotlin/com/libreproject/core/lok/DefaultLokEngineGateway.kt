@@ -144,6 +144,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
         readOnly: Boolean,
         file: File,
     ): DocumentSession {
+        // Reads the whole file: done here, not on the engine thread that also draws other documents.
+        val detectedText = DelimitedTextFormat.detect(file)
         return dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             val runtimeMode = initializedMode ?: nativeBackend.initialize("", "").also {
                 initializedMode = it
@@ -163,11 +165,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             val partNames = parsed?.parts?.map { it.part.name }?.toTypedArray() ?: emptyArray()
             val partLineBlocks = parsed?.parts?.map { it.lines.joinToString("\n") }?.toTypedArray() ?: emptyArray()
 
-            val delimitedText = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                DelimitedTextFormat.detect(file)
-            } else {
-                null
-            }
+            val delimitedText = detectedText.takeIf { runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
 
             val handle = nativeBackend.openDocument(
                 sessionId = sessionId.value,

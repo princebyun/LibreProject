@@ -20,6 +20,8 @@ internal data class DelimitedTextFormat(
     val encoding: Encoding = Encoding.UTF_8,
     val hasBom: Boolean = false,
     val usesCrLf: Boolean = false,
+    /** Zero-based columns to import as text because a number would lose characters of the value. */
+    val textColumns: List<Int> = emptyList(),
 ) {
     /** [lokCode] is the engine's `rtl_TextEncoding` number (`rtl/textenc.h`). */
     enum class Encoding(val lokCode: Int, val bom: ByteArray, private vararg val charsetNames: String) {
@@ -44,10 +46,15 @@ internal data class DelimitedTextFormat(
      * until the process ends, so it must not be sent for any other document type.
      *
      * Formulas are not evaluated, and only plain numbers and ISO dates are converted: text such as
-     * `1-2` or `1E10` would otherwise come back changed when the file is saved.
+     * `1-2` or `1E10` would otherwise come back changed when the file is saved. [textColumns] keep
+     * the leading zeros of phone numbers and postal codes the same way.
      */
-    fun loadOptions(): String =
-        "${separator.code},$QUOTE_CODE,${encoding.lokCode},1,,0,false,false,true,false,false,0,false,$hasBom,false,Batch=true"
+    fun loadOptions(): String {
+        // Column number (from 1) and format, all joined by slashes.
+        val columnFormats = textColumns.joinToString("/") { "${it + 1}/$COLUMN_FORMAT_TEXT" }
+        return "${separator.code},$QUOTE_CODE,${encoding.lokCode},1,$columnFormats," +
+            "0,false,false,true,false,false,0,false,$hasBom,false,Batch=true"
+    }
 
     /**
      * Rewrites [file], which the engine saved without options (always UTF-8 with commas), in this
@@ -57,7 +64,7 @@ internal data class DelimitedTextFormat(
      * Text this encoding cannot hold is never replaced by `?`: the file then becomes UTF-8 with a BOM.
      */
     fun applyTo(file: File) {
-        if (this == DelimitedTextFormat()) return
+        if (copy(textColumns = emptyList()) == DelimitedTextFormat()) return
         try {
             rewrite(file)
         } catch (_: CharacterCodingException) {
@@ -90,10 +97,7 @@ internal data class DelimitedTextFormat(
             if (needsQuotes) writer.append(QUOTE)
             field.setLength(0)
         }
-        while (true) {
-            val next = reader.read()
-            if (next < 0) break
-            val char = next.toChar()
+        reader.forEachChar { char ->
             if (char == QUOTE) quoted = !quoted
             when {
                 quoted -> field.append(char)
@@ -115,6 +119,9 @@ internal data class DelimitedTextFormat(
         private const val QUOTE = '"'
         private const val QUOTE_CODE = QUOTE.code
         private const val SAMPLE_BYTES = 64 * 1024
+
+        /** `SC_COL_TEXT` */
+        private const val COLUMN_FORMAT_TEXT = 2
         private val TAB_EXTENSIONS = setOf("tsv", "tab")
 
         /** By importance: the first one wins when several fit equally well. */
@@ -149,11 +156,17 @@ internal data class DelimitedTextFormat(
                 else -> Charsets.ISO_8859_1
             }
             val text = String(sample, sampleCharset)
+            val separator = if (tabSeparated) '\t' else detectSeparator(text)
+            val textColumns = file.inputStream().buffered().use { input ->
+                repeat(bomEncoding?.bom?.size ?: 0) { input.read() }
+                NumberLikeTextColumns.find(input.reader(sampleCharset), separator)
+            }
             return DelimitedTextFormat(
-                separator = if (tabSeparated) '\t' else detectSeparator(text),
+                separator = separator,
                 encoding = encoding,
                 hasBom = bomEncoding != null,
                 usesCrLf = "\r\n" in text,
+                textColumns = textColumns,
             )
         }
 

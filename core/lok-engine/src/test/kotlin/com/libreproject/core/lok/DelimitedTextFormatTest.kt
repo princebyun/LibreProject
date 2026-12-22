@@ -66,6 +66,53 @@ class DelimitedTextFormatTest {
     }
 
     @Test
+    fun detect_importsOnlyColumnsAsTextWhoseValuesWouldLoseCharacters() {
+        val csv = "이름,전화,우편번호,금액,카드,국제,증감,비율,메모\r\n" +
+            "김,01012345678,06236,\"1,200\",1234567890123456,+821012345678,+5,0.5,010-1234-5678\r\n" +
+            "이,01098765432,48058,0,9876543210987654,+14155550123,-3,0.30000000000000004,10.0.0.1\r\n"
+        for (bytes in listOf(csv.toByteArray(), csv.toByteArray(cp949), utf8Bom + csv.toByteArray())) {
+            val format = DelimitedTextFormat.detect(file("contacts.csv", bytes))!!
+            assertEquals(listOf(1, 2, 4, 5), format.textColumns)
+            assertEquals("2/2/3/2/5/2/6/2", format.loadOptions().split(',')[4])
+        }
+        val utf16 = Encoding.UTF_16LE.bom + csv.toByteArray(Charsets.UTF_16LE)
+        assertEquals(listOf(1, 2, 4, 5), DelimitedTextFormat.detect(file("u16.csv", utf16))!!.textColumns)
+    }
+
+    @Test
+    fun detect_findsAPaddedNumberAnywhereInALargeFile() {
+        val rows = "100,200\n".repeat(50_000)
+        assertEquals(listOf(1), DelimitedTextFormat.detect(file("big.csv", (rows + "1,007").toByteArray()))!!.textColumns)
+        // Directly after the BOM, without a header row.
+        assertEquals(listOf(0), DelimitedTextFormat.detect(file("bom.csv", utf8Bom + "010,1\n".toByteArray()))!!.textColumns)
+    }
+
+    @Test
+    fun textColumns_followTheEnginesFieldAndNumberRules() {
+        fun columns(text: String, separator: Char = ',') = NumberLikeTextColumns.find(text.reader(), separator)
+
+        // Separators and line breaks inside quotes do not start a new column.
+        assertEquals(listOf(1), columns("\"a,b\nc\",007,1"))
+        assertEquals(listOf(1), columns("\"5\"\" 자\", \"007\",1"))
+        assertEquals(listOf(1), columns("5\" 자,007,1"))
+        assertEquals(listOf(0), columns(" 007 ,1"))
+        assertEquals(listOf(0), columns("00.5,1"))
+        assertEquals(listOf(0), columns("0,123;1", separator = ';'))
+        assertEquals(listOf(0), columns("\"1,234,567,890,123,456\",1"))
+        assertEquals(listOf(0, 2), columns("1,1,1\r1,1,00\r01,1,1"))
+
+        assertEquals(emptyList<Int>(), columns("0,0.05,-0.5,.5,100,123456789012345,007a,0 1,2026-01-02,00:30,\"0\"\"1\""))
+        assertEquals(emptyList<Int>(), columns(""))
+    }
+
+    @Test
+    fun applyTo_leavesPlainFilesUntouchedEvenWithTextColumns() {
+        val saved = file("plain.csv", "010,1\n".toByteArray()).apply { setLastModified(1_000_000L) }
+        DelimitedTextFormat(textColumns = listOf(0)).applyTo(saved)
+        assertEquals(1_000_000L, saved.lastModified())
+    }
+
+    @Test
     fun applyTo_restoresSeparatorEncodingAndLineEnds() {
         val saved = file("s.csv", "\"서울, 종로\",1;2\n\"그는 \"\"예\"\"라고\n했다\",3\n".toByteArray())
         DelimitedTextFormat(separator = ';', encoding = Encoding.WINDOWS_949, usesCrLf = true).applyTo(saved)
