@@ -65,6 +65,7 @@ class UnoContractTest {
         val NOT_IN_THE_TABLE = setOf(
             // A state the engine reports; never sent.
             UnoCommand.MODIFIED_STATUS,
+            UnoCommand.STATE_TABLE_CELL,
             // Run by the chart's own controller, not by an application shell; never sent (UnoCommandPolicy).
             UnoCommand.CHART_DIAGRAM_TYPE,
             UnoCommand.CHART_DATA_RANGES,

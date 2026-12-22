@@ -163,7 +163,15 @@ data class SelectionOverlayState(
     val cellAutoFillArea: TwipRect? = null,
     val graphicSelection: GraphicSelectionState? = null,
     val searchHighlightRects: List<TwipRect> = emptyList(),
-)
+) {
+    val hasTextSelection: Boolean get() = textSelectionRects.isNotEmpty()
+
+    /**
+     * Impress / Draw: a shape is selected or its text is being edited. With neither, the engine
+     * would apply a text attribute to the document's defaults instead.
+     */
+    val hasTextFormatTarget: Boolean get() = graphicSelection != null || isCaretVisible || hasTextSelection
+}
 
 data class CellCursorState(
     val bounds: TwipRect,
@@ -221,6 +229,18 @@ enum class TextAlignment {
     JUSTIFY,
 }
 
+enum class LineSpacing(val command: UnoCommand) {
+    SINGLE(UnoCommand.SPACE_PARA_1),
+    ONE_AND_HALF(UnoCommand.SPACE_PARA_15),
+    DOUBLE(UnoCommand.SPACE_PARA_2),
+}
+
+/** Words and characters of the selection, or of the whole document when nothing is selected. */
+data class WordCount(val words: Int, val characters: Int, val isSelection: Boolean)
+
+/** Sum and average of the selected cells as the engine formats them; no average without numbers. */
+data class CalcSelectionSummary(val sum: String, val average: String?)
+
 data class FormattingToolbarState(
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
@@ -233,6 +253,12 @@ data class FormattingToolbarState(
     val alignment: TextAlignment = TextAlignment.LEFT,
     val isBulletedList: Boolean = false,
     val isNumberedList: Boolean = false,
+    /** Colors as `0xRRGGBB`; null is automatic (text) or none (highlight, cell). */
+    val fontColorRgb: Int? = null,
+    val highlightRgb: Int? = null,
+    val cellBackgroundRgb: Int? = null,
+    /** Null for any spacing other than the three offered. */
+    val lineSpacing: LineSpacing? = null,
 )
 
 enum class InspectorDeckType {
@@ -316,6 +342,7 @@ data class CalcSpreadsheetState(
     val namedRanges: List<String> = DEFAULT_NAMED_RANGES,
     val columnWidthsTwips: Map<Int, Long> = emptyMap(),
     val rowHeightsTwips: Map<Int, Long> = emptyMap(),
+    val selectionSummary: CalcSelectionSummary? = null,
 ) {
     fun withFrozenPanes(columns: Int, rows: Int): CalcSpreadsheetState = copy(
         isFrozenPanes = columns > 0 || rows > 0,

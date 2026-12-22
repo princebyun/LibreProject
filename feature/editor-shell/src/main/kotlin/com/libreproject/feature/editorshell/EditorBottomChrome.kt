@@ -101,12 +101,14 @@ internal fun EditorBottomChrome(
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
                     onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
                     isGraphicRotateMode = uiState.isGraphicRotateMode,
+                    canFormatText = uiState.selectionOverlay.hasTextFormatTarget,
                     onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
                 )
             } else if (!isMath && !readySession.isReadOnly) {
                 HorizontalDivider()
                 WriterFormattingBar(
                     formattingState = uiState.formattingState,
+                    hasTextSelection = uiState.selectionOverlay.hasTextSelection,
                     isReadOnly = readySession.isReadOnly,
                     onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
                     customFontFamilies = uiState.customFontFamilies,
@@ -141,6 +143,9 @@ internal fun EditorBottomChrome(
                     onSetTabColor = { idx, hex -> onIntent(EditorIntent.SetCalcSheetTabColor(idx, hex)) },
                     onToggleProtectSheet = { idx -> onIntent(EditorIntent.ToggleCalcSheetProtection(idx)) },
                     onDeleteSheet = { idx -> onIntent(EditorIntent.DeleteCalcSheet(idx)) },
+                    // A single cell already shows its value in the formula bar.
+                    selectionSummary = uiState.calcState.selectionSummary
+                        ?.takeIf { uiState.selectionOverlay.cellSelectionArea != null },
                 )
             }
             isImpressOrDraw && isCompact -> {
@@ -169,6 +174,7 @@ internal fun EditorBottomChrome(
                     parts = session.parts,
                     currentPartIndex = session.currentPartIndex,
                     onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                    wordCount = uiState.wordCount,
                 )
             }
         }

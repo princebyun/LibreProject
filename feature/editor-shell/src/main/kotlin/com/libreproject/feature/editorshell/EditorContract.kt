@@ -29,6 +29,7 @@ import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.core.model.WordCount
 
 @Immutable
 data class EditorUiState(
@@ -46,6 +47,8 @@ data class EditorUiState(
     val impressDrawState: ImpressDrawState = ImpressDrawState(),
     val starMathState: StarMathState = StarMathState(),
     val zoomPercent: Int = 100,
+    /** Writer only, once the engine reported it. */
+    val wordCount: WordCount? = null,
     val activeInspectorSheet: InspectorDeckType? = null,
     val activeModalJsDialog: JsDialogPayload? = null,
     val activePopupJsDialog: JsDialogPayload? = null,

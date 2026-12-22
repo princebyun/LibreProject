@@ -18,9 +18,11 @@ import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.outlined.FormatAlignJustify
 import androidx.compose.material.icons.outlined.FormatBold
+import androidx.compose.material.icons.outlined.FormatColorText
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.FormatStrikethrough
@@ -70,6 +72,7 @@ fun WriterFormattingBar(
     modifier: Modifier = Modifier,
     /** The user's imported fonts (Font vault), listed under the standard families. */
     customFontFamilies: List<String> = emptyList(),
+    hasTextSelection: Boolean = false,
 ) {
     val editable = !isReadOnly
 
@@ -146,6 +149,27 @@ fun WriterFormattingBar(
                 contentDescription = stringResource(R.string.suite_fmt_strikeout),
                 onToggle = { onExecuteUno(UnoCommand.STRIKEOUT, emptyMap()) },
             )
+            FormattingColorButton(
+                command = UnoCommand.CHAR_COLOR,
+                icon = Icons.Outlined.FormatColorText,
+                contentDescription = stringResource(R.string.suite_fmt_font_color),
+                noColorLabel = stringResource(R.string.suite_fmt_font_color_auto),
+                swatches = ColorPalettes.TEXT,
+                currentRgb = formattingState.fontColorRgb,
+                enabled = editable,
+                onExecuteUno = onExecuteUno,
+            )
+            // Only with a selection: see UnoCommand.CHAR_BACK_COLOR.
+            FormattingColorButton(
+                command = UnoCommand.CHAR_BACK_COLOR,
+                icon = Icons.Outlined.BorderColor,
+                contentDescription = stringResource(R.string.suite_fmt_highlight),
+                noColorLabel = stringResource(R.string.suite_fmt_color_none),
+                swatches = ColorPalettes.BACKGROUND,
+                currentRgb = formattingState.highlightRgb,
+                enabled = editable && hasTextSelection,
+                onExecuteUno = onExecuteUno,
+            )
 
             ToolbarSectionDivider()
 
@@ -177,6 +201,11 @@ fun WriterFormattingBar(
                 icon = Icons.Outlined.FormatAlignJustify,
                 contentDescription = stringResource(R.string.suite_fmt_align_justify),
                 onToggle = { onExecuteUno(UnoCommand.JUSTIFY_PARA, emptyMap()) },
+            )
+            LineSpacingButton(
+                current = formattingState.lineSpacing,
+                enabled = editable,
+                onExecuteUno = onExecuteUno,
             )
 
             ToolbarSectionDivider()

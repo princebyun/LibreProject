@@ -17,6 +17,8 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FormatAlignCenter
 import androidx.compose.material.icons.outlined.FormatBold
+import androidx.compose.material.icons.outlined.FormatColorFill
+import androidx.compose.material.icons.outlined.FormatColorText
 import androidx.compose.material.icons.outlined.FormatItalic
 import androidx.compose.material.icons.outlined.FormatStrikethrough
 import androidx.compose.material.icons.outlined.FormatUnderlined
@@ -54,7 +56,9 @@ import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.ColorPalettes
 import com.libreproject.feature.suite.FontFamilyAndSizeSelectors
+import com.libreproject.feature.suite.FormattingColorButton
 import com.libreproject.feature.suite.FormattingToggleButton
 import com.libreproject.feature.suite.R
 import com.libreproject.feature.suite.ToolbarSectionDivider
@@ -154,6 +158,26 @@ fun CalcToolbarStrip(
                 icon = Icons.Outlined.FormatStrikethrough,
                 contentDescription = stringResource(R.string.suite_fmt_strikeout),
                 onToggle = { onExecuteUno(UnoCommand.STRIKEOUT, emptyMap()) },
+            )
+            FormattingColorButton(
+                command = UnoCommand.CHAR_COLOR,
+                icon = Icons.Outlined.FormatColorText,
+                contentDescription = stringResource(R.string.suite_fmt_font_color),
+                noColorLabel = stringResource(R.string.suite_fmt_font_color_auto),
+                swatches = ColorPalettes.TEXT,
+                currentRgb = formattingState.fontColorRgb,
+                enabled = editable,
+                onExecuteUno = onExecuteUno,
+            )
+            FormattingColorButton(
+                command = UnoCommand.CALC_BACKGROUND_COLOR,
+                icon = Icons.Outlined.FormatColorFill,
+                contentDescription = stringResource(R.string.suite_calc_cell_background),
+                noColorLabel = stringResource(R.string.suite_fmt_color_none),
+                swatches = ColorPalettes.BACKGROUND,
+                currentRgb = formattingState.cellBackgroundRgb,
+                enabled = editable,
+                onExecuteUno = onExecuteUno,
             )
 
             ToolbarSectionDivider()

@@ -123,12 +123,14 @@ internal fun EditorAdaptiveWorkspace(
                     onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
                     onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
                     isGraphicRotateMode = uiState.isGraphicRotateMode,
+                    canFormatText = uiState.selectionOverlay.hasTextFormatTarget,
                     onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
                 )
                 HorizontalDivider()
             } else if (!isMath && !session.isReadOnly && showRibbon) {
                 WriterFormattingBar(
                     formattingState = uiState.formattingState,
+                    hasTextSelection = uiState.selectionOverlay.hasTextSelection,
                     isReadOnly = session.isReadOnly,
                     onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
                     customFontFamilies = uiState.customFontFamilies,

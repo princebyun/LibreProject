@@ -3,7 +3,6 @@ package com.libreproject.feature.suite.calc
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -51,19 +49,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
+import com.libreproject.core.model.CalcSelectionSummary
 import com.libreproject.core.model.DocumentPart
+import com.libreproject.feature.suite.ColorPalettes
+import com.libreproject.feature.suite.ColorSwatchGrid
 import com.libreproject.feature.suite.R
-
-private val SHEET_TAB_COLOR_SWATCHES = listOf(
-    "#D32F2F",
-    "#F57C00",
-    "#FBC02D",
-    "#388E3C",
-    "#00796B",
-    "#1976D2",
-    "#512DA8",
-    "#C2185B",
-)
 
 /**
  * Full Calc bottom sheet tab bar supporting sheet switching, creation, rename, duplicate,
@@ -84,6 +74,8 @@ fun CalcSheetTabBar(
     onToggleProtectSheet: (Int) -> Unit,
     onDeleteSheet: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Sum and average of the selected cells, at the end of the bar. */
+    selectionSummary: CalcSelectionSummary? = null,
 ) {
     var menuSheetIndex by remember { mutableStateOf<Int?>(null) }
     var renameTargetPart by remember { mutableStateOf<DocumentPart?>(null) }
@@ -294,6 +286,7 @@ fun CalcSheetTabBar(
                     }
                 }
             }
+            if (selectionSummary != null) SelectionSummaryText(selectionSummary)
         }
     }
 
@@ -354,6 +347,25 @@ fun CalcSheetTabBar(
     }
 }
 
+/** Two short lines, so the tabs keep most of a phone's width and the bar its height. */
+@Composable
+private fun SelectionSummaryText(summary: CalcSelectionSummary) {
+    Column(horizontalAlignment = Alignment.End, modifier = Modifier.widthIn(max = 140.dp)) {
+        listOfNotNull(
+            stringResource(R.string.suite_calc_selection_sum, summary.sum),
+            summary.average?.let { stringResource(R.string.suite_calc_selection_average, it) },
+        ).forEach { line ->
+            Text(
+                text = line,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun SheetNameInputDialog(
     initialName: String,
@@ -401,32 +413,12 @@ private fun SheetTabColorDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.suite_calc_sheet_color_dialog_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
-                SHEET_TAB_COLOR_SWATCHES.chunked(4).forEach { rowHexes ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        rowHexes.forEach { hex ->
-                            val isSelected = hex.equals(currentColorHex, ignoreCase = true)
-                            Surface(
-                                shape = CircleShape,
-                                color = parseSheetHexColor(hex),
-                                border = BorderStroke(
-                                    width = if (isSelected) 3.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clickable(onClick = { onSelectColor(hex) }),
-                            ) {}
-                        }
-                    }
-                }
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                ColorSwatchGrid(
+                    swatches = ColorPalettes.SHEET_TAB,
+                    selectedRgb = currentColorHex?.trim()?.removePrefix("#")?.toIntOrNull(16),
+                    onSelect = { rgb -> onSelectColor("#" + rgb.toString(16).uppercase().padStart(6, '0')) },
+                )
             }
         },
         confirmButton = {

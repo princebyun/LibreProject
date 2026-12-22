@@ -6,6 +6,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
+import com.libreproject.core.model.LineSpacing
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.UnoCommand
@@ -152,6 +153,10 @@ internal object EditorLokEventReducer {
             UnoCommand.CALC_AUTO_FILTER -> current.copy(
                 calcState = current.calcState.copy(isAutoFilterActive = boolVal),
             )
+            UnoCommand.STATE_WORD_COUNT -> current.copy(wordCount = EngineStatusText.wordCount(trimmed))
+            UnoCommand.STATE_TABLE_CELL -> current.copy(
+                calcState = current.calcState.copy(selectionSummary = EngineStatusText.calcSummary(trimmed)),
+            )
             UnoCommand.CALC_FREEZE_PANES -> current.copy(
                 calcState = if (boolVal) {
                     current.calcState.copy(isFrozenPanes = true)
@@ -219,6 +224,18 @@ internal object EditorLokEventReducer {
             UnoCommand.JUSTIFY_PARA -> if (boolVal) fmt.copy(alignment = TextAlignment.JUSTIFY) else fmt
             UnoCommand.DEFAULT_BULLET -> fmt.copy(isBulletedList = boolVal)
             UnoCommand.DEFAULT_NUMBERING -> fmt.copy(isNumberedList = boolVal)
+            UnoCommand.CHAR_COLOR -> fmt.copy(fontColorRgb = EngineStatusText.rgb(trimmed))
+            UnoCommand.CHAR_BACK_COLOR -> fmt.copy(highlightRgb = EngineStatusText.rgb(trimmed))
+            UnoCommand.CALC_BACKGROUND_COLOR -> fmt.copy(cellBackgroundRgb = EngineStatusText.rgb(trimmed))
+            LineSpacing.SINGLE.command, LineSpacing.ONE_AND_HALF.command, LineSpacing.DOUBLE.command -> {
+                val spacing = LineSpacing.entries.first { it.command == command }
+                when {
+                    boolVal -> fmt.copy(lineSpacing = spacing)
+                    // Each spacing reports on its own: "off" only counts for the one shown.
+                    fmt.lineSpacing == spacing -> fmt.copy(lineSpacing = null)
+                    else -> fmt
+                }
+            }
             else -> fmt
         }
     }

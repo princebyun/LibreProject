@@ -13,12 +13,28 @@ value class UnoCommand(val command: String) {
         val CENTER_PARA = UnoCommand(".uno:CenterPara")
         val RIGHT_PARA = UnoCommand(".uno:RightPara")
         val JUSTIFY_PARA = UnoCommand(".uno:JustifyPara")
+        /** Text color. The three color commands take an RGB value, or -1 for automatic / no color. */
+        val CHAR_COLOR = UnoCommand(".uno:Color")
+        /**
+         * Highlight behind text. Writer needs a selection: without one the engine switches to its
+         * paint-can mode, which colors whatever is selected next.
+         */
+        val CHAR_BACK_COLOR = UnoCommand(".uno:CharBackColor")
+        /** Cell background (in Writer the same command colors the whole paragraph). */
+        val CALC_BACKGROUND_COLOR = UnoCommand(".uno:BackgroundColor")
+        val SPACE_PARA_1 = UnoCommand(".uno:SpacePara1")
+        val SPACE_PARA_15 = UnoCommand(".uno:SpacePara15")
+        val SPACE_PARA_2 = UnoCommand(".uno:SpacePara2")
         val DEFAULT_BULLET = UnoCommand(".uno:DefaultBullet")
         val DEFAULT_NUMBERING = UnoCommand(".uno:DefaultNumbering")
         val UNDO = UnoCommand(".uno:Undo")
         val REDO = UnoCommand(".uno:Redo")
         val SAVE = UnoCommand(".uno:Save")
         val MODIFIED_STATUS = UnoCommand(".uno:ModifiedStatus")
+        /** Word and character count the engine reports; never sent. */
+        val STATE_WORD_COUNT = UnoCommand(".uno:StateWordCount")
+        /** Average and sum of the selected cells the engine reports; never sent. */
+        val STATE_TABLE_CELL = UnoCommand(".uno:StateTableCell")
         val TRACK_CHANGES = UnoCommand(".uno:TrackChanges")
         val SHOW_TRACKED_CHANGES = UnoCommand(".uno:ShowTrackedChanges")
         val ACCEPT_TRACKED_CHANGE = UnoCommand(".uno:AcceptTrackedChange")

@@ -12,6 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.BorderColor
+import androidx.compose.material.icons.outlined.FormatColorText
 import androidx.compose.material.icons.outlined.Functions
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -44,6 +46,9 @@ import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.ColorPalettes
+import com.libreproject.feature.suite.FormattingColorButton
+import com.libreproject.feature.suite.LineSpacingButton
 import com.libreproject.feature.suite.R
 
 /**
@@ -63,6 +68,8 @@ fun DrawShapeToolbarStrip(
     modifier: Modifier = Modifier,
     isGraphicRotateMode: Boolean = false,
     onToggleRotateMode: () -> Unit = {},
+    /** A shape or its text is selected, so text attributes have something to apply to. */
+    canFormatText: Boolean = false,
 ) {
     var alignMenuOpen by remember { mutableStateOf(false) }
 
@@ -105,6 +112,32 @@ fun DrawShapeToolbarStrip(
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = stringResource(R.string.suite_fmt_redo))
             }
+
+            FormattingColorButton(
+                command = UnoCommand.CHAR_COLOR,
+                icon = Icons.Outlined.FormatColorText,
+                contentDescription = stringResource(R.string.suite_fmt_font_color),
+                noColorLabel = stringResource(R.string.suite_fmt_font_color_auto),
+                swatches = ColorPalettes.TEXT,
+                currentRgb = formattingState.fontColorRgb,
+                enabled = !isReadOnly && canFormatText,
+                onExecuteUno = onExecuteUno,
+            )
+            FormattingColorButton(
+                command = UnoCommand.CHAR_BACK_COLOR,
+                icon = Icons.Outlined.BorderColor,
+                contentDescription = stringResource(R.string.suite_fmt_highlight),
+                noColorLabel = stringResource(R.string.suite_fmt_color_none),
+                swatches = ColorPalettes.BACKGROUND,
+                currentRgb = formattingState.highlightRgb,
+                enabled = !isReadOnly && canFormatText,
+                onExecuteUno = onExecuteUno,
+            )
+            LineSpacingButton(
+                current = formattingState.lineSpacing,
+                enabled = !isReadOnly && canFormatText,
+                onExecuteUno = onExecuteUno,
+            )
 
             AssistChip(
                 onClick = { onExecuteUno(UnoCommand.DRAW_INSERT_RECT, emptyMap()) },
