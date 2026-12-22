@@ -2,6 +2,7 @@ package com.libreproject.core.lok
 
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
+import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
 import java.util.concurrent.ConcurrentHashMap
@@ -64,4 +65,14 @@ internal data class LokSessionRecord(
         closed = true
         return nativeHandle
     }
+
+    /** Tells the app the size, the parts and the current part as they are now. */
+    fun sizeOrPartsEvent(sessionId: SessionId, viewId: ViewId = ViewId(0)) =
+        LokCallbackEvent.DocumentSizeOrPartsChanged(
+            sessionId = sessionId,
+            viewId = viewId,
+            sizeTwips = sizeTwips,
+            currentPart = currentPartIndex,
+            parts = parts,
+        )
 }

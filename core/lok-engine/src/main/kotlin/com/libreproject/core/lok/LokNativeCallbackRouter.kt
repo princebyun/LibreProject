@@ -62,15 +62,7 @@ internal class LokNativeCallbackRouter(
                 if (parts.size >= 2 && record != null) {
                     val newSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(parts[0]), Twip(parts[1]))
                     record.sizeTwips = newSize
-                    emit(
-                        LokCallbackEvent.DocumentSizeOrPartsChanged(
-                            sessionId = sessionId,
-                            viewId = viewId,
-                            sizeTwips = newSize,
-                            currentPart = record.currentPartIndex,
-                            parts = record.parts,
-                        ),
-                    )
+                    emit(record.sizeOrPartsEvent(sessionId, viewId))
                 }
             }
             LokCallbackType.SET_PART -> {
@@ -78,15 +70,7 @@ internal class LokNativeCallbackRouter(
                 if (partIdx != null && record != null) {
                     val bounded = partIdx.coerceIn(0, (record.parts.size - 1).coerceAtLeast(0))
                     record.currentPartIndex = bounded
-                    emit(
-                        LokCallbackEvent.DocumentSizeOrPartsChanged(
-                            sessionId = sessionId,
-                            viewId = viewId,
-                            sizeTwips = record.sizeTwips,
-                            currentPart = bounded,
-                            parts = record.parts,
-                        ),
-                    )
+                    emit(record.sizeOrPartsEvent(sessionId, viewId))
                 }
             }
             LokCallbackType.UNO_COMMAND_RESULT -> {

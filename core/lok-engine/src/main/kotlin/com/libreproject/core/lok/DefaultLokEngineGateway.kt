@@ -47,13 +47,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         .filter { it.value.isOpen }
         .flatMap { (sessionId, record) ->
             listOf(
-                LokCallbackEvent.DocumentSizeOrPartsChanged(
-                    sessionId = sessionId,
-                    viewId = ViewId(0),
-                    sizeTwips = record.sizeTwips,
-                    currentPart = record.currentPartIndex,
-                    parts = record.parts,
-                ),
+                record.sizeOrPartsEvent(sessionId),
                 LokCallbackEvent.InvalidateTiles(
                     sessionId = sessionId,
                     viewId = ViewId(0),
@@ -256,10 +250,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
 
         // The full engine knows the real laid-out size; the parser's size is only an estimate.
-        val sizeTwips = nativeBackend.getDocumentSizeTwips(handle)
-            ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-            ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
-            ?: loaded.fallbackSize
+        val sizeTwips = readDocumentSize(handle) ?: loaded.fallbackSize
 
         val effectiveReadOnly = readOnly ||
             runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
@@ -355,9 +346,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         // The old view stays until the new one is loaded, so a failure leaves something to show.
         val handle = openFormulaView(sessionId, record.workingFilePath, formula)
         nativeBackend.closeDocument(record.replaceFormulaView(handle, formula))
-        nativeBackend.getDocumentSizeTwips(handle)
-            ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-            ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+        readDocumentSize(handle)?.let { record.sizeTwips = it }
         return true
     }
 
@@ -411,9 +400,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             record.currentPartIndex = boundedIndex
             nativeBackend.setPart(record.docHandle, boundedIndex)
             if (partChanged && initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                nativeBackend.getDocumentSizeTwips(record.docHandle)
-                    ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-                    ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+                readDocumentSize(record.docHandle)?.let { record.sizeTwips = it }
             }
             // Calc may omit a fresh CELL_CURSOR callback when switching sheets (e.g. identical A1
             // geometry deduplicated by LOK's callback flush handler); query the active cell cursor directly.
@@ -427,15 +414,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 }
             }
         }
-        emitEvent(
-            LokCallbackEvent.DocumentSizeOrPartsChanged(
-                sessionId = sessionId,
-                viewId = ViewId(0),
-                sizeTwips = record.sizeTwips,
-                currentPart = boundedIndex,
-                parts = record.parts,
-            ),
-        )
+        emitEvent(record.sizeOrPartsEvent(sessionId))
         emitEvent(
             LokCallbackEvent.InvalidateTiles(
                 sessionId = sessionId,
@@ -510,15 +489,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 tileTwipHeight = tileTwipHeight,
             )
             if (record.family == DocumentFamily.CALC) {
-                nativeBackend.getDocumentSizeTwips(record.docHandle)
-                    ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-                    ?.let { dims ->
-                        val nextSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(dims[0]), Twip(dims[1]))
-                        if (nextSize != record.sizeTwips) {
-                            record.sizeTwips = nextSize
-                            sizeChanged = true
-                        }
-                    }
+                sizeChanged = rereadDocumentSize(record)
                 if (record.selectionReducers[ViewId(0)]?.currentState()?.cellCursor != null) {
                     refreshedCellCursorPayload = nativeBackend.getCommandValues(
                         record.docHandle,
@@ -528,15 +499,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             }
         }
         if (sizeChanged) {
-            emitEvent(
-                LokCallbackEvent.DocumentSizeOrPartsChanged(
-                    sessionId = sessionId,
-                    viewId = ViewId(0),
-                    sizeTwips = record.sizeTwips,
-                    currentPart = record.currentPartIndex,
-                    parts = record.parts,
-                ),
-            )
+            emitEvent(record.sizeOrPartsEvent(sessionId))
         }
         refreshedCellCursorPayload?.let { payload ->
             callbackRouter.route(
@@ -573,28 +536,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
                         record.docHandle,
                         "$VIEW_ROW_COLUMN_HEADERS_COMMAND?x=$x&y=$y&width=$w&height=$h",
                     )
-                    nativeBackend.getDocumentSizeTwips(record.docHandle)
-                        ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-                        ?.let { dims ->
-                            val nextSize = TwipRect(Twip.ZERO, Twip.ZERO, Twip(dims[0]), Twip(dims[1]))
-                            if (nextSize != record.sizeTwips) {
-                                record.sizeTwips = nextSize
-                                sizeExpanded = true
-                            }
-                        }
+                    sizeExpanded = rereadDocumentSize(record)
                 }
             }
         }
         if (sizeExpanded) {
-            emitEvent(
-                LokCallbackEvent.DocumentSizeOrPartsChanged(
-                    sessionId = sessionId,
-                    viewId = ViewId(0),
-                    sizeTwips = record.sizeTwips,
-                    currentPart = record.currentPartIndex,
-                    parts = record.parts,
-                ),
-            )
+            emitEvent(record.sizeOrPartsEvent(sessionId))
         }
     }
 
@@ -674,9 +621,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             .takeIf { it >= 0 }
             ?.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
             ?: record.currentPartIndex.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
-        nativeBackend.getDocumentSizeTwips(docHandle)
-            ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-            ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+        readDocumentSize(docHandle)?.let { record.sizeTwips = it }
         synchronized(record.partsLock) {
             if (refreshed == record.parts && newCurrent == record.currentPartIndex) return false
             record.parts = refreshed
@@ -685,16 +630,21 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
     }
 
+    /** The laid-out size the engine reports, or `null` when it has none yet. Engine thread only. */
+    private fun readDocumentSize(docHandle: Long): TwipRect? = nativeBackend.getDocumentSizeTwips(docHandle)
+        ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+        ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+
+    /** Updates [record]'s size; `true` when it changed. Engine thread only. */
+    private fun rereadDocumentSize(record: LokSessionRecord): Boolean {
+        val size = readDocumentSize(record.docHandle)?.takeIf { it != record.sizeTwips } ?: return false
+        record.sizeTwips = size
+        return true
+    }
+
+    /** Also repaints the whole part: for a changed part list only, never for a mere size change. */
     private fun emitPartsChanged(sessionId: SessionId, viewId: ViewId, record: LokSessionRecord) {
-        emitEvent(
-            LokCallbackEvent.DocumentSizeOrPartsChanged(
-                sessionId = sessionId,
-                viewId = viewId,
-                sizeTwips = record.sizeTwips,
-                currentPart = record.currentPartIndex,
-                parts = record.parts,
-            ),
-        )
+        emitEvent(record.sizeOrPartsEvent(sessionId, viewId))
         emitEvent(
             LokCallbackEvent.InvalidateTiles(
                 sessionId = sessionId,
