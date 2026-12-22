@@ -28,7 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FontDownload
@@ -75,7 +74,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
@@ -87,6 +89,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.KeptCopy
 import com.libreproject.core.model.RecentDocument
 import kotlinx.coroutines.launch
 
@@ -238,6 +241,9 @@ fun HomeRoute(
             is HomeSideEffect.AppDocumentRemovalFailed -> {
                 show(context.getString(R.string.home_app_document_removal_failed, effect.detail))
             }
+            is HomeSideEffect.VersionRestored -> {
+                show(context.getString(R.string.home_version_restored, effect.documentName))
+            }
             is HomeSideEffect.ShowInfoMessage -> {
                 show(context.getString(R.string.home_vault_notice_imported, effect.label))
             }
@@ -250,11 +256,31 @@ fun HomeRoute(
         }
     }
 
+    // An editor window that was closed meanwhile may have left a copy.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onIntent(HomeIntent.RefreshKeptCopies) }
+
+    /** Lets the user pick where the file at [uri], which only the app can reach, goes. */
+    fun pickTargetFor(uri: DocumentUri, displayName: String, mimeType: String, family: DocumentFamily) {
+        unlessOpen(uri) {
+            pendingAppDocumentMove = uri.raw
+            moveAppDocumentLauncher.launch(
+                CreateSafDocumentRequest(family = family, format = null, mimeType = mimeType, suggestedFileName = displayName),
+            )
+        }
+    }
+
     HomeScreen(
         uiState = uiState,
         widthSizeClass = widthSizeClass,
         snackbarHostState = snackbarHostState,
-        onIntent = viewModel::onIntent,
+        onIntent = { intent ->
+            // An open window would save its own content over the restored version.
+            if (intent is HomeIntent.RestoreVersion) {
+                unlessOpen(intent.document.uri) { viewModel.onIntent(intent) }
+            } else {
+                viewModel.onIntent(intent)
+            }
+        },
         onRequestImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
         onRequestImportFont = { importFontLauncher.launch(arrayOf("*/*")) },
         onRequestCreateAtSaf = { family, format, titleBase ->
@@ -272,20 +298,18 @@ fun HomeRoute(
             createSafDocumentLauncher.launch(request)
         },
         onRequestMoveAppDocument = { document ->
-            unlessOpen(document.uri) {
-                pendingAppDocumentMove = document.uri.raw
-                moveAppDocumentLauncher.launch(
-                    CreateSafDocumentRequest(
-                        family = document.family,
-                        format = null,
-                        mimeType = document.mimeType,
-                        suggestedFileName = document.displayName,
-                    ),
-                )
-            }
+            pickTargetFor(document.uri, document.displayName, document.mimeType, document.family)
         },
-        onRequestDeleteAppDocument = { document ->
-            unlessOpen(document.uri) { viewModel.onIntent(HomeIntent.DeleteAppDocument(document.uri)) }
+        onRequestDeleteAppDocument = { uri ->
+            unlessOpen(uri) { viewModel.onIntent(HomeIntent.DeleteAppDocument(uri)) }
+        },
+        onRequestMoveKeptCopy = { copy ->
+            pickTargetFor(
+                uri = copy.uri,
+                displayName = copy.originalName,
+                mimeType = OfficeFormats.mimeTypeForExtension(copy.originalName.substringAfterLast('.', "")),
+                family = copy.family ?: DocumentFamily.BASE,
+            )
         },
     )
 }
@@ -301,7 +325,8 @@ fun HomeScreen(
     onRequestImportFont: () -> Unit = {},
     onRequestCreateAtSaf: (DocumentFamily, ExportFormat?, String) -> Unit = { _, _, _ -> },
     onRequestMoveAppDocument: (RecentDocument) -> Unit = {},
-    onRequestDeleteAppDocument: (RecentDocument) -> Unit = {},
+    onRequestDeleteAppDocument: (DocumentUri) -> Unit = {},
+    onRequestMoveKeptCopy: (KeptCopy) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pendingCreateFamily by remember { mutableStateOf<DocumentFamily?>(null) }
@@ -469,6 +494,15 @@ fun HomeScreen(
                         }
                     }
 
+                    if (uiState.keptCopies.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            KeptCopiesNotice(
+                                count = uiState.keptCopies.size,
+                                onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.KEPT_COPIES)) },
+                            )
+                        }
+                    }
+
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
                             Text(
@@ -497,6 +531,7 @@ fun HomeScreen(
                                 document = doc,
                                 onClick = { onIntent(HomeIntent.OpenDocument(doc.uri, doc.family)) },
                                 onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
+                                onShowHistory = { onIntent(HomeIntent.OpenHistory(doc)) },
                                 onRemove = {
                                     if (doc.isStoredInApp) {
                                         pendingRemoval = doc
@@ -538,7 +573,26 @@ fun HomeScreen(
             onScheduleSync = { onIntent(HomeIntent.TriggerWebDavSync(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
         )
+        HomeVaultSheet.KEPT_COPIES -> KeptCopiesSheet(
+            copies = uiState.keptCopies,
+            onOpen = { copy ->
+                onIntent(HomeIntent.OpenVaultSheet(null))
+                onIntent(HomeIntent.OpenDocument(copy.uri, copy.family))
+            },
+            onMoveToDevice = onRequestMoveKeptCopy,
+            onDelete = { onRequestDeleteAppDocument(it.uri) },
+            onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
+        )
         null -> Unit
+    }
+
+    uiState.openHistory?.let { history ->
+        DocumentHistorySheet(
+            history = history,
+            onOpenAsCopy = { onIntent(HomeIntent.OpenVersionAsCopy(history.document, it)) },
+            onRestore = { onIntent(HomeIntent.RestoreVersion(history.document, it)) },
+            onDismiss = { onIntent(HomeIntent.CloseHistory) },
+        )
     }
 
     pendingCreateFamily?.let { family ->
@@ -566,7 +620,7 @@ fun HomeScreen(
             },
             onDelete = {
                 pendingRemoval = null
-                onRequestDeleteAppDocument(document)
+                onRequestDeleteAppDocument(document.uri)
             },
             onDismiss = { pendingRemoval = null },
         )
@@ -771,6 +825,7 @@ private fun RecentDocumentCard(
     document: RecentDocument,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
+    onShowHistory: () -> Unit,
     onRemove: () -> Unit,
 ) {
     OutlinedCard(
@@ -833,12 +888,9 @@ private fun RecentDocumentCard(
                     },
                 )
             }
-            IconButton(onClick = onRemove) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = stringResource(R.string.home_action_remove_recent),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            OverflowMenu(contentDescription = stringResource(R.string.home_action_more, document.displayName)) {
+                Item(R.string.home_action_history, onShowHistory)
+                Item(R.string.home_action_remove_recent, onRemove)
             }
         }
     }

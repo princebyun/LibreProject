@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import android.provider.DocumentsContract
+import com.libreproject.core.model.KeptCopyKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,7 +63,7 @@ class SafeOriginWriterTest {
         val backupDir = tempFolder.newFolder("backups")
         val target = FileBackedTarget(origin)
 
-        SafeOriginWriter.write(source, target, backupDir)
+        write(source, target, backupDir)
 
         assertEquals("new", origin.readText())
         assertEquals(1, target.channelOpens)
@@ -76,7 +77,7 @@ class SafeOriginWriterTest {
         val source = tempFolder.newFile("working.docx").apply { writeText("fresh-bytes-v2") }
         val target = FileBackedTarget(origin, rwSupported = false)
 
-        SafeOriginWriter.write(source, target, tempFolder.newFolder("backups"))
+        write(source, target, tempFolder.newFolder("backups"))
 
         assertEquals("fresh-bytes-v2", origin.readText())
         assertEquals(1, target.truncatingOpens)
@@ -91,7 +92,7 @@ class SafeOriginWriterTest {
         val target = FileBackedTarget(origin, rwSupported = false, failFirstTruncatingWriteAfterBytes = 4)
 
         try {
-            SafeOriginWriter.write(source, target, backupDir)
+            write(source, target, backupDir)
             fail("write must propagate the I/O failure")
         } catch (e: IOException) {
             assertEquals("ENOSPC", e.message)
@@ -108,7 +109,7 @@ class SafeOriginWriterTest {
         val target = FileBackedTarget(origin, corruptAndFailFirstChannel = true)
 
         try {
-            SafeOriginWriter.write(source, target, tempFolder.newFolder("backups"))
+            write(source, target, tempFolder.newFolder("backups"))
             fail("write must propagate the channel failure")
         } catch (_: Throwable) {
             // expected
@@ -124,7 +125,7 @@ class SafeOriginWriterTest {
         val target = FileBackedTarget(origin)
 
         try {
-            SafeOriginWriter.write(source, target, tempFolder.newFolder("backups"))
+            write(source, target, tempFolder.newFolder("backups"))
             fail("empty working copy must be rejected")
         } catch (_: IOException) {
             // expected
@@ -140,7 +141,7 @@ class SafeOriginWriterTest {
         val target = FileBackedTarget(origin)
 
         try {
-            SafeOriginWriter.write(File(tempFolder.root, "missing.odt"), target, tempFolder.newFolder("backups"))
+            write(File(tempFolder.root, "missing.odt"), target, tempFolder.newFolder("backups"))
             fail("missing working copy must be rejected")
         } catch (_: IOException) {
             // expected
@@ -156,7 +157,7 @@ class SafeOriginWriterTest {
         val source = tempFolder.newFile("working.odt").apply { writeText("first save") }
         val backupDir = tempFolder.newFolder("backups")
 
-        SafeOriginWriter.write(source, FileBackedTarget(origin), backupDir)
+        write(source, FileBackedTarget(origin), backupDir)
 
         assertEquals("first save", origin.readText())
         assertTrue(backupDir.listFiles().isNullOrEmpty())
@@ -208,18 +209,24 @@ class SafeOriginWriterTest {
         val target = AlwaysFailingTarget(origin, failAfterBytes = 4)
 
         try {
-            SafeOriginWriter.write(source, target, backupDir)
+            write(source, target, backupDir)
             fail("write must fail")
         } catch (e: OriginRestoreFailedException) {
             val backup = File(e.backupPath)
             assertTrue("backup must survive a failed restore", backup.isFile)
             assertEquals("PREVIOUS-ORIGIN-CONTENT", backup.readText())
-            assertEquals(listOf(backup.name), backupDir.list()!!.toList())
+            assertTrue(backupDir.list()!!.isEmpty())
+            val kept = KeptCopyFiles.describe(backup)!!
+            assertEquals(KeptCopyKind.PREVIOUS_ORIGINAL, kept.kind)
+            assertEquals("fragile.odt", kept.originalName)
             assertEquals("ENOSPC", e.cause?.message)
             assertEquals(1, e.suppressed.size)
         }
         assertEquals(2, target.truncatingOpens)
     }
+
+    private fun write(source: File, target: OriginWriteTarget, backupDir: File) =
+        SafeOriginWriter.write(source, target, backupDir, "fragile.odt", File(backupDir.parentFile, "kept"))
 
     /** A provider without `"rw"` whose truncating writes always fail after [failAfterBytes] bytes. */
     private class AlwaysFailingTarget(private val file: File, private val failAfterBytes: Int) : OriginWriteTarget {

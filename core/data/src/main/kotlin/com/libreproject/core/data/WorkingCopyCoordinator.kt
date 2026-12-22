@@ -13,6 +13,7 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.KeptCopyKind
 import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -139,6 +140,8 @@ class WorkingCopyCoordinator @Inject constructor(
                 sealingStore.withAppliedPassword(session.sessionId, password) {
                     sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                     originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
+                }.also { outcome ->
+                    if (outcome is SaveOriginOutcome.Saved) originSync.forgetVersions(session)
                 }
             }
         }
@@ -352,8 +355,10 @@ class WorkingCopyCoordinator @Inject constructor(
             val source = File(entry.workingFilePath)
             runCatching {
                 if (!source.isFile || source.length() == 0L) return@runCatching null
-                val dir = File(originConnector.workingSessionsRootDir(), CONFLICTS_DIR).apply { mkdirs() }
-                val target = File(dir, WebDavSyncEngine.buildConflictCopyName(entry.displayName, System.currentTimeMillis()))
+                val target = File(
+                    KeptCopyFiles.directory(originConnector),
+                    KeptCopyFiles.nameFor(entry.displayName, KeptCopyKind.RECOVERY, System.currentTimeMillis()),
+                )
                 AtomicFiles.copyFileAtomically(source, target)
                 DocumentUri(target.toURI().toString())
             }.getOrNull()
@@ -392,7 +397,7 @@ class WorkingCopyCoordinator @Inject constructor(
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             withSessionLock(session.sessionId) {
                 sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
-                originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+                originSync.writeOrigin(session)
                 sessionJournalDao.updateState(
                     sessionId = session.sessionId.value,
                     state = STATE_ACTIVE,
@@ -483,7 +488,7 @@ class WorkingCopyCoordinator @Inject constructor(
                             val outcome = originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
                             if (outcome is SaveOriginOutcome.ConflictPreserved) throw OriginChangedExternallyException(outcome)
                         } else {
-                            originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+                            originSync.writeOrigin(session)
                         }
                         originSync.refreshRecentFileSize(session)
                     }
@@ -559,6 +564,7 @@ class WorkingCopyCoordinator @Inject constructor(
      * clean/orphaned session sandbox directories not referenced by a crash-recoverable journal entry.
      */
     suspend fun cleanupStaleTempArtifacts(): Int = withContext(ioDispatcher) {
+        suspendRunCatching { recentDocuments.forgetUnlistedVersions() }
         sandboxCleaner.cleanupStaleTempArtifacts(
             liveSessionIds = liveSessionIds,
             sealedSessionIds = sealingStore.sealedSessionIds(),
@@ -590,7 +596,11 @@ class WorkingCopyCoordinator @Inject constructor(
         internal const val COMPARE_CACHE_DIR = "compare_cache"
         internal const val NEW_DOC_STAGING_DIR = ".new_doc_staging"
         internal const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
+
+        /** Where earlier versions of the app kept origin backups; they are moved to [CONFLICTS_DIR]. */
         internal const val PRESERVED_BACKUP_DIR = "preserved_origin_backups"
+
+        /** Every copy put aside for the user, see [KeptCopyFiles]. */
         internal const val CONFLICTS_DIR = "conflicts"
 
         /** Plaintext engine output being sealed into a password-protected working copy. */

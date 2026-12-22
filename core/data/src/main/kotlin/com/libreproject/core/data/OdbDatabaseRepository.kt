@@ -42,6 +42,7 @@ class OdbDatabaseRepository @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+    private val versions = DocumentVersionFiles(originConnector)
 
     suspend fun openDatabase(originUri: DocumentUri): Result<OdbDatabaseDocument> = withContext(ioDispatcher) {
         runCatching {
@@ -191,6 +192,7 @@ class OdbDatabaseRepository @Inject constructor(
                 }
                 // Copying and merging a large archive takes a while: look again right before writing.
                 requireOriginUnchanged(document.uri, baselineOriginModifiedMillis)
+                versions.keepCurrent(document.uri)
                 originConnector.writeFromWorkingFile(outFile, document.uri).getOrThrow()
             } finally {
                 baseFile.delete()

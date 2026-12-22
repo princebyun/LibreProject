@@ -170,7 +170,7 @@
     <string name="editor_password_to_modify_title">편집 암호로 보호된 문서</string>
     <string name="editor_password_wrong">비밀번호가 올바르지 않습니다. 다시 입력해 주세요.</string>
     <string name="editor_recovery_notice">비정상 종료 전 작업 세션에서 자동 복구되었습니다.</string>
-    <string name="editor_recovery_quarantined_notice">이전 복구본을 열 수 없어 원본으로 열었습니다. 저장되지 않았던 편집은 충돌 사본으로 보관했습니다.</string>
+    <string name="editor_recovery_quarantined_notice">이전 복구본을 열 수 없어 원본으로 열었습니다. 저장되지 않았던 편집은 홈 화면의 ‘보관된 사본’에 있습니다.</string>
     <string name="editor_saved_notice">원본 문서에 저장되었습니다.</string>
     <string name="editor_exported_notice">%1$s 파일로 내보내기를 완료했습니다.</string>
     <string name="editor_sync_saved">저장됨</string>
@@ -205,7 +205,7 @@
     <string name="editor_signature_sign_button">문서에 서명</string>
     <string name="editor_signed_notice">X.509 전자서명이 문서에 기록되었습니다.</string>
     <string name="editor_conflict_title">외부 수정 충돌 감지</string>
-    <string name="editor_conflict_message">원본 문서(%1$s)가 오프라인 편집 중 외부에서 변경되었습니다. 데이터 손실 방지를 위해 로컬 편집본을 충돌 사본(%2$s)으로 안전하게 보존했습니다.</string>
+    <string name="editor_conflict_message">원본 문서(%1$s)가 오프라인 편집 중 외부에서 변경되었습니다. 데이터 손실 방지를 위해 로컬 편집본을 충돌 사본(%2$s)으로 보존했습니다. 홈 화면의 ‘보관된 사본’에서 열 수 있습니다.</string>
     <string name="editor_conflict_compare_action">변경 내용 비교</string>
     <string name="editor_conflict_keep_mine_action">내 변경으로 덮어쓰기</string>
     <string name="editor_conflict_reload_origin_action">원본 다시 불러오기</string>

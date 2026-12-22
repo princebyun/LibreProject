@@ -38,6 +38,8 @@ class RecentDocumentsStore @Inject constructor(
         originConnector.appDocumentsDir().toURI().toString().trimEnd('/') + "/"
     }
 
+    private val versions = DocumentVersionFiles(originConnector)
+
     fun observeRecentDocuments(): Flow<List<RecentDocument>> {
         return combine(
             recentDocumentDao.observeAll(),
@@ -91,37 +93,46 @@ class RecentDocumentsStore @Inject constructor(
         }
     }
 
-    /** Deletes a document stored inside the app, file and list entry. */
+    /** Deletes a document or kept copy stored inside the app: file, versions and list entry. */
     suspend fun deleteAppDocument(uri: DocumentUri): Result<Unit> = withContext(ioDispatcher) {
         suspendRunCatching { deleteListed(uri, savedAppDocument(uri)) }
     }
 
-    /** Copies a document stored inside the app to [targetUri], then deletes the one in the app. */
+    /** Copies a document or kept copy stored inside the app to [targetUri], then deletes the one in the app. */
     suspend fun moveAppDocumentTo(uri: DocumentUri, targetUri: DocumentUri): Result<Unit> = withContext(ioDispatcher) {
         suspendRunCatching {
             val file = savedAppDocument(uri)
             if (!file.isFile) throw FileNotFoundException(file.name)
             originConnector.writeFromWorkingFile(file, targetUri).getOrThrow()
+            versions.move(from = uri, to = targetUri)
             deleteListed(uri, file)
         }
     }
 
     private suspend fun savedAppDocument(uri: DocumentUri): File {
         val file = File(URI(uri.raw)).canonicalFile
-        require(file.parentFile == originConnector.appDocumentsDir().canonicalFile) { "Not a document stored in the app" }
-        if (uri.raw in sessionJournalDao.observePendingRecoveryUris().first()) throw UnsavedEditsPendingException(file.name)
+        val appFolders = listOf(originConnector.appDocumentsDir(), KeptCopyFiles.directory(originConnector))
+        require(appFolders.any { it.canonicalFile == file.parentFile }) { "Not a document stored in the app" }
+        sessionJournalDao.requireNoUnsavedEdits(uri)
         return file
     }
 
     private suspend fun deleteListed(uri: DocumentUri, file: File) {
         if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.name}")
+        versions.clear(uri)
         recentDocumentDao.deleteByUri(uri.raw)
     }
 
-    /** Drops a document from the list only. One stored inside the app goes through [deleteAppDocument] instead. */
+    /** Drops a document from the list, with its versions, which only the list leads to. One stored inside the app goes through [deleteAppDocument] instead. */
     suspend fun remove(uri: DocumentUri) = withContext(ioDispatcher) {
         recentDocumentDao.deleteByUri(uri.raw)
+        versions.clear(uri)
         releasePermissionIfUnlisted(uri)
+    }
+
+    /** Deletes the versions of documents that are not listed any more. */
+    internal suspend fun forgetUnlistedVersions() {
+        versions.retainOnly(recentDocumentDao.observeAll().first().map { DocumentUri(it.uriRaw) })
     }
 
     /** Lists [uri] as just opened. */

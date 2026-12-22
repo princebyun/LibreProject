@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.model.KeptCopyKind
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -83,14 +84,20 @@ internal interface OriginWriteTarget {
  * 2. backs up the current origin content,
  * 3. rewrites in place through a `"rw"` channel (`truncate` + `force(true)`), falling back to `"wt"`,
  * 4. restores the backup if anything fails while writing; if the restore fails too, the backup is kept
- *    and [OriginRestoreFailedException] names it.
+ *    and [OriginRestoreFailedException] names it. The backup carries the document's name, so the user
+ *    can find it among the kept copies ([KeptCopyFiles]).
  */
 internal object SafeOriginWriter {
 
-    fun write(source: File, target: OriginWriteTarget, backupDir: File) {
+    fun write(
+        source: File,
+        target: OriginWriteTarget,
+        backupDir: File,
+        displayName: String,
+        keptCopiesDir: File,
+    ) {
         requireValidSource(source)
-        backupDir.mkdirs()
-        val backup = createBackup(target, backupDir)
+        val backup = createBackup(target, backupDir, displayName)
         if (source.length() == 0L && backup != null && backup.length() > 0L) {
             // Checked before any byte is written, so there is nothing to restore.
             backup.delete()
@@ -106,11 +113,12 @@ internal object SafeOriginWriter {
                 } catch (restoreError: Throwable) {
                     // The backup is now the only intact copy of the previous origin content.
                     keepBackup = true
+                    val kept = runCatching { KeptCopyFiles.keepBackup(backup, keptCopiesDir) }.getOrDefault(backup)
                     if (writeError is CancellationException) {
                         writeError.addSuppressed(restoreError)
                         throw writeError
                     }
-                    throw OriginRestoreFailedException(writeError, backup.absolutePath).apply {
+                    throw OriginRestoreFailedException(writeError, kept.absolutePath).apply {
                         addSuppressed(restoreError)
                     }
                 }
@@ -158,9 +166,14 @@ internal object SafeOriginWriter {
         if (!source.canRead()) throw IOException("Working copy is not readable: ${source.absolutePath}")
     }
 
-    private fun createBackup(target: OriginWriteTarget, backupDir: File): File? {
+    private fun createBackup(target: OriginWriteTarget, backupDir: File, displayName: String): File? {
         val input = target.openCurrentContent() ?: return null
-        val backup = File.createTempFile("origin_", ".bak", backupDir)
+        val backup = KeptCopyFiles.createFile(
+            backupDir,
+            displayName,
+            KeptCopyKind.PREVIOUS_ORIGINAL,
+            System.currentTimeMillis(),
+        )
         try {
             input.use { src ->
                 FileOutputStream(backup).use { dst ->

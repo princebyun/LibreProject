@@ -862,13 +862,36 @@ class WorkingCopyCoordinatorTest {
         assertFalse(orphanSessionDir.exists())
         // A leftover origin backup may be the only intact copy of the original: moved, never deleted.
         assertFalse(backupFile.exists())
-        val preserved = File(sessionsDir, "preserved_origin_backups").listFiles().orEmpty()
+        val preserved = File(sessionsDir, "conflicts").listFiles().orEmpty().filter { "_previous_" in it.name }
         assertEquals(1, preserved.size)
         assertEquals("bak", preserved.single().readText())
         assertTrue("Conflict copies must be preserved", conflictFile.exists())
         assertTrue("Recoverable session working copy must be preserved", File(recoverableSessionDir, "document.odt").exists())
         assertFalse("Unsealed staging plaintext must be purged", leftoverStaging.exists())
         assertFalse(leftoverFormulaView.exists())
+    }
+
+    @Test
+    fun saving_keepsThePreviousContentUntilThePasswordProtectsTheDocument() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("history.odt").also { writePlainOdt(it, "before") }
+        val before = origin.readBytes()
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_history"), origin, modifiedMillis = 100L)
+        val lok = FakeLokGateway().apply { onSaveWorkingCopy = { writePlainOdt(it, "after") } }
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher)
+        val uri = DocumentUri("content://provider/document/history.odt")
+        val versions = DocumentVersionFiles(connector)
+        val session = coordinator.acquireAndOpenSession(uri).getOrThrow().session
+
+        connector.nextWriteStampMillis = 200L
+        coordinator.saveToOriginWithConflictCheck(session, 100L).getOrThrow()
+        val kept = versions.list(uri).single()
+        assertEquals(100L, kept.savedAtEpochMillis)
+        assertTrue(before.contentEquals(versions.file(uri, kept).readBytes()))
+
+        connector.nextWriteStampMillis = 300L
+        coordinator.applyPasswordProtectionAndSave(session, "secret-123", 200L).getOrThrow()
+        assertTrue("no readable version may outlive the encryption", versions.list(uri).isEmpty())
     }
 
     @Test

@@ -1,6 +1,5 @@
 package com.libreproject.core.data
 
-import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.lok.LokEngineGateway
@@ -55,6 +54,7 @@ internal class WorkingSandboxCleaner(
             WorkingCopyCoordinator.ORIGIN_BACKUP_DIR,
             WorkingCopyCoordinator.PRESERVED_BACKUP_DIR,
             WorkingCopyCoordinator.CONFLICTS_DIR,
+            DocumentVersionFiles.VERSIONS_DIR,
         )
         val staleTempCutoffMs = System.currentTimeMillis() - STALE_ODB_TEMP_GRACE_MS
         rootDir.listFiles().orEmpty().forEach { entry ->
@@ -97,18 +97,19 @@ internal class WorkingSandboxCleaner(
         }
     }
 
+    /** A backup left by a process killed while writing an origin may be its only intact copy. */
     private fun preserveLeftoverOriginBackups(rootDir: File) {
-        val leftovers = File(rootDir, WorkingCopyCoordinator.ORIGIN_BACKUP_DIR)
-            .listFiles().orEmpty().filter { it.isFile }
-        if (leftovers.isEmpty()) return
-        val preservedDir = File(rootDir, WorkingCopyCoordinator.PRESERVED_BACKUP_DIR).apply { mkdirs() }
-        leftovers.forEach { backup ->
-            val target = File(preservedDir, "${backup.lastModified()}_${backup.name}")
-            if (!backup.renameTo(target)) {
-                runCatching { AtomicFiles.copyFileAtomically(backup, target) }
-                    .onSuccess { backup.delete() }
+        listOf(WorkingCopyCoordinator.ORIGIN_BACKUP_DIR, WorkingCopyCoordinator.PRESERVED_BACKUP_DIR)
+            .flatMap { File(rootDir, it).listFiles().orEmpty().filter(File::isFile) }
+            .forEach { backup ->
+                if (backup.length() == 0L) {
+                    backup.delete()
+                    return@forEach
+                }
+                runCatching {
+                    KeptCopyFiles.keepBackup(backup, KeptCopyFiles.directory(originConnector))
+                }
             }
-        }
     }
 
     private companion object {

@@ -2,6 +2,7 @@ package com.libreproject.feature.home
 
 import app.cash.turbine.test
 import com.libreproject.core.data.DocumentOriginConnector
+import com.libreproject.core.data.KeptDocumentsStore
 import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
@@ -23,6 +24,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -444,6 +446,49 @@ class HomeViewModelTest {
         override fun observeStatus() = status
     }
 
+    @Test
+    fun keptCopies_areFoundOnReturnAndCanBeDeleted() = runTest {
+        lateinit var conflicts: File
+        val viewModel = buildViewModel(
+            InMemoryRecentDocumentDao(),
+            prepareStorage = { conflicts = File(it, "working_sessions/conflicts").apply { mkdirs() } },
+        )
+        viewModel.uiState.test {
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().keptCopies.isEmpty())
+
+            File(conflicts, "Plan_conflict_1700000000000.odt").writeText("mine")
+            viewModel.onIntent(HomeIntent.RefreshKeptCopies)
+            advanceUntilIdle()
+            val copy = expectMostRecentItem().keptCopies.single()
+            assertEquals("Plan.odt", copy.originalName)
+
+            viewModel.onIntent(HomeIntent.DeleteAppDocument(copy.uri))
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().keptCopies.isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(conflicts.listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun history_opensOnceItsVersionsAreRead() = runTest {
+        val uri = DocumentUri("file:///a.odt")
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
+        val document = RecentDocument(uri, "a.odt", "", DocumentFamily.WRITER, 0L, 0L)
+        viewModel.uiState.test {
+            advanceUntilIdle()
+            viewModel.onIntent(HomeIntent.OpenHistory(document))
+            advanceUntilIdle()
+            assertEquals(DocumentHistory(document, emptyList()), expectMostRecentItem().openHistory)
+
+            viewModel.onIntent(HomeIntent.CloseHistory)
+            advanceUntilIdle()
+            assertEquals(null, expectMostRecentItem().openHistory)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private fun buildViewModel(
         recentDao: RecentDocumentDao,
         credentials: WebDavCredentialStore = InMemoryCredentialStore(),
@@ -452,7 +497,7 @@ class HomeViewModelTest {
         prepareStorage: (appFilesDir: File) -> Unit = {},
     ): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
-        prepareStorage(root.parentFile)
+        prepareStorage(root.parentFile!!)
         val connector = object : DocumentOriginConnector {
             override fun workingSessionsRootDir(): File = root
             override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.failure(UnsupportedOperationException())
@@ -467,6 +512,7 @@ class HomeViewModelTest {
         val prefsStore = UserPreferencesStore(InMemoryDataStore(UserPreferences()))
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
         val syncScheduler = WebDavSyncScheduler(recentStore, uploads, testDispatcher)
-        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler)
+        val keptStore = KeptDocumentsStore(connector, recentDao, InMemorySessionJournalDao(), testDispatcher)
+        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, keptStore)
     }
 }

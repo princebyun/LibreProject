@@ -257,6 +257,41 @@ data class RecentDocument(
     val isStoredInApp: Boolean = false,
 )
 
+/** Why the app kept a copy of a document beside the document itself. */
+enum class KeptCopyKind {
+    /** The original changed outside the app while it was edited: the edits made here. */
+    CONFLICT,
+
+    /** Unsaved edits of a session that ended abnormally and could not be reopened. */
+    RECOVERY,
+
+    /** What the original held before a save that failed half-way. */
+    PREVIOUS_ORIGINAL,
+
+    /** An earlier version, copied out to be opened on its own. */
+    OLDER_VERSION,
+
+    /** An unreadable draft of a database: it can only be saved elsewhere or deleted. */
+    DAMAGED_DRAFT,
+}
+
+data class KeptCopy(
+    val uri: DocumentUri,
+    val kind: KeptCopyKind,
+    /** Name of the document it was made from. */
+    val originalName: String,
+    /** `null` when the app cannot open it. */
+    val family: DocumentFamily?,
+    val savedAtEpochMillis: Long,
+    val sizeBytes: Long,
+)
+
+/** What a document held until the save that replaced it. */
+data class DocumentVersion(
+    val savedAtEpochMillis: Long,
+    val sizeBytes: Long,
+)
+
 enum class TextAlignment {
     LEFT,
     CENTER,

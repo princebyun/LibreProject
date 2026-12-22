@@ -6,6 +6,7 @@ import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.KeptCopyKind
 import java.io.File
 
 /**
@@ -17,6 +18,17 @@ internal class WorkingCopyOriginSync(
     private val sessionJournalDao: SessionJournalDao,
     private val recentDocumentDao: RecentDocumentDao,
 ) {
+    private val versions = DocumentVersionFiles(originConnector)
+
+    /** Replaces the origin with the working copy as it is on disk; what it held before becomes a version. */
+    fun writeOrigin(session: DocumentSession) {
+        versions.keepCurrent(session.originUri)
+        originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+    }
+
+    /** The document is encrypted from now on: no readable version of it may stay behind. */
+    fun forgetVersions(session: DocumentSession) = versions.clear(session.originUri)
+
     /**
      * Writes the working copy, as it is on disk, to the origin unless the origin changed after
      * [baselineOriginModifiedMillis]; then the working copy is preserved atomically as a conflict
@@ -29,10 +41,10 @@ internal class WorkingCopyOriginSync(
         val currentMeta = originConnector.resolveMetadata(session.originUri).getOrNull()
         if (currentMeta != null && currentMeta.isModifiedSince(baselineOriginModifiedMillis)) {
             val now = System.currentTimeMillis()
-            val conflictDir = File(originConnector.workingSessionsRootDir(), WorkingCopyCoordinator.CONFLICTS_DIR)
-                .apply { mkdirs() }
-            val conflictName = WebDavSyncEngine.buildConflictCopyName(session.displayName, now)
-            val conflictFile = File(conflictDir, conflictName)
+            val conflictFile = File(
+                KeptCopyFiles.directory(originConnector),
+                KeptCopyFiles.nameFor(session.displayName, KeptCopyKind.CONFLICT, now),
+            )
             AtomicFiles.copyFileAtomically(File(session.workingFilePath), conflictFile)
             return SaveOriginOutcome.ConflictPreserved(
                 CloudSyncConflict(
@@ -44,7 +56,7 @@ internal class WorkingCopyOriginSync(
             )
         }
 
-        originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+        writeOrigin(session)
         sessionJournalDao.updateState(
             sessionId = session.sessionId.value,
             state = WorkingCopyCoordinator.STATE_ACTIVE,

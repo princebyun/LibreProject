@@ -1,7 +1,7 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
-import com.libreproject.core.common.OfficeFormats
+import com.libreproject.core.model.KeptCopyKind
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -248,20 +248,8 @@ object WebDavSyncEngine {
         val parent = remoteUrl.substringBeforeLast('/', "")
         val rawLeaf = remoteUrl.substringAfterLast('/')
         val decodedLeaf = decodePathSegment(rawLeaf)
-        val conflictLeaf = encodePathSegment(buildConflictCopyName(decodedLeaf, timestampMillis))
+        val conflictLeaf = encodePathSegment(KeptCopyFiles.nameFor(decodedLeaf, KeptCopyKind.CONFLICT, timestampMillis))
         return if (parent.isEmpty()) conflictLeaf else "$parent/$conflictLeaf"
-    }
-
-    fun buildConflictCopyName(rawDisplayName: String, timestampMillis: Long): String {
-        // The name becomes a file inside the conflicts folder: never a path out of it.
-        val displayName = OfficeFormats.safeLeafName(rawDisplayName) ?: "document"
-        val base = displayName.substringBeforeLast('.', displayName).ifBlank { "document" }
-        val ext = displayName.substringAfterLast('.', "")
-        return if (ext.isNotEmpty() && displayName.contains('.')) {
-            "${base}_conflict_$timestampMillis.$ext"
-        } else {
-            "${base}_conflict_$timestampMillis"
-        }
     }
 
     private fun encodePathSegments(rawPath: String): String {

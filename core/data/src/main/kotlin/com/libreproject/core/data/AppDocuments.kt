@@ -1,5 +1,8 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.model.DocumentUri
+import kotlinx.coroutines.flow.first
 import java.io.File
 
 /**
@@ -12,3 +15,7 @@ internal fun DocumentOriginConnector.appDocumentsDir(): File =
 /** The document still has edits that are only in its working copy; the user has to open and save it first. */
 class UnsavedEditsPendingException(displayName: String) :
     IllegalStateException("$displayName has edits that were not saved to the file yet")
+
+internal suspend fun SessionJournalDao.requireNoUnsavedEdits(uri: DocumentUri) {
+    if (uri.raw in observePendingRecoveryUris().first()) throw UnsavedEditsPendingException(uri.raw.substringAfterLast('/'))
+}

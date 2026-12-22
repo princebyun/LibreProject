@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.common.suspendRunCatching
+import com.libreproject.core.data.KeptDocumentsStore
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
@@ -19,7 +20,9 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentTemplateItem
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.DocumentVersion
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.KeptCopy
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.net.URL
 import java.util.UUID
@@ -41,7 +45,15 @@ enum class HomeVaultSheet {
     TEMPLATES,
     FONTS,
     CLOUD_ACCOUNTS,
+    KEPT_COPIES,
 }
+
+/** The versions kept of [document]; `null` [versions] while they are being read. */
+@Immutable
+data class DocumentHistory(
+    val document: RecentDocument,
+    val versions: List<DocumentVersion>? = null,
+)
 
 @Immutable
 data class HomeUiState(
@@ -57,6 +69,9 @@ data class HomeUiState(
     /** How the last upload to each account (by id) went, while the system remembers it. */
     val webDavUploads: Map<String, WebDavUploadStatus> = emptyMap(),
     val activeVaultSheet: HomeVaultSheet? = null,
+    /** Copies put aside after conflicts and failures; the user decides what becomes of them. */
+    val keptCopies: List<KeptCopy> = emptyList(),
+    val openHistory: DocumentHistory? = null,
     val defaultFormatPreference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
 )
 
@@ -78,10 +93,16 @@ sealed interface HomeIntent {
     data class SetDefaultFormatPreference(val preference: DocumentFormatPreference) : HomeIntent
     data class TogglePin(val uri: DocumentUri, val pinned: Boolean) : HomeIntent
     data class RemoveRecent(val uri: DocumentUri) : HomeIntent
-    /** Deletes a document that exists only inside the app ([RecentDocument.isStoredInApp]). */
+    /** Deletes a document or kept copy that exists only inside the app. */
     data class DeleteAppDocument(val uri: DocumentUri) : HomeIntent
-    /** Moves a document that exists only inside the app to [targetUri] on the device. */
+    /** Moves a document or kept copy that exists only inside the app to [targetUri] on the device. */
     data class MoveAppDocument(val uri: DocumentUri, val targetUri: DocumentUri) : HomeIntent
+    /** Looks again for kept copies: an editor window may have left one. */
+    data object RefreshKeptCopies : HomeIntent
+    data class OpenHistory(val document: RecentDocument) : HomeIntent
+    data object CloseHistory : HomeIntent
+    data class RestoreVersion(val document: RecentDocument, val version: DocumentVersion) : HomeIntent
+    data class OpenVersionAsCopy(val document: RecentDocument, val version: DocumentVersion) : HomeIntent
     data class OpenVaultSheet(val sheet: HomeVaultSheet?) : HomeIntent
     data class CreateFromTemplate(val template: DocumentTemplateItem) : HomeIntent
     data class ImportTemplate(val uri: DocumentUri) : HomeIntent
@@ -114,6 +135,7 @@ sealed interface HomeSideEffect {
     /** The document inside the app was kept: it is open or still has unsaved edits. */
     data object AppDocumentInUse : HomeSideEffect
     data class AppDocumentRemovalFailed(val detail: String) : HomeSideEffect
+    data class VersionRestored(val documentName: String) : HomeSideEffect
     data class ShowInfoMessage(val label: String) : HomeSideEffect
     data class DocumentCreationFailed(val detail: String) : HomeSideEffect
     data class ShowErrorMessage(val detail: String) : HomeSideEffect
@@ -127,6 +149,7 @@ class HomeViewModel @Inject constructor(
     private val preferencesStore: UserPreferencesStore,
     private val credentialStore: WebDavCredentialStore,
     private val webDavSyncScheduler: WebDavSyncScheduler,
+    private val keptDocumentsStore: KeptDocumentsStore,
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -136,6 +159,9 @@ class HomeViewModel @Inject constructor(
     private val customFontsFlow = MutableStateFlow<List<CustomFontEntry>>(emptyList())
     private val activeVaultSheetFlow = MutableStateFlow<HomeVaultSheet?>(null)
     private val accountsWithSecretFlow = MutableStateFlow<Set<String>>(emptySet())
+
+    private val keptCopiesFlow = MutableStateFlow<List<KeptCopy>>(emptyList())
+    private val historyFlow = MutableStateFlow<DocumentHistory?>(null)
 
     private val _sideEffects = Channel<HomeSideEffect>(Channel.BUFFERED)
     val sideEffects: Flow<HomeSideEffect> = _sideEffects.receiveAsFlow()
@@ -152,6 +178,8 @@ class HomeViewModel @Inject constructor(
         val accountsWithSecret: Set<String>,
         val webDavUploads: Map<String, WebDavUploadStatus>,
         val activeSheet: HomeVaultSheet?,
+        val keptCopies: List<KeptCopy>,
+        val openHistory: DocumentHistory?,
         val defaultFormatPreference: DocumentFormatPreference,
     )
 
@@ -162,13 +190,15 @@ class HomeViewModel @Inject constructor(
         ::Pair,
     )
 
+    private val sheetFlow = combine(activeVaultSheetFlow, keptCopiesFlow, historyFlow, ::Triple)
+
     private val vaultSnapshotFlow: Flow<VaultSnapshot> = combine(
         templatesFlow,
         customFontsFlow,
         preferencesStore.preferences,
         accountStatusFlow,
-        activeVaultSheetFlow,
-    ) { templates, fonts, prefs, (withSecret, uploads), sheet ->
+        sheetFlow,
+    ) { templates, fonts, prefs, (withSecret, uploads), (sheet, keptCopies, history) ->
         VaultSnapshot(
             templates = templates,
             customFonts = fonts,
@@ -176,6 +206,8 @@ class HomeViewModel @Inject constructor(
             accountsWithSecret = withSecret,
             webDavUploads = uploads,
             activeSheet = sheet,
+            keptCopies = keptCopies,
+            openHistory = history,
             defaultFormatPreference = prefs.resolvedDefaultFormatPreference(),
         )
     }
@@ -203,6 +235,8 @@ class HomeViewModel @Inject constructor(
             webDavAccountsWithSecret = vault.accountsWithSecret,
             webDavUploads = vault.webDavUploads,
             activeVaultSheet = vault.activeSheet,
+            keptCopies = vault.keptCopies,
+            openHistory = vault.openHistory,
             defaultFormatPreference = vault.defaultFormatPreference,
         )
     }.stateIn(
@@ -253,6 +287,16 @@ class HomeViewModel @Inject constructor(
             }
             is HomeIntent.MoveAppDocument -> removeAppDocument(HomeSideEffect.AppDocumentMoved) {
                 recentDocumentsStore.moveAppDocumentTo(intent.uri, intent.targetUri)
+            }
+            HomeIntent.RefreshKeptCopies -> refreshKeptCopies()
+            is HomeIntent.OpenHistory -> openHistory(intent.document)
+            HomeIntent.CloseHistory -> historyFlow.value = null
+            is HomeIntent.RestoreVersion -> restoreVersion(intent.document, intent.version)
+            is HomeIntent.OpenVersionAsCopy -> launchReporting(onFinally = ::refreshKeptCopies) {
+                val document = intent.document
+                val copy = keptDocumentsStore.copyOfVersion(document.uri, document.displayName, intent.version).getOrThrow()
+                historyFlow.value = null
+                _sideEffects.trySend(HomeSideEffect.NavigateToDocument(copy, document.family))
             }
             is HomeIntent.OpenVaultSheet -> {
                 activeVaultSheetFlow.value = intent.sheet
@@ -307,8 +351,31 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private fun removeAppDocument(done: HomeSideEffect, action: suspend () -> Result<Unit>) {
+    private fun refreshKeptCopies() {
+        launchReporting { keptCopiesFlow.value = keptDocumentsStore.listKeptCopies() }
+    }
+
+    private fun openHistory(document: RecentDocument) {
+        historyFlow.value = DocumentHistory(document)
         launchReporting {
+            val versions = keptDocumentsStore.listVersions(document.uri)
+            historyFlow.update { if (it?.document?.uri == document.uri) it.copy(versions = versions) else it }
+        }
+    }
+
+    private fun restoreVersion(document: RecentDocument, version: DocumentVersion) {
+        historyFlow.value = null
+        launchReporting {
+            when (val failure = keptDocumentsStore.restoreVersion(document.uri, version).exceptionOrNull()) {
+                null -> _sideEffects.trySend(HomeSideEffect.VersionRestored(document.displayName))
+                is UnsavedEditsPendingException -> _sideEffects.trySend(HomeSideEffect.AppDocumentInUse)
+                else -> throw failure
+            }
+        }
+    }
+
+    private fun removeAppDocument(done: HomeSideEffect, action: suspend () -> Result<Unit>) {
+        launchReporting(onFinally = ::refreshKeptCopies) {
             val failure = action().exceptionOrNull()
             _sideEffects.trySend(
                 when (failure) {

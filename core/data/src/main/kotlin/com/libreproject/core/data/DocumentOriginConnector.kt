@@ -165,7 +165,9 @@ class AndroidDocumentOriginConnector @Inject constructor(
         SafeOriginWriter.write(
             source = sourceFile,
             target = ContentResolverWriteTarget(context, parsed),
-            backupDir = File(workingSessionsRootDir(), ORIGIN_BACKUP_DIR),
+            backupDir = File(workingSessionsRootDir(), WorkingCopyCoordinator.ORIGIN_BACKUP_DIR),
+            displayName = metadata?.displayName.orEmpty(),
+            keptCopiesDir = KeptCopyFiles.directory(this),
         )
     }
 
@@ -192,8 +194,6 @@ class AndroidDocumentOriginConnector @Inject constructor(
 
     companion object {
         fun mimeTypeForExtension(ext: String): String = OfficeFormats.mimeTypeForExtension(ext)
-
-        private const val ORIGIN_BACKUP_DIR = ".origin_write_backups"
 
         private fun Uri.isLocalFile(): Boolean = scheme.isNullOrEmpty() || scheme == "file"
 
