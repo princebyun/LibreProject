@@ -17,7 +17,8 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
-import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.UnoCommandPolicy
+import com.libreproject.core.model.UnoEffect
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -546,15 +547,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
         notifyWhenFinished: Boolean,
     ) {
         // The bundled engine has no .ui layout for dialogs/sidebar decks; never ask it for one.
-        if (UnoDialogPolicy.opensUnbundledDialog(command, args)) return
+        if (UnoCommandPolicy.opensUnbundledDialog(command, args)) return
         val record = sessions[sessionId] ?: return
         val argsJson = serializeUnoArgs(args)
         // Undo/Redo can bring back or remove a sheet/slide too; Writer's parts are its pages,
         // which its own size-change callback already covers.
-        val refreshParts = initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && (
-            command.command in PART_MUTATING_UNO_COMMANDS ||
-                (command.command in UNDO_REDO_UNO_COMMANDS && record.family != DocumentFamily.WRITER)
-            )
+        val refreshParts = initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT &&
+            when (UnoCommandPolicy.ruleOf(command).effect) {
+                UnoEffect.EDIT_PARTS -> true
+                UnoEffect.UNDO_REDO -> record.family != DocumentFamily.WRITER
+                UnoEffect.EDIT, UnoEffect.NONE -> false
+            }
         var nativePartsChanged = false
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postUnoCommand(record.docHandle, command.command, argsJson, notifyWhenFinished)
@@ -879,18 +882,5 @@ internal class DefaultLokEngineGateway @Inject constructor(
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
         const val VIEW_ROW_COLUMN_HEADERS_COMMAND = ".uno:ViewRowColumnHeaders"
         const val VIEW_ANNOTATIONS_COMMAND = ".uno:ViewAnnotations"
-
-        val UNDO_REDO_UNO_COMMANDS = setOf(UnoCommand.UNDO.command, UnoCommand.REDO.command)
-
-        val PART_MUTATING_UNO_COMMANDS = setOf(
-            UnoCommand.CALC_INSERT_SHEET.command,
-            UnoCommand.CALC_DELETE_SHEET.command,
-            UnoCommand.CALC_RENAME_SHEET.command,
-            UnoCommand.CALC_MOVE_OR_COPY_SHEET.command,
-            UnoCommand.IMPRESS_INSERT_SLIDE.command,
-            UnoCommand.IMPRESS_DELETE_SLIDE.command,
-            UnoCommand.IMPRESS_DUPLICATE_SLIDE.command,
-            UnoCommand.IMPRESS_RENAME_SLIDE.command,
-        )
     }
 }

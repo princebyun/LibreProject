@@ -85,15 +85,15 @@
 ### 3.3 번들 엔진 UI 리소스 제약과 UNO 대화상자 정책 (ADR-05, 2026-12-18)
 
 - **사실**: 프리빌트 `LibreOfficeKit 26.2.7.3`(`~/.libre-lok-prebuilt/26.2.7.3/assets/share/config/soffice.cfg`)에는 `.ui` 레이아웃이 **9개뿐**이다 — `simpress/ui/{annotation,tabviewbar}.ui`, `swriter/ui/{annotation,hfmenubutton,inforeadonlydialog,pbmenubutton}.ui`, `svt/ui/{scrollbars,tabbuttons,tabbuttonsmirrored}.ui`. 따라서 VCL 대화상자(글꼴·단락·페이지·표 속성·정렬·필터·조건부 서식·유효성·차트 유형·전환·애니메이션·서명·매크로 등)와 사이드바 덱은 **어떤 경로로도 열리지 않는다**(LOK가 `.ui`를 찾지 못해 무반응 또는 JSDialog 빈 트리).
-- **결정(ADR-05)**: 대화상자를 여는 UNO 명령은 앱에서 **보내지 않는다**. 단일 진실 공급원은 `:core:model`의 `UnoDialogPolicy`이다.
-  - `ALWAYS_DIALOG`: 인자와 무관하게 대화상자/덱만 여는 명령(`.uno:FontDialog`, `.uno:DataSort`, `.uno:SlideChangeWindow`, `.uno:Signature` 등).
-  - `DIALOG_WITHOUT_ARGS`: 인자 없이 보내면 대화상자를 열지만, 인자를 채우면 직접 실행되는 명령(`.uno:InsertTable{Columns,Rows}`, `.uno:InsertSymbol{Symbols}`, `.uno:InsertBookmark{Bookmark}`, `.uno:AssignLayout{WhatLayout}`, `.uno:Protect{Protect}`, `.uno:Insert{Name,Index}` 등).
+- **결정(ADR-05)**: 대화상자를 여는 UNO 명령은 앱에서 **보내지 않는다**. 단일 진실 공급원은 `:core:model`의 `UnoCommandPolicy.RULES` 표이다. 이 표는 명령마다 대화상자 여부(`dialog`)와 함께 문서에 주는 영향(`effect`), 읽기 전용 문서 허용 여부(`allowedReadOnly`)를 한 줄로 정한다. 표에 없는 명령은 "내용을 바꾸고, 대화상자를 열지 않고, 읽기 전용에서는 막는" 명령으로 본다.
+  - `UnoDialogUse.ALWAYS`: 인자와 무관하게 대화상자/덱만 여는 명령(`.uno:FontDialog`, `.uno:DataSort`, `.uno:SlideChangeWindow`, `.uno:Signature` 등).
+  - `UnoDialogUse.WITHOUT_ARGS`: 인자 없이 보내면 대화상자를 열지만, 인자를 채우면 직접 실행되는 명령(`.uno:InsertTable{Columns,Rows}`, `.uno:InsertSymbol{Symbols}`, `.uno:InsertBookmark{Bookmark}`, `.uno:AssignLayout{WhatLayout}`, `.uno:Protect{Protect}`, `.uno:Insert{Name,Index}` 등).
 - **3중 방어**:
   1. UI(메뉴 카탈로그·인스펙터 덱·툴바 스트립)에서 해당 진입점을 제거하거나, 값을 모으는 **네이티브 Compose 대화상자**(`:feature:suite-editors` `NativeInsertDialogs.kt` — 표 삽입, 하이퍼링크(`.uno:SetHyperlink`), 특수 문자, 책갈피)와 인자 있는 명령으로 대체한다. Impress 레이아웃은 덱 대신 `WhatLayout` 칩, 슬라이드 번호는 `.uno:InsertPageField`, Calc 시트 보호는 `ToggleCalcSheetProtection` 인텐트를 쓴다.
   2. `EditorViewModel.executeUno`는 정책에 걸리는 명령을 엔진에 보내지 않고 `ShowError(editor_error_dialog_unavailable)`로 사용자에게 알린다.
   3. `DefaultLokEngineGateway.postUnoCommand`가 최종적으로 무음 차단한다(어떤 호출 경로도 엔진에 도달하지 못함).
-- **회귀 방지**: `UnoDialogPolicyTest`, `LibreMenuCatalogTest.noMenuItemSendsADialogTheBundledEngineCannotBuild`(전 패밀리 메뉴 검사), `NativeInsertCommandsTest.everyBuiltCommandPassesTheDialogPolicy`, `DefaultLokEngineGatewayTest`. 새 UNO 진입점을 추가할 때는 대화상자 여부를 확인해 정책 집합에 반영해야 한다.
-- **해제 조건**: 향후 `.ui` 전체(`soffice.cfg/*/ui`)를 포함한 엔진 빌드로 교체하면 JSDialog(`:core:jsdialog-compose`) 경로로 데스크톱 대화상자를 다시 열 수 있다. 그때 `UnoDialogPolicy` 집합을 비우고 위 진입점을 복원한다.
+- **회귀 방지**: `UnoCommandPolicyTest`, `UnoContractTest.everyCommandWithARuleExistsInTheEngine`(표의 오타 검사), `LibreMenuCatalogTest.noMenuItemSendsADialogTheBundledEngineCannotBuild`(전 패밀리 메뉴 검사), `NativeInsertCommandsTest.everyBuiltCommandPassesTheDialogPolicy`, `DefaultLokEngineGatewayTest`. 새 UNO 진입점을 추가할 때는 대화상자 여부와 문서 변경 여부를 확인해 `UnoCommandPolicy` 표에 반영해야 한다.
+- **해제 조건**: 향후 `.ui` 전체(`soffice.cfg/*/ui`)를 포함한 엔진 빌드로 교체하면 JSDialog(`:core:jsdialog-compose`) 경로로 데스크톱 대화상자를 다시 열 수 있다. 그때 `UnoCommandPolicy` 표의 `dialog` 값을 비우고 위 진입점을 복원한다.
 
 ---
 

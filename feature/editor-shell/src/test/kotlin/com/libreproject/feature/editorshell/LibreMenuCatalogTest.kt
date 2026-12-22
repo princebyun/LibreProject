@@ -3,7 +3,7 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.UnoCommand
-import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.UnoCommandPolicy
 import com.libreproject.core.model.testing.UnoContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,7 +53,7 @@ class LibreMenuCatalogTest {
             assertTrue("$family has an empty section", sections.none { it.items.isEmpty() })
             val blocked = sections.flatMap { it.items }
                 .mapNotNull { it.action as? LibreMenuAction.Uno }
-                .filter { UnoDialogPolicy.opensUnbundledDialog(it.command, it.args) }
+                .filter { UnoCommandPolicy.opensUnbundledDialog(it.command, it.args) }
             assertTrue("$family menu still sends $blocked", blocked.isEmpty())
         }
         val writerActions = LibreMenuCatalog.sectionsFor(DocumentFamily.WRITER).flatMap { it.items }.map { it.action }

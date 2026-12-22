@@ -47,7 +47,7 @@ import com.libreproject.core.model.UnoCommand
 
 /**
  * Argument builders for UNO commands that run directly with arguments. The bundled engine has no
- * layout for the matching desktop dialogs (see `UnoDialogPolicy`), so the app collects the values
+ * layout for the matching desktop dialogs (see `UnoCommandPolicy`), so the app collects the values
  * in its own Compose dialogs and sends the finished command.
  */
 object NativeInsertCommands {

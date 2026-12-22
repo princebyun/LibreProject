@@ -38,7 +38,7 @@ internal class EditorDialogState {
     var showSaveAsSheet by mutableStateOf(false)
     var showLibreMenuSheet by mutableStateOf(false)
 
-    // Native replacements for desktop dialogs (UnoDialogPolicy).
+    // Native replacements for desktop dialogs (UnoCommandPolicy).
     var showInsertTableDialog by mutableStateOf(false)
     var showHyperlinkDialog by mutableStateOf(false)
     var showSpecialCharacterDialog by mutableStateOf(false)

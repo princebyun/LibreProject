@@ -76,7 +76,7 @@ internal data class LibreMenuSection(
  * mobile/tablet shell actions for each [DocumentFamily].
  *
  * The bundled engine ships no `.ui` layouts for desktop dialogs or sidebar decks
- * ([com.libreproject.core.model.UnoDialogPolicy]), so no item may send a dialog command: those
+ * ([com.libreproject.core.model.UnoCommandPolicy]), so no item may send a dialog command: those
  * features are either served by a native Compose dialog (table, hyperlink, special character,
  * bookmark) or left out. `LibreMenuCatalogTest` enforces this for every family.
  */

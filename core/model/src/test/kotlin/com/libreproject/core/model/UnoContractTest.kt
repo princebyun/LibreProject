@@ -25,6 +25,14 @@ class UnoContractTest {
         assertEquals(emptyMap<String, UnoCommand>(), unknown)
     }
 
+    /** A misspelled row would silently leave the real command with the default rule. */
+    @Test
+    fun everyCommandWithARuleExistsInTheEngine() {
+        val unknown = UnoCommandPolicy.RULES.keys.map(::UnoCommand)
+            .filter { it !in NOT_IN_THE_TABLE && !UnoContract.runsSomewhere(it) }
+        assertEquals(emptyList<UnoCommand>(), unknown)
+    }
+
     @Test
     fun commentCommandsRunInTheirOwnApplication() {
         DocumentFamily.entries.forEach { family ->
@@ -57,7 +65,7 @@ class UnoContractTest {
         val NOT_IN_THE_TABLE = setOf(
             // A state the engine reports; never sent.
             UnoCommand.MODIFIED_STATUS,
-            // Run by the chart's own controller, not by an application shell; never sent (UnoDialogPolicy).
+            // Run by the chart's own controller, not by an application shell; never sent (UnoCommandPolicy).
             UnoCommand.CHART_DIAGRAM_TYPE,
             UnoCommand.CHART_DATA_RANGES,
             UnoCommand.CHART_FORMAT_AREA,

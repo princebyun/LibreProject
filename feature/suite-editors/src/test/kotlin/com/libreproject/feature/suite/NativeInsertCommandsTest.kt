@@ -3,7 +3,7 @@ package com.libreproject.feature.suite
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
-import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.UnoCommandPolicy
 import com.libreproject.core.model.testing.UnoContract
 import com.libreproject.feature.suite.writer.LokSearchCommand
 import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
@@ -92,7 +92,7 @@ class NativeInsertCommandsTest {
             UnoCommand.IMPRESS_ASSIGN_LAYOUT to NativeInsertCommands.slideLayoutArgs(id)
         }
         sent.forEach { (command, args) ->
-            assertFalse("$command $args", UnoDialogPolicy.opensUnbundledDialog(command, args))
+            assertFalse("$command $args", UnoCommandPolicy.opensUnbundledDialog(command, args))
         }
         assertEquals(6, NativeInsertCommands.SLIDE_LAYOUTS.map { it.second }.toSet().size)
     }

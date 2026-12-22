@@ -5,7 +5,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
-import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.UnoCommandPolicy
 import com.libreproject.core.model.testing.UnoContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,7 +38,7 @@ class EngineCommandsTest {
             calls.mapNotNull { UnoContract.violation(family, it.command, it.args) }
         }
         assertTrue(violations.joinToString("\n"), violations.isEmpty())
-        val dialogs = byFamily.values.flatten().filter { UnoDialogPolicy.opensUnbundledDialog(it.command, it.args) }
+        val dialogs = byFamily.values.flatten().filter { UnoCommandPolicy.opensUnbundledDialog(it.command, it.args) }
         assertEquals(emptyList<UnoCall>(), dialogs)
     }
 

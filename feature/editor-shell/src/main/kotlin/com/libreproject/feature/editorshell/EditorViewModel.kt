@@ -11,7 +11,8 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.UnoCommand
-import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.UnoCommandPolicy
+import com.libreproject.core.model.UnoEffect
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -161,12 +162,13 @@ class EditorViewModel @Inject constructor(
             return
         }
         val session = _uiState.value.session ?: return
-        if (session.isReadOnly && !isReadOnlyAllowedUnoCommand(intent.command)) {
+        val rule = UnoCommandPolicy.ruleOf(intent.command)
+        if (session.isReadOnly && !rule.allowedReadOnly) {
             return
         }
-        // The bundled engine has no layout for desktop dialogs / sidebar decks (UnoDialogPolicy):
+        // The bundled engine has no layout for desktop dialogs / sidebar decks (UnoCommandPolicy):
         // say so instead of sending a command that cannot work.
-        if (UnoDialogPolicy.opensUnbundledDialog(intent.command, intent.args)) {
+        if (UnoCommandPolicy.opensUnbundledDialog(intent.command, intent.args)) {
             _sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable))
             return
         }
@@ -178,7 +180,7 @@ class EditorViewModel @Inject constructor(
                 args = intent.args,
             )
         }
-        if (!session.isReadOnly && isMutatingUnoCommand(intent.command)) {
+        if (!session.isReadOnly && rule.effect != UnoEffect.NONE) {
             persistence.markModifiedAndScheduleCheckpoint()
         }
     }
@@ -393,48 +395,5 @@ class EditorViewModel @Inject constructor(
 
     companion object {
         const val AUTO_CHECKPOINT_IDLE_DELAY_MS: Long = 15_000L
-
-        /** Pure viewing, copying, navigation and search commands allowed on read-only sessions. */
-        private val READ_ONLY_ALLOWED_UNO_COMMANDS: Set<String> = setOf(
-            ".uno:Copy",
-            ".uno:SelectAll",
-            ".uno:PageUp",
-            ".uno:PageDown",
-            ".uno:ExecuteSearch",
-            ".uno:ShowTrackedChanges",
-            ".uno:NextTrackedChange",
-            ".uno:PreviousTrackedChange",
-            ".uno:GoToCell",
-            ".uno:Cancel",
-            ".uno:FreezePanesColumn",
-            ".uno:FreezePanesRow",
-            ".uno:SlideMasterPage",
-            ".uno:NormalMultiPaneGUI",
-            ".uno:NotesMode",
-            ".uno:Presentation",
-            ".uno:PrintDefault",
-            ".uno:ZoomPlus",
-            ".uno:ZoomMinus",
-            ".uno:Zoom100Percent",
-            ".uno:ControlCodes",
-            ".uno:Ruler",
-            ".uno:ToggleSheetGrid",
-        )
-
-        /**
-         * Commands that only read, navigate or toggle a view mode: running them does not modify the
-         * document. (Dialog commands never get this far: `executeUno` refuses them.)
-         */
-        private val NON_MUTATING_UNO_COMMANDS: Set<String> = READ_ONLY_ALLOWED_UNO_COMMANDS + setOf(
-            ".uno:Save",
-            ".uno:ToggleObjectBezierMode",
-            ".uno:ToggleObjectRotateMode",
-        )
-
-        private fun isReadOnlyAllowedUnoCommand(command: UnoCommand): Boolean =
-            command.command in READ_ONLY_ALLOWED_UNO_COMMANDS
-
-        private fun isMutatingUnoCommand(command: UnoCommand): Boolean =
-            command.command !in NON_MUTATING_UNO_COMMANDS
     }
 }

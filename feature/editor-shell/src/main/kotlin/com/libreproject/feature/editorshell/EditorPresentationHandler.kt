@@ -311,7 +311,7 @@ internal class EditorPresentationHandler(
         val target = uiState.value.impressDrawState.layers.firstOrNull { it.index == index } ?: return
         if (target.isStandard) return
         // DrawViewShell::DeleteActualLayer() always opens a synchronous Yes/No MessageDialog
-        // (unbundled messagedialog.ui) — blocked under ADR-05 (UnoDialogPolicy.ALWAYS_DIALOG).
+        // (unbundled messagedialog.ui) — blocked under ADR-05 (UnoCommandPolicy.ALWAYS_DIALOG).
         sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable))
     }
 
