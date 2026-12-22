@@ -826,6 +826,26 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
+    fun readHeadings_leavesNoPlaintextCopyBehindEvenWhenItFails() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sourceFile = tempFolder.newFile("outline.odt").apply { writeText("document") }
+        val fakeLok = FakeLokGateway(writeExportBytes = "not an archive")
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_outline"), sourceFile)
+        val coordinator =
+            WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), fakeLok, dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
+        val workingFile = File(session.workingFilePath)
+        val before = workingFile.readText()
+
+        assertTrue(coordinator.readHeadings(session).isFailure)
+        assertEquals("odt", fakeLok.lastExportFilter)
+        val copy = File(fakeLok.lastTargetPath!!)
+        assertEquals(workingFile.parentFile, copy.parentFile)
+        assertFalse(copy.exists())
+        assertEquals("the working copy is untouched", before, workingFile.readText())
+    }
+
+    @Test
     fun cleanupStaleTempArtifacts_purgesTempAndOrphansWhilePreservingRecoverableConflictsAndBackups() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sessionsDir = tempFolder.newFolder("sessions_startup_gc")
@@ -842,6 +862,7 @@ class WorkingCopyCoordinatorTest {
         val recoverableSessionDir = File(sessionsDir, "recoverable-session-id").apply { mkdirs(); File(this, "document.odt").writeText("unsaved") }
         // Plaintext left behind by a process death between an engine save and its reseal.
         val leftoverStaging = File(recoverableSessionDir, "${WorkingCopyCoordinator.SEAL_STAGING_PREFIX}123.odt").apply { writeText("plain") }
+        val leftoverOutline = File(recoverableSessionDir, "${WorkingCopyCoordinator.OUTLINE_PREFIX}123.odt").apply { writeText("plain") }
         val leftoverFormulaView = File(recoverableSessionDir, "${LokEngineGateway.FORMULA_VIEW_PREFIX}123.odt").apply { writeText("plain") }
 
         val journalDao = InMemorySessionJournalDao()
@@ -877,6 +898,7 @@ class WorkingCopyCoordinatorTest {
         assertTrue("Recoverable session working copy must be preserved", File(recoverableSessionDir, "document.odt").exists())
         assertFalse("Unsealed staging plaintext must be purged", leftoverStaging.exists())
         assertFalse(leftoverFormulaView.exists())
+        assertFalse("A copy the headings were read from must go", leftoverOutline.exists())
     }
 
     @Test

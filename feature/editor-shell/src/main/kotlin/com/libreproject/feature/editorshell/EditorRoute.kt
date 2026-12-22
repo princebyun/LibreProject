@@ -42,6 +42,7 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
@@ -111,6 +112,10 @@ fun EditorRoute(
         viewModel.onIntent(EditorIntent.OnAppBackgrounded)
     }
 
+    val caretRevealer = remember(viewModel, viewportController) {
+        CaretRevealer(noticeScope, viewportController, viewModel.uiState.map { it.selectionOverlay.caretRect })
+    }
+
     CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
         when (effect) {
             is EditorSideEffect.ShowRecoveryBanner -> {
@@ -163,6 +168,7 @@ fun EditorRoute(
                     if (detail == null) message else context.getString(R.string.editor_error_with_detail, message, detail),
                 )
             }
+            EditorSideEffect.RevealCaret -> caretRevealer.reveal()
             EditorSideEffect.FinishDocumentActivity -> {
                 cancel()
                 // Primary finish is driven by LoadingPhase.Closed above; keep this as an
@@ -276,6 +282,7 @@ fun EditorRoute(
                     },
                     onDocumentTap = { tx, ty ->
                         contextMenuAnchor = null
+                        caretRevealer.cancel()
                         viewModel.onIntent(EditorIntent.SendDocumentTap(tx, ty))
                     },
                     onDocumentDoubleTap = { tx, ty ->

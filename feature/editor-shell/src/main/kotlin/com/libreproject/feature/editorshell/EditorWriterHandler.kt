@@ -2,7 +2,11 @@ package com.libreproject.feature.editorshell
 
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.CommentCommandSet
+import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentOutlineState
+import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.UnoArgValue
@@ -10,17 +14,21 @@ import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.writer.LokSearchCommand
 import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
-/** Writer search & replace bar, comment threads and document comparison (track changes). */
+/** Writer search & replace bar, headings, comment threads and document comparison (track changes). */
 internal class EditorWriterHandler(
     host: EditorHost,
     markModified: () -> Unit,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
 ) : EditorDomainHandler(host, markModified) {
+
+    private val outlineRefreshes = MutableStateFlow(0)
 
     fun handle(intent: EditorIntent.Writer) {
         when (intent) {
@@ -63,12 +71,21 @@ internal class EditorWriterHandler(
             is EditorIntent.SettleTrackedChange -> settleTrackedChange(intent.changeId, intent.accept)
             is EditorIntent.GoToTrackedChange -> {
                 val session = uiState.value.session ?: return
-                postUno(
+                goTo(
                     session,
-                    UnoCommand.NEXT_TRACKED_CHANGE,
-                    mapOf("NextTrackedChange" to UnoArgValue.Int32(intent.changeId.toInt())),
+                    listOf(
+                        UnoCall(
+                            UnoCommand.NEXT_TRACKED_CHANGE,
+                            mapOf("NextTrackedChange" to UnoArgValue.Int32(intent.changeId.toInt())),
+                        ),
+                    ),
                 )
             }
+            is EditorIntent.GoToHeading -> {
+                val session = uiState.value.session ?: return
+                goTo(session, EngineCommands.goToHeading(intent.heading))
+            }
+            EditorIntent.RefreshOutline -> outlineRefreshes.update { it + 1 }
             is EditorIntent.CompareWithDocument -> compareWithSecondaryDocument(intent.compareUri)
         }
     }
@@ -96,6 +113,46 @@ internal class EditorWriterHandler(
                     current.copy(trackChangesState = current.trackChangesState.copy(changes = changes))
                 }
             }
+    }
+
+    /**
+     * Reads the headings each time the navigator opens and when asked to. Not on every edit: the
+     * engine has to write the whole document for it.
+     */
+    suspend fun readOutlineWhenShown() {
+        uiState
+            .map { state ->
+                state.session?.takeIf {
+                    it.family == DocumentFamily.WRITER &&
+                        it.runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT &&
+                        state.activeInspectorSheet == InspectorDeckType.NAVIGATOR
+                }?.sessionId
+            }
+            .combine(outlineRefreshes, ::Pair)
+            .distinctUntilChanged()
+            .collectLatest { (sessionId, _) ->
+                val session = uiState.value.session?.takeIf { it.sessionId == sessionId } ?: return@collectLatest
+                updateOutline(session) { it.copy(status = DocumentOutlineState.Status.LOADING) }
+                workingCopyCoordinator.readHeadings(session)
+                    .onSuccess { headings ->
+                        updateOutline(session) { DocumentOutlineState(headings, DocumentOutlineState.Status.READY) }
+                    }
+                    .onFailure { updateOutline(session) { DocumentOutlineState(status = DocumentOutlineState.Status.FAILED) } }
+            }
+    }
+
+    private inline fun updateOutline(session: DocumentSession, change: (DocumentOutlineState) -> DocumentOutlineState) {
+        uiState.update { current ->
+            if (current.session?.sessionId != session.sessionId) current else current.copy(outline = change(current.outline))
+        }
+    }
+
+    /** Moves the cursor with [calls], in order, and shows where it went. */
+    private fun goTo(session: DocumentSession, calls: List<UnoCall>) {
+        launchEngine {
+            calls.forEach { gateway.postUnoCall(session, it) }
+            host.revealCaret()
+        }
     }
 
     private fun settleTrackedChange(changeId: Long, accept: Boolean) {

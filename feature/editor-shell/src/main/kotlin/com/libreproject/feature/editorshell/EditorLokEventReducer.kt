@@ -67,6 +67,9 @@ internal object EditorLokEventReducer {
                 event.overlay.copy(graphicSelection = nextGraphic.copy(isRotateMode = nextRotateMode))
             } else {
                 event.overlay
+            }.let {
+                // The engine never takes the marks of a search back, and going to a heading may search too.
+                if (current.searchBarState == null) it.copy(searchHighlightRects = emptyList()) else it
             }
             current.copy(
                 selectionOverlay = reconciledOverlay,

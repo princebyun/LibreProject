@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.InspectorDeckType
@@ -207,6 +208,7 @@ internal fun EditorAdaptiveWorkspace(
                     showZoomControls = false,
                     onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
                     onGoToChange = { id -> onIntent(EditorIntent.GoToTrackedChange(id)) },
+                    onGoToHeading = { onIntent(EditorIntent.GoToHeading(it)) },
                     onIntent = onIntent,
                     onZoomStep = onZoomStep,
                     onRequestCompareDocument = onRequestCompareDocument,
@@ -236,6 +238,10 @@ internal fun EditorAdaptiveWorkspace(
                     onIntent(EditorIntent.GoToTrackedChange(id))
                     onIntent(EditorIntent.ToggleInspectorDeck(null))
                 },
+                onGoToHeading = { heading ->
+                    onIntent(EditorIntent.GoToHeading(heading))
+                    onIntent(EditorIntent.ToggleInspectorDeck(null))
+                },
                 onIntent = onIntent,
                 onZoomStep = onZoomStep,
                 onRequestCompareDocument = onRequestCompareDocument,
@@ -247,7 +253,7 @@ internal fun EditorAdaptiveWorkspace(
     }
 }
 
-/** The family's inspector decks; [onSelectPart] and [onGoToChange] differ between the docked panel and the sheet. */
+/** The family's inspector decks; [onSelectPart], [onGoToChange] and [onGoToHeading] differ between the docked panel and the sheet. */
 @Composable
 private fun EditorInspectorDeckContent(
     activeDeck: InspectorDeckType,
@@ -256,6 +262,7 @@ private fun EditorInspectorDeckContent(
     showZoomControls: Boolean,
     onSelectPart: (Int) -> Unit,
     onGoToChange: (Long) -> Unit,
+    onGoToHeading: (DocumentHeading) -> Unit,
     onIntent: (EditorIntent) -> Unit,
     onZoomStep: (Int) -> Unit,
     onRequestCompareDocument: () -> Unit,
@@ -311,6 +318,9 @@ private fun EditorInspectorDeckContent(
             trackChangesState = uiState.trackChangesState,
             onSettleChange = { id, accept -> onIntent(EditorIntent.SettleTrackedChange(id, accept)) },
             onGoToChange = onGoToChange,
+            outline = uiState.outline,
+            onGoToHeading = onGoToHeading,
+            onRefreshOutline = { onIntent(EditorIntent.RefreshOutline) },
             onRequestCompareDocument = onRequestCompareDocument,
             modifier = modifier,
         )

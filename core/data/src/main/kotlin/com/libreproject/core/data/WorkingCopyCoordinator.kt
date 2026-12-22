@@ -11,6 +11,7 @@ import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CloudSyncConflict
+import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.KeptCopyKind
@@ -593,6 +594,11 @@ class WorkingCopyCoordinator @Inject constructor(
             PresentationNotesParser.read(File(workingFilePath))
         }
 
+    /** The headings of the open Writer document as it is now, unsaved edits included. */
+    suspend fun readHeadings(session: DocumentSession): Result<List<DocumentHeading>> = withContext(ioDispatcher) {
+        withSessionLock(session.sessionId) { auxiliaryExporter.readHeadings(session) }
+    }
+
     /** Each sheet of the working copy and whether it is protected with a password; `null` when unknown. */
     suspend fun readSheetPasswords(workingFilePath: String): Map<String, Boolean>? =
         withContext(ioDispatcher) {
@@ -620,5 +626,8 @@ class WorkingCopyCoordinator @Inject constructor(
 
         /** Plaintext engine output being sealed into a password-protected working copy. */
         internal const val SEAL_STAGING_PREFIX = ".seal_staging_"
+
+        /** Plaintext copy the headings are read from. */
+        internal const val OUTLINE_PREFIX = ".outline_"
     }
 }

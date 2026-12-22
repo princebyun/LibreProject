@@ -22,6 +22,8 @@ import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentOutlineState
+import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
@@ -73,6 +75,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EditorViewModelTest {
@@ -519,6 +523,79 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.GoToTrackedChange(5))
         runCurrent()
         assertTrue(fakeLok.unoLog.last().contains("NextTrackedChange"))
+    }
+
+    @Test
+    fun outline_isReadWhenTheNavigatorOpensAndLeadsToTheHeading() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("outline.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway(forceReadOnly = true, runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT).apply {
+            odtBody = "<text:h text:outline-level=\"1\">개요</text:h><text:h text:outline-level=\"2\">1. 배경</text:h>"
+        }
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        assertNull(fakeLok.lastExportFormat)
+        val sessionDir = File(viewModel.uiState.value.session!!.workingFilePath).parentFile!!
+
+        viewModel.onIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.NAVIGATOR))
+        runCurrent()
+        val outline = viewModel.uiState.value.outline
+        assertEquals(DocumentOutlineState.Status.READY, outline.status)
+        assertEquals(listOf("개요", "1. 배경"), outline.headings.map { it.title })
+        assertEquals("no copy is left", emptyList<String>(), sessionDir.list()!!.filter { it.startsWith(".outline_") })
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.GoToHeading(outline.headings[0]))
+            runCurrent()
+            assertEquals(EditorSideEffect.RevealCaret, awaitItem())
+            assertEquals(listOf(".uno:JumpToMark"), fakeLok.unoLog.map { it.substringBefore(":{") })
+            viewModel.onIntent(EditorIntent.GoToHeading(outline.headings[1]))
+            runCurrent()
+            assertEquals(EditorSideEffect.RevealCaret, awaitItem())
+            assertEquals(".uno:Escape:{}", fakeLok.unoLog.last())
+        }
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        // A failed read says so, and can be tried again.
+        fakeLok.odtBody = null
+        viewModel.onIntent(EditorIntent.RefreshOutline)
+        runCurrent()
+        assertEquals(DocumentOutlineState(status = DocumentOutlineState.Status.FAILED), viewModel.uiState.value.outline)
+        fakeLok.odtBody = "<text:p>본문</text:p>"
+        viewModel.onIntent(EditorIntent.RefreshOutline)
+        runCurrent()
+        assertEquals(DocumentOutlineState(status = DocumentOutlineState.Status.READY), viewModel.uiState.value.outline)
+    }
+
+    @Test
+    fun outline_isNotReadWithoutTheFullEngineOrOutsideWriter() = runTest(testDispatcher) {
+        listOf(
+            TestLokGateway(),
+            TestLokGateway(family = DocumentFamily.CALC, runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT),
+        ).forEachIndexed { index, fakeLok ->
+            val sampleFile = tempFolder.newFile("no_outline_$index.odt").apply { writeText("content") }
+            val viewModel = newEditor(sampleFile, fakeLok)
+            viewModel.open(sampleFile)
+            runCurrent()
+            viewModel.onIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.NAVIGATOR))
+            runCurrent()
+            assertNull(fakeLok.lastExportFormat)
+        }
+    }
+
+    @Test
+    fun choosingAPageOfATextScrollsToIt_choosingASlideDoesNot() = runTest(testDispatcher) {
+        mapOf(DocumentFamily.WRITER to true, DocumentFamily.IMPRESS to false).forEach { (family, reveals) ->
+            val sampleFile = tempFolder.newFile("pages_$family.odt").apply { writeText("content") }
+            val viewModel = newEditor(sampleFile, TestLokGateway(family = family))
+            viewModel.open(sampleFile)
+            runCurrent()
+            viewModel.sideEffects.test {
+                viewModel.onIntent(EditorIntent.SelectPart(1))
+                runCurrent()
+                if (reveals) assertEquals(EditorSideEffect.RevealCaret, awaitItem()) else expectNoEvents()
+            }
+        }
     }
 
     @Test
@@ -2738,6 +2815,7 @@ class EditorViewModelTest {
         private val family: DocumentFamily = DocumentFamily.WRITER,
         private val forceReadOnly: Boolean = false,
         private val requireModifyPassword: Boolean = false,
+        private val runtimeMode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
         private val initialParts: List<DocumentPart> = listOf(
             DocumentPart(0, "Page 1", "h0"),
             DocumentPart(1, "Page 2", "h1"),
@@ -2765,6 +2843,9 @@ class EditorViewModelTest {
         var saveGate: CompletableDeferred<Unit>? = null
         var onSaveWorkingCopy: ((workingPath: String) -> Unit)? = null
         var lastExportFormat: String? = null
+
+        /** Body of the `.odt` the engine exports; `null` exports something unreadable. */
+        var odtBody: String? = null
         var lastPdfOptions: PdfExportOptions? = null
         private val workingPaths = mutableMapOf<SessionId, String>()
         override val events: Flow<LokCallbackEvent> = eventsFlow
@@ -2807,6 +2888,7 @@ class EditorViewModelTest {
                     isReadOnly = readOnly || forceReadOnly,
                     isModified = false,
                     signatureState = SignatureState.NONE,
+                    runtimeMode = runtimeMode,
                 ),
             )
         }
@@ -2912,6 +2994,12 @@ class EditorViewModelTest {
             if (targetPath != null && exportFormatFilter == null && workingPath != null) {
                 // An engine copy save into a sealing staging file: the document as loaded.
                 File(workingPath).copyTo(File(targetPath), overwrite = true)
+            } else if (targetPath != null && exportFormatFilter == "odt" && odtBody != null) {
+                ZipOutputStream(File(targetPath).outputStream()).use { zip ->
+                    zip.putNextEntry(ZipEntry("content.xml"))
+                    zip.write("<body xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">$odtBody</body>".toByteArray())
+                    zip.closeEntry()
+                }
             } else if (targetPath != null) {
                 val payload = if (exportFormatFilter.equals("pdf", ignoreCase = true)) {
                     "%PDF-1.4\n%%EOF\n"

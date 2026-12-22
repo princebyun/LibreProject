@@ -38,6 +38,7 @@ import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
@@ -231,7 +232,7 @@ fun DocumentTiledSurface(
             ?: TwipConverter.ZOOM_100_MILLI.takeIf { session.family == DocumentFamily.CALC }
         viewportController.configureDocument(
             documentSizeTwips = session.documentSizeTwips,
-            partIndex = session.currentPartIndex,
+            partIndex = canvasPartIndex(session, session.currentPartIndex),
             fitToWidth = isNewSession && startZoomMilli == null,
             resetScroll = isNewSession,
             initialZoomMilli = startZoomMilli.takeIf { isNewSession },
@@ -251,12 +252,12 @@ fun DocumentTiledSurface(
             .collect { event ->
                 when (event) {
                     is LokCallbackEvent.InvalidateTiles -> {
-                        tileScheduler.invalidateTiles(event.partIndex, event.dirtyRect)
+                        tileScheduler.invalidateTiles(canvasPartIndex(latestSession, event.partIndex), event.dirtyRect)
                     }
                     is LokCallbackEvent.DocumentSizeOrPartsChanged -> {
                         latestViewportController.configureDocument(
                             documentSizeTwips = event.sizeTwips,
-                            partIndex = event.currentPart,
+                            partIndex = canvasPartIndex(latestSession, event.currentPart),
                             fitToWidth = false,
                         )
                         tileScheduler.scheduleDispatch()
@@ -473,6 +474,17 @@ fun rememberViewportController(): ViewportController {
         controller.updateDpi(baseDpi)
     }
     return controller
+}
+
+/**
+ * The part the canvas shows. To the full engine a Writer document is one long canvas: its "part" is only the page the
+ * cursor is on, and the engine reports every repaint as part 0. Taking a page for another part would
+ * throw the view back to the start whenever the cursor changes pages, and miss those repaints. The
+ * preview engine draws each page by itself.
+ */
+internal fun canvasPartIndex(session: DocumentSession, partIndex: Int): Int {
+    val isOneCanvas = session.family == DocumentFamily.WRITER && session.runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+    return if (isOneCanvas) 0 else partIndex
 }
 
 /** Space kept between the kept-in-view caret/cell and the canvas edge. */

@@ -198,4 +198,11 @@ class EditorLokEventReducerTest {
         assertNull(state.activePopupJsDialog)
         assertEquals("10", state.activeModalJsDialog?.dialogId)
     }
+
+    @Test
+    fun `search highlights are not shown without a search bar`() {
+        val event = LokCallbackEvent.SelectionChanged(sessionId, viewId, SelectionOverlayState(caretRect = rect, searchHighlightRects = listOf(rect)))
+        val reduced = EditorLokEventReducer.reduce(EditorUiState(), event)
+        assertEquals(SelectionOverlayState(caretRect = rect), reduced.selectionOverlay)
+    }
 }

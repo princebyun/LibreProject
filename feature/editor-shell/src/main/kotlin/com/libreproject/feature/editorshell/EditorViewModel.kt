@@ -88,6 +88,7 @@ class EditorViewModel @Inject constructor(
             _uiState.update { it.copy(customFontFamilies = families) }
         }
         viewModelScope.launchReporting(host::reportEngineError) { writer.keepTrackedChangesCurrent() }
+        viewModelScope.launchReporting(host::reportEngineError) { writer.readOutlineWhenShown() }
         viewModelScope.launchReporting(host::reportEngineError) { host.readStyleNamesWhenShown() }
         // Without them the defaults stay.
         viewModelScope.launchReporting(onFailure = {}) {
@@ -148,6 +149,8 @@ class EditorViewModel @Inject constructor(
                 val session = _uiState.value.session ?: return
                 host.launchEngine {
                     host.selectPart(session.sessionId, intent.partIndex)
+                    // The pages of a text are one canvas: choosing one only moves the cursor to it.
+                    if (session.family == DocumentFamily.WRITER) host.revealCaret()
                 }
             }
             is EditorIntent.UpdateZoomMilli -> {

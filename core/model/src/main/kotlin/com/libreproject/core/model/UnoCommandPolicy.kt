@@ -167,6 +167,8 @@ object UnoCommandPolicy {
             ".uno:ShowTrackedChanges",
             ".uno:NextTrackedChange",
             ".uno:PreviousTrackedChange",
+            ".uno:JumpToMark",
+            ".uno:Escape",
             ".uno:Cancel",
             ".uno:FreezePanesColumn",
             ".uno:FreezePanesRow",

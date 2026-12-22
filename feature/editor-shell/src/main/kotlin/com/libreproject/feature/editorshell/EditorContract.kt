@@ -10,6 +10,8 @@ import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.DocumentHeading
+import com.libreproject.core.model.DocumentOutlineState
 import com.libreproject.core.model.DocumentSecurityState
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
@@ -47,6 +49,8 @@ data class EditorUiState(
     val trackChangesState: TrackChangesState = TrackChangesState(),
     /** Every style of the document; read when the styles deck opens. */
     val styleNames: Map<StyleFamily, List<String>> = emptyMap(),
+    /** Writer only: the headings, read when the navigator opens. */
+    val outline: DocumentOutlineState = DocumentOutlineState(),
     val calcState: CalcSpreadsheetState = CalcSpreadsheetState(),
     val impressDrawState: ImpressDrawState = ImpressDrawState(),
     val starMathState: StarMathState = StarMathState(),
@@ -167,6 +171,8 @@ sealed interface EditorIntent {
     data class DeleteComment(val commentId: String) : Writer
     data class SettleTrackedChange(val changeId: Long, val accept: Boolean) : Writer
     data class GoToTrackedChange(val changeId: Long) : Writer
+    data class GoToHeading(val heading: DocumentHeading) : Writer
+    data object RefreshOutline : Writer
     data class CompareWithDocument(val compareUri: DocumentUri) : Writer, PickerResult
     data class UpdateFormulaInput(val text: String) : Calc
     data class CommitFormulaBarText(val formula: String) : Calc
@@ -285,5 +291,8 @@ sealed interface EditorSideEffect {
     data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
     /** A localized error; [detail] is the technical cause (e.g. an exception message), if any. */
     data class ShowError(@StringRes val messageRes: Int, val detail: String? = null) : EditorSideEffect
+
+    /** A command that moves the cursor elsewhere was sent: scroll to where it ends up. */
+    data object RevealCaret : EditorSideEffect
     data object FinishDocumentActivity : EditorSideEffect
 }

@@ -2,6 +2,7 @@ package com.libreproject.feature.editorshell
 
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
@@ -36,7 +37,8 @@ class EngineCommandsTest {
         ) + EngineCommands.freezePanes(1, 1)
         val byFamily = mapOf(
             DocumentFamily.CALC to calc,
-            DocumentFamily.WRITER to listOf(EngineCommands.compareWith("/data/a.odt"), EngineCommands.insertGraphic("/data/a.png")),
+            DocumentFamily.WRITER to listOf(EngineCommands.compareWith("/data/a.odt"), EngineCommands.insertGraphic("/data/a.png")) +
+                EngineCommands.goToHeading(DocumentHeading(1, "가", "가", sameTextBefore = 1)),
             DocumentFamily.DRAW to
                 listOf(EngineCommands.insertLayer(layer), EngineCommands.modifyLayer(layer), EngineCommands.insertGraphic("/data/a.png")),
         )
@@ -95,5 +97,26 @@ class EngineCommandsTest {
         val url = (EngineCommands.insertGraphic("/data/내 사진 #1.png").args["FileName"] as UnoArgValue.Str).value
         assertTrue(url, url.startsWith("file:///"))
         assertTrue(url, url.endsWith("/data/%EB%82%B4%20%EC%82%AC%EC%A7%84%20%231.png"))
+    }
+
+    @Test
+    fun aHeadingIsAskedForByItsText() {
+        val calls = EngineCommands.goToHeading(DocumentHeading(1, "달성률 100% | 요약", "달성률 100% | 요약"))
+        assertEquals(mapOf("Bookmark" to UnoArgValue.Str("달성률 100%25 | 요약|outline")), calls.single().args)
+    }
+
+    @Test
+    fun aHeadingItsTextDoesNotLeadToIsSearchedForFromTheStart() {
+        val text = "1. <개요> (안) [1+1]"
+        val calls = EngineCommands.goToHeading(DocumentHeading(1, text, text, sameTextBefore = 2))
+        assertEquals(
+            listOf(".uno:JumpToMark", ".uno:ExecuteSearch", ".uno:ExecuteSearch", ".uno:ExecuteSearch", ".uno:Escape"),
+            calls.map { it.command.command },
+        )
+        val searches = calls.subList(1, 4).map { it.args }
+        assertEquals(listOf(true, false, false), searches.map { "SearchItem.SearchStartPointY" in it })
+        val pattern = (searches[0].getValue("SearchItem.SearchString") as UnoArgValue.Str).value
+        assertEquals("""^1\. <개요> \(안\) \[1\+1\]$""", pattern)
+        assertTrue(Regex(pattern).matches(text))
     }
 }

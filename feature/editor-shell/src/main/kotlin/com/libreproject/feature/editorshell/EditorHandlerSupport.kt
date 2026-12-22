@@ -62,6 +62,11 @@ internal class EditorHost(
             }
     }
 
+    /** Call after sending a command that moves the cursor elsewhere in the document. */
+    fun revealCaret() {
+        sideEffects.trySend(EditorSideEffect.RevealCaret)
+    }
+
     fun reportEngineError(failure: Throwable) {
         emitError(R.string.editor_error_engine, failure.message)
     }

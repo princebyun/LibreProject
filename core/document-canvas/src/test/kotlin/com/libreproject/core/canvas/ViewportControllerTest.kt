@@ -1,5 +1,11 @@
 package com.libreproject.core.canvas
 
+import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EngineRuntimeMode
+import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
@@ -333,5 +339,48 @@ class ViewportControllerTest {
         // With the surface already sized, an explicit starting zoom applies immediately too.
         controller.configureDocument(sheet, partIndex = 0, resetScroll = true, initialZoomMilli = 50_000)
         assertEquals(ViewportController.MAX_ZOOM_MILLI, controller.currentSnapshot().zoomMilli)
+    }
+
+    @Test
+    fun scrollToTop_putsTheRectBelowTheTopEdgeEvenWhenItWasVisible() {
+        val controller = scrolledTallDocument()
+        val heading = TwipRect(Twip(1_500), Twip(30_000), Twip(15), Twip(300))
+        assertTrue(controller.isVisible(heading))
+        assertEquals(2_000f - FOCUS_MARGIN_DP, controller.scrollToTop(heading).scrollYPx, 0.5f)
+        // The end of the document cannot be scrolled up that far.
+        val last = TwipRect(Twip(1_500), Twip(59_000), Twip(15), Twip(300))
+        assertEquals(4_000f - 1_200f, controller.scrollToTop(last).scrollYPx, 0.5f)
+    }
+
+    private fun session(family: DocumentFamily, runtimeMode: EngineRuntimeMode) = DocumentSession(
+        sessionId = SessionId("s"),
+        primaryViewId = ViewId(0),
+        originUri = DocumentUri("file:///a"),
+        workingFilePath = "/a",
+        displayName = "a",
+        mimeType = "",
+        family = family,
+        pageOrPartCount = 9,
+        currentPartIndex = 0,
+        parts = emptyList(),
+        documentSizeTwips = TwipRect.A4_PAGE,
+        isReadOnly = false,
+        isModified = false,
+        signatureState = SignatureState.NONE,
+        runtimeMode = runtimeMode,
+    )
+
+    @Test
+    fun canvasPartIndex_treatsAllPagesOfATextAsOneCanvas() {
+        val text = session(DocumentFamily.WRITER, EngineRuntimeMode.FULL_LIBREOFFICE_KIT)
+        assertEquals(0, canvasPartIndex(text, 7))
+        assertEquals(7, canvasPartIndex(session(DocumentFamily.IMPRESS, EngineRuntimeMode.FULL_LIBREOFFICE_KIT), 7))
+        // The preview engine has no such canvas: page 8 is only seen as part 7.
+        assertEquals(7, canvasPartIndex(session(DocumentFamily.WRITER, EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE), 7))
+
+        val controller = scrolledTallDocument()
+        val document = TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000))
+        controller.configureDocument(document, partIndex = canvasPartIndex(text, 3))
+        assertEquals("the cursor went to page 4", 1_500f, controller.currentSnapshot().scrollYPx, 0.01f)
     }
 }

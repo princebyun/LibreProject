@@ -3,10 +3,13 @@ package com.libreproject.feature.editorshell
 import com.libreproject.core.common.engineFileUrl
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
+import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.writer.LokSearchCommand
+import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
 
 /** A UNO command together with the arguments it needs. */
 internal data class UnoCall(val command: UnoCommand, val args: Map<String, UnoArgValue>)
@@ -20,6 +23,41 @@ internal data class UnoCall(val command: UnoCommand, val args: Map<String, UnoAr
  * from the app's own insert dialogs are in `NativeInsertCommands`.
  */
 internal object EngineCommands {
+
+    /**
+     * The commands that put the cursor on [heading], in order. Where its text alone leads elsewhere,
+     * its paragraph is searched for from the start of the document. The search leaves the heading
+     * selected, so that typing would replace it: the last command drops the selection.
+     */
+    fun goToHeading(heading: DocumentHeading): List<UnoCall> {
+        // The engine decodes the name like a URL and splits it at the last "|".
+        val name = heading.text.replace("%", "%25") + "|outline"
+        val jump = UnoCall(UnoCommand.JUMP_TO_MARK, mapOf("Bookmark" to UnoArgValue.Str(name)))
+        val sameTextBefore = heading.sameTextBefore ?: return listOf(jump)
+        val searchOn = buildExecuteSearchUnoArgs(
+            query = "^" + heading.text.replace(REGEX_SPECIAL) { "\\" + it.value } + "$",
+            replaceQuery = "",
+            command = LokSearchCommand.FIND,
+            backward = false,
+            matchCase = true,
+            useRegex = true,
+        )
+        // A start point counts only above zero.
+        val searchFromStart = searchOn + mapOf(
+            "SearchItem.SearchStartPointX" to UnoArgValue.Int32(1),
+            "SearchItem.SearchStartPointY" to UnoArgValue.Int32(1),
+        )
+        return buildList {
+            // Also ends a selection: the search would start there instead.
+            add(jump)
+            add(UnoCall(UnoCommand.EXECUTE_SEARCH, searchFromStart))
+            repeat(sameTextBefore) { add(UnoCall(UnoCommand.EXECUTE_SEARCH, searchOn)) }
+            add(UnoCall(UnoCommand.ESCAPE, emptyMap()))
+        }
+    }
+
+    /** Not `<` and `>`: escaped, the engine takes them for the edges of a word. */
+    private val REGEX_SPECIAL = Regex("""[\\.\[\]{}()*+\-?^$|]""")
 
     /** [index] is where the new sheet ends up; the sheet count appends it. */
     fun insertSheet(name: String, index: Int) = UnoCall(

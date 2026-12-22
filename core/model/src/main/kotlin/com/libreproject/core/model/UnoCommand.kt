@@ -74,6 +74,10 @@ value class UnoCommand(val command: String) {
         val PAGE_DOWN = UnoCommand(".uno:PageDown")
         val SELECT_ALL = UnoCommand(".uno:SelectAll")
         val CANCEL = UnoCommand(".uno:Cancel")
+        /** Goes to the bookmark `Bookmark`, or to a heading when that is `text|outline`. */
+        val JUMP_TO_MARK = UnoCommand(".uno:JumpToMark")
+        /** Writer only: drops the selection and keeps the cursor where it is. */
+        val ESCAPE = UnoCommand(".uno:Escape")
 
         // Calc sheet & cell navigation / editing
         val CALC_INSERT_SHEET = UnoCommand(".uno:Insert")

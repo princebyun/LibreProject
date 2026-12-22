@@ -1,14 +1,24 @@
 package com.libreproject.feature.suite.writer
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -17,17 +27,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.jsdialog.JsDialogSidebarHost
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentHeading
+import com.libreproject.core.model.DocumentOutlineState
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
@@ -74,6 +92,9 @@ fun WriterInspectorDecks(
     trackChangesState: TrackChangesState,
     onSettleChange: (id: Long, accept: Boolean) -> Unit,
     onGoToChange: (id: Long) -> Unit,
+    outline: DocumentOutlineState,
+    onGoToHeading: (DocumentHeading) -> Unit,
+    onRefreshOutline: () -> Unit,
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -92,6 +113,9 @@ fun WriterInspectorDecks(
                 onZoomStep = actions.onZoomStep,
                 onSelectPart = actions.onSelectPart,
                 onExecuteUno = actions.onExecuteUno,
+                outline = outline,
+                onGoToHeading = onGoToHeading,
+                onRefreshOutline = onRefreshOutline,
             )
             InspectorDeckType.PROPERTIES -> PropertiesDeck(
                 isReadOnly = session.isReadOnly,
@@ -131,6 +155,9 @@ private fun NavigatorDeck(
     onZoomStep: (Int) -> Unit,
     onSelectPart: (Int) -> Unit,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
+    outline: DocumentOutlineState,
+    onGoToHeading: (DocumentHeading) -> Unit,
+    onRefreshOutline: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -166,9 +193,73 @@ private fun NavigatorDeck(
             HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
         }
 
+        // Only the full engine can write the copy the headings are read from.
+        if (session.family == DocumentFamily.WRITER && session.runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            outlineSection(outline, onGoToHeading, onRefreshOutline)
+        }
+
         inspectorPartsSection(session.parts, onSelectPart)
     }
 }
+
+private fun LazyListScope.outlineSection(
+    outline: DocumentOutlineState,
+    onGoToHeading: (DocumentHeading) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val isLoading = outline.status == DocumentOutlineState.Status.LOADING
+    item(key = "outline_header") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.suite_outline_header),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onRefresh, enabled = !isLoading) {
+                Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.suite_outline_refresh))
+            }
+        }
+    }
+    val notice = when {
+        outline.status == DocumentOutlineState.Status.FAILED -> R.string.suite_outline_failed
+        outline.headings.isNotEmpty() -> null
+        isLoading -> R.string.suite_outline_loading
+        else -> R.string.suite_outline_empty
+    }
+    if (notice != null) {
+        item(key = "outline_notice") {
+            Text(
+                text = stringResource(notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    items(outline.headings) { heading -> OutlineRow(heading, onClick = { onGoToHeading(heading) }) }
+    item(key = "outline_end") { HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs)) }
+}
+
+@Composable
+private fun OutlineRow(heading: DocumentHeading, onClick: () -> Unit) {
+    val levelLabel = stringResource(R.string.suite_outline_level, heading.level)
+    Text(
+        text = heading.title,
+        style = if (heading.level == 1) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .wrapContentHeight(Alignment.CenterVertically)
+            .padding(start = LibreSpacing.md * (heading.level - 1).coerceAtMost(MAX_OUTLINE_INDENT))
+            .semantics { stateDescription = levelLabel },
+    )
+}
+
+/** Deeper headings stay readable in the narrow panel. */
+private const val MAX_OUTLINE_INDENT = 5
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -269,7 +360,31 @@ private fun WriterInspectorDecksPreview() {
             ),
             onSettleChange = { _, _ -> },
             onGoToChange = {},
+            outline = DocumentOutlineState(),
+            onGoToHeading = {},
+            onRefreshOutline = {},
             onRequestCompareDocument = {},
         )
+    }
+}
+
+@Preview(showBackground = true, widthDp = 340)
+@Composable
+private fun OutlineSectionPreview() {
+    LibreTheme {
+        LazyColumn(modifier = Modifier.padding(LibreSpacing.md)) {
+            outlineSection(
+                outline = DocumentOutlineState(
+                    headings = listOf(
+                        DocumentHeading(level = 1, title = "사업 개요", text = "사업 개요"),
+                        DocumentHeading(level = 2, title = "추진 배경", text = "추진 배경"),
+                        DocumentHeading(level = 3, title = "관련 법령", text = "관련 법령"),
+                    ),
+                    status = DocumentOutlineState.Status.READY,
+                ),
+                onGoToHeading = {},
+                onRefresh = {},
+            )
+        }
     }
 }

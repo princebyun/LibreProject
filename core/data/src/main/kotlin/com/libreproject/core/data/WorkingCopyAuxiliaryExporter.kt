@@ -4,12 +4,15 @@ import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SessionId
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -18,8 +21,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Handles print PDF spooling, format export (preserving ODF password sealing), and comparison-file
- * staging + cleanup for [WorkingCopyCoordinator].
+ * Handles print PDF spooling, format export (preserving ODF password sealing), reading the headings,
+ * and comparison-file staging + cleanup for [WorkingCopyCoordinator].
  */
 internal class WorkingCopyAuxiliaryExporter(
     private val originConnector: DocumentOriginConnector,
@@ -84,6 +87,27 @@ internal class WorkingCopyAuxiliaryExporter(
             originConnector.writeFromWorkingFile(exportTemp, targetUri).getOrThrow()
         } finally {
             exportTemp.delete()
+        }
+    }
+
+    /** Through a copy the engine writes: it has no command that lists the headings. */
+    suspend fun readHeadings(session: DocumentSession): Result<List<DocumentHeading>> = suspendRunCatching {
+        val copy = File(
+            File(session.workingFilePath).parentFile,
+            "${WorkingCopyCoordinator.OUTLINE_PREFIX}${System.nanoTime()}.odt",
+        )
+        // A save that has begun goes on when nobody waits for it, and would write the copy after its deletion.
+        withContext(NonCancellable) {
+            try {
+                lokEngineGateway.saveWorkingCopy(
+                    sessionId = session.sessionId,
+                    exportFormatFilter = "odt",
+                    targetPath = copy.absolutePath,
+                ).getOrThrow()
+                OdtOutlineParser.read(copy)
+            } finally {
+                copy.delete()
+            }
         }
     }
 

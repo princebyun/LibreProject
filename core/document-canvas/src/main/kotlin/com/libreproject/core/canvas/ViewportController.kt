@@ -270,6 +270,15 @@ class ViewportController(
         return updateSnapshot(s.copy(scrollXPx = scrollX, scrollYPx = scrollY).clamped())
     }
 
+    /** Scrolls so [rect] is just below the top edge, with what follows it on screen. */
+    fun scrollToTop(rect: TwipRect): ViewportSnapshot {
+        val marginPx = FOCUS_MARGIN_DP * snapshot.dpi / BASE_DPI
+        val s = ensureVisible(rect, marginPx)
+        if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return s
+        val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli)
+        return updateSnapshot(s.copy(scrollYPx = top - marginPx - s.frozenHeightPx).clamped())
+    }
+
     fun screenPointToDocumentTwips(screenXPx: Float, screenYPx: Float): Pair<Twip, Twip> {
         val s = snapshot
         return TwipConverter.pxToTwip(s.toDocumentX(screenXPx), s.dpi, s.zoomMilli) to
@@ -435,5 +444,8 @@ class ViewportController(
     companion object {
         const val MIN_ZOOM_MILLI = 250
         const val MAX_ZOOM_MILLI = 4000
+
+        /** The DPI at which one dp is one pixel here, see [rememberViewportController]. */
+        private const val BASE_DPI = 96f
     }
 }

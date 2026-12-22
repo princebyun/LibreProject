@@ -81,6 +81,12 @@
     <string name="suite_track_reject">거절</string>
     <string name="suite_track_accept_all">모두 수락</string>
     <string name="suite_track_reject_all">모두 거절</string>
+    <string name="suite_outline_header">제목 · 누르면 그 위치로 이동</string>
+    <string name="suite_outline_refresh">제목 목록 새로 고침</string>
+    <string name="suite_outline_loading">제목을 읽는 중입니다.</string>
+    <string name="suite_outline_empty">제목이 없습니다. 제목 스타일을 적용하면 여기에 나옵니다.</string>
+    <string name="suite_outline_failed">제목을 읽지 못했습니다. 새로 고침을 눌러 다시 시도하세요.</string>
+    <string name="suite_outline_level">%1$d단계 제목</string>
     <string name="suite_track_list_header">변경 내용 %1$d건 · 누르면 그 위치로 이동</string>
     <string name="suite_track_list_empty">기록된 변경 내용이 없습니다.</string>
     <string name="suite_track_kind_inserted">추가</string>

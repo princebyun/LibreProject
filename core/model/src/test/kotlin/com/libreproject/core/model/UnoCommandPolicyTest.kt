@@ -106,4 +106,11 @@ class UnoCommandPolicyTest {
             UnoCommand.IMPRESS_RENAME_SLIDE,
         ).forEach { assertEquals(it.command, UnoEffect.EDIT_PARTS, UnoCommandPolicy.ruleOf(it).effect) }
     }
+
+    @Test
+    fun goingToAHeadingWorksInReadOnlyDocumentsAndChangesNothing() {
+        listOf(UnoCommand.JUMP_TO_MARK, UnoCommand.EXECUTE_SEARCH, UnoCommand.ESCAPE).forEach {
+            assertEquals(it.command, UnoCommandRule(UnoEffect.NONE, allowedReadOnly = true), UnoCommandPolicy.ruleOf(it))
+        }
+    }
 }
