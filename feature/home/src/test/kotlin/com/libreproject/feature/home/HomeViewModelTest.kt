@@ -8,7 +8,9 @@ import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavSyncScheduler
+import com.libreproject.core.data.WebDavUploadFailure
 import com.libreproject.core.data.WebDavUploadQueue
+import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.prefs.UserPreferences
@@ -22,9 +24,11 @@ import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.WebDavAccount
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -209,7 +213,7 @@ class HomeViewModelTest {
                 )
                 viewModel.onIntent(HomeIntent.TriggerWebDavSync(account))
                 advanceUntilIdle()
-                assertEquals(HomeSideEffect.WebDavSyncScheduled(account), awaitItem())
+                assertEquals(HomeSideEffect.WebDavSyncScheduled(account, "budget.ods"), awaitItem())
                 val (queuedAccount, queuedPath, queuedUrl) = uploads.requests.single()
                 assertEquals(account.id, queuedAccount.id)
                 assertEquals(localDoc.absolutePath, queuedPath)
@@ -225,6 +229,93 @@ class HomeViewModelTest {
             advanceUntilIdle()
             assertTrue(credentials.secrets.isEmpty())
             assertTrue(expectMostRecentItem().webDavAccountsWithSecret.isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun webDavSync_uploadsTheDocumentOpenedLast_notThePinnedOne() = runTest(testDispatcher) {
+        fun document(name: String, openedAt: Long, pinned: Boolean) = RecentDocumentEntity(
+            uriRaw = tempFolder.newFile(name).toURI().toString(),
+            displayName = name,
+            mimeType = "application/vnd.oasis.opendocument.text",
+            familyName = DocumentFamily.WRITER.name,
+            lastOpenedEpochMillis = openedAt,
+            fileSizeBytes = 1L,
+            isPinned = pinned,
+        )
+        val uploads = RecordingUploadQueue()
+        val recents = InMemoryRecentDocumentDao(
+            listOf(document("pinned.odt", 1L, pinned = true), document("older.odt", 2L, pinned = false), document("latest.odt", 3L, pinned = false)),
+        )
+        val viewModel = buildViewModel(recents, uploads = uploads)
+        val account = WebDavAccount("acc", "Team", "https://dav.example.com", "kim")
+        viewModel.sideEffects.test {
+            viewModel.onIntent(HomeIntent.TriggerWebDavSync(account))
+            advanceUntilIdle()
+            assertEquals(HomeSideEffect.WebDavSyncScheduled(account, "latest.odt"), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(uploads.requests.single().third.endsWith("/latest.odt"))
+
+        viewModel.uiState.test {
+            val failed = WebDavUploadStatus.Failed(5L, WebDavUploadFailure.AUTHENTICATION, httpStatus = 401)
+            uploads.status.value = mapOf("acc" to failed)
+            advanceUntilIdle()
+            assertEquals(failed, expectMostRecentItem().webDavUploads["acc"])
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun webDavAccounts_needAnHttpsAddressWithAHost() = runTest(testDispatcher) {
+        assertTrue(isWebDavServerUrl(" https://cloud.example.com/remote.php/dav/files/kim "))
+        assertTrue(isWebDavServerUrl("HTTPS://192.168.0.5:8443"))
+        for (refused in listOf("", "https://", "http", "http://cloud.example.com", "https:///dav", "ftp://cloud.example.com", "cloud.example.com")) {
+            assertFalse(refused, isWebDavServerUrl(refused))
+        }
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.AddWebDavAccount("Plain", "http://dav.example.com", "kim", "/Docs"))
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().webDavAccounts.isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun databaseErrors_becomeMessagesInsteadOfCrashing() = runTest(testDispatcher) {
+        val broken = object : RecentDocumentDao by InMemoryRecentDocumentDao() {
+            override suspend fun setPinned(uriRaw: String, pinned: Boolean) = error("disk I/O error")
+            override suspend fun deleteByUri(uriRaw: String) = error("disk I/O error")
+        }
+        val viewModel = buildViewModel(broken)
+        viewModel.sideEffects.test {
+            viewModel.onIntent(HomeIntent.TogglePin(DocumentUri("content://a"), pinned = true))
+            viewModel.onIntent(HomeIntent.RemoveRecent(DocumentUri("content://a")))
+            advanceUntilIdle()
+            repeat(2) { assertEquals(HomeSideEffect.ShowErrorMessage("disk I/O error"), awaitItem()) }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun repeatedTapsOnATemplate_createOneDocument() = runTest(testDispatcher) {
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
+        viewModel.uiState.test {
+            advanceUntilIdle()
+            val template = expectMostRecentItem().templates.first()
+            viewModel.sideEffects.test {
+                repeat(3) { viewModel.onIntent(HomeIntent.CreateFromTemplate(template)) }
+                advanceUntilIdle()
+                assertTrue(awaitItem() is HomeSideEffect.NavigateToDocument)
+                expectNoEvents()
+                // Not stuck: the next tap works again.
+                viewModel.onIntent(HomeIntent.CreateFromTemplate(template))
+                advanceUntilIdle()
+                assertTrue(awaitItem() is HomeSideEffect.NavigateToDocument)
+                cancelAndIgnoreRemainingEvents()
+            }
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -348,6 +439,9 @@ class HomeViewModelTest {
         override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String) {
             requests += Triple(account, localFilePath, remoteUrl)
         }
+
+        val status = MutableStateFlow<Map<String, WebDavUploadStatus>>(emptyMap())
+        override fun observeStatus() = status
     }
 
     private fun buildViewModel(

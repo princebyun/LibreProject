@@ -117,6 +117,16 @@ class UserPreferencesStore @Inject constructor(
         }
     }
 
+    suspend fun setWebDavLastSync(accountId: String, epochMillis: Long) {
+        dataStore.updateData { prefs ->
+            prefs.copy(
+                webDavAccounts = prefs.webDavAccounts.map {
+                    if (it.id == accountId) it.copy(lastSyncEpochMillis = epochMillis) else it
+                },
+            )
+        }
+    }
+
     suspend fun removeWebDavAccount(accountId: String) {
         dataStore.updateData { prefs ->
             prefs.copy(webDavAccounts = prefs.webDavAccounts.filterNot { it.id == accountId })

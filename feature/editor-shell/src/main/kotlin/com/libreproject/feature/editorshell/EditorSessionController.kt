@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.AcquiredDocumentSession
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.WorkingCopyCoordinator
@@ -11,7 +12,6 @@ import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.UnoCommand
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
  * state, comments) are never dropped.
  */
 internal class EditorSessionController(
-    host: EditorHost,
+    private val host: EditorHost,
     private val persistence: EditorPersistence,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
@@ -107,14 +107,18 @@ internal class EditorSessionController(
         // during load or security inspection are buffered instead of lost on the replay=0 flow.
         startCallbackCollection()
 
-        val opening = scope.launch {
+        val opening = scope.launchReporting(
+            onFailure = { failure ->
+                if (uiState.value.session == null) showOpenFailure(failure) else host.reportEngineError(failure)
+            },
+        ) {
             workingCopyCoordinator.acquireAndOpenSession(uri, password = password, readOnly = readOnly)
                 .onSuccess { acquired ->
                     try {
                         publishOpenedSession(acquired)
-                    } catch (cancelled: CancellationException) {
-                        // Cancelled after the engine opened the document but before the UI owned the
-                        // session (e.g. back pressed during the security scan): close it here.
+                    } catch (interrupted: Throwable) {
+                        // Cancelled or failed after the engine opened the document but before the UI owned
+                        // the session (e.g. back pressed during the security scan): close it here.
                         if (uiState.value.session?.sessionId != acquired.session.sessionId) {
                             workingCopyCoordinator.releaseSessionInBackground(
                                 session = acquired.session,
@@ -122,32 +126,34 @@ internal class EditorSessionController(
                                 hasUnsavedChanges = acquired.recoveredFromCrash,
                             )
                         }
-                        throw cancelled
+                        throw interrupted
                     }
                 }
-                .onFailure { error ->
-                    stopCallbackCollection()
-                    uiState.update {
-                        it.copy(
-                            loadingPhase = if (error is DocumentPasswordRequiredException) {
-                                // The engine asks while loading, before any session exists to carry
-                                // a callback; the prompt re-opens with the password (SubmitPassword).
-                                EditorUiState.LoadingPhase.PasswordPrompt(
-                                    isToModify = error.isToModify,
-                                    wrongPassword = error.wrongPassword,
-                                )
-                            } else {
-                                EditorUiState.LoadingPhase.FatalError(reason = error.message)
-                            },
-                        )
-                    }
-                }
+                .onFailure(::showOpenFailure)
         }
         openJob = opening
-        scope.launch {
+        host.launchEngine {
             // Only once the open is over: what waits for the document may switch to another one (Save As).
             opening.join()
             if (openJob === opening && uiState.value.session != null) onDocumentOpened()
+        }
+    }
+
+    private fun showOpenFailure(error: Throwable) {
+        stopCallbackCollection()
+        uiState.update {
+            it.copy(
+                loadingPhase = if (error is DocumentPasswordRequiredException) {
+                    // The engine asks while loading, before any session exists to carry a callback;
+                    // the prompt re-opens with the password (SubmitPassword).
+                    EditorUiState.LoadingPhase.PasswordPrompt(
+                        isToModify = error.isToModify,
+                        wrongPassword = error.wrongPassword,
+                    )
+                } else {
+                    EditorUiState.LoadingPhase.FatalError(reason = error.message)
+                },
+            )
         }
     }
 
@@ -231,7 +237,7 @@ internal class EditorSessionController(
         if (family != DocumentFamily.IMPRESS && family != DocumentFamily.DRAW) return
         dirtyThumbnailParts += partIndex
         if (thumbnailRefreshJob?.isActive == true) return
-        thumbnailRefreshJob = scope.launch {
+        thumbnailRefreshJob = host.launchEngine {
             delay(THUMBNAIL_REFRESH_DELAY_MS)
             val dirty = dirtyThumbnailParts.toSet()
             dirtyThumbnailParts.clear()

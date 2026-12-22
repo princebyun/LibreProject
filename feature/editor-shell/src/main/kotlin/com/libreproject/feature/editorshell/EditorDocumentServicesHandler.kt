@@ -1,11 +1,11 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.Twip
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -66,22 +66,18 @@ internal class EditorDocumentServicesHandler(
     fun prepareAndLaunchPrintJob() {
         val session = uiState.value.session ?: return
         if (uiState.value.isPrinting) return
-        scope.launch {
-            uiState.update { it.copy(isPrinting = true) }
-            workingCopyCoordinator.preparePrintablePdf(session)
-                .onSuccess { pdfFile ->
-                    uiState.update { it.copy(isPrinting = false) }
-                    sideEffects.trySend(
-                        EditorSideEffect.LaunchSystemPrintJob(
-                            jobName = session.displayName,
-                            pdfTempPath = pdfFile.absolutePath,
-                        ),
-                    )
-                }
-                .onFailure { err ->
-                    uiState.update { it.copy(isPrinting = false) }
-                    emitError(R.string.editor_error_print, err.message)
-                }
+        uiState.update { it.copy(isPrinting = true) }
+        scope.launchReporting(
+            onFailure = { emitError(R.string.editor_error_print, it.message) },
+            onFinally = { uiState.update { it.copy(isPrinting = false) } },
+        ) {
+            val pdfFile = workingCopyCoordinator.preparePrintablePdf(session).getOrThrow()
+            sideEffects.trySend(
+                EditorSideEffect.LaunchSystemPrintJob(
+                    jobName = session.displayName,
+                    pdfTempPath = pdfFile.absolutePath,
+                ),
+            )
         }
     }
 

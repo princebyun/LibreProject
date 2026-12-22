@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +41,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.data.WebDavUploadFailure
+import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
@@ -48,6 +50,8 @@ import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentTemplateItem
 import com.libreproject.core.model.WebDavAccount
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -200,6 +204,7 @@ fun CustomFontVaultSheet(
 fun WebDavAccountsSheet(
     accounts: List<WebDavAccount>,
     accountsWithSecret: Set<String>,
+    uploads: Map<String, WebDavUploadStatus>,
     onAddAccount: (displayName: String, serverUrl: String, username: String, remoteRoot: String, secret: String) -> Unit,
     onSetSecret: (accountId: String, secret: String) -> Unit,
     onRemoveAccount: (String) -> Unit,
@@ -244,6 +249,8 @@ fun WebDavAccountsSheet(
                         value = serverUrl,
                         onValueChange = { serverUrl = it },
                         placeholder = { Text(stringResource(R.string.home_cloud_url_hint)) },
+                        supportingText = { Text(stringResource(R.string.home_cloud_url_https_only)) },
+                        isError = serverUrl.isNotBlank() && !"https://".startsWith(serverUrl.trim()) && !isWebDavServerUrl(serverUrl),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -275,7 +282,7 @@ fun WebDavAccountsSheet(
                             username = ""
                             secret = ""
                         },
-                        enabled = displayName.isNotBlank() && serverUrl.startsWith("http"),
+                        enabled = displayName.isNotBlank() && isWebDavServerUrl(serverUrl),
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.home_cloud_add_account)) }
                 }
@@ -318,6 +325,7 @@ fun WebDavAccountsSheet(
                                                 MaterialTheme.colorScheme.error
                                             },
                                         )
+                                        UploadStatusText(account, uploads[account.id])
                                     }
                                 },
                                 trailingContent = {
@@ -369,6 +377,48 @@ fun WebDavAccountsSheet(
             },
         )
     }
+}
+
+/** How the last upload to [account] went; its last success when the system no longer knows. */
+@Composable
+private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?) {
+    fun time(epochMillis: Long) =
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMillis))
+
+    val text = when (status) {
+        WebDavUploadStatus.Pending -> stringResource(R.string.home_cloud_upload_pending)
+        is WebDavUploadStatus.Failed -> stringResource(
+            R.string.home_cloud_upload_failed,
+            uploadFailureText(status),
+        )
+        is WebDavUploadStatus.Done, null -> {
+            val at = listOfNotNull((status as? WebDavUploadStatus.Done)?.finishedAtMillis, account.lastSyncEpochMillis).maxOrNull()
+            when {
+                at == null -> return
+                (status as? WebDavUploadStatus.Done)?.asConflictCopy == true ->
+                    stringResource(R.string.home_cloud_upload_conflict, time(at))
+                else -> stringResource(R.string.home_cloud_last_sync, time(at))
+            }
+        }
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (status is WebDavUploadStatus.Failed) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    )
+}
+
+@Composable
+private fun uploadFailureText(status: WebDavUploadStatus.Failed): String = when (status.failure) {
+    WebDavUploadFailure.AUTHENTICATION -> stringResource(R.string.home_cloud_failure_authentication)
+    WebDavUploadFailure.INSECURE_ADDRESS -> stringResource(R.string.home_cloud_failure_insecure)
+    WebDavUploadFailure.REJECTED -> stringResource(R.string.home_cloud_failure_rejected, status.httpStatus ?: 0)
+    WebDavUploadFailure.UNREACHABLE -> stringResource(R.string.home_cloud_failure_unreachable)
+    WebDavUploadFailure.FILE_MISSING -> stringResource(R.string.home_cloud_failure_file_missing)
 }
 
 /** Password / app-token input: masked, password keyboard, never suggested or autocorrected. */

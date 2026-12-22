@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.OriginChangedExternallyException
 import com.libreproject.core.data.SaveOriginOutcome
@@ -61,7 +62,7 @@ internal class EditorPersistence(
      * conflict, so its external changes are now in view: later saves only conflict on newer edits.
      */
     fun acceptOriginBaseline(originModifiedMillis: Long) {
-        scope.launch {
+        host.launchEngine {
             persistenceMutex.withLock {
                 val session = uiState.value.session ?: return@withLock
                 if (sessionReleased) return@withLock
@@ -103,7 +104,11 @@ internal class EditorPersistence(
     /** The app left the foreground: checkpoint now instead of waiting for the idle delay. */
     fun checkpointNow() {
         idleCheckpointJob?.cancel()
-        scope.launch {
+        launchCheckpoint()
+    }
+
+    private fun launchCheckpoint() {
+        scope.launchReporting(onFailure = { host.emitError(R.string.editor_error_autosave, it.message) }) {
             performCheckpointIfNeeded()
         }
     }
@@ -116,7 +121,7 @@ internal class EditorPersistence(
         idleCheckpointJob?.cancel()
         idleCheckpointJob = scope.launch {
             delay(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS)
-            scope.launch { performCheckpointIfNeeded() }
+            launchCheckpoint()
         }
     }
 
@@ -159,7 +164,14 @@ internal class EditorPersistence(
         val current = uiState.value.session ?: return
         if (requireWritable && current.isReadOnly) return
         if (cancelCheckpoint) idleCheckpointJob?.cancel()
-        scope.launch {
+        scope.launchReporting(
+            onFailure = { failure ->
+                // The operations report their own failures; whatever else happens must not leave the editor locked.
+                uiState.update { it.copy(isExporting = false, isClosing = false) }
+                if (!sessionReleased) publishPersistenceState()
+                host.emitError(R.string.editor_error_save, failure.message)
+            },
+        ) {
             persistenceMutex.withLock {
                 val active = uiState.value.session ?: return@withLock
                 if (sessionReleased || (requireWritable && active.isReadOnly)) return@withLock
@@ -457,7 +469,7 @@ internal class EditorPersistence(
         if (hasSession) {
             uiState.update { it.copy(isClosing = true) }
         }
-        scope.launch {
+        scope.launchReporting(onFailure = ::onCloseFailed) {
             val closeResult = persistenceMutex.withLock {
                 val session = uiState.value.session
                 if (session == null || sessionReleased) return@withLock Result.success(Unit)
@@ -502,23 +514,24 @@ internal class EditorPersistence(
                     }
                     sideEffects.trySend(EditorSideEffect.FinishDocumentActivity)
                 }
-                .onFailure { err ->
-                    val conflict = err is OriginChangedExternallyException
-                    uiState.update {
-                        it.copy(
-                            isClosing = false,
-                            syncStatus = if (conflict) SyncBadgeState.CONFLICT else SyncBadgeState.MODIFIED_LOCAL,
-                        )
-                    }
-                    // A conflict already opened its comparison screen.
-                    if (!conflict) {
-                        sideEffects.trySend(
-                            EditorSideEffect.ShowError(R.string.editor_error_close_save, err.message),
-                        )
-                    }
-                    if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
-                }
+                .onFailure(::onCloseFailed)
         }
+    }
+
+    /** The document stays open; nothing is lost. */
+    private fun onCloseFailed(failure: Throwable) {
+        val conflict = failure is OriginChangedExternallyException
+        uiState.update {
+            it.copy(
+                isClosing = false,
+                syncStatus = if (conflict) SyncBadgeState.CONFLICT else SyncBadgeState.MODIFIED_LOCAL,
+            )
+        }
+        // A conflict already opened its comparison screen.
+        if (!conflict) {
+            sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_close_save, failure.message))
+        }
+        if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
     }
 
     /**

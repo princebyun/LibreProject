@@ -58,7 +58,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -220,7 +219,7 @@ fun HomeRoute(
                 onOpenDocument(effect.uri, effect.family)
             }
             is HomeSideEffect.WebDavSyncScheduled -> {
-                show(context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName))
+                show(context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName, effect.documentName))
             }
             is HomeSideEffect.WebDavNothingToSync -> {
                 show(context.getString(R.string.home_cloud_sync_nothing))
@@ -525,6 +524,7 @@ fun HomeScreen(
         HomeVaultSheet.CLOUD_ACCOUNTS -> WebDavAccountsSheet(
             accounts = uiState.webDavAccounts,
             accountsWithSecret = uiState.webDavAccountsWithSecret,
+            uploads = uiState.webDavUploads,
             onAddAccount = { name, url, user, root, secret ->
                 onIntent(HomeIntent.AddWebDavAccount(name, url, user, root, secret))
             },

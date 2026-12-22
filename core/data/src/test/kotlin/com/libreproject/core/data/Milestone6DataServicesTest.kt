@@ -205,24 +205,28 @@ End Sub</script:module>""".toByteArray(),
             listOf(16, 3, 0x0412, "나눔고딕"),
             listOf(16, 3, 0x0409, "NanumGothic"),
         )
-        assertEquals("NanumGothic", FontFamilyNameReader.readFamilyName(font))
-        assertEquals("Pretendard", FontFamilyNameReader.readFamilyName(syntheticFont(listOf(1, 1, 0, "Pretendard"))))
+        fun families(bytes: ByteArray) = FontFamilyNameReader.readFamilyNames(tempFolder.newFile().apply { writeBytes(bytes) })
+        assertEquals(listOf("NanumGothic"), families(font))
+        assertEquals(listOf("Pretendard"), families(syntheticFont(listOf(1, 1, 0, "Pretendard"))))
 
-        // A collection: header, one offset pointing at the font placed right after it.
+        // A collection: header with the offsets of the fonts placed right after it.
+        val inner = listOf("Collected Sans", "Collected Serif", "Collected Sans").map { syntheticFont(listOf(1, 3, 0x0409, it)) }
+        val headerSize = 12 + 4 * inner.size
         val collection = java.io.ByteArrayOutputStream().apply {
             val d = java.io.DataOutputStream(this)
             d.writeBytes("ttcf")
             d.writeInt(0x00010000)
-            d.writeInt(1)
-            d.writeInt(16)
+            d.writeInt(inner.size)
+            inner.runningFold(headerSize) { at, bytes -> at + bytes.size }.dropLast(1).forEach(d::writeInt)
         }.toByteArray()
-        val inner = syntheticFont(listOf(1, 3, 0x0409, "Collected Sans"))
-        // Table offsets inside the inner font are absolute in a collection: shift them by 16.
-        val shifted = inner.copyOf().also { bytes ->
-            java.nio.ByteBuffer.wrap(bytes).putInt(12 + 8, 12 + 16 + 16)
+        // Table offsets inside a font of a collection count from the start of the file.
+        var at = headerSize
+        val placed = inner.map { bytes ->
+            bytes.copyOf().also { java.nio.ByteBuffer.wrap(it).putInt(12 + 8, at + 12 + 16) }.also { at += bytes.size }
         }
-        assertEquals("Collected Sans", FontFamilyNameReader.readFamilyName(collection + shifted))
-        assertEquals(null, FontFamilyNameReader.readFamilyName("NOT_A_FONT".toByteArray()))
+        assertEquals(listOf("Collected Sans", "Collected Serif"), families(placed.fold(collection, ByteArray::plus)))
+        assertEquals(emptyList<String>(), families("NOT_A_FONT".toByteArray()))
+        assertEquals(emptyList<String>(), families(font.copyOf(20)))
     }
 
     @Test
@@ -330,6 +334,83 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(conflict.uploadedAsConflictCopy)
         assertEquals("https://cloud.example.com/dav/Plan_conflict_4.odt", conflict.targetUrl)
         assertEquals("\"v1\"", store.etags["acc|$remoteUrl"])
+
+        // The file was deleted on the server: no version to match, so nothing may demand one.
+        server.exists = false
+        assertFalse(sync(server, now = 5L).uploadedAsConflictCopy)
+        assertEquals(null, server.ifMatchSent.last())
+
+        // Changed between the check and the upload: the server refuses, ours goes beside it.
+        server.refuseIfMatch = true
+        val raced = sync(server, now = 6L)
+        assertTrue(raced.uploadedAsConflictCopy)
+        assertEquals(listOf(remoteUrl, "https://cloud.example.com/dav/Plan_conflict_6.odt"), server.uploadedUrls.takeLast(2))
+
+        // A weak ETag can never satisfy If-Match.
+        val weak = FakeWebDavClient(remoteEtag = "W/\"1\"").apply { refuseIfMatch = true }
+        store.remember("acc", remoteUrl, "W/\"1\"")
+        assertFalse(sync(weak, now = 7L).uploadedAsConflictCopy)
+    }
+
+    /** Answers one request with [response] and returns the request's head and body. */
+    private fun serveOnce(response: String, request: suspend (url: String) -> Unit): Pair<String, ByteArray> {
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { server ->
+            val received = java.util.concurrent.CompletableFuture<Pair<String, ByteArray>>()
+            val thread = kotlin.concurrent.thread {
+                runCatching {
+                    server.accept().use { socket ->
+                        val input = java.io.DataInputStream(socket.getInputStream())
+                        val head = StringBuilder()
+                        while (!head.endsWith("\r\n\r\n")) head.append(input.readByte().toInt().toChar())
+                        val length = Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
+                        val body = ByteArray(length).also(input::readFully)
+                        socket.getOutputStream().write("HTTP/1.1 $response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        socket.getOutputStream().flush()
+                        received.complete(head.toString() to body)
+                    }
+                }.onFailure(received::completeExceptionally)
+            }
+            kotlinx.coroutines.runBlocking { request("http://127.0.0.1:${server.localPort}/dav/a.odt") }
+            thread.join(5_000)
+            return received.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
+    fun webDavClient_streamsTheFile_andFollowsNoRedirect() {
+        val client = HttpUrlConnectionWebDavClient(kotlinx.coroutines.Dispatchers.IO)
+        val file = tempFolder.newFile("big.odt").apply { writeBytes(ByteArray(300_000) { (it % 251).toByte() }) }
+        fun put(response: String): Pair<Result<String?>, Pair<String, ByteArray>> {
+            var result: Result<String?>? = null
+            val received = serveOnce(response) { result = client.uploadFile(it, "kim", "pw", file, "\"v1\"") }
+            return result!! to received
+        }
+
+        val (created, request) = put("201 Created\r\nETag: \"v2\"")
+        assertEquals("\"v2\"", created.getOrThrow())
+        assertTrue(request.first.startsWith("PUT /dav/a.odt"))
+        assertTrue(request.first.contains("If-Match: \"v1\""))
+        assertFalse(request.first.contains("chunked", ignoreCase = true))
+        org.junit.Assert.assertArrayEquals(file.readBytes(), request.second)
+
+        val denied = put("401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"").first.exceptionOrNull()
+        assertEquals(WebDavUploadFailure.AUTHENTICATION, webDavUploadFailureOf(denied!!))
+        val moved = put("301 Moved Permanently\r\nLocation: https://elsewhere.example.com/").first.exceptionOrNull()
+        assertEquals(301, (moved as WebDavHttpException).statusCode)
+    }
+
+    @Test
+    fun webDavUploadStatus_showsAPendingUploadFirst_thenTheOneThatEndedLast() {
+        val done = WebDavUploadStatus.Done(finishedAtMillis = 10L, asConflictCopy = false)
+        val failed = WebDavUploadStatus.Failed(finishedAtMillis = 20L, failure = WebDavUploadFailure.REJECTED, httpStatus = 409)
+        assertEquals(failed, latestUploadStatus(listOf(done, failed)))
+        assertEquals(WebDavUploadStatus.Pending, latestUploadStatus(listOf(done, WebDavUploadStatus.Pending, failed)))
+        assertEquals(null, latestUploadStatus(emptyList()))
+
+        // Uploading a second document must not cancel the first one's.
+        val first = webDavWorkName("acc", "https://dav.example.com/a.odt")
+        assertEquals(first, webDavWorkName("acc", "https://dav.example.com/a.odt"))
+        org.junit.Assert.assertNotEquals(first, webDavWorkName("acc", "https://dav.example.com/b.odt"))
     }
 
     @Test
@@ -373,6 +454,12 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(isPermanentWebDavFailure(WebDavHttpException(415, "Unsupported"), runAttemptCount = 0))
         assertTrue(isPermanentWebDavFailure(java.io.IOException("timeout"), runAttemptCount = WebDavSyncWorker.MAX_RETRY_ATTEMPTS))
 
+        // Neither comes right by waiting: a redirect needs a new address, plain http is blocked by Android.
+        assertTrue(isPermanentWebDavFailure(WebDavHttpException(301, "Moved"), runAttemptCount = 0))
+        val cleartext = java.net.UnknownServiceException("CLEARTEXT communication not permitted")
+        assertTrue(isPermanentWebDavFailure(cleartext, runAttemptCount = 0))
+        assertEquals(WebDavUploadFailure.INSECURE_ADDRESS, webDavUploadFailureOf(cleartext))
+
         // Transient 408/429/5xx and network I/O errors below retry budget remain retryable
         assertFalse(isPermanentWebDavFailure(WebDavHttpException(408, "Timeout"), runAttemptCount = 1))
         assertFalse(isPermanentWebDavFailure(WebDavHttpException(429, "Rate limited"), runAttemptCount = 1))
@@ -385,6 +472,8 @@ End Sub</script:module>""".toByteArray(),
         var exists: Boolean = true,
         private val putEtag: String? = "\"etag-uploaded\"",
     ) : WebDavHttpClient {
+        /** The file changes on the server right after every check. */
+        var refuseIfMatch = false
         val uploadedUrls = mutableListOf<String>()
         val ifMatchSent = mutableListOf<String?>()
         override suspend fun headMetadata(url: String, username: String, password: String): Result<RemoteWebDavMetadata> =
@@ -406,6 +495,7 @@ End Sub</script:module>""".toByteArray(),
         ): Result<String?> {
             uploadedUrls += url
             ifMatchSent += ifMatchEtag
+            if (refuseIfMatch && ifMatchEtag != null) return Result.failure(WebDavHttpException(412, "Precondition Failed"))
             if (putEtag != null) {
                 exists = true
                 remoteEtag = putEtag

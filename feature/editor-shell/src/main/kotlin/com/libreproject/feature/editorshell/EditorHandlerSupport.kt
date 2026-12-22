@@ -2,16 +2,15 @@ package com.libreproject.feature.editorshell
 
 import androidx.annotation.StringRes
 import com.libreproject.core.canvas.LokVclKeyCodes
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 
 /**
  * What the [EditorViewModel] shares with its collaborators: the single UI state, the side-effect
@@ -23,19 +22,8 @@ internal class EditorHost(
     val uiState: MutableStateFlow<EditorUiState>,
     val sideEffects: SendChannel<EditorSideEffect>,
 ) {
-    /**
-     * Runs a fire-and-forget engine interaction on [scope], rethrowing cancellation while surfacing
-     * unexpected runtime exceptions as [EditorSideEffect.ShowError] instead of crashing [scope].
-     */
-    fun launchEngine(block: suspend () -> Unit): Job = scope.launch {
-        try {
-            block()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
-            reportEngineError(failure)
-        }
-    }
+    /** Runs a fire-and-forget engine interaction; a failure becomes an [EditorSideEffect.ShowError]. */
+    fun launchEngine(block: suspend () -> Unit): Job = scope.launchReporting(::reportEngineError) { block() }
 
     fun reportEngineError(failure: Throwable) {
         emitError(R.string.editor_error_engine, failure.message)

@@ -141,12 +141,23 @@ object OdfPackage {
         append("</manifest:manifest>\n")
     }
 
+    private val FILE_ENTRY_REGEX = Regex("""<manifest:file-entry(?=\s)[^>]*>""")
+    private val FULL_PATH_REGEX = Regex("""(?<=\s)manifest:full-path\s*=\s*("[^"]*"|'[^']*')""")
+    private val MEDIA_TYPE_REGEX = Regex("""(?<=\s)manifest:media-type\s*=\s*("[^"]*"|'[^']*')""")
+
     /** Rewrites the root `/` entry's `manifest:media-type` in [manifestXml] (e.g. when instantiating a template). */
     fun withRootMediaType(manifestXml: String, mimeType: String): String {
-        val rootEntryRegex = Regex("""(<manifest:file-entry\b[^>]*manifest:full-path="/"[^>]*manifest:media-type=")([^"]*)("[^>]*/>)""")
-        val match = rootEntryRegex.find(manifestXml) ?: return manifestXml
-        val replacement = "${match.groupValues[1]}${XmlText.escapeAttr(mimeType)}${match.groupValues[3]}"
-        return manifestXml.replaceRange(match.range, replacement)
+        val root = FILE_ENTRY_REGEX.findAll(manifestXml)
+            .firstOrNull { FULL_PATH_REGEX.find(it.value)?.groupValues?.get(1)?.trim('"', '\'') == "/" }
+            ?: return manifestXml
+        val written = "manifest:media-type=\"${XmlText.escapeAttr(mimeType)}\""
+        val existing = MEDIA_TYPE_REGEX.find(root.value)
+        val replacement = if (existing != null) {
+            root.value.replaceRange(existing.range, written)
+        } else {
+            root.value.replaceFirst("<manifest:file-entry", "<manifest:file-entry $written")
+        }
+        return manifestXml.replaceRange(root.range, replacement)
     }
 
     /** Adds entries for [paths] not yet listed, leaving everything else in [manifestXml] untouched. */

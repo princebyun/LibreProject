@@ -140,24 +140,24 @@ class TemplateAndFontVault @Inject constructor(
         }
 
     suspend fun listCustomFonts(): List<CustomFontEntry> = withContext(ioDispatcher) {
-        customFontsDirectory().listFiles().orEmpty()
-            .filter { it.isFile && it.extension.lowercase() in SUPPORTED_FONT_EXTENSIONS }
-            .sortedBy { it.name.lowercase() }
-            .map { file ->
-                CustomFontEntry(
-                    id = file.name,
-                    familyName = familyNameOf(file),
-                    fileName = file.name,
-                    localFilePath = file.absolutePath,
-                    sizeBytes = file.length(),
-                )
-            }
+        vaultFonts().sortedBy { it.name.lowercase() }.map(::fontEntryOf)
     }
+
+    private fun vaultFonts(): List<File> = customFontsDirectory().listFiles().orEmpty()
+        .filter { it.isFile && it.extension.lowercase() in SUPPORTED_FONT_EXTENSIONS }
+
+    private fun fontEntryOf(file: File) = CustomFontEntry(
+        id = file.name,
+        familyName = familyNamesOf(file).joinToString(", "),
+        fileName = file.name,
+        localFilePath = file.absolutePath,
+        sizeBytes = file.length(),
+    )
 
     /** Also re-mirrors the vault into the engine's font directory, so it never drifts. */
     override suspend fun familyNames(): List<String> = withContext(ioDispatcher) {
         runCatching { syncEngineFonts() }
-        listCustomFonts().map { it.familyName }.distinct().sortedBy { it.lowercase() }
+        vaultFonts().flatMap(::familyNamesOf).distinct().sortedBy { it.lowercase() }
     }
 
     /** The engine's user font directory (LibreOffice loads it when it starts). */
@@ -168,8 +168,7 @@ class TemplateAndFontVault @Inject constructor(
     /** Makes the engine font directory hold exactly the vault's fonts. */
     private fun syncEngineFonts() {
         val engineDir = engineFontsDirectory().apply { mkdirs() }
-        val vaultFonts = customFontsDirectory().listFiles().orEmpty()
-            .filter { it.isFile && it.extension.lowercase() in SUPPORTED_FONT_EXTENSIONS }
+        val vaultFonts = vaultFonts()
         val names = vaultFonts.map { it.name }.toSet()
         engineDir.listFiles().orEmpty().filter { it.isFile && it.name !in names }.forEach { it.delete() }
         for (font in vaultFonts) {
@@ -178,9 +177,9 @@ class TemplateAndFontVault @Inject constructor(
         }
     }
 
-    private fun familyNameOf(file: File): String =
-        runCatching { FontFamilyNameReader.readFamilyName(file.readBytes()) }.getOrNull()
-            ?: file.nameWithoutExtension.replace('_', ' ')
+    /** Never empty; a collection (`.ttc`) holds several families. */
+    private fun familyNamesOf(file: File): List<String> =
+        FontFamilyNameReader.readFamilyNames(file).ifEmpty { listOf(file.nameWithoutExtension.replace('_', ' ')) }
 
     suspend fun importFont(originUri: DocumentUri): Result<CustomFontEntry> = withContext(ioDispatcher) {
         suspendRunCatching {
@@ -202,13 +201,7 @@ class TemplateAndFontVault @Inject constructor(
 
             preferencesStore.addCustomFontPath(dest.absolutePath)
             syncEngineFonts()
-            CustomFontEntry(
-                id = dest.name,
-                familyName = familyNameOf(dest),
-                fileName = dest.name,
-                localFilePath = dest.absolutePath,
-                sizeBytes = dest.length(),
-            )
+            fontEntryOf(dest)
         }
     }
 

@@ -7,7 +7,6 @@ import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.SlideshowState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 /** The slideshow and its presenter console: slides, timer, laser pointer, ink and speaker notes. */
@@ -114,11 +113,11 @@ internal class EditorSlideshowHandler(
         // Populate Presenter Console speaker notes from the presentation file without overwriting in-session edits.
         val sessionId = session.sessionId
         val workingPath = session.workingFilePath
-        scope.launch {
+        launchEngine {
             val docNotes = runCatching { workingCopyCoordinator.readPresentationSpeakerNotes(workingPath) }
                 .getOrDefault(emptyMap())
-            if (docNotes.isEmpty()) return@launch
-            if (uiState.value.session?.sessionId != sessionId) return@launch
+            if (docNotes.isEmpty()) return@launchEngine
+            if (uiState.value.session?.sessionId != sessionId) return@launchEngine
             updateSlideshow { show ->
                 val merged = docNotes.toMutableMap()
                 show.speakerNotesBySlide.forEach { (idx, existingNote) ->

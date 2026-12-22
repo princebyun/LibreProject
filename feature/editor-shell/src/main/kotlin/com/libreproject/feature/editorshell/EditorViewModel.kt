@@ -3,6 +3,7 @@ package com.libreproject.feature.editorshell
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.WorkingCopyCoordinator
@@ -22,7 +23,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -75,8 +75,9 @@ class EditorViewModel @Inject constructor(
     )
 
     init {
-        viewModelScope.launch {
-            val families = runCatching { customFontCatalog.familyNames() }.getOrDefault(emptyList())
+        // Without them the font picker still offers the built-in fonts.
+        viewModelScope.launchReporting(onFailure = {}) {
+            val families = customFontCatalog.familyNames()
             _uiState.update { it.copy(customFontFamilies = families) }
         }
     }

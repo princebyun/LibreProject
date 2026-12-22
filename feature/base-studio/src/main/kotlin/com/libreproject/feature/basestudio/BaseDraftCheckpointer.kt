@@ -1,5 +1,6 @@
 package com.libreproject.feature.basestudio
 
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.AcquiredOdbSession
 import com.libreproject.core.data.OdbWorkingCopyStore
 import com.libreproject.core.data.OdbWorkingDraft
@@ -9,7 +10,6 @@ import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Keeps the recoverable working draft of the open Base session in step with [currentState]: the
@@ -52,6 +52,10 @@ internal class BaseDraftCheckpointer(
         mayHaveStoredDraft = acquired.recoveredDraft != null
     }
 
+    /** A checkpoint that fails is no reason to interrupt the user: the next one writes the same edits again. */
+    private fun launchQuietly(block: suspend () -> Unit): Job =
+        scope.launchReporting(onFailure = {}) { block() }
+
     private fun writeStarted(): Int {
         lastCheckpointedDraft = null
         mayHaveStoredDraft = true
@@ -81,16 +85,16 @@ internal class BaseDraftCheckpointer(
         if (!loaded.hasUnsavedChanges) {
             if (mayHaveStoredDraft) {
                 forgetStoredDraft()
-                scope.launch { store.clearDraftWhileOpen(active.id, active.originUri) }
+                launchQuietly { store.clearDraftWhileOpen(active.id, active.originUri) }
             }
             return
         }
-        idleCheckpointJob = scope.launch {
+        idleCheckpointJob = launchQuietly {
             delay(BaseStudioViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS)
-            val current = currentState() as? BaseStudioUiState.Loaded ?: return@launch
-            if (!current.hasUnsavedChanges || closedCleanly) return@launch
+            val current = currentState() as? BaseStudioUiState.Loaded ?: return@launchQuietly
+            if (!current.hasUnsavedChanges || closedCleanly) return@launchQuietly
             val draft = current.toWorkingDraft()
-            if (draft == lastCheckpointedDraft) return@launch
+            if (draft == lastCheckpointedDraft) return@launchQuietly
             val write = writeStarted()
             store.checkpointDraft(
                 sessionId = active.id,
@@ -119,7 +123,7 @@ internal class BaseDraftCheckpointer(
             originBaselineModifiedMillis = originBaselineModifiedMillis,
             draft = draft,
         )
-        scope.launch { if (stored.await()) writeSucceeded(write, draft) }
+        launchQuietly { if (stored.await()) writeSucceeded(write, draft) }
     }
 
     /** [savedDocument] was written to the origin; [remainingDraft] holds edits made during the write. */

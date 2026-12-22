@@ -126,4 +126,24 @@ class CommonUtilitiesR4Test {
         assertFalse(XmlText.declaresDoctype(odf.toByteArray()))
         assertEquals("document-content", XmlText.parseDocument(odf.toByteArray()).documentElement.localName)
     }
+
+    @Test
+    fun rootMediaType_isReplacedInAnyAttributeOrder() {
+        fun manifest(root: String) = """<manifest:manifest><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>$root</manifest:manifest>"""
+        val mime = "application/vnd.oasis.opendocument.text"
+        for ((before, after) in listOf(
+            """<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="old"/>""" to
+                """<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="$mime"/>""",
+            // As other producers write it.
+            """<manifest:file-entry manifest:media-type="old" manifest:full-path="/"/>""" to
+                """<manifest:file-entry manifest:media-type="$mime" manifest:full-path="/"/>""",
+            "<manifest:file-entry\n manifest:media-type='old'\n manifest:full-path='/'></manifest:file-entry>" to
+                "<manifest:file-entry\n manifest:media-type=\"$mime\"\n manifest:full-path='/'></manifest:file-entry>",
+            """<manifest:file-entry manifest:full-path="/"/>""" to
+                """<manifest:file-entry manifest:media-type="$mime" manifest:full-path="/"/>""",
+        )) {
+            assertEquals(manifest(after), OdfPackage.withRootMediaType(manifest(before), mime))
+        }
+        assertEquals(manifest(""), OdfPackage.withRootMediaType(manifest(""), mime))
+    }
 }

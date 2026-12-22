@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.net.HttpRetryException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -60,6 +61,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
         runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
+                instanceFollowRedirects = false
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 applyBasicAuth(username, password)
@@ -96,6 +98,8 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
         runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "PUT"
+                // Following one would repeat the request elsewhere, as a GET after a 301/302.
+                instanceFollowRedirects = false
                 doOutput = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
@@ -106,14 +110,19 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                 }
             }
             try {
-                sourceFile.inputStream().buffered().use { input ->
-                    conn.outputStream.buffered().use { output -> input.copyTo(output) }
+                sourceFile.inputStream().use { input ->
+                    // Sent as it is read; without a known length the whole document is buffered in memory.
+                    conn.setFixedLengthStreamingMode(input.channel.size())
+                    conn.outputStream.use { output -> input.copyTo(output, UPLOAD_BUFFER_BYTES) }
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     throw WebDavHttpException(code, "WebDAV PUT failed with HTTP $code")
                 }
                 conn.getHeaderField("ETag")?.trim()
+            } catch (rejected: HttpRetryException) {
+                // A streamed body cannot be sent twice: how a 401 surfaces here.
+                throw WebDavHttpException(rejected.responseCode(), "WebDAV PUT failed with HTTP ${rejected.responseCode()}")
             } finally {
                 conn.disconnect()
             }
@@ -125,6 +134,10 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
             val token = Base64.getEncoder().encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
             setRequestProperty("Authorization", "Basic $token")
         }
+    }
+
+    private companion object {
+        const val UPLOAD_BUFFER_BYTES = 64 * 1024
     }
 }
 
@@ -168,7 +181,8 @@ object WebDavSyncEngine {
      * Checks the remote ETag before uploading [localFile] to [remoteUrl]. The original is only
      * replaced when it is the version this device knows ([expectedEtag], also sent as `If-Match`)
      * or does not exist yet. A diverged ETag, or an existing remote file with no known baseline,
-     * uploads a timestamped conflict copy beside it instead.
+     * uploads a timestamped conflict copy beside it instead; so does a server that finds the version
+     * changed between the check and the upload (HTTP 412).
      */
     suspend fun uploadWithConflictCheck(
         httpClient: WebDavHttpClient,
@@ -187,25 +201,26 @@ object WebDavSyncEngine {
                 (!head.etag.isNullOrBlank() && head.etag != expectedEtag)
             )
 
-        val targetUrl = if (etagChanged) {
-            buildConflictRemoteUrl(remoteUrl, nowEpochMillis)
-        } else {
-            remoteUrl
-        }
-
-        return httpClient.uploadFile(
+        suspend fun upload(targetUrl: String, ifMatchEtag: String?) = httpClient.uploadFile(
             url = targetUrl,
             username = username,
             password = password,
             sourceFile = localFile,
-            ifMatchEtag = if (etagChanged) null else expectedEtag,
+            ifMatchEtag = ifMatchEtag,
         ).map { newEtag ->
-            WebDavUploadOutcome(
-                targetUrl = targetUrl,
-                uploadedAsConflictCopy = etagChanged,
-                newEtag = newEtag,
-            )
+            WebDavUploadOutcome(targetUrl, uploadedAsConflictCopy = targetUrl != remoteUrl, newEtag = newEtag)
         }
+
+        if (!etagChanged) {
+            // With no file there, If-Match always fails. A weak ETag never matches either (RFC 9110):
+            // for that one the comparison above has to do.
+            val ifMatch = expectedEtag?.takeIf { head.exists && !it.startsWith("W/") }
+            val uploaded = upload(remoteUrl, ifMatch)
+            if ((uploaded.exceptionOrNull() as? WebDavHttpException)?.statusCode != HttpURLConnection.HTTP_PRECON_FAILED) {
+                return uploaded
+            }
+        }
+        return upload(buildConflictRemoteUrl(remoteUrl, nowEpochMillis), ifMatchEtag = null)
     }
 
     fun buildRemoteUrl(baseUrl: String, rootPath: String, relativePath: String): String {

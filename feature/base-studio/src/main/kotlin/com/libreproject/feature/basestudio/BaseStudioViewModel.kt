@@ -3,6 +3,7 @@ package com.libreproject.feature.basestudio
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.DefaultDispatcher
+import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.OdbDatabaseRepository
 import com.libreproject.core.data.OdbOriginChangedException
 import com.libreproject.core.data.OdbWorkingCopyStore
@@ -10,6 +11,7 @@ import com.libreproject.core.data.OdbWorkingDraft
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbDatabaseDocument
+import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -21,7 +23,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -251,13 +252,9 @@ class BaseStudioViewModel @Inject constructor(
         requestedUri = uri
         sqlJob?.cancel()
         checkpointer.prepareForOpening()
-        viewModelScope.launch {
-            _uiState.value = BaseStudioUiState.Loading
-            repository.openDatabase(uri)
-                .onSuccess { originDoc -> showOpenedDatabase(uri, originDoc) }
-                .onFailure { err ->
-                    _uiState.value = BaseStudioUiState.Error(err.message)
-                }
+        _uiState.value = BaseStudioUiState.Loading
+        viewModelScope.launchReporting(onFailure = { _uiState.value = BaseStudioUiState.Error(it.message) }) {
+            showOpenedDatabase(uri, repository.openDatabase(uri).getOrThrow())
         }
     }
 
@@ -313,17 +310,16 @@ class BaseStudioViewModel @Inject constructor(
         sqlJob?.cancel()
         checkpointer.cancelIdleCheckpoint()
         _uiState.value = BaseStudioUiState.Loading
-        viewModelScope.launch {
-            repository.openDatabase(uri)
-                .onSuccess { originDoc ->
-                    checkpointer.discardDraft()
-                    showOpenedDatabase(uri, originDoc)
-                }
-                .onFailure {
-                    _uiState.value = previous.copy(originConflict = null)
-                    checkpointer.syncSchedule()
-                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_reload))
-                }
+        viewModelScope.launchReporting(
+            onFailure = {
+                _uiState.value = previous.copy(originConflict = null)
+                checkpointer.syncSchedule()
+                _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_reload))
+            },
+        ) {
+            val originDoc = repository.openDatabase(uri).getOrThrow()
+            checkpointer.discardDraft()
+            showOpenedDatabase(uri, originDoc)
         }
     }
 
@@ -336,48 +332,47 @@ class BaseStudioViewModel @Inject constructor(
         }
         val savedDocument = committedState.document
         checkpointer.cancelIdleCheckpoint()
-        viewModelScope.launch {
-            updateLoaded { it.copy(isSaving = true) }
+        updateLoaded { it.copy(isSaving = true) }
+        viewModelScope.launchReporting(onFailure = { onSaveFailed(it, closeOnSuccess) }) {
             repository.saveDatabase(
                 document = savedDocument,
                 baselineOriginModifiedMillis = if (overwriteChangedOrigin) 0L else checkpointer.originBaselineModifiedMillis,
-            )
-                .onSuccess {
-                    var stillDirty = false
-                    var remainingDraft: OdbWorkingDraft? = null
-                    updateLoaded { current ->
-                        // Edits made while the write was running are not in the file: stay dirty.
-                        val docChanged = current.document != savedDocument
-                        val nextState = current.copy(isSaving = false, isDirty = docChanged)
-                        stillDirty = nextState.hasUnsavedChanges
-                        remainingDraft = if (stillDirty) nextState.toWorkingDraft() else null
-                        nextState
-                    }
-                    checkpointer.onSavedToOrigin(savedDocument, remainingDraft)
-                    _sideEffects.trySend(BaseStudioSideEffect.ShowSavedNotice)
-                    if (closeOnSuccess) {
-                        if (stillDirty) {
-                            updateLoaded { it.copy(showUnsavedChangesDialog = true) }
-                        } else {
-                            closeSessionCleanAndFinish()
-                        }
-                    }
+            ).getOrThrow()
+            var stillDirty = false
+            var remainingDraft: OdbWorkingDraft? = null
+            updateLoaded { current ->
+                // Edits made while the write was running are not in the file: stay dirty.
+                val docChanged = current.document != savedDocument
+                val nextState = current.copy(isSaving = false, isDirty = docChanged)
+                stillDirty = nextState.hasUnsavedChanges
+                remainingDraft = if (stillDirty) nextState.toWorkingDraft() else null
+                nextState
+            }
+            checkpointer.onSavedToOrigin(savedDocument, remainingDraft)
+            _sideEffects.trySend(BaseStudioSideEffect.ShowSavedNotice)
+            if (closeOnSuccess) {
+                if (stillDirty) {
+                    updateLoaded { it.copy(showUnsavedChangesDialog = true) }
+                } else {
+                    closeSessionCleanAndFinish()
                 }
-                .onFailure { err ->
-                    val conflict = if (err is OdbOriginChangedException) BaseOriginConflict(closeOnSuccess) else null
-                    updateLoaded { it.copy(isSaving = false, originConflict = conflict) }
-                    checkpointer.syncSchedule()
-                    if (conflict != null) return@onFailure
-                    val detail = err.message?.takeIf { it.isNotBlank() }
-                    _sideEffects.trySend(
-                        if (detail != null) {
-                            BaseStudioSideEffect.ShowMessage(R.string.base_error_save_detail, detail)
-                        } else {
-                            BaseStudioSideEffect.ShowMessage(R.string.base_error_save)
-                        },
-                    )
-                }
+            }
         }
+    }
+
+    private fun onSaveFailed(failure: Throwable, closeAfterSave: Boolean) {
+        val conflict = if (failure is OdbOriginChangedException) BaseOriginConflict(closeAfterSave) else null
+        updateLoaded { it.copy(isSaving = false, originConflict = conflict) }
+        checkpointer.syncSchedule()
+        if (conflict != null) return
+        val detail = failure.message?.takeIf { it.isNotBlank() }
+        _sideEffects.trySend(
+            if (detail != null) {
+                BaseStudioSideEffect.ShowMessage(R.string.base_error_save_detail, detail)
+            } else {
+                BaseStudioSideEffect.ShowMessage(R.string.base_error_save)
+            },
+        )
     }
 
     private fun mutateTable(tableName: String, transform: (OdbTableData) -> OdbTableData) {
@@ -399,8 +394,13 @@ class BaseStudioViewModel @Inject constructor(
         allowMutation: Boolean,
     ) {
         sqlJob?.cancel()
-        sqlJob = viewModelScope.launch {
-            val snapshot = (_uiState.value as? BaseStudioUiState.Loaded)?.document ?: return@launch
+        sqlJob = viewModelScope.launchReporting(
+            onFailure = { failure ->
+                val result = OdbSqlQueryResult(sql = sql, message = failure.message.orEmpty(), isError = true)
+                updateLoaded { it.copy(lastQueryResult = result) }
+            },
+        ) {
+            val snapshot = (_uiState.value as? BaseStudioUiState.Loaded)?.document ?: return@launchReporting
             val (updatedDoc, result) = withContext(defaultDispatcher) {
                 repository.executeSql(snapshot, sql)
             }

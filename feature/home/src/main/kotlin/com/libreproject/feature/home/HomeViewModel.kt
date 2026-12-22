@@ -3,6 +3,8 @@ package com.libreproject.feature.home
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.libreproject.core.common.launchReporting
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.TemplateAndFontVault
@@ -10,6 +12,7 @@ import com.libreproject.core.data.UnsavedEditsPendingException
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavSyncRequest
 import com.libreproject.core.data.WebDavSyncScheduler
+import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.CustomFontEntry
 import com.libreproject.core.model.DocumentFamily
@@ -20,16 +23,17 @@ import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.net.URL
 import java.util.UUID
 import javax.inject.Inject
 
@@ -50,6 +54,8 @@ data class HomeUiState(
     val webDavAccounts: List<WebDavAccount> = emptyList(),
     /** Ids of the accounts with a stored password / app token. */
     val webDavAccountsWithSecret: Set<String> = emptySet(),
+    /** How the last upload to each account (by id) went, while the system remembers it. */
+    val webDavUploads: Map<String, WebDavUploadStatus> = emptyMap(),
     val activeVaultSheet: HomeVaultSheet? = null,
     val defaultFormatPreference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
 )
@@ -98,8 +104,8 @@ sealed interface HomeIntent {
 sealed interface HomeSideEffect {
     data object LaunchSystemFilePicker : HomeSideEffect
     data class NavigateToDocument(val uri: DocumentUri, val family: DocumentFamily?) : HomeSideEffect
-    /** A background upload to [account] was queued. */
-    data class WebDavSyncScheduled(val account: WebDavAccount) : HomeSideEffect
+    /** A background upload of [documentName] to [account] was queued. */
+    data class WebDavSyncScheduled(val account: WebDavAccount, val documentName: String) : HomeSideEffect
 
     /** Nothing can be synced to [account]: no recent document is a local file the worker can read. */
     data class WebDavNothingToSync(val account: WebDavAccount) : HomeSideEffect
@@ -135,7 +141,7 @@ class HomeViewModel @Inject constructor(
 
     init {
         refreshVaults()
-        viewModelScope.launch { recentDocumentsStore.restoreAppDocuments() }
+        launchReporting { recentDocumentsStore.restoreAppDocuments() }
     }
 
     private data class VaultSnapshot(
@@ -143,22 +149,31 @@ class HomeViewModel @Inject constructor(
         val customFonts: List<CustomFontEntry>,
         val webDavAccounts: List<WebDavAccount>,
         val accountsWithSecret: Set<String>,
+        val webDavUploads: Map<String, WebDavUploadStatus>,
         val activeSheet: HomeVaultSheet?,
         val defaultFormatPreference: DocumentFormatPreference,
+    )
+
+    private val accountStatusFlow = combine(
+        accountsWithSecretFlow,
+        // Only an extra on the account cards: never a reason for the whole screen to fail.
+        webDavSyncScheduler.observeStatus().catch { emit(emptyMap()) },
+        ::Pair,
     )
 
     private val vaultSnapshotFlow: Flow<VaultSnapshot> = combine(
         templatesFlow,
         customFontsFlow,
         preferencesStore.preferences,
-        accountsWithSecretFlow,
+        accountStatusFlow,
         activeVaultSheetFlow,
-    ) { templates, fonts, prefs, withSecret, sheet ->
+    ) { templates, fonts, prefs, (withSecret, uploads), sheet ->
         VaultSnapshot(
             templates = templates,
             customFonts = fonts,
             webDavAccounts = prefs.webDavAccounts.map { it.toModel() },
             accountsWithSecret = withSecret,
+            webDavUploads = uploads,
             activeSheet = sheet,
             defaultFormatPreference = prefs.resolvedDefaultFormatPreference(),
         )
@@ -185,6 +200,7 @@ class HomeViewModel @Inject constructor(
             customFonts = vault.customFonts,
             webDavAccounts = vault.webDavAccounts,
             webDavAccountsWithSecret = vault.accountsWithSecret,
+            webDavUploads = vault.webDavUploads,
             activeVaultSheet = vault.activeSheet,
             defaultFormatPreference = vault.defaultFormatPreference,
         )
@@ -206,23 +222,29 @@ class HomeViewModel @Inject constructor(
             is HomeIntent.OpenDocument -> {
                 _sideEffects.trySend(HomeSideEffect.NavigateToDocument(intent.uri, intent.family))
             }
-            is HomeIntent.CreateNewDocument -> createNewSampleDocument(
-                family = intent.family,
-                format = intent.format,
-                titleBase = intent.titleBase,
-            )
-            is HomeIntent.CreateNewDocumentAtUri -> createNewDocumentAtUri(
-                family = intent.family,
-                targetUri = intent.targetUri,
-                format = intent.format,
-            )
-            is HomeIntent.SetDefaultFormatPreference -> viewModelScope.launch {
+            is HomeIntent.CreateNewDocument -> launchCreate(intent.family) {
+                sampleDocumentCreator.createNewDocument(
+                    family = intent.family,
+                    titleBase = intent.titleBase,
+                    format = intent.format,
+                    preference = uiState.value.defaultFormatPreference,
+                )
+            }
+            is HomeIntent.CreateNewDocumentAtUri -> launchCreate(intent.family) {
+                sampleDocumentCreator.createNewDocumentAtUri(
+                    family = intent.family,
+                    targetUri = intent.targetUri,
+                    format = intent.format,
+                    preference = uiState.value.defaultFormatPreference,
+                )
+            }
+            is HomeIntent.SetDefaultFormatPreference -> launchReporting {
                 preferencesStore.setDefaultFormatPreference(intent.preference)
             }
-            is HomeIntent.TogglePin -> viewModelScope.launch {
+            is HomeIntent.TogglePin -> launchReporting {
                 recentDocumentsStore.togglePin(intent.uri, intent.pinned)
             }
-            is HomeIntent.RemoveRecent -> viewModelScope.launch {
+            is HomeIntent.RemoveRecent -> launchReporting {
                 recentDocumentsStore.remove(intent.uri)
             }
             is HomeIntent.DeleteAppDocument -> removeAppDocument(HomeSideEffect.AppDocumentDeleted) {
@@ -235,91 +257,57 @@ class HomeViewModel @Inject constructor(
                 activeVaultSheetFlow.value = intent.sheet
                 if (intent.sheet != null) refreshVaults()
             }
-            is HomeIntent.CreateFromTemplate -> viewModelScope.launch {
-                creatingFlow.value = true
+            is HomeIntent.CreateFromTemplate -> launchCreate(intent.template.family) {
                 templateAndFontVault.createDocumentFromTemplate(intent.template)
-                    .onSuccess { uri ->
-                        _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, intent.template.family))
-                    }
-                    .onFailure { err ->
-                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(err.message.orEmpty()))
-                    }
-                creatingFlow.value = false
             }
-            is HomeIntent.ImportTemplate -> viewModelScope.launch {
-                templateAndFontVault.importTemplate(intent.uri)
-                    .onSuccess { imported ->
-                        refreshVaults()
-                        _sideEffects.trySend(HomeSideEffect.ShowInfoMessage(imported.displayName))
-                    }
-                    .onFailure { err ->
-                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(err.message.orEmpty()))
-                    }
+            is HomeIntent.ImportTemplate -> launchImport {
+                templateAndFontVault.importTemplate(intent.uri).map { it.displayName }
             }
-            is HomeIntent.DeleteTemplate -> launchReportingFailure {
+            is HomeIntent.DeleteTemplate -> launchReporting {
                 templateAndFontVault.deleteTemplate(intent.templateId)
                 refreshVaults()
             }
-            is HomeIntent.ImportCustomFont -> viewModelScope.launch {
-                templateAndFontVault.importFont(intent.uri)
-                    .onSuccess { imported ->
-                        refreshVaults()
-                        _sideEffects.trySend(HomeSideEffect.ShowInfoMessage(imported.familyName))
-                    }
-                    .onFailure { err ->
-                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(err.message.orEmpty()))
-                    }
+            is HomeIntent.ImportCustomFont -> launchImport {
+                templateAndFontVault.importFont(intent.uri).map { it.familyName }
             }
-            is HomeIntent.RemoveCustomFont -> launchReportingFailure {
+            is HomeIntent.RemoveCustomFont -> launchReporting {
                 templateAndFontVault.removeFont(intent.fontId)
                 refreshVaults()
             }
-            is HomeIntent.AddWebDavAccount -> viewModelScope.launch {
-                val account = WebDavAccount(
-                    id = UUID.randomUUID().toString(),
-                    displayName = intent.displayName,
-                    serverBaseUrl = intent.serverBaseUrl,
-                    username = intent.username,
-                    remoteRootPath = intent.remoteRootPath.ifBlank { "/Documents" },
-                )
-                if (intent.secret.isNotEmpty()) {
-                    val saved = runCatching { credentialStore.save(account.id, intent.secret) }
-                    if (saved.isFailure) {
-                        _sideEffects.trySend(
-                            HomeSideEffect.ShowErrorMessage(saved.exceptionOrNull()?.message.orEmpty()),
-                        )
-                        return@launch
-                    }
+            is HomeIntent.AddWebDavAccount -> addWebDavAccount(intent)
+            is HomeIntent.SetWebDavSecret -> launchReporting(onFinally = ::refreshCredentials) {
+                if (intent.secret.isEmpty()) {
+                    credentialStore.remove(intent.accountId)
+                } else {
+                    credentialStore.save(intent.accountId, intent.secret)
                 }
-                preferencesStore.upsertWebDavAccount(account)
-                refreshCredentials()
             }
-            is HomeIntent.SetWebDavSecret -> viewModelScope.launch {
-                val op = runCatching {
-                    if (intent.secret.isEmpty()) {
-                        credentialStore.remove(intent.accountId)
-                    } else {
-                        credentialStore.save(intent.accountId, intent.secret)
-                    }
-                }
-                if (op.isFailure) {
-                    _sideEffects.trySend(
-                        HomeSideEffect.ShowErrorMessage(op.exceptionOrNull()?.message.orEmpty()),
-                    )
-                }
-                refreshCredentials()
-            }
-            is HomeIntent.RemoveWebDavAccount -> viewModelScope.launch {
+            is HomeIntent.RemoveWebDavAccount -> launchReporting(onFinally = ::refreshCredentials) {
                 preferencesStore.removeWebDavAccount(intent.accountId)
-                runCatching { credentialStore.remove(intent.accountId) }
-                refreshCredentials()
+                credentialStore.remove(intent.accountId)
             }
-            is HomeIntent.TriggerWebDavSync -> launchReportingFailure { scheduleWebDavSync(intent.account) }
+            is HomeIntent.TriggerWebDavSync -> launchReporting { scheduleWebDavSync(intent.account) }
+        }
+    }
+
+    private fun addWebDavAccount(intent: HomeIntent.AddWebDavAccount) {
+        if (!isWebDavServerUrl(intent.serverBaseUrl)) return
+        launchReporting(onFinally = ::refreshCredentials) {
+            val account = WebDavAccount(
+                id = UUID.randomUUID().toString(),
+                displayName = intent.displayName,
+                serverBaseUrl = intent.serverBaseUrl,
+                username = intent.username,
+                remoteRootPath = intent.remoteRootPath.ifBlank { "/Documents" },
+            )
+            // First the secret: without it the account could not upload anything.
+            if (intent.secret.isNotEmpty()) credentialStore.save(account.id, intent.secret)
+            preferencesStore.upsertWebDavAccount(account)
         }
     }
 
     private fun removeAppDocument(done: HomeSideEffect, action: suspend () -> Result<Unit>) {
-        viewModelScope.launch {
+        launchReporting {
             val failure = action().exceptionOrNull()
             _sideEffects.trySend(
                 when (failure) {
@@ -332,16 +320,16 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun scheduleWebDavSync(account: WebDavAccount) {
-        val effect = when (webDavSyncScheduler.syncMostRecentLocalDocument(account)) {
-            is WebDavSyncRequest.Scheduled -> HomeSideEffect.WebDavSyncScheduled(account)
+        val effect = when (val request = webDavSyncScheduler.syncMostRecentLocalDocument(account)) {
+            is WebDavSyncRequest.Scheduled -> HomeSideEffect.WebDavSyncScheduled(account, request.displayName)
             WebDavSyncRequest.NothingToSync -> HomeSideEffect.WebDavNothingToSync(account)
         }
         _sideEffects.trySend(effect)
     }
 
     private fun refreshCredentials() {
-        viewModelScope.launch {
-            accountsWithSecretFlow.value = runCatching { credentialStore.accountsWithSecret() }
+        launchReporting {
+            accountsWithSecretFlow.value = suspendRunCatching { credentialStore.accountsWithSecret() }
                 .getOrDefault(emptySet())
         }
     }
@@ -350,78 +338,40 @@ class HomeViewModel @Inject constructor(
         refreshCredentials()
         // Runs from init: a disk error here (full storage while seeding built-in templates) must
         // become a message, not an uncaught exception that crashes every launch.
-        launchReportingFailure {
+        launchReporting {
             templatesFlow.value = templateAndFontVault.listTemplates()
             customFontsFlow.value = templateAndFontVault.listCustomFonts()
         }
     }
 
-    /** [viewModelScope] has no exception handler: report a failure of [block] instead of crashing. */
-    private fun launchReportingFailure(block: suspend () -> Unit) {
-        viewModelScope.launch {
-            try {
-                block()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(failure.message.orEmpty()))
-            }
+    /** Runs [block]; a failure becomes a message. */
+    private fun launchReporting(onFinally: () -> Unit = {}, block: suspend () -> Unit) {
+        viewModelScope.launchReporting(
+            onFailure = { _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(it.message.orEmpty())) },
+            onFinally = onFinally,
+        ) { block() }
+    }
+
+    /** Creates one document and opens it; further taps do nothing until that is done. */
+    private fun launchCreate(family: DocumentFamily, create: suspend () -> Result<DocumentUri>) {
+        if (creatingFlow.value) return
+        creatingFlow.value = true
+        launchReporting(onFinally = { creatingFlow.value = false }) {
+            val uri = create().getOrThrow()
+            _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
         }
     }
 
-    private fun createNewSampleDocument(
-        family: DocumentFamily,
-        format: ExportFormat?,
-        titleBase: String?,
-    ) {
-        if (creatingFlow.value) return
-        viewModelScope.launch {
-            creatingFlow.value = true
-            try {
-                val pref = uiState.value.defaultFormatPreference
-                sampleDocumentCreator.createNewDocument(
-                    family = family,
-                    titleBase = titleBase,
-                    format = format,
-                    preference = pref,
-                )
-                    .onSuccess { uri ->
-                        _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
-                    }
-                    .onFailure { error ->
-                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(error.message.orEmpty()))
-                    }
-            } finally {
-                creatingFlow.value = false
-            }
-        }
+    /** [import] adds a file to one of the vaults and returns the name to announce. */
+    private fun launchImport(import: suspend () -> Result<String>) = launchReporting {
+        val importedName = import().getOrThrow()
+        refreshVaults()
+        _sideEffects.trySend(HomeSideEffect.ShowInfoMessage(importedName))
     }
+}
 
-    private fun createNewDocumentAtUri(
-        family: DocumentFamily,
-        targetUri: DocumentUri,
-        format: ExportFormat?,
-    ) {
-        if (creatingFlow.value) return
-        viewModelScope.launch {
-            creatingFlow.value = true
-            try {
-                val pref = uiState.value.defaultFormatPreference
-                sampleDocumentCreator.createNewDocumentAtUri(
-                    family = family,
-                    targetUri = targetUri,
-                    format = format,
-                    preference = pref,
-                )
-                    .onSuccess { uri ->
-                        _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
-                    }
-                    .onFailure { error ->
-                        _sideEffects.trySend(HomeSideEffect.ShowErrorMessage(error.message.orEmpty()))
-                    }
-            } finally {
-                creatingFlow.value = false
-            }
-        }
-    }
+/** Whether [raw] can be a server address: Android sends nothing, least of all a password, over plain http. */
+internal fun isWebDavServerUrl(raw: String): Boolean {
+    val url = runCatching { URL(raw.trim()) }.getOrNull() ?: return false
+    return url.protocol.equals("https", ignoreCase = true) && url.host.isNotBlank()
 }
