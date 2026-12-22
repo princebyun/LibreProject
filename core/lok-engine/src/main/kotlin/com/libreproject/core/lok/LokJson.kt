@@ -1,5 +1,7 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.PdfExportOptions
+import com.libreproject.core.model.PdfImageQuality
 import com.libreproject.core.model.UnoArgValue
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -50,6 +52,64 @@ internal object LokJson {
             }
         }.toString()
     }
+
+    /**
+     * Filter data for the engine's PDF export, or an empty string when [options] change nothing.
+     * With filter data the engine no longer reads its own configuration, so what that sets
+     * differently from the filter's built-in values is repeated here.
+     */
+    fun pdfExportOptions(options: PdfExportOptions): String {
+        if (options == PdfExportOptions()) return ""
+        val entries = buildList {
+            fun flag(name: String, value: Boolean) = add(filterEntry(name, "boolean", value.toString()))
+            fun number(name: String, value: Int) = add(filterEntry(name, "long", value.toString()))
+            fun text(name: String, value: String) = add(filterEntry(name, "string", escapeAll(value)))
+
+            flag("UseTaggedPDF", true)
+            flag("ExportBookmarks", true)
+            flag("ExportFormFields", false)
+            flag("UseTransitionEffects", true)
+            flag("DisplayPDFDocumentTitle", true)
+            if (options.pageRange.isNotEmpty()) text("PageRange", options.pageRange)
+            when (options.imageQuality) {
+                PdfImageQuality.SMALL -> {
+                    number("Quality", 60)
+                    flag("ReduceImageResolution", true)
+                    number("MaxImageResolution", 150)
+                }
+                PdfImageQuality.STANDARD -> Unit
+                PdfImageQuality.ORIGINAL -> {
+                    flag("UseLosslessCompression", true)
+                    flag("ReduceImageResolution", false)
+                }
+            }
+            if (options.isArchive) number("SelectPdfVersion", PDF_A_2B)
+            if (options.password.isNotEmpty()) {
+                flag("EncryptFile", true)
+                text("DocumentOpenPassword", options.password)
+            }
+        }
+        return entries.joinToString(",", "{", "}")
+    }
+
+    private fun filterEntry(name: String, type: String, value: String) =
+        """"$name":{"type":"$type","value":"$value"}"""
+
+    /**
+     * Everything but plain letters and digits as `\uXXXX`: before the engine reads the options as JSON
+     * it splits them at commas, trims the parts and joins them again, inside quoted text as well.
+     */
+    private fun escapeAll(text: String): String = buildString {
+        for (char in text) {
+            if (char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9') {
+                append(char)
+            } else {
+                append("\\u").append(char.code.toString(16).padStart(4, '0'))
+            }
+        }
+    }
+
+    private const val PDF_A_2B = 2
 
     /** A JSDialog widget event: `{"id":…,"type":…,"cmd":…,"data":…}` (`type`/`data` omitted when blank/null). */
     fun dialogEvent(

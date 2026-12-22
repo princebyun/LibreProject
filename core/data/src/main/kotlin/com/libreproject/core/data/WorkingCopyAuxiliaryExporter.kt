@@ -7,9 +7,12 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EngineRuntimeMode
+import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SessionId
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -56,6 +59,7 @@ internal class WorkingCopyAuxiliaryExporter(
         session: DocumentSession,
         targetUri: DocumentUri,
         formatFilter: String?,
+        pdfOptions: PdfExportOptions,
     ): Result<Unit> = suspendRunCatching {
         val safeExt = formatFilter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "odt"
         val exportTemp = File(
@@ -63,11 +67,15 @@ internal class WorkingCopyAuxiliaryExporter(
             "export_${System.nanoTime()}.$safeExt",
         )
         try {
-            lokEngineGateway.saveWorkingCopy(
-                sessionId = session.sessionId,
-                exportFormatFilter = formatFilter,
-                targetPath = exportTemp.absolutePath,
-            ).getOrThrow()
+            if (safeExt == "pdf") {
+                exportPdf(session, exportTemp, pdfOptions)
+            } else {
+                lokEngineGateway.saveWorkingCopy(
+                    sessionId = session.sessionId,
+                    exportFormatFilter = formatFilter,
+                    targetPath = exportTemp.absolutePath,
+                ).getOrThrow()
+            }
             sealingStore.sealExportIfNeeded(session.sessionId, exportTemp, safeExt)
             // Never substitute the working copy: it has another format and may be sealed.
             if (!exportTemp.isFile || exportTemp.length() == 0L) {
@@ -77,6 +85,41 @@ internal class WorkingCopyAuxiliaryExporter(
         } finally {
             exportTemp.delete()
         }
+    }
+
+    suspend fun prepareSharedPdf(session: DocumentSession, options: PdfExportOptions): Result<SharedFile> = suspendRunCatching {
+        val target = ShareOutbox.newFile(originConnector, ExportFormat.PDF.suggestedFileName(session.displayName))
+        try {
+            exportPdf(session, target, options)
+            SharedFile(target, needsPassword = options.password.isNotEmpty())
+        } catch (failure: Throwable) {
+            target.parentFile?.deleteRecursively()
+            throw failure
+        }
+    }
+
+    /** The working copy as it is on disk: it is sealed when the document has a password. */
+    fun prepareSharedDocument(session: DocumentSession): SharedFile {
+        val target = ShareOutbox.newFile(originConnector, session.displayName)
+        AtomicFiles.copyFileAtomically(File(session.workingFilePath), target)
+        return SharedFile(target, needsPassword = sealingStore.isPasswordSealed(session.sessionId))
+    }
+
+    private suspend fun exportPdf(session: DocumentSession, target: File, options: PdfExportOptions) {
+        lokEngineGateway.exportPdf(session.sessionId, target.absolutePath, options).getOrThrow()
+        if (!target.isFile || target.length() == 0L) throw IOException("The engine did not produce a PDF")
+        if (options.password.isNotEmpty() && !isEncryptedPdf(target)) {
+            target.delete()
+            throw IOException("The engine did not encrypt the PDF")
+        }
+    }
+
+    /** Whether the trailer at the end of [pdf] names an encryption dictionary. */
+    private fun isEncryptedPdf(pdf: File): Boolean = RandomAccessFile(pdf, "r").use { file ->
+        val tail = ByteArray(minOf(file.length(), PDF_TRAILER_MAX_BYTES).toInt())
+        file.seek(file.length() - tail.size)
+        file.readFully(tail)
+        PDF_ENCRYPT_ENTRY.containsMatchIn(String(tail, Charsets.ISO_8859_1))
     }
 
     suspend fun stageComparisonFile(
@@ -146,5 +189,11 @@ internal class WorkingCopyAuxiliaryExporter(
         sb.append("trailer << /Size ${objs.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
         val bytes = sb.toString().toByteArray(Charsets.US_ASCII)
         AtomicFiles.writeAtomically(target) { fos -> fos.write(bytes) }
+    }
+
+    private companion object {
+        /** Far more than the cross-reference data between the start of the trailer and the end of the file. */
+        const val PDF_TRAILER_MAX_BYTES = 1024L * 1024L
+        val PDF_ENCRYPT_ENTRY = Regex("""/Encrypt\s+\d+\s+\d+\s+R""")
     }
 }

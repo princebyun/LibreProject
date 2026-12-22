@@ -14,6 +14,7 @@ import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.KeptCopyKind
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -542,9 +543,23 @@ class WorkingCopyCoordinator @Inject constructor(
         session: DocumentSession,
         targetUri: DocumentUri,
         formatFilter: String?,
+        pdfOptions: PdfExportOptions = PdfExportOptions(),
     ): Result<Unit> = withContext(ioDispatcher) {
         withSessionLock(session.sessionId) {
-            auxiliaryExporter.exportWorkingCopy(session, targetUri, formatFilter)
+            auxiliaryExporter.exportWorkingCopy(session, targetUri, formatFilter, pdfOptions)
+        }
+    }
+
+    /** The open document as a PDF for another app. */
+    suspend fun prepareSharedPdf(session: DocumentSession, options: PdfExportOptions): Result<SharedFile> =
+        withContext(ioDispatcher) {
+            withSessionLock(session.sessionId) { auxiliaryExporter.prepareSharedPdf(session, options) }
+        }
+
+    /** The working copy in its own format for another app; edits have to be checkpointed before. */
+    suspend fun prepareSharedDocument(session: DocumentSession): Result<SharedFile> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            withSessionLock(session.sessionId) { auxiliaryExporter.prepareSharedDocument(session) }
         }
     }
 

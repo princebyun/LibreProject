@@ -1058,16 +1058,19 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSaveAs(
     jobject /*thiz*/,
     jlong docHandle,
     jstring jTargetPath,
-    jstring jFormatFilter) {
+    jstring jFormatFilter,
+    jstring jFilterOptions) {
     const std::string target = jstringToStdString(env, jTargetPath);
     const std::string fmt = jstringToStdString(env, jFormatFilter);
+    // May hold a password: never log it.
+    const std::string options = jstringToStdString(env, jFilterOptions);
     return withDoc<jboolean>(docHandle, JNI_FALSE, [&](LibreOfficeKitDocument* doc) -> jboolean {
         if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, saveAs)) return JNI_FALSE;
         int ok = doc->pClass->saveAs(
             doc,
             target.c_str(),
             fmt.empty() ? nullptr : fmt.c_str(),
-            nullptr);
+            options.empty() ? nullptr : options.c_str());
         if (ok == 0 && LIBREOFFICEKIT_HAS(gLokOffice, getError)) {
             char* err = gLokOffice->pClass->getError(gLokOffice);
             LOGE("LOK saveAs failed for %s (fmt=%s): %s", target.c_str(), fmt.c_str(), err ? err : "(null)");

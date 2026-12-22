@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_needs_password">암호로 보호된 문서입니다. 받는 사람에게 암호를 따로 알려 주세요.</string>
+</resources>

@@ -29,6 +29,8 @@ internal sealed interface LibreMenuAction {
     data object Save : LibreMenuAction
     data object OpenSaveAsSheet : LibreMenuAction
     data class QuickExport(val format: ExportFormat) : LibreMenuAction
+    data object ShareDocument : LibreMenuAction
+    data object OpenSharePdfDialog : LibreMenuAction
     data object Print : LibreMenuAction
     data object OpenEncryptDialog : LibreMenuAction
     data object OpenSignatureSheet : LibreMenuAction
@@ -100,6 +102,8 @@ internal object LibreMenuCatalog {
             LibreMenuItem(R.string.editor_menu_item_save, LibreMenuAction.Save, requiresWritable = true),
             LibreMenuItem(R.string.editor_menu_item_save_as, LibreMenuAction.OpenSaveAsSheet),
             LibreMenuItem(R.string.editor_menu_item_export_pdf, LibreMenuAction.QuickExport(ExportFormat.PDF)),
+            LibreMenuItem(R.string.editor_menu_item_share_document, LibreMenuAction.ShareDocument, dividerBefore = true),
+            LibreMenuItem(R.string.editor_menu_item_share_pdf, LibreMenuAction.OpenSharePdfDialog),
             LibreMenuItem(R.string.editor_action_print, LibreMenuAction.Print, dividerBefore = true),
             LibreMenuItem(R.string.editor_action_encrypt, LibreMenuAction.OpenEncryptDialog, requiresWritable = true, dividerBefore = true),
             LibreMenuItem(R.string.editor_action_signature, LibreMenuAction.OpenSignatureSheet),

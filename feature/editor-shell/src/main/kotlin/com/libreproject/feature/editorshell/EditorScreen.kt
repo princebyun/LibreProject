@@ -104,13 +104,19 @@ fun EditorScreen(
     // Reads the session when an action runs. Capturing uiState would make this a new lambda on every
     // state change (each cursor move), and the whole menu bar would run again with it.
     val latestSession by rememberUpdatedState(uiState.session)
+    // A PDF has options to choose before its target is.
+    val requestExport: (ExportFormat) -> Unit = { format ->
+        if (format == ExportFormat.PDF) dialogs.pdfPurpose = PdfPurpose.SAVE else onRequestExport(format)
+    }
     val dispatchMenuAction: (LibreMenuAction) -> Unit = { action ->
         val session = latestSession
         when (action) {
             is LibreMenuAction.Uno -> onIntent(EditorIntent.ExecuteUno(action.command, action.args))
             LibreMenuAction.Save -> onIntent(EditorIntent.SaveToOrigin)
             LibreMenuAction.OpenSaveAsSheet -> dialogs.showSaveAsSheet = true
-            is LibreMenuAction.QuickExport -> onRequestExport(action.format)
+            is LibreMenuAction.QuickExport -> requestExport(action.format)
+            LibreMenuAction.ShareDocument -> onIntent(EditorIntent.ShareDocument)
+            LibreMenuAction.OpenSharePdfDialog -> dialogs.pdfPurpose = PdfPurpose.SHARE
             LibreMenuAction.Print -> onIntent(EditorIntent.PrintDocument)
             LibreMenuAction.OpenEncryptDialog -> dialogs.showEncryptDialog = true
             LibreMenuAction.OpenSignatureSheet -> dialogs.showSignatureSheet = true
@@ -205,7 +211,7 @@ fun EditorScreen(
                         condensed = condensed,
                         dialogs = dialogs,
                         onIntent = onIntent,
-                        onRequestExport = onRequestExport,
+                        onRequestExport = requestExport,
                         onZoomStep = onZoomStep,
                     )
                     // Desktop menu bar sits in the top bar slot, physically apart from the canvas.
@@ -299,7 +305,8 @@ fun EditorScreen(
                     dialogs = dialogs,
                     onIntent = onIntent,
                     onSelectSaveAs = onRequestSaveAs,
-                    onSelectExport = onRequestExport,
+                    onSelectExport = requestExport,
+                    onPickPdfTarget = { onRequestExport(ExportFormat.PDF) },
                     onMenuAction = dispatchMenuAction,
                 )
             }

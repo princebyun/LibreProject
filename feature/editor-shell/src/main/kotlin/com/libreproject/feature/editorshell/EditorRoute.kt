@@ -34,6 +34,7 @@ import com.libreproject.core.canvas.DocumentTiledSurface
 import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.rememberCanvasInputBridge
 import com.libreproject.core.canvas.rememberViewportController
+import com.libreproject.core.data.showShareSheet
 import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.SlideViewMode
@@ -133,6 +134,7 @@ fun EditorRoute(
             is EditorSideEffect.ShowExportedToast -> {
                 show(context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()))
             }
+            is EditorSideEffect.ShareFile -> context.showShareSheet(effect.path, effect.needsPassword)
             is EditorSideEffect.LaunchSystemPrintJob -> {
                 val launched = launchSystemPrintJob(context, effect.jobName, effect.pdfTempPath)
                 if (!launched) {

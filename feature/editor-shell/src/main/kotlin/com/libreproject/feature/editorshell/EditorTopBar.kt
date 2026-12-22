@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SaveAs
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.ZoomIn
@@ -262,6 +263,24 @@ private fun EditorOverflowMenu(
                 onClick = {
                     showMoreMenu = false
                     onRequestExport(ExportFormat.PDF)
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                text = { Text(stringResource(R.string.editor_menu_item_share_document)) },
+                enabled = !uiState.isExporting,
+                onClick = {
+                    showMoreMenu = false
+                    onIntent(EditorIntent.ShareDocument)
+                },
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                text = { Text(stringResource(R.string.editor_menu_item_share_pdf)) },
+                enabled = !uiState.isExporting,
+                onClick = {
+                    showMoreMenu = false
+                    dialogs.pdfPurpose = PdfPurpose.SHARE
                 },
             )
             DropdownMenuItem(

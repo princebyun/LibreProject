@@ -10,6 +10,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.SlideViewMode
@@ -916,6 +917,16 @@ internal class DefaultLokEngineGateway @Inject constructor(
         sessionId: SessionId,
         exportFormatFilter: String?,
         targetPath: String?,
+    ): Result<Unit> = save(sessionId, exportFormatFilter, targetPath, filterOptions = "")
+
+    override suspend fun exportPdf(sessionId: SessionId, targetPath: String, options: PdfExportOptions): Result<Unit> =
+        save(sessionId, "pdf", targetPath, LokJson.pdfExportOptions(options))
+
+    private suspend fun save(
+        sessionId: SessionId,
+        exportFormatFilter: String?,
+        targetPath: String?,
+        filterOptions: String,
     ): Result<Unit> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val destination = targetPath ?: record.workingFilePath
@@ -946,7 +957,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val isInPlaceWorkingSave = targetPath == null ||
             File(targetPath).absoluteFile == workingFile.absoluteFile
         if (!isInPlaceWorkingSave) {
-            val saved = saveNative(record, File(destination), exportFormatFilter.orEmpty())
+            val saved = saveNative(record, File(destination), exportFormatFilter.orEmpty(), filterOptions)
             check(saved) { "Failed to persist document working copy to $destination" }
             return@suspendRunCatching
         }
@@ -956,7 +967,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val ext = workingFile.extension.ifBlank { "tmp" }
         val stagingFile = File(workingFile.parentFile ?: File("."), ".save_${System.nanoTime()}.$ext")
         try {
-            val saved = saveNative(record, stagingFile, exportFormatFilter.orEmpty())
+            val saved = saveNative(record, stagingFile, exportFormatFilter.orEmpty(), filterOptions)
             check(saved) { "Failed to persist document working copy to ${workingFile.absolutePath}" }
             check(stagingFile.isFile && stagingFile.length() > 0L) {
                 "Engine saveAs did not produce a non-empty staging file at ${stagingFile.absolutePath}"
@@ -970,11 +981,16 @@ internal class DefaultLokEngineGateway @Inject constructor(
     }
 
     /** Saves to [target]; without an explicit [format] a CSV/TSV document keeps how its file was written. */
-    private suspend fun saveNative(record: LokSessionRecord, target: File, format: String): Boolean {
+    private suspend fun saveNative(
+        record: LokSessionRecord,
+        target: File,
+        format: String,
+        filterOptions: String,
+    ): Boolean {
         val ownText = record.delimitedText.takeIf { format.isBlank() }
         val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             // Named explicitly: the engine derives the format from the extension and does not know "tsv".
-            nativeBackend.saveAs(record.docHandle, target.path, if (ownText != null) "csv" else format)
+            nativeBackend.saveAs(record.docHandle, target.path, if (ownText != null) "csv" else format, filterOptions)
         }
         if (saved && ownText != null && target.isFile) ownText.applyTo(target)
         return saved

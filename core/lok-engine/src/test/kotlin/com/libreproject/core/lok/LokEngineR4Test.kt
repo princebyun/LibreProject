@@ -77,7 +77,7 @@ class LokEngineR4Test {
             override fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int) = Unit
             override fun postExtTextInput(docHandle: Long, phase: Int, text: String) = Unit
             override fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String) = Unit
-            override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String) = true
+            override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String) = true
             override fun trimMemory(level: Int) = Unit
             override fun closeDocument(docHandle: Long) = Unit
 

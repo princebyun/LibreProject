@@ -109,7 +109,9 @@ internal interface LokNativeBackend {
     fun postKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int)
     fun postExtTextInput(docHandle: Long, phase: Int, text: String)
     fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String)
-    fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean
+
+    /** [filterOptions] is passed to the engine's export filter as is; empty = the engine's defaults. */
+    fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String): Boolean
     fun trimMemory(level: Int)
     fun closeDocument(docHandle: Long)
 }
@@ -410,10 +412,10 @@ internal class NativeLokBridge @Inject constructor(
         nativeSendDialogEvent(docHandle, windowId, argsJson)
     }
 
-    override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean {
+    override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String): Boolean {
         ensureLibraryLoaded()
         val target = activeStrategy.resolveDocumentTarget(targetPath)
-        return nativeSaveAs(docHandle, target, formatFilter)
+        return nativeSaveAs(docHandle, target, formatFilter, filterOptions)
     }
 
     override fun trimMemory(level: Int) {
@@ -514,7 +516,12 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativePostKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int)
     private external fun nativePostExtTextInput(docHandle: Long, phase: Int, text: String)
     private external fun nativeSendDialogEvent(docHandle: Long, windowId: Long, argsJson: String)
-    private external fun nativeSaveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean
+    private external fun nativeSaveAs(
+        docHandle: Long,
+        targetPath: String,
+        formatFilter: String,
+        filterOptions: String,
+    ): Boolean
     private external fun nativeTrimMemory(target: Int)
     private external fun nativeCloseDocument(docHandle: Long)
 

@@ -42,6 +42,9 @@ internal class EditorDialogState {
     var showEncryptDialog by mutableStateOf(false)
     var showSignatureSheet by mutableStateOf(false)
     var showSaveAsSheet by mutableStateOf(false)
+
+    /** What the PDF is for whose options are being chosen; `null` = the dialog is closed. */
+    var pdfPurpose by mutableStateOf<PdfPurpose?>(null)
     var showLibreMenuSheet by mutableStateOf(false)
 
     // Native replacements for desktop dialogs (UnoCommandPolicy).
@@ -69,6 +72,7 @@ internal fun EditorSheetsAndDialogs(
     onIntent: (EditorIntent) -> Unit,
     onSelectSaveAs: (ExportFormat) -> Unit = {},
     onSelectExport: (ExportFormat) -> Unit = {},
+    onPickPdfTarget: () -> Unit = {},
     onMenuAction: (LibreMenuAction) -> Unit = {},
 ) {
     val activeSession = uiState.session
@@ -139,6 +143,26 @@ internal fun EditorSheetsAndDialogs(
             },
             onDismiss = { dialogs.showEncryptDialog = false },
             isOpenDocument = isOpenDocument,
+        )
+    }
+
+    val pdfPurpose = dialogs.pdfPurpose
+    if (pdfPurpose != null && activeSession != null) {
+        PdfExportDialog(
+            purpose = pdfPurpose,
+            pageCount = activeSession.knownPdfPageCount,
+            isDocumentEncrypted = uiState.securityState.isPasswordEncrypted,
+            onConfirm = { options ->
+                dialogs.pdfPurpose = null
+                when (pdfPurpose) {
+                    PdfPurpose.SAVE -> {
+                        onIntent(EditorIntent.ChoosePdfOptions(options))
+                        onPickPdfTarget()
+                    }
+                    PdfPurpose.SHARE -> onIntent(EditorIntent.SharePdf(options))
+                }
+            },
+            onDismiss = { dialogs.pdfPurpose = null },
         )
     }
 

@@ -78,6 +78,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.libreproject.core.common.OfficeFormats
+import com.libreproject.core.data.showShareSheet
 import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
@@ -241,6 +242,7 @@ fun HomeRoute(
             is HomeSideEffect.AppDocumentRemovalFailed -> {
                 show(context.getString(R.string.home_app_document_removal_failed, effect.detail))
             }
+            is HomeSideEffect.ShareFile -> context.showShareSheet(effect.path, effect.needsPassword)
             is HomeSideEffect.VersionRestored -> {
                 show(context.getString(R.string.home_version_restored, effect.documentName))
             }
@@ -532,6 +534,7 @@ fun HomeScreen(
                                 onClick = { onIntent(HomeIntent.OpenDocument(doc.uri, doc.family)) },
                                 onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
                                 onShowHistory = { onIntent(HomeIntent.OpenHistory(doc)) },
+                                onShare = { onIntent(HomeIntent.ShareDocument(doc)) },
                                 onRemove = {
                                     if (doc.isStoredInApp) {
                                         pendingRemoval = doc
@@ -826,6 +829,7 @@ private fun RecentDocumentCard(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onShowHistory: () -> Unit,
+    onShare: () -> Unit,
     onRemove: () -> Unit,
 ) {
     OutlinedCard(
@@ -889,6 +893,7 @@ private fun RecentDocumentCard(
                 )
             }
             OverflowMenu(contentDescription = stringResource(R.string.home_action_more, document.displayName)) {
+                Item(R.string.home_action_share, onShare)
                 Item(R.string.home_action_history, onShowHistory)
                 Item(R.string.home_action_remove_recent, onRemove)
             }

@@ -1642,7 +1642,7 @@ class DefaultLokEngineGatewayTest {
         override fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String) {
             dialogEvents += "$docHandle:$windowId:$argsJson"
         }
-        override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String): Boolean {
+        override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String): Boolean {
             commandOrder += "SAVE"
             savedTargets += "$targetPath|$formatFilter"
             saveAsPayload?.let { payload ->

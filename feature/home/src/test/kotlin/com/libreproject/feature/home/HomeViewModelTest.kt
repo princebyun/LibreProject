@@ -2,10 +2,12 @@ package com.libreproject.feature.home
 
 import app.cash.turbine.test
 import com.libreproject.core.data.DocumentOriginConnector
+import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.KeptDocumentsStore
 import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
+import com.libreproject.core.data.ShareOutbox
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavSyncScheduler
@@ -513,6 +515,7 @@ class HomeViewModelTest {
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
         val syncScheduler = WebDavSyncScheduler(recentStore, uploads, testDispatcher)
         val keptStore = KeptDocumentsStore(connector, recentDao, InMemorySessionJournalDao(), testDispatcher)
-        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, keptStore)
+        val outbox = ShareOutbox(connector, InMemorySessionJournalDao(), DocumentSecurityInspector(testDispatcher), testDispatcher)
+        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, keptStore, outbox)
     }
 }

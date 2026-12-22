@@ -1,13 +1,16 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.common.launchReporting
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.OriginChangedExternallyException
 import com.libreproject.core.data.SaveOriginOutcome
+import com.libreproject.core.data.SharedFile
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SyncBadgeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -38,6 +41,9 @@ internal class EditorPersistence(
 
     /** `true` once the native session was closed (Back) or handed to background release (onCleared). */
     private var sessionReleased: Boolean = false
+
+    /** What the user chose for the PDF whose target is being picked. */
+    private var chosenPdfOptions: PdfExportOptions? = null
 
     /** Edit snapshot at which a Back-flush failed; a second Back without newer edits leaves, keeping recovery data. */
     private var failedExitFlushSequence: Long? = null
@@ -144,16 +150,18 @@ internal class EditorPersistence(
     suspend fun checkpointIfNeeded() {
         persistenceMutex.withLock {
             val session = uiState.value.session ?: return
-            if (sessionReleased || session.isReadOnly || !editTracker.hasUncheckpointedEdits) return
-            val snapshot = editTracker.snapshot()
-            workingCopyCoordinator.checkpointWorkingCopy(session)
-                .onSuccess {
-                    editTracker.markCheckpointed(snapshot)
-                }
-                .onFailure { err ->
-                    sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_autosave, err.message))
-                }
+            if (sessionReleased) return
+            checkpointEdits(session).onFailure { err ->
+                sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_autosave, err.message))
+            }
         }
+    }
+
+    /** Requires [persistenceMutex]. */
+    private suspend fun checkpointEdits(session: DocumentSession): Result<Unit> {
+        if (session.isReadOnly || !editTracker.hasUncheckpointedEdits) return Result.success(Unit)
+        val snapshot = editTracker.snapshot()
+        return workingCopyCoordinator.checkpointWorkingCopy(session).onSuccess { editTracker.markCheckpointed(snapshot) }
     }
 
     /** Serializes a write/export operation under [persistenceMutex], guarding against closed/read-only sessions. */
@@ -360,13 +368,26 @@ internal class EditorPersistence(
         )
     }
 
+    fun choosePdfOptions(options: PdfExportOptions) {
+        chosenPdfOptions = options
+    }
+
     fun export(format: ExportFormat, targetUri: DocumentUri) {
+        val chosen = chosenPdfOptions
+        chosenPdfOptions = null
+        if (format == ExportFormat.PDF && chosen == null) {
+            // The app was restarted while the target was picked. The choice may have been a password,
+            // so the document must not be written without asking again.
+            host.emitError(R.string.editor_error_pdf_options_lost)
+            return
+        }
         runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
             uiState.update { it.copy(isExporting = true) }
             workingCopyCoordinator.exportWorkingCopy(
                 session = activeSession,
                 targetUri = targetUri,
                 formatFilter = format.lokFilterFormat,
+                pdfOptions = chosen ?: PdfExportOptions(),
             ).onSuccess {
                 uiState.update { it.copy(isExporting = false) }
                 sideEffects.trySend(EditorSideEffect.ShowExportedToast(format))
@@ -374,6 +395,26 @@ internal class EditorPersistence(
                 uiState.update { it.copy(isExporting = false) }
                 host.emitError(R.string.editor_error_export, err.message)
             }
+        }
+    }
+
+    fun sharePdf(options: PdfExportOptions) = share { session ->
+        workingCopyCoordinator.prepareSharedPdf(session, options)
+    }
+
+    fun shareDocument() = share { session ->
+        checkpointEdits(session).getOrThrow()
+        workingCopyCoordinator.prepareSharedDocument(session)
+    }
+
+    private fun share(prepare: suspend (DocumentSession) -> Result<SharedFile>) {
+        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
+            uiState.update { it.copy(isExporting = true) }
+            val prepared = suspendRunCatching { prepare(activeSession).getOrThrow() }
+            uiState.update { it.copy(isExporting = false) }
+            prepared
+                .onSuccess { sideEffects.trySend(EditorSideEffect.ShareFile(it.file.path, it.needsPassword)) }
+                .onFailure { host.emitError(R.string.editor_error_share, it.message) }
         }
     }
 

@@ -31,6 +31,7 @@ import com.libreproject.core.model.JsDialogActionType
 import com.libreproject.core.model.JsDialogKind
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.JsWidgetNode
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.PresentationStrokePoint
 import com.libreproject.core.model.SearchBarState
@@ -325,6 +326,7 @@ class EditorViewModelTest {
             assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
             assertFalse(viewModel.uiState.value.session!!.isModified)
 
+            viewModel.onIntent(EditorIntent.ChoosePdfOptions(PdfExportOptions(pageRange = "2")))
             viewModel.onIntent(
                 EditorIntent.ExportDocument(
                     format = ExportFormat.PDF,
@@ -335,6 +337,42 @@ class EditorViewModelTest {
             assertEquals(EditorSideEffect.ShowExportedToast(ExportFormat.PDF), awaitItem())
             assertFalse(viewModel.uiState.value.isExporting)
             assertEquals("pdf", fakeLok.lastExportFormat)
+            assertEquals(PdfExportOptions(pageRange = "2"), fakeLok.lastPdfOptions)
+
+            // The choice holds for one export: a target that comes back without one is not written to.
+            exportFile.delete()
+            viewModel.onIntent(EditorIntent.ExportDocument(ExportFormat.PDF, DocumentUri(exportFile.toURI().toString())))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_pdf_options_lost), awaitItem())
+            assertFalse(exportFile.exists())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun shareDocument_handsOverTheEditsMadeSoFarAndSharePdfTheChosenOptions() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("report.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        fakeLok.onSaveWorkingCopy = { File(it).writeText("edited") }
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.ShareDocument)
+            runCurrent()
+            val shared = awaitItem() as EditorSideEffect.ShareFile
+            assertEquals("report.odt", File(shared.path).name)
+            assertEquals("edited", File(shared.path).readText())
+            assertFalse(shared.needsPassword)
+            assertEquals("The original stays as it was saved", "content", sampleFile.readText())
+
+            viewModel.onIntent(EditorIntent.SharePdf(PdfExportOptions(isArchive = true)))
+            runCurrent()
+            assertEquals("report.pdf", File((awaitItem() as EditorSideEffect.ShareFile).path).name)
+            assertEquals(PdfExportOptions(isArchive = true), fakeLok.lastPdfOptions)
+            assertFalse(viewModel.uiState.value.isExporting)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -2159,6 +2197,7 @@ class EditorViewModelTest {
         viewModel.sideEffects.test {
             // Non-editable format (PDF) exports without closing or switching the active session.
             val pdfUri = DocumentUri(exportedPdf.toURI().toString())
+            viewModel.onIntent(EditorIntent.ChoosePdfOptions(PdfExportOptions()))
             viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.PDF, pdfUri))
             runCurrent()
             assertEquals(EditorSideEffect.ShowExportedToast(ExportFormat.PDF), awaitItem())
@@ -2641,6 +2680,7 @@ class EditorViewModelTest {
         var saveGate: CompletableDeferred<Unit>? = null
         var onSaveWorkingCopy: ((workingPath: String) -> Unit)? = null
         var lastExportFormat: String? = null
+        var lastPdfOptions: PdfExportOptions? = null
         private val workingPaths = mutableMapOf<SessionId, String>()
         override val events: Flow<LokCallbackEvent> = eventsFlow
 
@@ -2762,6 +2802,10 @@ class EditorViewModelTest {
             widgetType: String,
         ) {
             jsDialogLog += if (widgetType.isNotBlank()) "$dialogId:$widgetId:$widgetType:$action" else "$dialogId:$widgetId:$action"
+        }
+        override suspend fun exportPdf(sessionId: SessionId, targetPath: String, options: PdfExportOptions): Result<Unit> {
+            lastPdfOptions = options
+            return saveWorkingCopy(sessionId, "pdf", targetPath)
         }
         override suspend fun saveWorkingCopy(sessionId: SessionId, exportFormatFilter: String?, targetPath: String?): Result<Unit> {
             saveGate?.await()

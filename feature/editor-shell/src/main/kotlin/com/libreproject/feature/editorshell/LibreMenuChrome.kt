@@ -349,8 +349,15 @@ private fun isMenuItemEnabled(
     isPrinting: Boolean,
 ): Boolean {
     if (isReadOnly && item.requiresWritable) return false
-    if (isExporting && (item.action is LibreMenuAction.OpenSaveAsSheet || item.action is LibreMenuAction.QuickExport)) {
-        return false
+    if (isExporting) {
+        when (item.action) {
+            LibreMenuAction.OpenSaveAsSheet,
+            is LibreMenuAction.QuickExport,
+            LibreMenuAction.ShareDocument,
+            LibreMenuAction.OpenSharePdfDialog,
+            -> return false
+            else -> Unit
+        }
     }
     if (isPrinting && item.action is LibreMenuAction.Print) return false
     return true

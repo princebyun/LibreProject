@@ -8,6 +8,7 @@ import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.KeptDocumentsStore
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
+import com.libreproject.core.data.ShareOutbox
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.UnsavedEditsPendingException
 import com.libreproject.core.data.WebDavCredentialStore
@@ -101,6 +102,7 @@ sealed interface HomeIntent {
     data object RefreshKeptCopies : HomeIntent
     data class OpenHistory(val document: RecentDocument) : HomeIntent
     data object CloseHistory : HomeIntent
+    data class ShareDocument(val document: RecentDocument) : HomeIntent
     data class RestoreVersion(val document: RecentDocument, val version: DocumentVersion) : HomeIntent
     data class OpenVersionAsCopy(val document: RecentDocument, val version: DocumentVersion) : HomeIntent
     data class OpenVaultSheet(val sheet: HomeVaultSheet?) : HomeIntent
@@ -135,6 +137,7 @@ sealed interface HomeSideEffect {
     /** The document inside the app was kept: it is open or still has unsaved edits. */
     data object AppDocumentInUse : HomeSideEffect
     data class AppDocumentRemovalFailed(val detail: String) : HomeSideEffect
+    data class ShareFile(val path: String, val needsPassword: Boolean) : HomeSideEffect
     data class VersionRestored(val documentName: String) : HomeSideEffect
     data class ShowInfoMessage(val label: String) : HomeSideEffect
     data class DocumentCreationFailed(val detail: String) : HomeSideEffect
@@ -150,6 +153,7 @@ class HomeViewModel @Inject constructor(
     private val credentialStore: WebDavCredentialStore,
     private val webDavSyncScheduler: WebDavSyncScheduler,
     private val keptDocumentsStore: KeptDocumentsStore,
+    private val shareOutbox: ShareOutbox,
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -291,6 +295,7 @@ class HomeViewModel @Inject constructor(
             HomeIntent.RefreshKeptCopies -> refreshKeptCopies()
             is HomeIntent.OpenHistory -> openHistory(intent.document)
             HomeIntent.CloseHistory -> historyFlow.value = null
+            is HomeIntent.ShareDocument -> shareDocument(intent.document)
             is HomeIntent.RestoreVersion -> restoreVersion(intent.document, intent.version)
             is HomeIntent.OpenVersionAsCopy -> launchReporting(onFinally = ::refreshKeptCopies) {
                 val document = intent.document
@@ -360,6 +365,17 @@ class HomeViewModel @Inject constructor(
         launchReporting {
             val versions = keptDocumentsStore.listVersions(document.uri)
             historyFlow.update { if (it?.document?.uri == document.uri) it.copy(versions = versions) else it }
+        }
+    }
+
+    private fun shareDocument(document: RecentDocument) {
+        launchReporting {
+            shareOutbox.prepareSavedDocument(document.uri, document.displayName)
+                .onSuccess { _sideEffects.trySend(HomeSideEffect.ShareFile(it.file.path, it.needsPassword)) }
+                .onFailure { failure ->
+                    if (failure !is UnsavedEditsPendingException) throw failure
+                    _sideEffects.trySend(HomeSideEffect.AppDocumentInUse)
+                }
         }
     }
 

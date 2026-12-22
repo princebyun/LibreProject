@@ -7,6 +7,7 @@ import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SlideViewMode
@@ -282,6 +283,13 @@ interface LokEngineGateway {
         exportFormatFilter: String? = null,
         targetPath: String? = null,
     ): Result<Unit>
+
+    /**
+     * Exports the document to [targetPath] as a PDF with [options]. The engine can leave out the
+     * password without reporting a failure, so the caller has to check the file.
+     */
+    suspend fun exportPdf(sessionId: SessionId, targetPath: String, options: PdfExportOptions): Result<Unit> =
+        saveWorkingCopy(sessionId, exportFormatFilter = "pdf", targetPath = targetPath)
 
     suspend fun trimNativeMemory(level: Int)
 

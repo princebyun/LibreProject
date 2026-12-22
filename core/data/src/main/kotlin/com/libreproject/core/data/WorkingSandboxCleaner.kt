@@ -36,6 +36,11 @@ internal class WorkingSandboxCleaner(
                 }
             }
         }
+        // An app that got one may read it only when it sends it, and that read starts this very process.
+        val sentBefore = System.currentTimeMillis() - ShareOutbox.KEEP_MILLIS
+        File(rootDir, ShareOutbox.DIR).listFiles().orEmpty()
+            .filter { it.lastModified() < sentBefore }
+            .forEach { if (it.deleteRecursively()) removed += 1 }
         preserveLeftoverOriginBackups(rootDir)
 
         val recoverableIds = try {
@@ -55,6 +60,7 @@ internal class WorkingSandboxCleaner(
             WorkingCopyCoordinator.PRESERVED_BACKUP_DIR,
             WorkingCopyCoordinator.CONFLICTS_DIR,
             DocumentVersionFiles.VERSIONS_DIR,
+            ShareOutbox.DIR,
         )
         val staleTempCutoffMs = System.currentTimeMillis() - STALE_ODB_TEMP_GRACE_MS
         rootDir.listFiles().orEmpty().forEach { entry ->

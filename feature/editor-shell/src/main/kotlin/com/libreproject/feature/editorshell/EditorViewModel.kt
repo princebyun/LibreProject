@@ -151,6 +151,9 @@ class EditorViewModel @Inject constructor(
                 persistence.saveAs(intent.format, intent.targetUri, sessionController::reloadDocument)
             }
             is EditorIntent.ExportDocument -> persistence.export(intent.format, intent.targetUri)
+            is EditorIntent.ChoosePdfOptions -> persistence.choosePdfOptions(intent.options)
+            is EditorIntent.SharePdf -> persistence.sharePdf(intent.options)
+            EditorIntent.ShareDocument -> persistence.shareDocument()
             EditorIntent.OnAppBackgrounded -> persistence.checkpointNow()
             is EditorIntent.ToggleInspectorDeck -> {
                 _uiState.update { current ->

@@ -15,6 +15,7 @@ import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.Twip
@@ -829,6 +830,11 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sessionsDir = tempFolder.newFolder("sessions_startup_gc")
         val printFile = File(sessionsDir, "print_spool/old_print.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF-1.4") }
+        val sentNow = File(sessionsDir, "share_outbox/a").apply { mkdirs() }
+        val sentLongAgo = File(sessionsDir, "share_outbox/b").apply {
+            mkdirs()
+            setLastModified(System.currentTimeMillis() - 2 * ShareOutbox.KEEP_MILLIS)
+        }
         val compareFile = File(sessionsDir, "compare_cache/old_compare.odt").apply { parentFile!!.mkdirs(); writeText("cmp") }
         val backupFile = File(sessionsDir, ".origin_write_backups/old.bak").apply { parentFile!!.mkdirs(); writeText("bak") }
         val conflictFile = File(sessionsDir, "conflicts/doc_conflict_1.odt").apply { parentFile!!.mkdirs(); writeText("keep") }
@@ -859,6 +865,8 @@ class WorkingCopyCoordinatorTest {
         assertTrue(removed >= 3)
         assertFalse(printFile.exists())
         assertFalse(compareFile.exists())
+        assertTrue("Another app may still be about to read it", sentNow.exists())
+        assertFalse(sentLongAgo.exists())
         assertFalse(orphanSessionDir.exists())
         // A leftover origin backup may be the only intact copy of the original: moved, never deleted.
         assertFalse(backupFile.exists())
@@ -1425,6 +1433,38 @@ class WorkingCopyCoordinatorTest {
 
         coordinator.flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = false).getOrThrow()
         assertTrue(released.isEmpty())
+    }
+
+    @Test
+    fun encryptedPdf_isOnlyHandedOverWhenTheEngineEncryptedIt() = runTest {
+        val origin = tempFolder.newFile("secret_report.odt").apply { writeText("text") }
+        val sessionsDir = tempFolder.newFolder("sessions_pdf_password")
+        val target = File(tempFolder.root, "secret_report.pdf")
+        suspend fun exportWith(pdf: String): Pair<Result<Unit>, Result<SharedFile>> {
+            val coordinator = WorkingCopyCoordinator(
+                FileOriginConnector(sessionsDir),
+                InMemoryRecentDocumentDao(),
+                InMemorySessionJournalDao(),
+                FakeLokGateway(writeExportBytes = pdf),
+                StandardTestDispatcher(testScheduler),
+            )
+            val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
+            val options = PdfExportOptions(password = "pw")
+            return coordinator.exportWorkingCopy(session, DocumentUri(target.toURI().toString()), "pdf", options) to
+                coordinator.prepareSharedPdf(session, options)
+        }
+
+        val (plainExport, plainShare) = exportWith("%PDF-1.7 /Encrypt trailer << /Root 1 0 R >> %%EOF")
+        assertTrue(plainExport.isFailure)
+        assertTrue(plainShare.isFailure)
+        assertFalse(target.exists())
+        assertTrue("No unprotected copy stays behind", File(sessionsDir, ShareOutbox.DIR).listFiles().isNullOrEmpty())
+
+        val (export, share) = exportWith("%PDF-1.7 trailer << /Root 1 0 R /Encrypt 9 0 R >> %%EOF")
+        export.getOrThrow()
+        assertTrue(target.isFile)
+        assertEquals("secret_report.pdf", share.getOrThrow().file.name)
+        assertTrue(share.getOrThrow().needsPassword)
     }
 
     private class FakeLokGateway(

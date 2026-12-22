@@ -1,5 +1,7 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.PdfExportOptions
+import com.libreproject.core.model.PdfImageQuality
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.testing.UnoContract
 import kotlinx.serialization.json.Json
@@ -54,6 +56,25 @@ class LokJsonTest {
                 .jsonObject["A"]!!.jsonObject["type"]!!.jsonPrimitive.content
             assertTrue("$arg is sent as $type, which the engine drops", type in UnoContract.ENGINE_JSON_TYPES)
         }
+    }
+
+    @Test
+    fun pdfOptions_surviveTheEngineSplittingThemAtCommas() {
+        val password = "가 나, Password=\"x\"\\,끝😀 "
+        val json = LokJson.pdfExportOptions(
+            PdfExportOptions(pageRange = "1-3,5", imageQuality = PdfImageQuality.SMALL, password = password),
+        )
+        // What doc_saveAs does to the options before the PDF filter reads them.
+        val afterEngine = json.split(',').joinToString(", ") { it.trim() }
+
+        val parsed = Json.parseToJsonElement(afterEngine).jsonObject
+        fun value(name: String) = parsed[name]!!.jsonObject["value"]!!.jsonPrimitive.content
+        assertEquals("1-3,5", value("PageRange"))
+        assertEquals(password, value("DocumentOpenPassword"))
+        assertEquals("true", value("EncryptFile"))
+        assertEquals("150", value("MaxImageResolution"))
+        parsed.values.forEach { assertTrue(it.jsonObject["type"]!!.jsonPrimitive.content in UnoContract.ENGINE_JSON_TYPES) }
+        assertEquals("The engine's own defaults apply", "", LokJson.pdfExportOptions(PdfExportOptions()))
     }
 
     @Test

@@ -19,6 +19,7 @@ import com.libreproject.core.model.FormattingToolbarState
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
+import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.PresentationInkStroke
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
@@ -134,6 +135,13 @@ sealed interface EditorIntent {
     data object SaveToOrigin : EditorIntent
     data class SaveAsDocument(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
     data class ExportDocument(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
+
+    /** How the next PDF is written; asked for before the target is picked. */
+    data class ChoosePdfOptions(val options: PdfExportOptions) : EditorIntent
+    data class SharePdf(val options: PdfExportOptions) : EditorIntent
+
+    /** Hands the document in its own format, with the edits made so far, to another app. */
+    data object ShareDocument : EditorIntent
     data object OnAppBackgrounded : EditorIntent
     data class ToggleInspectorDeck(val deck: InspectorDeckType?) : EditorIntent
     data class SelectInspectorDeck(val deck: InspectorDeckType) : EditorIntent
@@ -256,6 +264,7 @@ sealed interface EditorSideEffect {
     data object ShowSignedToast : EditorSideEffect
     data class ShowSavedAsToast(val format: ExportFormat) : EditorSideEffect
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
+    data class ShareFile(val path: String, val needsPassword: Boolean) : EditorSideEffect
     data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect
     data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect
     data object ShowConflictReloadedToast : EditorSideEffect
