@@ -499,7 +499,8 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
     jstring jSessionId,
     jstring jFilePath,
     jstring jPassword,
-    jboolean jReadOnly) {
+    jboolean jReadOnly,
+    jstring jLoadOptions) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
 
     const bool readOnlyRequested = (jReadOnly == JNI_TRUE);
@@ -520,7 +521,14 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
         // Never pass "ReadOnly=true" to documentLoadWithOptions: lo_documentLoadWithOptions does not
         // consume a ReadOnly key and forwards unrecognized text verbatim into FilterOptions, which
         // corrupts CSV/TXT import filters. Read-only mode is applied to the view via setViewReadOnly.
-        if (LIBREOFFICEKIT_HAS(gLokOffice, documentLoad)) {
+        const std::string loadOptions = jLoadOptions ? jstringToStdString(env, jLoadOptions) : std::string();
+        if (!loadOptions.empty() && LIBREOFFICEKIT_HAS(gLokOffice, documentLoadWithOptions)) {
+            // CSV/TSV only: without options the engine asks for them in a dialog that is not bundled.
+            holder->lokDoc = gLokOffice->pClass->documentLoadWithOptions(
+                gLokOffice,
+                filePath.c_str(),
+                loadOptions.c_str());
+        } else if (LIBREOFFICEKIT_HAS(gLokOffice, documentLoad)) {
             holder->lokDoc = gLokOffice->pClass->documentLoad(gLokOffice, filePath.c_str());
         } else {
             holder->lokDoc = gLokOffice->pClass->documentLoadWithOptions(

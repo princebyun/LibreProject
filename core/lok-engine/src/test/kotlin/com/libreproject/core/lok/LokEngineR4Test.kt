@@ -68,6 +68,7 @@ class LokEngineR4Test {
                 partLineBlocks: Array<String>,
                 password: String?,
                 readOnly: Boolean,
+                loadOptions: String?,
             ): Long = 77L
             override fun getCommandValues(docHandle: Long, command: String): String? = valuesByCmd[command]
             override fun setPart(docHandle: Long, partIndex: Int) = Unit

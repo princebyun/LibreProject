@@ -163,6 +163,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
             val partNames = parsed?.parts?.map { it.part.name }?.toTypedArray() ?: emptyArray()
             val partLineBlocks = parsed?.parts?.map { it.lines.joinToString("\n") }?.toTypedArray() ?: emptyArray()
 
+            val delimitedText = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+                DelimitedTextFormat.detect(file)
+            } else {
+                null
+            }
+
             val handle = nativeBackend.openDocument(
                 sessionId = sessionId.value,
                 filePath = workingFilePath,
@@ -174,6 +180,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 partLineBlocks = partLineBlocks,
                 password = password,
                 readOnly = readOnly,
+                loadOptions = delimitedText?.loadOptions(),
             )
             when (handle) {
                 LokOpenResult.PASSWORD_REQUIRED, LokOpenResult.PASSWORD_TO_MODIFY_REQUIRED ->
@@ -232,6 +239,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     parts = parts,
                     currentPartIndex = currentPartIndex,
                     isReadOnly = effectiveReadOnly,
+                    delimitedText = delimitedText,
                 )
                 sessions[sessionId] = record
 
@@ -777,9 +785,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val isInPlaceWorkingSave = targetPath == null ||
             File(targetPath).absoluteFile == workingFile.absoluteFile
         if (!isInPlaceWorkingSave) {
-            val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-                nativeBackend.saveAs(record.docHandle, destination, exportFormatFilter.orEmpty())
-            }
+            val saved = saveNative(record, File(destination), exportFormatFilter.orEmpty())
             check(saved) { "Failed to persist document working copy to $destination" }
             return@suspendRunCatching
         }
@@ -789,9 +795,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val ext = workingFile.extension.ifBlank { "tmp" }
         val stagingFile = File(workingFile.parentFile ?: File("."), ".save_${System.nanoTime()}.$ext")
         try {
-            val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-                nativeBackend.saveAs(record.docHandle, stagingFile.absolutePath, exportFormatFilter.orEmpty())
-            }
+            val saved = saveNative(record, stagingFile, exportFormatFilter.orEmpty())
             check(saved) { "Failed to persist document working copy to ${workingFile.absolutePath}" }
             check(stagingFile.isFile && stagingFile.length() > 0L) {
                 "Engine saveAs did not produce a non-empty staging file at ${stagingFile.absolutePath}"
@@ -802,6 +806,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 runCatching { stagingFile.delete() }
             }
         }
+    }
+
+    /** Saves to [target]; without an explicit [format] a CSV/TSV document keeps how its file was written. */
+    private suspend fun saveNative(record: LokSessionRecord, target: File, format: String): Boolean {
+        val ownText = record.delimitedText.takeIf { format.isBlank() }
+        val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            // Named explicitly: the engine derives the format from the extension and does not know "tsv".
+            nativeBackend.saveAs(record.docHandle, target.path, if (ownText != null) "csv" else format)
+        }
+        if (saved && ownText != null && target.isFile) ownText.applyTo(target)
+        return saved
     }
 
     override suspend fun trimNativeMemory(level: Int) {

@@ -941,6 +941,55 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun tsvDocument_opensWithItsOwnOptionsAndKeepsItsFormatWhenSaved() = runTest {
+        val cp949 = java.nio.charset.Charset.forName("windows-949")
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.SPREADSHEET
+            partNamesByIndex += "Sheet1"
+            partHashesByIndex += "h0"
+            currentPart = 0
+            // What the engine writes without options: UTF-8 with commas.
+            saveAsPayload = "이름,금액\n서울,2\n"
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val working = tempFolder.newFile("list.tsv").apply { writeBytes("이름\t금액\r\n서울\t1\r\n".toByteArray(cp949)) }
+        val session = gateway.openSession(
+            sessionId = SessionId("tsv"),
+            workingFilePath = working.absolutePath,
+            displayName = "list.tsv",
+            mimeType = "text/tab-separated-values",
+            originUriRaw = working.toURI().toString(),
+        ).getOrThrow()
+        assertEquals(DelimitedTextFormat.detect(working)!!.loadOptions(), fakeBackend.openLoadOptions.single())
+
+        gateway.saveWorkingCopy(session.sessionId).getOrThrow()
+        assertTrue("the engine does not know the tsv extension", fakeBackend.savedTargets.last().endsWith("|csv"))
+        assertEquals("이름\t금액\r\n서울\t2\r\n", working.readBytes().toString(cp949))
+
+        // An explicitly chosen export format is the engine's own output.
+        val export = java.io.File(tempFolder.root, "copy.csv")
+        gateway.saveWorkingCopy(session.sessionId, exportFormatFilter = "csv", targetPath = export.path).getOrThrow()
+        assertEquals("이름,금액\n서울,2\n", export.readText())
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun nonDelimitedDocument_opensWithoutLoadOptions() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply { mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val working = tempFolder.newFile("memo.odt").apply { writeText("a,b") }
+        gateway.openSession(
+            sessionId = SessionId("odt"),
+            workingFilePath = working.absolutePath,
+            displayName = "memo.odt",
+            mimeType = "application/vnd.oasis.opendocument.text",
+            originUriRaw = working.toURI().toString(),
+        ).getOrThrow()
+        assertEquals(listOf<String?>(null), fakeBackend.openLoadOptions)
+    }
+
+    @Test
     fun lastInitDiagnostic_surfacesNativeFallbackReason() = runTest {
         val fakeBackend = FakeLokNativeBackend().apply {
             mode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
@@ -1214,6 +1263,7 @@ class DefaultLokEngineGatewayTest {
         var lastSelectedPartIndex: Int = -1
         val openPasswords = mutableListOf<String?>()
         val openReadOnlyFlags = mutableListOf<Boolean>()
+        val openLoadOptions = mutableListOf<String?>()
         val commandOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
         var nativeReadOnly = false
         var initDiagnostic: String? = null
@@ -1262,9 +1312,11 @@ class DefaultLokEngineGatewayTest {
             partLineBlocks: Array<String>,
             password: String?,
             readOnly: Boolean,
+            loadOptions: String?,
         ): Long {
             openPasswords += password
             openReadOnlyFlags += readOnly
+            openLoadOptions += loadOptions
             onOpenDocumentBlock?.invoke()
             return openResults.removeFirstOrNull() ?: nextHandle++
         }

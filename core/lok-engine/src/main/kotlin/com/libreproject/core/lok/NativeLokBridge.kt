@@ -46,6 +46,8 @@ internal interface LokNativeBackend {
         partLineBlocks: Array<String>,
         password: String? = null,
         readOnly: Boolean = false,
+        /** Import options for formats that need them ([DelimitedTextFormat.loadOptions]), else `null`. */
+        loadOptions: String? = null,
     ): Long
 
     /** `true` when LibreOffice opened the document read-only (requested or modify-password declined). */
@@ -234,11 +236,12 @@ internal class NativeLokBridge @Inject constructor(
         partLineBlocks: Array<String>,
         password: String?,
         readOnly: Boolean,
+        loadOptions: String?,
     ): Long {
         ensureLibraryLoaded()
         val strategy = activeStrategy
         val target = strategy.resolveDocumentTarget(filePath)
-        val handle = nativeOpenDocument(sessionId, target, password, readOnly)
+        val handle = nativeOpenDocument(sessionId, target, password, readOnly, loadOptions)
         if (handle > 0L) {
             strategy.onDocumentOpened(
                 docHandle = handle,
@@ -428,6 +431,7 @@ internal class NativeLokBridge @Inject constructor(
         filePath: String,
         password: String?,
         readOnly: Boolean,
+        loadOptions: String?,
     ): Long
     private external fun nativeIsDocumentReadOnly(docHandle: Long): Boolean
     private external fun nativeGetDocumentType(docHandle: Long): Int

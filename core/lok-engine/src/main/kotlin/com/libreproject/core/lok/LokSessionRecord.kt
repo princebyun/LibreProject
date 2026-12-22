@@ -18,6 +18,8 @@ internal data class LokSessionRecord(
     @Volatile var parts: List<DocumentPart>,
     @Volatile var currentPartIndex: Int = 0,
     val isReadOnly: Boolean = false,
+    /** How a CSV/TSV document's file is written; `null` for every other format. */
+    val delimitedText: DelimitedTextFormat? = null,
     val partsLock: Any = Any(),
     val nextViewId: AtomicInteger = AtomicInteger(1),
     val selectionReducers: ConcurrentHashMap<ViewId, ViewSelectionStateReducer> = ConcurrentHashMap(),
