@@ -80,11 +80,7 @@ internal class EditorCalcHandler(
                 editUnoOnPart(
                     intent.partIndex,
                     UnoCommand.CALC_MOVE_OR_COPY_SHEET,
-                    mapOf(
-                        "DocName" to UnoArgValue.Str(""),
-                        "Index" to UnoArgValue.Int32(intent.partIndex + 2),
-                        "Copy" to UnoArgValue.Bool(true),
-                    ),
+                    placeSheetBeforeArgs(beforeIndex = intent.partIndex + 1, copy = true),
                 )
             }
             is EditorIntent.MoveCalcSheet -> {
@@ -92,10 +88,11 @@ internal class EditorCalcHandler(
                 editUnoOnPart(
                     intent.fromIndex,
                     UnoCommand.CALC_MOVE_OR_COPY_SHEET,
-                    mapOf(
-                        "DocName" to UnoArgValue.Str(""),
-                        "Index" to UnoArgValue.Int32(intent.toIndex + 1),
-                        "Copy" to UnoArgValue.Bool(false),
+                    // The moved sheet still occupies its old place while the engine counts, so
+                    // moving right means "before the sheet after the target".
+                    placeSheetBeforeArgs(
+                        beforeIndex = if (intent.toIndex > intent.fromIndex) intent.toIndex + 1 else intent.toIndex,
+                        copy = false,
                     ),
                 )
             }
@@ -132,6 +129,17 @@ internal class EditorCalcHandler(
     }
 
     /** The first keystroke of an edit pins the cell it belongs to. */
+    /**
+     * `.uno:Move` arguments that put the current sheet before the 0-based [beforeIndex] of the same
+     * document (past the last sheet appends). Without `UseCurrentDocument` the engine takes an empty
+     * `DocName` for "a new document": a move would then remove the sheet from this one.
+     */
+    private fun placeSheetBeforeArgs(beforeIndex: Int, copy: Boolean): Map<String, UnoArgValue> = mapOf(
+        "UseCurrentDocument" to UnoArgValue.Bool(true),
+        "Index" to UnoArgValue.Int32(beforeIndex + 1),
+        "Copy" to UnoArgValue.Bool(copy),
+    )
+
     private fun beginFormulaEdit(calc: CalcSpreadsheetState, session: DocumentSession): CalcSpreadsheetState =
         calc.copy(
             isFormulaEditing = true,

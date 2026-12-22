@@ -61,6 +61,24 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
+    fun acquireAndOpenSession_givesEverySessionItsOwnFileName() = runTest {
+        // Calc resolves the target document of a sheet move by title, which is this file name.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_titles"))
+        val coordinator =
+            WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
+
+        val names = listOf("a.ods", "b.ods").map { name ->
+            val origin = tempFolder.newFile(name).apply { writeText("sheet") }
+            val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
+            File(session.workingFilePath).name
+        }
+
+        assertEquals(2, names.toSet().size)
+        assertTrue(names.all { it.endsWith(".ods") })
+    }
+
+    @Test
     fun acquireAndOpenSession_resumesUnflushedWorkingCopyAfterProcessDeath() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sourceFile = tempFolder.newFile("notes.odt").apply { writeText("original") }

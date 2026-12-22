@@ -686,7 +686,7 @@ class EditorViewModelTest {
         runCurrent()
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Insert:") && "Q2_Sales" in it })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Name:") && "Overview" in it })
-        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Move:") && "Copy=Bool(value=true)" in it })
+        assertTrue(".uno:Move:${sheetPlacement(index = 2, copy = true)}" in fakeLok.unoLog)
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:SetTabBgColor:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Protect:") })
         assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Remove:") })
@@ -1056,6 +1056,39 @@ class EditorViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    @Test
+    fun moveCalcSheet_staysInTheSameDocumentAndCountsTheSheetThatIsStillInPlace() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("sheets.ods").apply { writeText("ods") }
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.CALC,
+            initialParts = List(3) { DocumentPart(it, "Sheet${it + 1}", "h$it") },
+        )
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
+        runCurrent()
+
+        fun moveArgs(from: Int, to: Int): String {
+            fakeLok.unoLog.clear()
+            viewModel.onIntent(EditorIntent.MoveCalcSheet(from, to))
+            runCurrent()
+            return fakeLok.unoLog.single { it.startsWith(".uno:Move:") }.removePrefix(".uno:Move:")
+        }
+
+        // The engine's Index is 1-based and names the sheet to insert before.
+        assertEquals(sheetPlacement(index = 3, copy = false), moveArgs(from = 0, to = 1))
+        // Past the last sheet: the engine appends.
+        assertEquals(sheetPlacement(index = 4, copy = false), moveArgs(from = 0, to = 2))
+        assertEquals(sheetPlacement(index = 1, copy = false), moveArgs(from = 1, to = 0))
+        assertEquals(sheetPlacement(index = 2, copy = false), moveArgs(from = 2, to = 1))
+    }
+
+    /** Logged `.uno:Move` arguments of a move or copy within the open document. */
+    private fun sheetPlacement(index: Int, copy: Boolean): String = mapOf(
+        "UseCurrentDocument" to UnoArgValue.Bool(true),
+        "Index" to UnoArgValue.Int32(index),
+        "Copy" to UnoArgValue.Bool(copy),
+    ).toString()
 
     private fun newEditor(file: File, lok: LokEngineGateway): EditorViewModel =
         newEditor(createCoordinator(file, lok), lok)

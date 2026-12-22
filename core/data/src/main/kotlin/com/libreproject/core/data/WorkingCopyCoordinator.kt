@@ -223,7 +223,9 @@ class WorkingCopyCoordinator @Inject constructor(
             // Registered before its directory exists, so a concurrent startup cleanup never deletes it.
             liveSessionIds.add(freshSessionId.value)
             val sessionDir = File(originConnector.workingSessionsRootDir(), freshSessionId.value)
-            val freshWorkingFile = File(sessionDir, "document.$safeExt")
+            // Unique per session: Calc finds the target of a sheet move by document title (the file
+            // name), so two open spreadsheets must never share one.
+            val freshWorkingFile = File(sessionDir, "document-${freshSessionId.value.take(8)}.$safeExt")
             try {
                 sessionDir.mkdirs()
                 originConnector.copyToWorkingFile(originUri, freshWorkingFile).getOrThrow()
