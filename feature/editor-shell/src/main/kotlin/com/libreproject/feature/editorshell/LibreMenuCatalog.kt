@@ -125,7 +125,7 @@ internal object LibreMenuCatalog {
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_show, LibreMenuAction.Uno(UnoCommand.SHOW_TRACKED_CHANGES)))
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_accept_all, LibreMenuAction.Uno(UnoCommand.ACCEPT_ALL_TRACKED_CHANGES), requiresWritable = true))
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_reject_all, LibreMenuAction.Uno(UnoCommand.REJECT_ALL_TRACKED_CHANGES), requiresWritable = true))
-                add(LibreMenuItem(R.string.editor_menu_item_compare_docs, LibreMenuAction.CompareDocument))
+                add(LibreMenuItem(R.string.editor_menu_item_compare_docs, LibreMenuAction.CompareDocument, requiresWritable = true))
             }
         },
     )
@@ -139,7 +139,9 @@ internal object LibreMenuCatalog {
             add(LibreMenuItem(R.string.editor_menu_item_zoom_100, LibreMenuAction.ZoomReset))
             add(LibreMenuItem(R.string.editor_menu_item_sidebar_navigator, LibreMenuAction.OpenInspector(InspectorDeckType.NAVIGATOR), dividerBefore = true))
             add(LibreMenuItem(R.string.editor_menu_item_sidebar_properties, LibreMenuAction.OpenInspector(InspectorDeckType.PROPERTIES)))
-            add(LibreMenuItem(R.string.editor_menu_item_sidebar_styles, LibreMenuAction.OpenInspector(InspectorDeckType.STYLES)))
+            if (family.hasStylesPanel) {
+                add(LibreMenuItem(R.string.editor_menu_item_sidebar_styles, LibreMenuAction.OpenInspector(InspectorDeckType.STYLES)))
+            }
             add(LibreMenuItem(R.string.editor_menu_item_sidebar_comments, LibreMenuAction.OpenInspector(InspectorDeckType.COMMENTS)))
             when (family) {
                 DocumentFamily.WRITER -> {

@@ -131,7 +131,7 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.SelectPart -> {
                 val session = _uiState.value.session ?: return
                 host.launchEngine {
-                    lokEngineGateway.selectPart(session.sessionId, intent.partIndex).getOrThrow()
+                    host.selectPart(session.sessionId, intent.partIndex)
                 }
             }
             is EditorIntent.UpdateZoomMilli -> {
@@ -248,11 +248,12 @@ class EditorViewModel @Inject constructor(
         deck: InspectorDeckType?,
         family: DocumentFamily?,
     ): InspectorDeckType? {
-        return if (deck == InspectorDeckType.TRACK_CHANGES && family?.supportsTrackedChanges == false) {
-            InspectorDeckType.PROPERTIES
-        } else {
-            deck
+        val isOffered = when (deck) {
+            InspectorDeckType.TRACK_CHANGES -> family?.supportsTrackedChanges != false
+            InspectorDeckType.STYLES -> family?.hasStylesPanel != false
+            else -> true
         }
+        return if (isOffered) deck else InspectorDeckType.PROPERTIES
     }
 
     /**
@@ -338,7 +339,7 @@ class EditorViewModel @Inject constructor(
                     onIntent(EditorIntent.StartSlideshow)
                 }
             }
-            UnoCommand.DESIGNER_DIALOG -> {
+            UnoCommand.DESIGNER_DIALOG -> if (session.family.hasStylesPanel) {
                 _uiState.update { current ->
                     val nextDeck = if (current.activeInspectorSheet == InspectorDeckType.STYLES) {
                         null

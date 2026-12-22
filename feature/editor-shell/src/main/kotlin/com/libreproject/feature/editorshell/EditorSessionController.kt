@@ -171,6 +171,7 @@ internal class EditorSessionController(
                 loadingPhase = EditorUiState.LoadingPhase.Ready,
                 session = enrichedSession,
                 recoveredFromCrash = acquired.recoveredFromCrash,
+                isOriginWritable = acquired.isOriginWritable,
                 securityState = security,
                 starMathState = StarMathState(markupText = formula, cursorPosition = formula.length),
                 syncStatus = if (acquired.recoveredFromCrash) {

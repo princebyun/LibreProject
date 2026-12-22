@@ -55,6 +55,7 @@ internal class EditorCalcHandler(
                         formulaInputText = insertFunctionIntoFormula(
                             currentFormula = calc.formulaInputText,
                             functionName = intent.functionName,
+                            cursor = intent.cursor ?: calc.formulaInputText.length,
                         ),
                     )
                 }
@@ -73,7 +74,7 @@ internal class EditorCalcHandler(
                         "$rowNum:$rowNum"
                     }
                 }
-                navigateToCellAddress(rangeAddress)
+                goToCellAddress(rangeAddress)
             }
             EditorIntent.SelectAllCalcCells -> {
                 val session = uiState.value.session ?: return
@@ -130,8 +131,8 @@ internal class EditorCalcHandler(
         val target = calc.formulaEditTarget?.takeIf { calc.isFormulaEditing }
         launchEngine {
             if (target != null) {
-                val otherSheet = target.partIndex != session.currentPartIndex
-                if (otherSheet) gateway.selectPart(session.sessionId, target.partIndex).getOrThrow()
+                val otherSheet = target.partIndex != (host.currentPartIndex() ?: session.currentPartIndex)
+                if (otherSheet) host.selectPart(session.sessionId, target.partIndex)
                 if (otherSheet || target.addressLabel != calc.activeAddressLabel) {
                     gateway.postUnoCommand(
                         sessionId = session.sessionId,
@@ -176,18 +177,23 @@ internal class EditorCalcHandler(
 
     /** Jumps to [address] (a cell, range or name) and remembers it in the name box history. */
     private fun navigateToCellAddress(address: String) {
-        val session = uiState.value.session ?: return
-        val target = address.trim()
-        if (target.isEmpty()) return
-        postUno(session, UnoCommand.CALC_GO_TO_CELL, mapOf("ToPoint" to UnoArgValue.Str(target)))
+        val target = goToCellAddress(address) ?: return
         updateCalc { calc ->
-            val updatedNamed = if (target in calc.namedRanges) {
-                calc.namedRanges
+            if (target in calc.namedRanges) {
+                calc
             } else {
-                (listOf(target) + calc.namedRanges).take(12)
+                calc.copy(namedRanges = (listOf(target) + calc.namedRanges).take(12))
             }
-            calc.copy(activeAddressLabel = target, namedRanges = updatedNamed)
         }
+    }
+
+    /** Selects [address] and returns it trimmed, or `null` when there is nothing to go to. */
+    private fun goToCellAddress(address: String): String? {
+        val session = uiState.value.session ?: return null
+        val target = address.trim().ifEmpty { return null }
+        postUno(session, UnoCommand.CALC_GO_TO_CELL, mapOf("ToPoint" to UnoArgValue.Str(target)))
+        updateCalc { it.copy(activeAddressLabel = target) }
+        return target
     }
 
     /**

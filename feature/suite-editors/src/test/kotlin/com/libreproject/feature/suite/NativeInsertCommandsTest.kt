@@ -37,11 +37,35 @@ class NativeInsertCommandsTest {
         assertEquals("mailto:team@example.com", NativeInsertCommands.normalizeHyperlinkUrl("team@example.com"))
         assertEquals("http://intranet", NativeInsertCommands.normalizeHyperlinkUrl("http://intranet"))
         assertEquals("tel:+8210", NativeInsertCommands.normalizeHyperlinkUrl("tel:+8210"))
+        assertEquals("tel:8210", NativeInsertCommands.normalizeHyperlinkUrl("tel:8210"))
+        assertEquals("https://example.com:8080", NativeInsertCommands.normalizeHyperlinkUrl("example.com:8080"))
+        assertEquals("https://localhost:3000/a?b", NativeInsertCommands.normalizeHyperlinkUrl("localhost:3000/a?b"))
         assertNull(NativeInsertCommands.normalizeHyperlinkUrl("JavaScript:alert(1)"))
         assertNull(NativeInsertCommands.normalizeHyperlinkUrl("vbscript:x"))
         assertNull(NativeInsertCommands.normalizeHyperlinkUrl("data:text/html,x"))
         assertNull(NativeInsertCommands.normalizeHyperlinkUrl("   "))
         assertNull(NativeInsertCommands.normalizeHyperlinkUrl("two words"))
+    }
+
+    @Test
+    fun hyperlinkArgs_neverReplaceSelectedTextWithTheUrl() {
+        assertEquals(
+            UnoArgValue.Str(""),
+            NativeInsertCommands.hyperlinkArgs(" ", "example.com", hasTextSelection = true, linksSelection = true)!!["Hyperlink.Text"],
+        )
+        assertNull(NativeInsertCommands.hyperlinkArgs(" ", "example.com", hasTextSelection = true))
+        assertEquals(
+            UnoArgValue.Str("Docs"),
+            NativeInsertCommands.hyperlinkArgs("Docs", "example.com", hasTextSelection = true)!!["Hyperlink.Text"],
+        )
+    }
+
+    @Test
+    fun parseCount_letsTheFieldBeEmptiedAndCapsTheNumber() {
+        assertNull(NativeInsertCommands.parseCount("", 1..63))
+        assertNull(NativeInsertCommands.parseCount("0", 1..63))
+        assertEquals(7, NativeInsertCommands.parseCount("7", 1..63))
+        assertEquals(63, NativeInsertCommands.parseCount("99", 1..63))
     }
 
     @Test

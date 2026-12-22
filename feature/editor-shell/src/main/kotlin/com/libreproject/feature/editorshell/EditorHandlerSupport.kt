@@ -5,6 +5,7 @@ import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,25 @@ internal class EditorHost(
     val uiState: MutableStateFlow<EditorUiState>,
     val sideEffects: SendChannel<EditorSideEffect>,
 ) {
+    /** The part the engine was asked for and has not switched to yet. */
+    private var requestedPart: Int? = null
+
+    /**
+     * The part commands sent now will act on. The session only learns of a switch once the engine
+     * reports it, so right after a tap on another sheet or slide it still names the previous one.
+     */
+    fun currentPartIndex(): Int? = requestedPart ?: uiState.value.session?.currentPartIndex
+
+    /** Makes [partIndex] the engine's current part; every switch goes through here. */
+    suspend fun selectPart(sessionId: SessionId, partIndex: Int) {
+        requestedPart = partIndex
+        try {
+            gateway.selectPart(sessionId, partIndex).getOrThrow()
+        } finally {
+            if (requestedPart == partIndex) requestedPart = null
+        }
+    }
+
     /** Runs a fire-and-forget engine interaction; a failure becomes an [EditorSideEffect.ShowError]. */
     fun launchEngine(block: suspend () -> Unit): Job = scope.launchReporting(::reportEngineError) { block() }
 
@@ -93,9 +113,7 @@ internal abstract class EditorDomainHandler(
         args: Map<String, UnoArgValue> = emptyMap(),
     ) {
         launchEngine {
-            if (session.currentPartIndex != partIndex) {
-                gateway.selectPart(session.sessionId, partIndex).getOrThrow()
-            }
+            if (host.currentPartIndex() != partIndex) host.selectPart(session.sessionId, partIndex)
             gateway.postUnoCommand(
                 sessionId = session.sessionId,
                 viewId = session.primaryViewId,

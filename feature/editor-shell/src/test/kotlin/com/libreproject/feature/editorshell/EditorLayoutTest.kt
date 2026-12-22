@@ -62,14 +62,19 @@ class EditorLayoutTest {
 
     @Test
     fun readOnlyReason_namesWhyTheDocumentCannotBeEdited() {
-        assertNull(EditorLayout.readOnlyReason(session(readOnly = false, mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT)))
+        assertNull(EditorLayout.readOnlyReason(session(readOnly = false, mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT), isOriginWritable = true))
         assertEquals(
             EditorLayout.ReadOnlyReason.PREVIEW_ENGINE,
-            EditorLayout.readOnlyReason(session(readOnly = true, mode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE)),
+            EditorLayout.readOnlyReason(session(readOnly = true, mode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE), isOriginWritable = true),
         )
         assertEquals(
             EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE,
-            EditorLayout.readOnlyReason(session(readOnly = true, mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT)),
+            EditorLayout.readOnlyReason(session(readOnly = true, mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT), isOriginWritable = false),
+        )
+        // The place would take a save; the document itself does not allow editing.
+        assertEquals(
+            EditorLayout.ReadOnlyReason.DOCUMENT_PROTECTED,
+            EditorLayout.readOnlyReason(session(readOnly = true, mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT), isOriginWritable = true),
         )
     }
 

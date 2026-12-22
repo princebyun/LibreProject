@@ -4,33 +4,25 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,6 +33,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -63,6 +56,9 @@ object NativeInsertCommands {
     )
 
     private val SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+    /** `example.com:8080/a`: the part before the colon is a host, not a scheme (`tel:1234` has no dot). */
+    private val HOST_WITH_PORT = Regex("^(localhost|[^/:@?#]+\\.[^/:@?#]+):\\d{1,5}([/?#].*)?$", RegexOption.IGNORE_CASE)
     private val BLOCKED_SCHEMES = setOf("javascript", "vbscript", "data")
 
     /**
@@ -72,6 +68,7 @@ object NativeInsertCommands {
     fun normalizeHyperlinkUrl(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+        if (HOST_WITH_PORT.matches(trimmed)) return "https://$trimmed"
         val scheme = SCHEME.find(trimmed)?.value?.dropLast(1)?.lowercase()
         return when {
             scheme != null && scheme in BLOCKED_SCHEMES -> null
@@ -82,15 +79,34 @@ object NativeInsertCommands {
         }
     }
 
-    /** `.uno:SetHyperlink` arguments; the URL doubles as the text when none is given. */
-    fun hyperlinkArgs(text: String, url: String): Map<String, UnoArgValue>? {
+    /**
+     * `.uno:SetHyperlink` arguments, or null while they would not do what the user expects. Given no
+     * text, the URL doubles as the text, except over selected text, which it would replace: there
+     * Writer links the selected words themselves ([linksSelection]) and the others need a text.
+     */
+    fun hyperlinkArgs(
+        text: String,
+        url: String,
+        hasTextSelection: Boolean = false,
+        linksSelection: Boolean = false,
+    ): Map<String, UnoArgValue>? {
         val target = normalizeHyperlinkUrl(url) ?: return null
-        val label = text.trim().ifEmpty { url.trim() }
+        val label = text.trim().ifEmpty {
+            when {
+                !hasTextSelection -> url.trim()
+                linksSelection -> ""
+                else -> return null
+            }
+        }
         return mapOf(
             "Hyperlink.Text" to UnoArgValue.Str(label),
             "Hyperlink.URL" to UnoArgValue.Str(target),
         )
     }
+
+    /** The number typed into a count field: null while it is empty or below [range], never above it. */
+    fun parseCount(raw: String, range: IntRange): Int? =
+        raw.filter { it.isDigit() }.take(3).toIntOrNull()?.coerceAtMost(range.last)?.takeIf { it >= range.first }
 
     /** `.uno:InsertSymbol` with `Symbols`. */
     fun symbolArgs(symbols: String): Map<String, UnoArgValue>? =
@@ -140,47 +156,42 @@ fun InsertTableDialog(
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var columns by rememberSaveable { mutableIntStateOf(NativeInsertCommands.DEFAULT_TABLE_COLUMNS) }
-    var rows by rememberSaveable { mutableIntStateOf(NativeInsertCommands.DEFAULT_TABLE_ROWS) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.suite_native_table_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
-                CountStepper(
-                    labelRes = R.string.suite_native_table_columns,
-                    value = columns,
-                    range = 1..NativeInsertCommands.MAX_TABLE_COLUMNS,
-                    onValueChange = { columns = it },
-                )
-                CountStepper(
-                    labelRes = R.string.suite_native_table_rows,
-                    value = rows,
-                    range = 1..NativeInsertCommands.MAX_TABLE_ROWS,
-                    onValueChange = { rows = it },
-                )
-            }
+    var columns by rememberSaveable { mutableStateOf<Int?>(NativeInsertCommands.DEFAULT_TABLE_COLUMNS) }
+    var rows by rememberSaveable { mutableStateOf<Int?>(NativeInsertCommands.DEFAULT_TABLE_ROWS) }
+    LibreFormDialog(
+        title = stringResource(R.string.suite_native_table_title),
+        confirmLabel = stringResource(R.string.suite_native_insert),
+        dismissLabel = stringResource(R.string.suite_calc_dialog_cancel),
+        confirmEnabled = columns != null && rows != null,
+        onConfirm = confirm@{
+            val args = NativeInsertCommands.insertTableArgs(columns ?: return@confirm, rows ?: return@confirm)
+            onDismiss()
+            onExecuteUno(UnoCommand.INSERT_TABLE, args)
         },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onDismiss()
-                    onExecuteUno(UnoCommand.INSERT_TABLE, NativeInsertCommands.insertTableArgs(columns, rows))
-                },
-            ) { Text(stringResource(R.string.suite_native_insert)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.suite_calc_dialog_cancel)) }
-        },
-    )
+        onDismiss = onDismiss,
+    ) {
+        CountStepper(
+            labelRes = R.string.suite_native_table_columns,
+            value = columns,
+            range = 1..NativeInsertCommands.MAX_TABLE_COLUMNS,
+            onValueChange = { columns = it },
+        )
+        CountStepper(
+            labelRes = R.string.suite_native_table_rows,
+            value = rows,
+            range = 1..NativeInsertCommands.MAX_TABLE_ROWS,
+            onValueChange = { rows = it },
+        )
+    }
 }
 
+/** [value] is null while the field is empty, so a number can be replaced by typing another one. */
 @Composable
 private fun CountStepper(
     @StringRes labelRes: Int,
-    value: Int,
+    value: Int?,
     range: IntRange,
-    onValueChange: (Int) -> Unit,
+    onValueChange: (Int?) -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -193,83 +204,95 @@ private fun CountStepper(
             modifier = Modifier.weight(1f),
         )
         FilledTonalIconButton(
-            onClick = { onValueChange((value - 1).coerceIn(range)) },
-            enabled = value > range.first,
+            onClick = { onValueChange(((value ?: range.first) - 1).coerceIn(range)) },
+            enabled = value != null && value > range.first,
         ) {
             Icon(Icons.Outlined.Remove, contentDescription = stringResource(R.string.suite_native_decrease))
         }
         OutlinedTextField(
-            value = value.toString(),
-            onValueChange = { raw ->
-                raw.filter { it.isDigit() }.take(3).toIntOrNull()?.let { onValueChange(it.coerceIn(range)) }
-            },
+            value = value?.toString().orEmpty(),
+            onValueChange = { raw -> onValueChange(NativeInsertCommands.parseCount(raw, range)) },
             singleLine = true,
+            isError = value == null,
             textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.width(76.dp),
         )
         FilledTonalIconButton(
-            onClick = { onValueChange((value + 1).coerceIn(range)) },
-            enabled = value < range.last,
+            onClick = { onValueChange(((value ?: 0) + 1).coerceIn(range)) },
+            enabled = value == null || value < range.last,
         ) {
             Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.suite_native_increase))
         }
     }
 }
 
-/** Link text + URL, sent as `.uno:SetHyperlink` (no desktop hyperlink dialog). */
+/**
+ * Link text + URL, sent as `.uno:SetHyperlink` (no desktop hyperlink dialog). Says what happens to
+ * [hasTextSelection] text; [linksSelection] documents can link it as it is.
+ */
 @Composable
 fun HyperlinkInsertDialog(
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onDismiss: () -> Unit,
+    hasTextSelection: Boolean = false,
+    linksSelection: Boolean = false,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     var url by rememberSaveable { mutableStateOf("") }
-    val args = NativeInsertCommands.hyperlinkArgs(text, url)
-    val showUrlError = url.isNotBlank() && args == null
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.suite_native_hyperlink_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm)) {
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text(stringResource(R.string.suite_native_hyperlink_url)) },
-                    placeholder = { Text("https://") },
-                    singleLine = true,
-                    isError = showUrlError,
-                    supportingText = if (showUrlError) {
-                        { Text(stringResource(R.string.suite_native_hyperlink_invalid)) }
-                    } else {
-                        null
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text(stringResource(R.string.suite_native_hyperlink_text)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+    val args = NativeInsertCommands.hyperlinkArgs(text, url, hasTextSelection, linksSelection)
+    val showUrlError = url.isNotBlank() && NativeInsertCommands.normalizeHyperlinkUrl(url) == null
+    LibreFormDialog(
+        title = stringResource(R.string.suite_native_hyperlink_title),
+        confirmLabel = stringResource(R.string.suite_native_insert),
+        dismissLabel = stringResource(R.string.suite_calc_dialog_cancel),
+        confirmEnabled = args != null,
+        onConfirm = {
+            if (args != null) {
+                onDismiss()
+                onExecuteUno(UnoCommand.SET_HYPERLINK, args)
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = args != null,
-                onClick = {
-                    val ready = args ?: return@TextButton
-                    onDismiss()
-                    onExecuteUno(UnoCommand.SET_HYPERLINK, ready)
-                },
-            ) { Text(stringResource(R.string.suite_native_insert)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.suite_calc_dialog_cancel)) }
-        },
-    )
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text(stringResource(R.string.suite_native_hyperlink_url)) },
+            placeholder = { Text("https://") },
+            singleLine = true,
+            isError = showUrlError,
+            supportingText = if (showUrlError) {
+                { Text(stringResource(R.string.suite_native_hyperlink_invalid)) }
+            } else {
+                null
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text(stringResource(R.string.suite_native_hyperlink_text)) },
+            singleLine = true,
+            supportingText = if (hasTextSelection) {
+                {
+                    Text(
+                        stringResource(
+                            if (linksSelection) {
+                                R.string.suite_native_hyperlink_keeps_selection
+                            } else {
+                                R.string.suite_native_hyperlink_replaces_selection
+                            },
+                        ),
+                    )
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 /** Character grid + free input, sent as `.uno:InsertSymbol` with `Symbols` (no desktop charmap). */
@@ -286,49 +309,37 @@ fun SpecialCharacterDialog(
             onExecuteUno(UnoCommand.INSERT_SYMBOL, args)
         }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.suite_native_symbol_title)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+    LibreFormDialog(
+        title = stringResource(R.string.suite_native_symbol_title),
+        confirmLabel = stringResource(R.string.suite_native_insert),
+        dismissLabel = stringResource(R.string.suite_calc_dialog_cancel),
+        confirmEnabled = custom.isNotEmpty(),
+        onConfirm = { insert(custom) },
+        onDismiss = onDismiss,
+    ) {
+        NativeInsertCommands.SYMBOL_GROUPS.forEach { (labelRes, chars) ->
+            Text(
+                text = stringResource(labelRes),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
+                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
             ) {
-                NativeInsertCommands.SYMBOL_GROUPS.forEach { (labelRes, chars) ->
-                    Text(
-                        text = stringResource(labelRes),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
-                        verticalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
-                    ) {
-                        splitSymbols(chars).forEach { symbol ->
-                            SymbolCell(symbol = symbol, onClick = { insert(symbol) })
-                        }
-                    }
+                splitSymbols(chars).forEach { symbol ->
+                    SymbolCell(symbol = symbol, onClick = { insert(symbol) })
                 }
-                OutlinedTextField(
-                    value = custom,
-                    onValueChange = { custom = it.take(32) },
-                    label = { Text(stringResource(R.string.suite_native_symbol_custom)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
-        },
-        confirmButton = {
-            TextButton(enabled = custom.isNotEmpty(), onClick = { insert(custom) }) {
-                Text(stringResource(R.string.suite_native_insert))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.suite_calc_dialog_cancel)) }
-        },
-    )
+        }
+        OutlinedTextField(
+            value = custom,
+            onValueChange = { custom = it.take(32) },
+            label = { Text(stringResource(R.string.suite_native_symbol_custom)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 /** One string per code point, so symbols outside the BMP stay whole. */
@@ -359,38 +370,31 @@ fun BookmarkInsertDialog(
     var name by rememberSaveable { mutableStateOf("") }
     val args = NativeInsertCommands.bookmarkArgs(name)
     val showError = name.isNotBlank() && args == null
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.suite_native_bookmark_title)) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.take(64) },
-                label = { Text(stringResource(R.string.suite_native_bookmark_name)) },
-                singleLine = true,
-                isError = showError,
-                supportingText = if (showError) {
-                    { Text(stringResource(R.string.suite_native_bookmark_invalid)) }
-                } else {
-                    null
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = LibreSpacing.xxs),
-            )
+    LibreFormDialog(
+        title = stringResource(R.string.suite_native_bookmark_title),
+        confirmLabel = stringResource(R.string.suite_native_insert),
+        dismissLabel = stringResource(R.string.suite_calc_dialog_cancel),
+        confirmEnabled = args != null,
+        onConfirm = {
+            if (args != null) {
+                onDismiss()
+                onExecuteUno(UnoCommand.INSERT_BOOKMARK, args)
+            }
         },
-        confirmButton = {
-            TextButton(
-                enabled = args != null,
-                onClick = {
-                    val ready = args ?: return@TextButton
-                    onDismiss()
-                    onExecuteUno(UnoCommand.INSERT_BOOKMARK, ready)
-                },
-            ) { Text(stringResource(R.string.suite_native_insert)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.suite_calc_dialog_cancel)) }
-        },
-    )
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(64) },
+            label = { Text(stringResource(R.string.suite_native_bookmark_name)) },
+            singleLine = true,
+            isError = showError,
+            supportingText = if (showError) {
+                { Text(stringResource(R.string.suite_native_bookmark_invalid)) }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }

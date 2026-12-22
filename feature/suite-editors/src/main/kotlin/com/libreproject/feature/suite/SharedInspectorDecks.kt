@@ -65,9 +65,15 @@ internal data class QuickStylePreset(
     val styleName: String,
 )
 
-/** The inspector tabs a [family] document offers: Track Changes only where its commands work. */
+/** The inspector tabs a [family] document offers: only those with something in them. */
 internal fun inspectorDecksFor(family: DocumentFamily): List<InspectorDeckType> =
-    InspectorDeckType.entries.filter { it != InspectorDeckType.TRACK_CHANGES || family.supportsTrackedChanges }
+    InspectorDeckType.entries.filter { deck ->
+        when (deck) {
+            InspectorDeckType.TRACK_CHANGES -> family.supportsTrackedChanges
+            InspectorDeckType.STYLES -> family.hasStylesPanel
+            else -> true
+        }
+    }
 
 @StringRes
 internal fun InspectorDeckType.titleResId(): Int = when (this) {
@@ -339,7 +345,7 @@ internal fun SharedCommentsDeck(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = comment.author.ifBlank { "Author" },
+                                text = comment.author.ifBlank { stringResource(R.string.suite_comments_unknown_author) },
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             if (comment.resolved) {

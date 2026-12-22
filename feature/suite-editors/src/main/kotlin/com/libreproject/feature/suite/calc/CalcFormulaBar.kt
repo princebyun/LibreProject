@@ -120,21 +120,24 @@ val CALC_FUNCTION_CATALOG: List<CalcFunctionSpec> = listOf(
 
 /**
  * Pure formula builder helper that inserts [functionName] cleanly into an empty
- * or in-progress Calc formula expression.
+ * or in-progress Calc formula expression, at [cursor] when it stands inside a formula.
  */
-fun insertFunctionIntoFormula(currentFormula: String, functionName: String): String {
+fun insertFunctionIntoFormula(
+    currentFormula: String,
+    functionName: String,
+    cursor: Int = currentFormula.length,
+): String {
     val cleanName = functionName.trim().uppercase()
     if (cleanName.isEmpty()) return currentFormula
     val trimmed = currentFormula.trim()
     return when {
         trimmed.isEmpty() -> "=$cleanName("
         trimmed.startsWith("=") -> {
-            val lastNonSpace = trimmed.last()
-            if (lastNonSpace in FORMULA_FUNCTION_PREFIX_CHARS) {
-                "$currentFormula$cleanName("
-            } else {
-                "${currentFormula.trimEnd()}+$cleanName("
-            }
+            // Never in front of the "=", which would no longer start a formula.
+            val at = cursor.coerceIn(currentFormula.indexOf('=') + 1, currentFormula.length)
+            val before = currentFormula.substring(0, at)
+            val joined = if (before.trimEnd().last() in FORMULA_FUNCTION_PREFIX_CHARS) before else "${before.trimEnd()}+"
+            "$joined$cleanName(${currentFormula.substring(at)}"
         }
         else -> "=$cleanName($trimmed)"
     }
@@ -147,7 +150,7 @@ private val FORMULA_FUNCTION_PREFIX_CHARS = setOf(
 /**
  * Syncs the formula bar's [TextFieldValue] with externally mutated [stateText] (e.g. inserting a
  * template via the Function Wizard or switching cells) so the caret moves to the end of the
- * inserted text instead of staying stale at index 0.
+ * inserted text instead of staying stale at index 0. Any other new text puts it at the end.
  */
 internal fun reconcileFormulaFieldValue(
     current: TextFieldValue,
@@ -155,7 +158,11 @@ internal fun reconcileFormulaFieldValue(
 ): TextFieldValue = if (current.text == stateText) {
     current
 } else {
-    TextFieldValue(text = stateText, selection = TextRange(stateText.length))
+    val kept = current.text
+    val prefix = kept.commonPrefixWith(stateText).length
+    val suffix = kept.drop(prefix).commonSuffixWith(stateText.drop(prefix)).length
+    val isInsertion = kept.isNotEmpty() && prefix + suffix == kept.length
+    TextFieldValue(text = stateText, selection = TextRange(if (isInsertion) stateText.length - suffix else stateText.length))
 }
 
 /**
@@ -174,7 +181,7 @@ fun CalcFormulaBar(
     onCommitFormula: (String) -> Unit,
     onCancelFormula: () -> Unit,
     onNavigateAddress: (String) -> Unit,
-    onOpenFunctionWizard: () -> Unit,
+    onOpenFunctionWizard: (formulaCursor: Int) -> Unit,
     onAutoSum: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -307,7 +314,7 @@ fun CalcFormulaBar(
                 }
 
                 if (!isReadOnly) {
-                    TextButton(onClick = onOpenFunctionWizard) {
+                    TextButton(onClick = { onOpenFunctionWizard(formulaFieldValue.selection.end) }) {
                         Text(
                             text = stringResource(R.string.suite_calc_fx_button),
                             style = MaterialTheme.typography.titleSmall,

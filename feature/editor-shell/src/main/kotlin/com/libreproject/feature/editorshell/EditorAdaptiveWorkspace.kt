@@ -62,7 +62,7 @@ internal fun EditorAdaptiveWorkspace(
     onZoomStep: (Int) -> Unit,
     onRequestCompareDocument: () -> Unit,
     onRequestEditAsCopy: () -> Unit,
-    onOpenFunctionWizard: () -> Unit,
+    onOpenFunctionWizard: (formulaCursor: Int) -> Unit,
     showRibbon: Boolean = true,
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap?,
     canvasSlot: @Composable (DocumentSession) -> Unit,
@@ -75,7 +75,7 @@ internal fun EditorAdaptiveWorkspace(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        EditorLayout.readOnlyReason(session)?.let { reason ->
+        EditorLayout.readOnlyReason(session, uiState.isOriginWritable)?.let { reason ->
             ReadOnlyNotice(
                 reason = reason,
                 isExporting = uiState.isExporting,
@@ -392,13 +392,14 @@ private fun ReadOnlyNotice(
                     when (reason) {
                         EditorLayout.ReadOnlyReason.PREVIEW_ENGINE -> R.string.editor_read_only_preview_engine
                         EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE -> R.string.editor_read_only_origin
+                        EditorLayout.ReadOnlyReason.DOCUMENT_PROTECTED -> R.string.editor_read_only_document
                     },
                 ),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.weight(1f),
             )
-            if (reason == EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE) {
+            if (reason != EditorLayout.ReadOnlyReason.PREVIEW_ENGINE) {
                 FilledTonalButton(
                     onClick = onRequestEditAsCopy,
                     enabled = !isExporting,

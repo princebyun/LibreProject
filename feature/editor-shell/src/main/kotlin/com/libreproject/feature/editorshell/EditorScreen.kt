@@ -57,6 +57,7 @@ import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.calc.nextSheetName
 import com.libreproject.feature.suite.impress.ImpressSlideshowOverlay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,10 +121,9 @@ fun EditorScreen(
             LibreMenuAction.ZoomReset -> onZoomReset()
             is LibreMenuAction.OpenInspector -> onIntent(EditorIntent.SelectInspectorDeck(action.deck))
             is LibreMenuAction.CalcFreeze -> onIntent(EditorIntent.ToggleCalcFreezePanes(action.mode))
-            LibreMenuAction.OpenCalcFunctionWizard -> dialogs.showCalcFunctionWizard = true
+            LibreMenuAction.OpenCalcFunctionWizard -> dialogs.openFunctionWizard()
             LibreMenuAction.AddCalcSheet -> {
-                val nextNum = (session?.parts?.size ?: 0) + 1
-                onIntent(EditorIntent.AddCalcSheet("Sheet$nextNum"))
+                onIntent(EditorIntent.AddCalcSheet(nextSheetName(session?.parts.orEmpty().map { it.name })))
             }
             LibreMenuAction.AddSlide -> onIntent(EditorIntent.AddSlide)
             LibreMenuAction.DuplicateCurrentSlide -> session?.let { onIntent(EditorIntent.DuplicateSlide(it.currentPartIndex)) }
@@ -238,7 +238,7 @@ fun EditorScreen(
                         isCompact = isCompact,
                         showCalcToolbar = !condensed,
                         onIntent = onIntent,
-                        onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                        onOpenFunctionWizard = dialogs::openFunctionWizard,
                         renderPartImage = renderPartImage,
                     )
                 }
@@ -285,7 +285,7 @@ fun EditorScreen(
                                 onZoomStep = onZoomStep,
                                 onRequestCompareDocument = onRequestCompareDocument,
                                 onRequestEditAsCopy = onRequestEditAsCopy,
-                                onOpenFunctionWizard = { dialogs.showCalcFunctionWizard = true },
+                                onOpenFunctionWizard = dialogs::openFunctionWizard,
                                 showRibbon = showRibbon,
                                 renderPartImage = renderPartImage,
                                 canvasSlot = canvasSlot,

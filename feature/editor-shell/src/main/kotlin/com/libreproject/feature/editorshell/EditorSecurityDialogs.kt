@@ -5,10 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -123,12 +122,14 @@ fun DigitalSignatureSheet(
     onDismiss: () -> Unit,
     isOpenDocument: Boolean = true,
 ) {
-    var signerName by remember { mutableStateOf("LibreProject User") }
+    val defaultSigner = stringResource(R.string.editor_signature_default_signer)
+    var signerName by remember { mutableStateOf(defaultSigner) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = LibreSpacing.md)
                 .padding(bottom = LibreSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
@@ -170,13 +171,8 @@ fun DigitalSignatureSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp),
-                    verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    items(securityState.signatures) { cert ->
+                Column(verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                    securityState.signatures.forEach { cert ->
                         OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.padding(LibreSpacing.sm),
@@ -189,7 +185,7 @@ fun DigitalSignatureSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = "SHA-256: ${cert.sha256Fingerprint.take(35)}…",
+                                    text = stringResource(R.string.editor_signature_fingerprint, cert.sha256Fingerprint.take(35)),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                 )

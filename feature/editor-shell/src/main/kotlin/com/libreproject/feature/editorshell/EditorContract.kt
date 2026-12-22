@@ -64,6 +64,8 @@ data class EditorUiState(
     val isClosing: Boolean = false,
     val searchBarState: SearchBarState? = null,
     val recoveredFromCrash: Boolean = false,
+    /** `false` when the place the document came from refuses writes. */
+    val isOriginWritable: Boolean = true,
     val securityState: DocumentSecurityState = DocumentSecurityState(),
     val activeConflict: CloudSyncConflict? = null,
     /** Remembered after dismissing the conflict dialog so tapping the Conflict badge reopens it. */
@@ -154,7 +156,8 @@ sealed interface EditorIntent {
     data class CommitFormulaBarText(val formula: String) : Calc
     data object CancelFormulaEdit : Calc
     data class NavigateToCellAddress(val address: String) : Calc
-    data class InsertCalcFunctionTemplate(val functionName: String) : Calc
+    /** [cursor] is the position in the formula being typed; `null` = its end. */
+    data class InsertCalcFunctionTemplate(val functionName: String, val cursor: Int? = null) : Calc
     data class ResizeCalcHeader(val axis: CalcHeaderAxis, val index: Int, val newSizeTwips: Twip) : Calc
     data class SelectCalcHeader(val axis: CalcHeaderAxis, val index: Int) : Calc
     data object SelectAllCalcCells : Calc

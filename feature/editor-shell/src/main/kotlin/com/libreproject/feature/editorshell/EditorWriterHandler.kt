@@ -125,7 +125,11 @@ internal class EditorWriterHandler(
      * the Manage Changes dialog the engine opens afterwards.
      */
     fun compareWithSecondaryDocument(compareUri: DocumentUri, onCompared: () -> Unit = {}) {
-        val session = editableSession()?.takeIf { it.family.supportsTrackedChanges } ?: return
+        val session = uiState.value.session?.takeIf { it.family.supportsTrackedChanges } ?: return
+        if (session.isReadOnly) {
+            emitError(R.string.editor_error_compare_read_only)
+            return
+        }
         launchEngine {
             workingCopyCoordinator.stageComparisonFile(compareUri, sessionId = session.sessionId)
                 .onSuccess { staged ->

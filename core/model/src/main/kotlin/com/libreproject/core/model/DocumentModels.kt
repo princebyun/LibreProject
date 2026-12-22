@@ -77,6 +77,9 @@ enum class DocumentFamily {
      */
     val supportsTrackedChanges: Boolean get() = this == WRITER
 
+    /** The styles panel has something to offer: slides and drawings have no named styles to apply there. */
+    val hasStylesPanel: Boolean get() = this == WRITER || this == CALC
+
     /** The parts are slides or drawing pages. */
     val hasSlides: Boolean get() = this == IMPRESS || this == DRAW
 }

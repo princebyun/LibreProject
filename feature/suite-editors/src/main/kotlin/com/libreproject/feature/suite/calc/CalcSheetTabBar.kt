@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CalcSelectionSummary
@@ -284,7 +285,8 @@ fun CalcSheetTabBar(
 
     if (showAddSheetDialog) {
         SheetNameInputDialog(
-            initialName = "Sheet${parts.size + 1}",
+            initialName = nextSheetName(parts.map { it.name }),
+            takenNames = parts.map { it.name },
             onConfirm = { name ->
                 showAddSheetDialog = false
                 onAddSheet(name)
@@ -296,6 +298,7 @@ fun CalcSheetTabBar(
     renameTargetPart?.let { target ->
         SheetNameInputDialog(
             initialName = target.name,
+            takenNames = parts.filter { it.index != target.index }.map { it.name },
             onConfirm = { newName ->
                 renameTargetPart = null
                 onRenameSheet(target.index, newName)
@@ -361,38 +364,34 @@ private fun SelectionSummaryText(summary: CalcSelectionSummary) {
 @Composable
 private fun SheetNameInputDialog(
     initialName: String,
+    takenNames: List<String>,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.suite_calc_sheet_name_dialog_title)) },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                placeholder = { Text(stringResource(R.string.suite_calc_sheet_name_hint)) },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val trimmed = name.trim()
-                    if (trimmed.isNotEmpty()) onConfirm(trimmed)
-                },
-                enabled = name.isNotBlank(),
-            ) {
-                Text(stringResource(R.string.suite_calc_dialog_confirm))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.suite_calc_dialog_cancel))
-            }
-        },
-    )
+    val problemRes = when (sheetNameProblem(name, takenNames)) {
+        SheetNameProblem.TAKEN -> R.string.suite_calc_sheet_name_taken
+        SheetNameProblem.FORBIDDEN_CHARACTER -> R.string.suite_calc_sheet_name_forbidden
+        null -> null
+    }
+    LibreFormDialog(
+        title = stringResource(R.string.suite_calc_sheet_name_dialog_title),
+        confirmLabel = stringResource(R.string.suite_calc_dialog_confirm),
+        dismissLabel = stringResource(R.string.suite_calc_dialog_cancel),
+        confirmEnabled = name.isNotBlank() && problemRes == null,
+        onConfirm = { onConfirm(name.trim()) },
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            placeholder = { Text(stringResource(R.string.suite_calc_sheet_name_hint)) },
+            singleLine = true,
+            isError = problemRes != null,
+            supportingText = problemRes?.let { res -> { Text(stringResource(res)) } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable

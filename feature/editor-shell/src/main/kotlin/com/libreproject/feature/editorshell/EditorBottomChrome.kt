@@ -38,7 +38,7 @@ internal fun EditorBottomChrome(
     session: DocumentSession,
     isCompact: Boolean,
     onIntent: (EditorIntent) -> Unit,
-    onOpenFunctionWizard: () -> Unit,
+    onOpenFunctionWizard: (formulaCursor: Int) -> Unit,
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
     /** Phones drop the Calc toolbar strip when the keyboard leaves little room; the formula bar stays. */
     showCalcToolbar: Boolean = true,

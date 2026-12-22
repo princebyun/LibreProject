@@ -76,10 +76,17 @@ class SlideGestureMathTest {
     }
 
     @Test
-    fun onlyWriterOffersTheTrackChangesTab() {
+    fun inspectorTabs_areOnlyThoseWithSomethingInThem() {
         assertEquals(InspectorDeckType.entries, inspectorDecksFor(DocumentFamily.WRITER))
-        listOf(DocumentFamily.CALC, DocumentFamily.IMPRESS, DocumentFamily.DRAW).forEach { family ->
-            assertEquals(InspectorDeckType.entries - InspectorDeckType.TRACK_CHANGES, inspectorDecksFor(family))
+        assertEquals(
+            InspectorDeckType.entries - InspectorDeckType.TRACK_CHANGES,
+            inspectorDecksFor(DocumentFamily.CALC),
+        )
+        listOf(DocumentFamily.IMPRESS, DocumentFamily.DRAW).forEach { family ->
+            assertEquals(
+                InspectorDeckType.entries - setOf(InspectorDeckType.TRACK_CHANGES, InspectorDeckType.STYLES),
+                inspectorDecksFor(family),
+            )
         }
     }
 

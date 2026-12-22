@@ -38,6 +38,8 @@ data class AcquiredDocumentSession(
      * opening) was set aside here instead of being deleted; the document opened fresh from its origin.
      */
     val quarantinedRecoveryCopy: DocumentUri? = null,
+    /** `false` when the origin rejects writes, which is why [session] is read-only then. */
+    val isOriginWritable: Boolean = true,
 )
 
 sealed interface SaveOriginOutcome {
@@ -297,6 +299,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 session = session,
                 recoveredFromCrash = recovered,
                 originBaselineModifiedMillis = originBaseline,
+                isOriginWritable = metadata.isWritable,
             )
         } catch (failure: Throwable) {
             // Also on cancellation (e.g. back pressed while loading): the engine session and the

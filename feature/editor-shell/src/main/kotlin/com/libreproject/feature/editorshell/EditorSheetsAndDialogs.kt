@@ -33,6 +33,12 @@ import java.io.File
 @Stable
 internal class EditorDialogState {
     var showCalcFunctionWizard by mutableStateOf(false)
+        private set
+
+    /** Where the chosen function goes in the formula; `null` = its end (opened from the menu). */
+    var functionWizardCursor: Int? = null
+        private set
+
     var showEncryptDialog by mutableStateOf(false)
     var showSignatureSheet by mutableStateOf(false)
     var showSaveAsSheet by mutableStateOf(false)
@@ -43,6 +49,15 @@ internal class EditorDialogState {
     var showHyperlinkDialog by mutableStateOf(false)
     var showSpecialCharacterDialog by mutableStateOf(false)
     var showBookmarkDialog by mutableStateOf(false)
+
+    fun openFunctionWizard(formulaCursor: Int? = null) {
+        functionWizardCursor = formulaCursor
+        showCalcFunctionWizard = true
+    }
+
+    fun closeFunctionWizard() {
+        showCalcFunctionWizard = false
+    }
 }
 
 /** Function wizard, engine (JSDialog) modal, encryption, signature, Save As and menu sheets. */
@@ -66,7 +81,14 @@ internal fun EditorSheetsAndDialogs(
         InsertTableDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showInsertTableDialog = false })
     }
     if (dialogs.showHyperlinkDialog && canEdit) {
-        HyperlinkInsertDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showHyperlinkDialog = false })
+        HyperlinkInsertDialog(
+            onExecuteUno = executeUno,
+            onDismiss = { dialogs.showHyperlinkDialog = false },
+            hasTextSelection = uiState.selectionOverlay.hasTextSelection,
+            // Writer keeps the selected words (and their formatting) when no text is given; the other
+            // apps insert a link field in their place.
+            linksSelection = activeSession.family == DocumentFamily.WRITER,
+        )
     }
     if (dialogs.showSpecialCharacterDialog && canEdit) {
         SpecialCharacterDialog(onExecuteUno = executeUno, onDismiss = { dialogs.showSpecialCharacterDialog = false })
@@ -81,9 +103,9 @@ internal fun EditorSheetsAndDialogs(
     if (dialogs.showCalcFunctionWizard && isCalc) {
         CalcFunctionWizardSheet(
             onSelectFunction = { spec ->
-                onIntent(EditorIntent.InsertCalcFunctionTemplate(spec.name))
+                onIntent(EditorIntent.InsertCalcFunctionTemplate(spec.name, dialogs.functionWizardCursor))
             },
-            onDismiss = { dialogs.showCalcFunctionWizard = false },
+            onDismiss = dialogs::closeFunctionWizard,
         )
     }
 

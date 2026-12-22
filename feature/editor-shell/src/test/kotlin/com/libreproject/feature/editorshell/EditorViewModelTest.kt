@@ -1027,7 +1027,7 @@ class EditorViewModelTest {
             assertEquals(EditorSideEffect.ShowDroppedImageToast("diagram.png"), awaitItem())
             assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertGraphic:") && "file://" in it })
 
-            // 3. Desktop shortcut routing: Ctrl+F -> Search, Ctrl+H -> Replace, F11 -> Styles deck, Ctrl+P -> Print, F5 -> Slideshow
+            // 3. Desktop shortcut routing: Ctrl+F -> Search, Ctrl+H -> Replace, F11 -> nothing (slides have no styles panel), Ctrl+P -> Print, F5 -> Slideshow
             viewModel.onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
             runCurrent()
             assertEquals(false, viewModel.uiState.value.searchBarState?.isReplaceExpanded)
@@ -1038,7 +1038,7 @@ class EditorViewModelTest {
 
             viewModel.onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.DESIGNER_DIALOG))
             runCurrent()
-            assertEquals(InspectorDeckType.STYLES, viewModel.uiState.value.activeInspectorSheet)
+            assertNull(viewModel.uiState.value.activeInspectorSheet)
 
             viewModel.onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.PRINT_DEFAULT))
             runCurrent()
@@ -1774,6 +1774,78 @@ class EditorViewModelTest {
         ".uno:FreezePanesColumn:{Index=Int32(value=$columns)}",
         ".uno:FreezePanesRow:{Index=Int32(value=$rows)}",
     )
+
+    @Test
+    fun commandForTheOldSheet_goesBackToItWhileTheTappedSheetIsStillOpening() = runTest(testDispatcher) {
+        val sheetFile = tempFolder.newFile("quick_taps.ods").apply { writeText("a") }
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.CALC,
+            initialParts = listOf(DocumentPart(0, "Sheet1", "h0"), DocumentPart(1, "Sheet2", "h1")),
+        )
+        val viewModel = newEditor(sheetFile, fakeLok)
+        viewModel.open(sheetFile)
+        runCurrent()
+
+        fakeLok.selectPartGate = CompletableDeferred()
+        viewModel.onIntent(EditorIntent.SelectPart(1))
+        viewModel.onIntent(EditorIntent.SetCalcSheetTabColor(1, "#1976D2"))
+        runCurrent()
+        assertEquals("already on its way there", listOf(1), fakeLok.selectPartLog)
+
+        viewModel.onIntent(EditorIntent.SetCalcSheetTabColor(0, "#388E3C"))
+        runCurrent()
+        assertEquals(listOf(1, 0), fakeLok.selectPartLog)
+    }
+
+    @Test
+    fun nameBoxHistory_keepsTypedAddressesOnly() = runTest(testDispatcher) {
+        val sheetFile = tempFolder.newFile("name_box.ods").apply { writeText("a") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(sheetFile, fakeLok)
+        viewModel.open(sheetFile)
+        runCurrent()
+        val before = viewModel.uiState.value.calcState.namedRanges
+
+        viewModel.onIntent(EditorIntent.SelectCalcHeader(CalcHeaderAxis.COLUMN, 2))
+        runCurrent()
+        assertEquals("C:C", viewModel.uiState.value.calcState.activeAddressLabel)
+        assertEquals(before, viewModel.uiState.value.calcState.namedRanges)
+
+        viewModel.onIntent(EditorIntent.NavigateToCellAddress(" Budget "))
+        runCurrent()
+        assertEquals(listOf("Budget") + before, viewModel.uiState.value.calcState.namedRanges)
+    }
+
+    @Test
+    fun refusedCommands_sayWhyInsteadOfDoingNothing() = runTest(testDispatcher) {
+        val drawing = tempFolder.newFile("layers.odg").apply { writeText("a") }
+        val viewModel = newEditor(drawing, TestLokGateway(family = DocumentFamily.DRAW))
+        viewModel.open(drawing)
+        runCurrent()
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.AddDrawLayer("Notes"))
+            viewModel.onIntent(EditorIntent.AddDrawLayer("notes"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_layer_exists, null), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun stylesPanel_opensInWriterButNotForSlides() = runTest(testDispatcher) {
+        val expected = mapOf(
+            DocumentFamily.WRITER to InspectorDeckType.STYLES,
+            DocumentFamily.IMPRESS to InspectorDeckType.PROPERTIES,
+        )
+        expected.forEach { (family, deck) ->
+            val file = tempFolder.newFile("styles_$family.bin").apply { writeText("a") }
+            val viewModel = newEditor(file, TestLokGateway(family = family))
+            viewModel.open(file)
+            runCurrent()
+            viewModel.onIntent(EditorIntent.SelectInspectorDeck(InspectorDeckType.STYLES))
+            assertEquals(deck, viewModel.uiState.value.activeInspectorSheet)
+        }
+    }
 
     @Test
     fun calcNeverComparesDocumentsBecauseItsDialogCannotBeTurnedOff() = runTest(testDispatcher) {
@@ -2551,8 +2623,11 @@ class EditorViewModelTest {
             closeSessionCount++
         }
         val selectPartLog = mutableListOf<Int>()
+        /** While set, the engine has not got round to switching parts yet. */
+        var selectPartGate: CompletableDeferred<Unit>? = null
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> {
             selectPartLog += partIndex
+            selectPartGate?.await()
             return Result.success(Unit)
         }
         val viewModeLog = mutableListOf<SlideViewMode>()

@@ -95,7 +95,7 @@ internal class EditorPresentationHandler(
         if (validIndices.isEmpty()) return
         launchEngine {
             for (partIndex in validIndices) {
-                gateway.selectPart(session.sessionId, partIndex).getOrThrow()
+                host.selectPart(session.sessionId, partIndex)
                 gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
             }
         }
@@ -116,7 +116,7 @@ internal class EditorPresentationHandler(
         if (targets.isEmpty()) return
         launchEngine {
             for (part in targets) {
-                gateway.selectPart(session.sessionId, part.index).getOrThrow()
+                host.selectPart(session.sessionId, part.index)
                 gateway.postUnoCommand(session.sessionId, session.primaryViewId, command)
             }
         }
@@ -143,7 +143,7 @@ internal class EditorPresentationHandler(
         if (toDelete.isEmpty()) return
         launchEngine {
             for (partIndex in toDelete) {
-                gateway.selectPart(session.sessionId, partIndex).getOrThrow()
+                host.selectPart(session.sessionId, partIndex)
                 gateway.postUnoCommand(
                     session.sessionId,
                     session.primaryViewId,
@@ -164,6 +164,7 @@ internal class EditorPresentationHandler(
         if (clean.isEmpty()) return
         val existingLayers = uiState.value.impressDrawState.layers
         if (existingLayers.any { it.name.equals(clean, ignoreCase = true) || it.internalName.equals(clean, ignoreCase = true) }) {
+            emitError(R.string.editor_error_layer_exists)
             return
         }
         updateImpressDraw { state ->
