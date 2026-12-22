@@ -47,6 +47,7 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.core.model.testing.UnoContract
 import com.libreproject.feature.suite.NativeInsertCommands
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +60,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -79,6 +81,14 @@ class EditorViewModelTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     private val testDispatcher = mainDispatcherRule.dispatcher
+
+    /** Commands a test sent that the engine would ignore; checked after every test. */
+    private val contractViolations = mutableListOf<String>()
+
+    @After
+    fun everyCommandSentIsOneTheEngineRuns() {
+        assertTrue(contractViolations.joinToString("\n"), contractViolations.isEmpty())
+    }
 
     @Test
     fun openDocument_successTransitionsToReady_andHandlesUnoAndContextEvents() = runTest {
@@ -2259,7 +2269,7 @@ class EditorViewModelTest {
         assertFalse(viewModel.uiState.value.isGraphicRotateMode)
     }
 
-    private class TestLokGateway(
+    private inner class TestLokGateway(
         private val failOpen: Boolean = false,
         private val family: DocumentFamily = DocumentFamily.WRITER,
         private val forceReadOnly: Boolean = false,
@@ -2353,6 +2363,7 @@ class EditorViewModelTest {
                 throwOnNextUno = false
                 throw IllegalStateException("Simulated UNO crash")
             }
+            UnoContract.violation(family, command, args)?.let { contractViolations += it }
             unoLog += "${command.command}:$args"
         }
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {

@@ -12,5 +12,6 @@ dependencies {
     implementation(projects.core.designsystem)
     implementation(projects.core.jsdialogCompose)
 
+    testImplementation(testFixtures(projects.core.model))
     testImplementation(libs.junit)
 }

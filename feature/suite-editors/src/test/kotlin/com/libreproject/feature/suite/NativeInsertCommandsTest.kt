@@ -1,8 +1,12 @@
 package com.libreproject.feature.suite
 
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.testing.UnoContract
+import com.libreproject.feature.suite.writer.LokSearchCommand
+import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -91,5 +95,20 @@ class NativeInsertCommandsTest {
             assertFalse("$command $args", UnoDialogPolicy.opensUnbundledDialog(command, args))
         }
         assertEquals(6, NativeInsertCommands.SLIDE_LAYOUTS.map { it.second }.toSet().size)
+    }
+
+    @Test
+    fun everyBuiltArgumentIsOneTheEngineReads() {
+        val everywhere = listOf(DocumentFamily.WRITER, DocumentFamily.CALC, DocumentFamily.IMPRESS, DocumentFamily.DRAW)
+        val search = buildExecuteSearchUnoArgs("a", "b", LokSearchCommand.FIND, backward = true, matchCase = true, useRegex = true)
+        val violations = listOf(
+            Triple(everywhere - DocumentFamily.CALC, UnoCommand.INSERT_TABLE, NativeInsertCommands.insertTableArgs(3, 3)),
+            Triple(everywhere, UnoCommand.SET_HYPERLINK, NativeInsertCommands.hyperlinkArgs("a", "example.com")!!),
+            Triple(everywhere, UnoCommand.INSERT_SYMBOL, NativeInsertCommands.symbolArgs("€")!!),
+            Triple(listOf(DocumentFamily.WRITER), UnoCommand.INSERT_BOOKMARK, NativeInsertCommands.bookmarkArgs("Intro")!!),
+            Triple(listOf(DocumentFamily.IMPRESS), UnoCommand.IMPRESS_ASSIGN_LAYOUT, NativeInsertCommands.slideLayoutArgs(0)),
+            Triple(everywhere, UnoCommand.EXECUTE_SEARCH, search),
+        ).flatMap { (families, command, args) -> families.mapNotNull { UnoContract.violation(it, command, args) } }
+        assertTrue(violations.joinToString("\n"), violations.isEmpty())
     }
 }

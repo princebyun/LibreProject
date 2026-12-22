@@ -7,7 +7,23 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-22 — 권장 작업 순서 2번(데이터 손실 R10-3·7·8·9) 완료, D2·F4 포함 (Windows PC)**
+- **★ [현재 상태] 2026-12-22 — 권장 작업 순서 3번 앞부분(A1, R10-1·2·5·6·14·15·16, 새 결함 R10-18) 완료 (Windows PC)**
+  - **A1 UNO 계약 테스트**: LibreOffice 26.2.7.3 원본 `.sdi`에서 뽑은 명령 1,956건의 표와 앱이 보내는 명령을 대조함. 수정 전 코드에서 R10-1·2·5·6·15·16·18을 모두 잡는 것을 확인함.
+    - 표: `core/model/src/testFixtures/resources/uno-contract.tsv`. 직접 고치지 말고 `python scripts/generate-uno-contract.py <LibreOffice 원본 폴더>`로 다시 만들 것(엔진 버전을 바꿀 때).
+    - 검사 도우미: `UnoContract.violation(앱, 명령, 인자)`. 다른 모듈은 `testImplementation(testFixtures(projects.core.model))`를 추가하면 쓸 수 있음.
+    - 자동 대조 범위: 모든 `UnoCommand` 상수, 앱별 메뉴, `NativeInsertCommands`·찾기 인자, `LokJson` 타입, `EditorViewModelTest`에서 엔진으로 보낸 모든 명령.
+    - **막지 못하는 것**: 툴바·인스펙터가 직접 보내는 명령은 "어느 앱에도 없는 명령"만 잡힘(앱이 틀린 경우는 못 잡음. 이번에는 화면별로 한 번 대조해 이상 없음을 확인). 값이 틀린 경우(R10-3)와 실행 결과(R10-4)도 잡지 못함.
+  - **R10-1**: `Float64`는 `"float"`, `UnsignedInt32`는 `"uint32"`로 보냄. 엔진이 모르는 타입이라 값이 버려지던 글꼴 크기·행 높이·Draw 레이어 전환이 대상임.
+  - **R10-2**: 열 너비 인자 이름을 `ColumnWidth`로 바꿈.
+  - **R10-5 틀 고정**: 토글 명령 대신 `FreezePanesColumn`·`FreezePanesRow`에 개수를 넣어 항상 둘 다 보냄. 엔진이 알려 주는 고정 개수로 화면 상태를 맞춤. A1에서는 고정할 것이 없어 아무것도 하지 않음.
+  - **R10-6 매크로**: **번들 엔진으로는 문서 매크로를 실행할 수 없음을 확인함.** 스크립트 URL 실행에 필요한 `ScriptProtocolHandler`와 `SfxMacroLoader`가 프리빌트에 없음. 명령을 보내지 않고 "지원하지 않음"으로 안내하며, 거짓 "실행했습니다" 안내는 삭제함.
+  - **R10-14·15**: Writer 비교는 `NoAcceptDialog=true`로 대화상자를 막음. Calc에서는 변경 추적과 문서 비교를 모두 숨김(메뉴·인스펙터 탭·충돌 대화상자). 기준은 `DocumentFamily.supportsTrackedChanges` 한 곳임.
+  - **R10-16**: Impress/Draw는 `InsertMath`·`SetDefault`를 씀. Math에서는 "서식 없이 붙여넣기"와 "모두 선택"을 메뉴와 오른쪽 클릭 메뉴에서 숨김.
+  - **R10-18 (새 결함)**: Draw/Impress "균등 배분"이 보내던 `DistributeSelection`은 원본에서 메뉴 이름일 뿐이라 동작하지 않았음. "가로 간격 균등"·"세로 간격 균등" 두 항목으로 바꿈.
+  - **검증**: 전체 명령 성공, **57개 스위트 · 424건 / 실패 0**(+8건).
+  - **다음 작업 (사용자 요청 시)**: R10-4·17 → A2 → 나머지 R10(10~13). E1(CI)과 매크로 화면 처리는 [사용자 결정이 필요한 항목] 참조.
+
+- **[2번 완료] 2026-12-22 — 권장 작업 순서 2번(데이터 손실 R10-3·7·8·9) 완료, D2·F4 포함 (Windows PC)**
   - **R10-3 시트 이동·복제**: `.uno:Move`에 `UseCurrentDocument=true`를 보내고 오른쪽 이동 위치를 바로잡음(`EditorCalcHandler.placeSheetBeforeArgs`).
     - **추가로 찾은 원인**: 엔진은 "현재 문서"를 제목(확장자를 뺀 파일 이름)으로 찾는데(`tabvwshf.cxx` `ExecuteMoveTable`, `objmisc.cxx` `GetTitle`), 작업 파일이 모두 `document.<확장자>`였음. 스프레드시트를 두 개 열면 시트가 다른 문서로 옮겨질 수 있어 작업 파일 이름을 `document-<세션 ID 앞 8자>.<확장자>`로 바꿈. **이름을 다시 고정하지 말 것.**
     - 이전 버전이 남긴 복구본은 옛 이름 그대로 열림. 그런 복구본 두 개를 동시에 열었을 때만 같은 위험이 남음.
@@ -18,7 +34,6 @@
   - **F4**: `BaseStudioViewModel.kt`에서 `BaseStudioContract.kt`, `BaseStudioEdits.kt`, `BaseDraftCheckpointer.kt`를 분리.
   - **검증**: 전체 명령 성공, **56개 스위트 · 416건 / 실패 0**(+9건). 수정 전 코드로 되돌리면 새 테스트 9건과 보강한 기존 테스트 1건이 모두 실패하는 것도 확인함.
   - **빌드 참고**: `classes.jar`가 사용 중이라는 오류가 반복되면 Gradle 데몬이 파일을 잡고 있는 것임. 자신이 띄운 데몬인지 확인하고 그 PID만 종료할 것.
-  - **다음 작업 (사용자 요청 시)**: [권장 작업 순서] 3번 A1(UNO 계약 테스트) → R10-1·2·5·6·14·15·16. E1(CI)은 승인 대기.
 
 - **[1번 완료] 2026-12-22 — 권장 작업 순서 1번(준비) 완료: F3·D1. 앱 동작 변경 없음 (Windows PC)**
   - **F3 `DocumentModels.kt` 분리**: `UnoCommand`·`UnoArgValue`를 `UnoCommand.kt`로, `DocumentFormatPreference`·`ExportFormat`을 `ExportFormat.kt`로 옮김. 패키지와 코드 내용은 그대로임(892줄 → 554줄). Calc·발표·Base·보안 모델은 아직 옮기지 않음.
@@ -35,7 +50,7 @@
 - **[전체 분석 완료] 2026-12-22 — 프로젝트 전체 분석 완료(제미나이 시작 → 클로드 완료 및 재분석). 코드 수정은 아직 없음 (Windows PC)**
   - **한눈에 보기**
     - 코드는 `51a8fe9` 그대로임(56개 스위트 · 407건). 이후 커밋은 `PROGRESS.md`·`GEMINI.md`만 바꿨고 빌드·테스트는 실행하지 않음.
-    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. D1·D2·F3·F4와 R10-3·7·8·9 완료, 나머지는 미수정 상태.
+    - 분석 결과는 아래 **[전체 분석 통합 리포트 (2026-12-22)]** 한 곳에 있음. D1·D2·F3·F4·A1과 R10-1·2·3·5·6·7·8·9·14·15·16·18 완료, 나머지는 미수정 상태.
     - 다음에 할 일은 리포트의 **[권장 작업 순서]** 1번부터임.
   - **경위**: 제미나이가 08:19에 전체 분석(중복·추상화, 오류·취약점, 리팩토링·고도화, 기능 아이디어)을 시작했으나 08:29~08:33에 개인 사용량 한도 소진(`RESOURCE_EXHAUSTED 429`)으로 중단됨. 같은 날 클로드(Claude Code)가 이어받아 끝냄.
 
@@ -66,7 +81,7 @@
   - **다음 작업 (사용자 요청 시)**
     1. ~~준비: D1(테스트 공용화), F3(`UnoCommand` 분리)~~ ✅ 완료
     2. ~~데이터 손실 수정: R10-3·7·8·9~~ ✅ 완료
-    3. 엔진 명령 정리: A1(계약 테스트)과 R10 나머지
+    3. 엔진 명령 정리: ~~A1(계약 테스트), R10-1·2·5·6·14·15·16~~ ✅ 완료. 남은 것은 R10-4·17, A2, R10-10~13
     4. 이후는 [권장 작업 순서] 4번부터. 사용자가 정할 내용은 리포트의 [사용자 결정이 필요한 항목] 참조.
 
 - **[R8·R9 완료 기준선] 2026-12-22 — R8 + R9 완료 및 `origin/main` 푸시 완료, Release APK 빌드 대기 (Windows PC)**
@@ -608,12 +623,12 @@
 
 | # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
 |---|---|---|---|---|---|
-| 1 | 높음 | `LokJson.kt:32, 41` | `"double"`·`"unsigned long"`은 원본 `JsonToPropertyValues`에 없는 타입이라 값이 비어 전달됨. 글꼴 크기(`WriterFormattingBar.kt:298`), 열 너비·행 높이(`EditorCalcHandler.kt:216, 220`), Draw 레이어 전환(`EditorPresentationHandler.kt:297`)에 영향 | `Float64`→`"float"`, `UnsignedInt32`→`"long"` | 확정 ◎ |
-| 2 | 높음 | `EditorCalcHandler.kt:216` | 열 너비 인자가 `Width`인데 원본 이름은 `ColumnWidth`. 1번만 고쳐서는 동작하지 않음 | 이름 변경, `EditorViewModelTest.kt:697`도 수정 | 확정 ◎ |
+| 1 | 높음 | `LokJson.kt:32, 41` | `"double"`·`"unsigned long"`은 원본 `JsonToPropertyValues`에 없는 타입이라 값이 비어 전달됨. 글꼴 크기(`WriterFormattingBar.kt:298`), 열 너비·행 높이(`EditorCalcHandler.kt:216, 220`), Draw 레이어 전환(`EditorPresentationHandler.kt:297`)에 영향 | `Float64`→`"float"`, `UnsignedInt32`→`"uint32"` | ✅ 수정 완료 (2026-12-22) |
+| 2 | 높음 | `EditorCalcHandler.kt:216` | 열 너비 인자가 `Width`인데 원본 이름은 `ColumnWidth`. 1번만 고쳐서는 동작하지 않음 | 이름 변경, `EditorViewModelTest.kt:697`도 수정 | ✅ 수정 완료 (2026-12-22) |
 | 3 | 높음 | `EditorCalcHandler.kt:79-101` | 시트 이동·복제가 `DocName=""`만 보내 엔진이 "새 문서로"로 해석. 이동은 새 문서로 옮긴 뒤 **원본 시트를 삭제하는 경로**. 오른쪽 이동 인덱스도 하나 모자람 | `UseCurrentDocument=true` 추가. 이동 `Index = if (to > from) to + 2 else to + 1`, 복제 `+2`는 유지 | ✅ 수정 완료 (2026-12-22) |
 | 4 | 높음 | `EditorPresentationHandler.kt:393-420` | StarMath "적용"이 `COMMITTED`만 보내는데 원본은 이 단계의 텍스트를 버림. 화면은 적용된 것처럼 표시. 기존 수식을 읽지 않아 다른 수식을 열어도 이전 내용이 남음 | 수식 창을 대상으로 하는 경로를 따로 설계하고 기존 마크업을 읽어 채움. **`COMPOSING`만 추가하지 말 것**: 포커스가 본문이면 `SelectAll` 뒤 본문 전체가 바뀔 수 있음(추정) | 확정 ◎ |
-| 5 | 중간 | `EditorCalcHandler.kt:227-280`, `DocumentModels.kt:223-224` | `.uno:FreezePanesFirstRow`/`FirstColumn`은 원본에 없음. UI만 "고정됨"이 되고, 이어서 "해제"를 누르면 오히려 고정됨. 1행에서는 `coerceAtLeast(1)` 때문에 행 수도 틀림 | `FreezePanesRow`/`FreezePanesColumn`(`Index`) 사용, 엔진 상태로 동기화, `EditorViewModelTest.kt:1627-1630` 수정 | 확정 ◎ |
-| 6 | 중간 | `EditorDocumentServicesHandler.kt:53-61` | `.uno:RunMacro`는 인자가 없고 선택 대화상자를 여는 명령. 지정한 매크로가 실행되지 않는데 "실행됨"으로 안내 | 스크립트 URL 실행 경로로 교체, `UnoDialogPolicy.ALWAYS_DIALOG`에 추가 | 확정 ◎ |
+| 5 | 중간 | `EditorCalcHandler.kt:227-280`, `DocumentModels.kt:223-224` | `.uno:FreezePanesFirstRow`/`FirstColumn`은 원본에 없음. UI만 "고정됨"이 되고, 이어서 "해제"를 누르면 오히려 고정됨. 1행에서는 `coerceAtLeast(1)` 때문에 행 수도 틀림 | `FreezePanesRow`/`FreezePanesColumn`(`Index`) 사용, 엔진 상태로 동기화, `EditorViewModelTest.kt:1627-1630` 수정 | ✅ 수정 완료 (2026-12-22) |
+| 6 | 중간 | `EditorDocumentServicesHandler.kt:53-61` | `.uno:RunMacro`는 인자가 없고 선택 대화상자를 여는 명령. 지정한 매크로가 실행되지 않는데 "실행됨"으로 안내 | ~~스크립트 URL 실행 경로로 교체~~(번들에 실행 부품이 없어 불가능). `ALWAYS_DIALOG`에 추가하고 "지원하지 않음"으로 안내 | ✅ 수정 완료 (2026-12-22) |
 | 7 | 중간 | `EditorPersistence.kt:383-398, 415-435` | "다른 이름으로 저장" 중에 입력한 내용이 `hasUnsavedChanges=false`로 닫히며 사라짐 | 내보내기 전후 `editTracker.snapshot()` 비교 또는 입력 차단 | ✅ 수정 완료 (2026-12-22) |
 | 8 | 높음 | `BaseStudioViewModel.kt:260-271, 300-310` | Base 폼에 입력하고 "레코드 저장" 없이 레코드·폼을 바꾸면 초안이 경고 없이 사라짐. 표 변경·SQL 실행도 같음 | 해당 인텐트 앞에서 `commitPendingFormDraft` 호출 | ✅ 수정 완료 (2026-12-22) |
 | 9 | 높음 | `BaseStudioViewModel.kt:420-432`, `OdbDatabaseRepository.kt:180-201` | 원본 수정 시각을 기록만 하고 비교하지 않아, 다른 곳에서 바뀐 `.odb`의 표·쿼리를 덮어씀 | 에디터처럼 저장·복구 전에 충돌 검사 | ✅ 수정 완료 (2026-12-22) |
@@ -686,10 +701,11 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 | # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
 |---|---|---|---|---|---|
-| R10-14 | 높음 | `EditorWriterHandler.kt:126-148`, `UnoDialogPolicy.kt:92` | 문서 비교가 번들에 없는 변경 내용 대화상자를 염(ADR-05 위반). Writer는 차이가 있을 때, Calc는 비교 후 항상. 충돌 해결의 "비교"도 같은 경로 | Writer는 `NoAcceptDialog=true` 추가. Calc는 끄는 인자가 없으므로 비교를 숨기고 두 사본을 각각 열게 함 | 경로 확정 ◎, 증상 추정 |
-| R10-15 | 중간 | `LibreMenuCatalog.kt:121-126`, `CalcInspectorDecks.kt:127-133`, `SharedInspectorDecks.kt:454-532` | Calc 변경 추적 4개(`TrackChanges`, `ShowTrackedChanges`, `AcceptAll…`, `RejectAll…`)는 Writer 전용 명령이라 Calc에서 동작하지 않음 | 우선 Calc에서 숨김. 기록만 살리려면 `TraceChangeMode`를 **반드시 인자와 함께** 보냄(끄면 기록이 삭제되므로 먼저 확인). `ShowChanges`는 대화상자 명령이므로 쓰지 말 것 | 확정 ◎ |
-| R10-16 | 중간 | `LibreMenuCatalog.kt:118, 119, 177, 222`, `DrawShapeToolbarStrip.kt:213`, `ImpressDrawDeckPanels.kt:106` | Impress/Draw의 수식 삽입(`InsertObjectStarMath`)과 서식 지우기(`ResetAttributes`)는 Writer/Calc 전용. Math의 "서식 없이 붙여넣기"·"전체 선택"도 해당 명령 없음 | Impress/Draw는 `InsertMath`·`SetDefault` 사용, Math에서는 두 메뉴 숨김 | 확정 ◎ |
+| R10-14 | 높음 | `EditorWriterHandler.kt:126-148`, `UnoDialogPolicy.kt:92` | 문서 비교가 번들에 없는 변경 내용 대화상자를 염(ADR-05 위반). Writer는 차이가 있을 때, Calc는 비교 후 항상. 충돌 해결의 "비교"도 같은 경로 | Writer는 `NoAcceptDialog=true` 추가. Calc는 끄는 인자가 없으므로 비교를 숨김 | ✅ 수정 완료 (2026-12-22) |
+| R10-15 | 중간 | `LibreMenuCatalog.kt:121-126`, `CalcInspectorDecks.kt:127-133`, `SharedInspectorDecks.kt:454-532` | Calc 변경 추적 4개(`TrackChanges`, `ShowTrackedChanges`, `AcceptAll…`, `RejectAll…`)는 Writer 전용 명령이라 Calc에서 동작하지 않음 | 우선 Calc에서 숨김. 기록만 살리려면 `TraceChangeMode`를 **반드시 인자와 함께** 보냄(끄면 기록이 삭제되므로 먼저 확인). `ShowChanges`는 대화상자 명령이므로 쓰지 말 것 | ✅ 수정 완료 (2026-12-22), Calc에서 숨김 |
+| R10-16 | 중간 | `LibreMenuCatalog.kt:118, 119, 177, 222`, `DrawShapeToolbarStrip.kt:213`, `ImpressDrawDeckPanels.kt:106` | Impress/Draw의 수식 삽입(`InsertObjectStarMath`)과 서식 지우기(`ResetAttributes`)는 Writer/Calc 전용. Math의 "서식 없이 붙여넣기"·"전체 선택"도 해당 명령 없음 | Impress/Draw는 `InsertMath`·`SetDefault` 사용, Math에서는 두 메뉴 숨김 | ✅ 수정 완료 (2026-12-22) |
 | R10-17 | 높음 | `lok_bridge_jni.cpp:520-530` | CSV를 옵션 없이 엶. 원본은 LOK에서 CSV 옵션 대화상자를 항상 요청하는데 해당 `.ui`가 번들에 없어 열기가 실패할 수 있음. "CSV로 다른 이름 저장" 뒤 다시 열 때도 같음 | CSV/TSV만 `documentLoadWithOptions`에 `구분자,34,인코딩,1,…,Batch=true` 전달. BOM → UTF-8 → CP949 순으로 판별 | 경로 확정, 증상 추정 |
+| R10-18 | 중간 | `DrawShapeToolbarStrip.kt`, `ImpressDrawDeckPanels.kt` | (A1 작업 중 발견) "균등 배분"이 보내는 `DistributeSelection`은 원본에서 실행할 수 없는 메뉴 이름이라 동작하지 않음 | `DistributeHorzDistance`·`DistributeVertDistance` 두 항목으로 교체 | ✅ 수정 완료 (2026-12-22) |
 | R12-17 | 중간 | `DocumentSecurityInspector.kt:783-791, 828-831` | 서명 대상이 항목당 64MiB나 합계 128MiB를 넘으면 예외가 빈 목록으로 바뀌어 "변조됨"으로 표시 | 스트리밍으로 해시하고, 검사하지 못한 경우를 별도 상태로 표시 | 확정 ◎ |
 
 기존 항목 보충:
@@ -709,7 +725,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 | # | 우선 | 내용 | 막거나 돕는 결함 | 주의 |
 |---|---|---|---|---|
-| A1 | 높음 | **UNO 계약표와 테스트**: 원본 `.sdi`에서 명령 이름·지원 앱·인자 이름·타입을 뽑아 테스트 자료로 둔다. 명령 상수, 앱별 메뉴, `LokJson` 타입을 대조하고, `EditorViewModelTest`의 가짜 `postUnoCommand`로 들어온 모든 호출도 대조한다 | R10-1·2·5·6·15·16 | 표는 `core:model`의 `testFixtures`에 둔다(일반 테스트 리소스는 다른 모듈에서 읽을 수 없음). **R10-3·4는 막지 못함.** 차트 명령은 `.sdi`에 없어 예외 목록 필요 |
+| A1 ✅ | 높음 | **(완료 2026-12-22)** **UNO 계약표와 테스트**: 원본 `.sdi`에서 명령 이름·지원 앱·인자 이름·타입을 뽑아 테스트 자료로 둔다. 명령 상수, 앱별 메뉴, `LokJson` 타입을 대조하고, `EditorViewModelTest`의 가짜 `postUnoCommand`로 들어온 모든 호출도 대조한다 | R10-1·2·5·6·15·16 | 표는 `core:model`의 `testFixtures`에 둔다(일반 테스트 리소스는 다른 모듈에서 읽을 수 없음). **R10-3·4는 막지 못함.** 차트 명령은 `.sdi`에 없어 예외 목록 필요 |
 | A2 | 중간 | **계산이 있는 명령만 빌더로**: 시트 이동·복제·이름 변경, 열 너비·행 높이, 틀 고정, 레이어, 파일 URL 등 약 12종. 기존 `NativeInsertCommands`를 확장한다. 3개 파일에 흩어진 명령 분류 집합 6개는 `effect`·`dialog`·`allowedReadOnly`를 가진 표 하나로 모은다 | R10-2·3·5 | 인자 있는 32종 전체를 옮기면 단순 전달 계층이 됨(ADR-03). `DataSort` 정책을 바꾸면 `ARCHITECTURE.md` 3.3절도 수정 |
 | A3 | 높음 | **엔진 상태는 엔진에서만 읽기**: ① 이미 오는 `FreezePanesColumn/Row` 상태를 해석하고 추측 갱신 제거 ② `getPartInfo` JNI 연결(숨김·보호·보기 모드) ③ `SheetGeometryData`를 시트별로 저장 | R10-5, R11-1·4·5·8 | ③은 행별로 펼치지 말고 원본처럼 **구간 목록**으로 보관(최대 1,048,576행). `CalcAxisLayoutIndex`도 구간 기반으로 바꿔야 해 별도 작업으로 나눔. 현재 시트 값만 조회됨 |
 | A4 | 중간 | **실패 보고 통일**: `core:common`에 `CoroutineScope.launchReporting(onFailure, onFinally, block)`을 두고 처리 없는 `launch`를 교체. 홈 12곳, Base 5곳, 에디터 13곳(일부는 이미 내부에서 처리) | R12-10·16, R13 오류 문구 | 취소 예외는 다시 던짐. 효과 타입은 기능별로 유지. 업로드 실패(R12-8)는 `WorkInfo` 관찰이 따로 필요 |
@@ -814,7 +830,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 1. **준비**: ✅ D1(테스트 공용화), ✅ F3(`UnoCommand` 분리), E1(CI, 승인 대기)
 2. **데이터 손실 먼저**: ✅ R10-3·7·8·9 (D2, F4와 함께)
-3. **엔진 명령 정리**: A1 → R10-1·2·5·6·14·15·16 → R10-4·17 → A2, 이어서 나머지 R10
+3. **엔진 명령 정리**: ✅ A1 → ✅ R10-1·2·5·6·14·15·16·18 → R10-4·17 → A2, 이어서 나머지 R10
 4. **효과가 큰 작은 기능**: N1, N2, E2, E3, E4
 5. **R11**: F2·F6·F7·D4 → A3
 6. **R12**: F1·D5·E9 → A4·A5·D6·D7·F8
@@ -843,6 +859,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 - Calc 셀을 한 번 눌렀을 때 키보드를 계속 띄울지. 현재는 과거 기록에 따른 의도된 동작임.
 - 발표 중 홈으로 나갔을 때 외부 화면을 유지할지.
 - GitHub Actions로 main push마다 자동 검증을 돌릴지(E1).
+- 매크로 화면을 어떻게 할지(R10-6). 번들 엔진으로는 실행할 수 없어 지금은 목록과 소스를 보여 주고, 실행을 누르면 "지원하지 않음"으로 안내함. 보기 전용으로 바꾸거나 메뉴에서 뺄 수 있고, `README.md`와 `ARCHITECTURE.md`의 "매크로 실행" 문구도 함께 정해야 함.
 - 성능 측정용 `androidx.benchmark`·`profileinstaller` 의존성을 추가할지(E5).
 
 ---

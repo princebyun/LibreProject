@@ -1,10 +1,12 @@
 package com.libreproject.core.lok
 
 import com.libreproject.core.model.UnoArgValue
+import com.libreproject.core.model.testing.UnoContract
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LokJsonTest {
@@ -36,6 +38,22 @@ class LokJsonTest {
         assertEquals("true", parsed["On"]!!.jsonObject["value"]!!.jsonPrimitive.content)
         assertEquals("4294967295", parsed["Color"]!!.jsonObject["value"]!!.jsonPrimitive.content)
         assertEquals("", LokJson.unoArgs(emptyMap()))
+    }
+
+    @Test
+    fun everyArgumentKindUsesATypeTheEngineParses() {
+        val args = listOf(
+            UnoArgValue.Str("a"),
+            UnoArgValue.Int32(1),
+            UnoArgValue.Float64(1.5),
+            UnoArgValue.Bool(true),
+            UnoArgValue.UnsignedInt32(2540L),
+        )
+        args.forEach { arg ->
+            val type = Json.parseToJsonElement(LokJson.unoArgs(mapOf("A" to arg)))
+                .jsonObject["A"]!!.jsonObject["type"]!!.jsonPrimitive.content
+            assertTrue("$arg is sent as $type, which the engine drops", type in UnoContract.ENGINE_JSON_TYPES)
+        }
     }
 
     @Test

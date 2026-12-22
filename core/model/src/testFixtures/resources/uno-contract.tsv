@@ -1,0 +1,1956 @@
+.uno:AVMediaPlayer	wcid	
+.uno:AVMediaToolBox	wcid	AVMediaToolBox:string
+.uno:About	wcidm	
+.uno:AbsoluteRecord	wcid	Position:int
+.uno:AcceptAllTrackedChanges	w	
+.uno:AcceptChanges	c	
+.uno:AcceptFormula	c	
+.uno:AcceptTrackedChange	w	AcceptTrackedChange:int
+.uno:AcceptTrackedChangeToNext	w	
+.uno:AcceptTrackedChanges	w	AcceptTrackedChanges:bool
+.uno:AccessibilityCheckOnline	w	Enable:bool
+.uno:Activate	wcidm	
+.uno:ActivateOLE	c	
+.uno:ActivateStyleApply	wcidm	
+.uno:ActivateTable	c	
+.uno:ActiveHelp	wcidm	ActiveHelp:bool
+.uno:ActualStyleFamily	wcidm	ActualStyleFamily:int
+.uno:Add	c	Name:string
+.uno:AddBookmark	wcidm	
+.uno:AddChartData	c	Name:string,Range:string
+.uno:AddDirect	wcidm	
+.uno:AddField	wcid	AddField:bool
+.uno:AddName	c	
+.uno:AddPrintArea	c	
+.uno:AddTextBox	w	
+.uno:AddToWordbook	w	Wordbook:string
+.uno:AdditionsDialog	wcidm	AdditionsTag:string
+.uno:AddressBookSource	wcidm	
+.uno:AdjustPrintZoom	c	
+.uno:AdvancedMode	id	
+.uno:AlignBlock	c	
+.uno:AlignBottom	wc	
+.uno:AlignCenter	wcid	
+.uno:AlignCharBottom	w	
+.uno:AlignCharTop	w	
+.uno:AlignDown	wcid	
+.uno:AlignHorizontalCenter	wc	
+.uno:AlignLeft	wc	
+.uno:AlignMiddle	wcid	
+.uno:AlignOnPage	id	
+.uno:AlignRight	wc	
+.uno:AlignRowBottom	w	
+.uno:AlignRowTop	w	
+.uno:AlignTop	wc	
+.uno:AlignUp	wcid	
+.uno:AlignVCenter	c	
+.uno:AlignVerticalCenter	w	
+.uno:AlignVerticalCharCenter	w	
+.uno:AlignVerticalRowCenter	w	
+.uno:Alignment	wcid	Alignment:struct,Alignment.ParagraphAdjustment:int,Alignment.LastLineAdjustment:int,Alignment.ExpandSingleWord:bool,Alignment.WordSpacing:int,Alignment.WordSpacingMinimum:int,Alignment.WordSpacingMaximum:int,Alignment.LetterSpacingMinimum:int,Alignment.LetterSpacingMaximum:int,Alignment.ScaleWidthMinimum:int,Alignment.ScaleWidthMaximum:int
+.uno:AlignmentHyphenation	c	AlignmentHyphenation:bool
+.uno:AlignmentIndent	c	AlignmentIndent:int
+.uno:AlignmentMargin	c	AlignmentMargin:struct,AlignmentMargin.LeftMargin:int,AlignmentMargin.RightMargin:int,AlignmentMargin.UpperMargin:int,AlignmentMargin.LowerMargin:int
+.uno:AlignmentRotation	c	AlignmentRotation:int
+.uno:AlignmentRotationMode	c	AlignmentRotationMode:int
+.uno:AlignmentStacked	c	AlignmentStacked:bool
+.uno:AnalysisOfVarianceDialog	c	
+.uno:AnimationEffects	i	
+.uno:AnimationObjects	i	AnimationObjects:bool
+.uno:AnimatorAddObject	i	AnimatorAddObject:bool
+.uno:AnimatorCreateObject	i	AnimatorCreateObject:bool
+.uno:AnimatorInit	i	AnimatorInit:bool
+.uno:AnimatorState	i	AnimatorState:int
+.uno:Arc	wcid	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:ArrowShapes	wcid	ArrowShapes:string
+.uno:ArrowsToolbox	id	
+.uno:Assign3D	id	Assign3D:bool
+.uno:AssignLayout	i	WhatPage:int,WhatLayout:int
+.uno:AssignMacro	c	
+.uno:AttributePage	wid	AttributePage:struct,AttributePage.Landscape:bool,AttributePage.Layout:int,AttributePage.NumType:int
+.uno:AttributePageSize	wid	AttributePageSize:struct,AttributePageSize.Width:int,AttributePageSize.Height:int,PaperFormat:int
+.uno:AttributeParaModel	w	AttributeParaModel:struct,AttributeParaModel.Auto:bool,AttributeParaModel.Name:string
+.uno:AuditingFillMode	c	
+.uno:Author	wcidm	Author:string
+.uno:AuthoritiesEntryDialog	w	
+.uno:AutoComplete	c	AutoComplete:bool
+.uno:AutoControlFocus	wcid	AutoControlFocus:bool
+.uno:AutoCorrectDlg	wcidm	ShowSwOptions:bool,OpenSmartTag:bool
+.uno:AutoFill	c	EndCell:string,Copy:bool
+.uno:AutoFilter	wcid	
+.uno:AutoFormat	wc	aFormatName:string
+.uno:AutoFormatApply	w	
+.uno:AutoFormatRedlineApply	w	
+.uno:AutoOutline	c	
+.uno:AutoPilotAddressDataSource	wcidm	
+.uno:AutoRedactDoc	wcidm	URL:string,FilterName:string,RedactImages:bool
+.uno:AutoRefreshArrows	c	AutoRefreshArrows:bool
+.uno:AutoStyle	c	
+.uno:AutoSum	c	Function:string
+.uno:AutoSum	wid	
+.uno:AutomaticCalculation	c	AutomaticCalculation:bool
+.uno:AvailableToolbars	wcidm	Toolbar:string
+.uno:BackColor	w	BackColor:struct,BackColor.Color:int,BackColor.ComplexColorJSON:string
+.uno:BackgroundColor	wc	BackgroundColor:struct,BackgroundColor.Color:int,BackgroundColor.ComplexColorJSON:string
+.uno:BackgroundDialog	w	
+.uno:BackgroundImage	w	Background:struct,Background.Transparent:bool,Background.BackColor:int,Background.URL:string,Background.Filtername:string,Background.Position:int,Position:int
+.uno:BackgroundPattern	wc	BackgroundPattern:struct,BackgroundPattern.Transparent:bool,BackgroundPattern.BackColor:int,BackgroundPattern.URL:string,BackgroundPattern.Filtername:string,BackgroundPattern.Position:int
+.uno:Backward	id	
+.uno:BasicBreak	wcidm	
+.uno:BasicIDEAppear	wcidm	Document:string,LibName:string,Name:string,Type:string,Line:int,Column1:int,Column2:int
+.uno:BasicShapes	wcid	BasicShapes:string,CreateDirectly:bool
+.uno:BasicStop	wcidm	
+.uno:Beamer	wcidm	Beamer:bool
+.uno:BeforeObject	id	
+.uno:BehindObject	id	
+.uno:BezierClose	wid	BezierClose:string
+.uno:BezierConvert	wid	BezierConvert:string
+.uno:BezierCutLine	wid	BezierCutLine:bool
+.uno:BezierDelete	wid	BezierDelete:bool
+.uno:BezierEdge	wid	BezierEdge:bool
+.uno:BezierEliminatePoints	wid	BezierEliminatePoints:bool
+.uno:BezierFill	wcid	BezierFill:bool
+.uno:BezierInsert	wid	BezierInsert:bool
+.uno:BezierMove	wid	BezierMove:bool
+.uno:BezierSmooth	wid	BezierSmooth:bool
+.uno:BezierSymmetric	wid	BezierSymmetric:bool
+.uno:BezierTo	id	MouseEndX:int,MouseEndY:int
+.uno:Bezier_Unfilled	wcid	Bezier_Unfilled:bool
+.uno:BibliographyComponent	wcidm	
+.uno:BmpMask	id	BmpMask:bool
+.uno:BmpMaskExec	id	BmpMaskExec:bool
+.uno:BmpMaskPipette	id	BmpMaskPipette:bool
+.uno:Bold	wcid	Bold:int
+.uno:BoldCJK	wcid	BoldCJK:int
+.uno:BoldCTL	wcid	BoldCTL:int
+.uno:BoldLatin	wcid	BoldLatin:int
+.uno:BookView	w	BookView:bool
+.uno:BorderBLTR	c	BorderBLTR:struct,BorderBLTR.LineFGColor:int,BorderBLTR.LineOutWidth:int,BorderBLTR.LineInWidth:int,BorderBLTR.LineDistance:int
+.uno:BorderDialog	w	
+.uno:BorderOuter	wc	BorderOuter:struct,BorderOuter.LeftBorder:int,BorderOuter.RightBorder:int,BorderOuter.TopBorder:int,BorderOuter.BottomBorder:int
+.uno:BorderShadow	wc	BorderShadow:struct,BorderShadow.Location:int,BorderShadow.Width:int,BorderShadow.IsTransparent:bool,BorderShadow.Color:int
+.uno:BorderTLBR	c	BorderTLBR:struct,BorderTLBR.LineFGColor:int,BorderTLBR.LineOutWidth:int,BorderTLBR.LineInWidth:int,BorderTLBR.LineDistance:int
+.uno:BottomPaneImpress	id	BottomPaneImpress:bool
+.uno:Break	id	
+.uno:BreakAboveTable	w	
+.uno:BringToFront	wcid	
+.uno:BrowseBackward	wcidm	nSteps:int
+.uno:BrowseForward	wcidm	nSteps:int
+.uno:BrowseView	w	BrowseView:bool
+.uno:BulletsAndNumberingDialog	w	
+.uno:Calc	w	
+.uno:CalcPageMargin	c	Page:struct,Page.LeftMargin:int,Page.TextLeftMargin:int,Page.RightMargin:int,Page.LeftRelMargin:int,Page.RightRelMargin:int,Page.FirstLineIndent:int,Page.FirstLineRelIdent:int,Page.AutoFirst:bool,Page:struct,Page.TopMargin:int,Page.BottomMargin:int,Page.ContextMargin:bool,Page.TopRelMargin:int,Page.BottomRelMargin:int
+.uno:CalcPageSize	c	PaperFormat:int
+.uno:Calculate	c	
+.uno:CalculateHard	c	
+.uno:CalculateSel	w	
+.uno:CalloutShapes	wcid	CalloutShapes:string
+.uno:Cancel	c	
+.uno:CancelCheckOut	wcidm	
+.uno:CapturePoint	id	
+.uno:CaseMap	wid	CaseMap:int
+.uno:CellProtection	c	CellProtection:bool
+.uno:CellTextDlg	c	
+.uno:CellVertBottom	wcid	CellVertBottom:bool
+.uno:CellVertCenter	wcid	CellVertCenter:bool
+.uno:CellVertTop	wcid	CellVertTop:bool
+.uno:CenterPara	wcid	CenterPara:bool
+.uno:ChainFrames	w	ChainFrames:bool
+.uno:ChangeAlignment	m	
+.uno:ChangeBezier	id	
+.uno:ChangeCaseRotateCase	wcid	
+.uno:ChangeCaseToFullWidth	wcid	
+.uno:ChangeCaseToHalfWidth	wcid	
+.uno:ChangeCaseToHiragana	wcid	
+.uno:ChangeCaseToKatakana	wcid	
+.uno:ChangeCaseToLower	wcid	
+.uno:ChangeCaseToSentenceCase	wcid	
+.uno:ChangeCaseToTitleCase	wcid	
+.uno:ChangeCaseToToggleCase	wcid	
+.uno:ChangeCaseToUpper	wcid	
+.uno:ChangeChartData	c	Name:string,Range:string,ColHeaders:bool,RowHeaders:bool
+.uno:ChangeControlType	wcid	ChangeControlType:bool
+.uno:ChangeDatabaseField	w	
+.uno:ChangeDistance	m	
+.uno:ChangeFont	m	
+.uno:ChangeFontSize	m	
+.uno:ChangePicture	wcid	
+.uno:ChangePolygon	id	
+.uno:ChangePrintArea	c	PrintArea:string,PrintRepeatRow:string,PrintRepeatCol:string
+.uno:ChangeTabStop	w	Index:int,Position:int,Remove:bool
+.uno:ChangeTheme	wcidm	NewTheme:string
+.uno:ChapterNumberingDialog	w	
+.uno:CharBackColor	wcid	CharBackColor:struct,CharBackColor.Color:int,CharBackColor.ComplexColorJSON:string
+.uno:CharColorExt	w	FontColor:struct,FontColor.Color:int,FontColor.ComplexColorJSON:string
+.uno:CharEndPreviewFontName	c	CharEndPreviewFontName:struct,CharEndPreviewFontName.StyleName:string,CharEndPreviewFontName.Pitch:int,CharEndPreviewFontName.CharSet:int,CharEndPreviewFontName.Family:int,CharEndPreviewFontName.FamilyName:string
+.uno:CharFontName	wcid	CharFontName:struct,CharFontName.StyleName:string,CharFontName.Pitch:int,CharFontName.CharSet:int,CharFontName.Family:int,CharFontName.FamilyName:string
+.uno:CharFontNameCJK	wcid	CharFontNameCJK:struct,CharFontNameCJK.StyleName:string,CharFontNameCJK.Pitch:int,CharFontNameCJK.CharSet:int,CharFontNameCJK.Family:int,CharFontNameCJK.FamilyName:string
+.uno:CharFontNameCTL	wcid	CharFontNameCTL:struct,CharFontNameCTL.StyleName:string,CharFontNameCTL.Pitch:int,CharFontNameCTL.CharSet:int,CharFontNameCTL.Family:int,CharFontNameCTL.FamilyName:string
+.uno:CharFontNameLatin	wcid	CharFontNameLatin:struct,CharFontNameLatin.StyleName:string,CharFontNameLatin.Pitch:int,CharFontNameLatin.CharSet:int,CharFontNameLatin.Family:int,CharFontNameLatin.FamilyName:string
+.uno:CharLeftSel	w	
+.uno:CharPreviewFontName	c	CharPreviewFontName:struct,CharPreviewFontName.StyleName:string,CharPreviewFontName.Pitch:int,CharPreviewFontName.CharSet:int,CharPreviewFontName.Family:int,CharPreviewFontName.FamilyName:string
+.uno:CharRightSel	w	
+.uno:CharacterBackgroundPattern	w	CharacterBackgroundPattern:struct,CharacterBackgroundPattern.Transparent:bool,CharacterBackgroundPattern.BackColor:int,CharacterBackgroundPattern.URL:string,CharacterBackgroundPattern.Filtername:string,CharacterBackgroundPattern.Position:int
+.uno:CharacterRelief	wcid	CharacterRelief:int
+.uno:CharacterRotation	w	CharacterRotation:struct,CharacterRotation.Rotation:int,CharacterRotation.FitToLine:bool
+.uno:CharacterWidthScalingFactor	wcid	CharacterWidthScalingFactor:int
+.uno:CharmapControl	cid	
+.uno:CheckBox	wcid	CheckBox:bool
+.uno:CheckBoxFormField	w	
+.uno:CheckIn	wcidm	VersionComment:string,VersionMajor:bool
+.uno:CheckOut	wcidm	
+.uno:CheckPLZ	wcidm	PLZ:string
+.uno:ChiSquareTestDialog	c	
+.uno:ChineseConversion	wcid	
+.uno:ChooseDesign	c	
+.uno:Circle	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int
+.uno:CircleArc	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:CircleCut	wcid	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:CircleCut_Unfilled	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:CirclePie	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:CirclePie_Unfilled	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:Circle_Unfilled	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int
+.uno:ClassificationApply	wcid	Name:string,Type:string
+.uno:ClassificationDialog	wid	
+.uno:ClearArrowDependents	c	
+.uno:ClearArrowPrecedents	c	
+.uno:ClearArrows	c	
+.uno:ClearAutoFilter	c	
+.uno:ClearContents	c	
+.uno:ClearHistory	wcidm	
+.uno:ClearOutline	c	
+.uno:ClearUndoStack	i	
+.uno:ClickChangeRotation	wcid	ClickChangeRotation:bool
+.uno:ClipboardFormatItems	wcid	SelectedFormat:int
+.uno:CloseDoc	wcidm	saveChanges:bool,fileName:string
+.uno:CloseDocs	wcidm	
+.uno:CloseMasterView	id	
+.uno:CloseObject	id	
+.uno:ClosePreview	w	
+.uno:CloseWin	wcidm	
+.uno:Color	wcid	Color:struct,Color.Color:int,Color.ComplexColorJSON:string
+.uno:ColorControl	id	ColorControl:bool
+.uno:ColorScaleFormatDialog	c	IconSet:int
+.uno:ColorSettings	wcid	ColorSettings:bool
+.uno:ColorView	id	ColorView:bool
+.uno:ColumnOperations	c	
+.uno:ColumnWidth	c	ColumnWidth:int,Column:int
+.uno:Combine	id	
+.uno:ComboBox	wcid	ComboBox:bool
+.uno:CommandPopup	wcidm	
+.uno:CommandWindow	m	
+.uno:CommentChange	c	Comment:string
+.uno:CommentChangeTracking	w	ChangeTrackingId:int,Text:string
+.uno:Comments	wcidm	Comments:string
+.uno:CommonAlignBottom	wc	
+.uno:CommonAlignEnd	wc	
+.uno:CommonAlignHorizontalCenter	wc	
+.uno:CommonAlignHorizontalDefault	c	
+.uno:CommonAlignJustified	wc	
+.uno:CommonAlignLeft	wc	
+.uno:CommonAlignRight	wc	
+.uno:CommonAlignStart	wc	
+.uno:CommonAlignTop	wc	
+.uno:CommonAlignVerticalCenter	wc	
+.uno:CommonAlignVerticalDefault	c	
+.uno:CompareDocuments	wc	URL:string,FilterName:string,Password:string,FilterOptions:string,Version:int,NoAcceptDialog:bool
+.uno:CompressGraphic	wcid	
+.uno:CondDateFormatDialog	c	
+.uno:ConditionalFormatDialog	c	
+.uno:ConditionalFormatEasy	c	FormatRule:int
+.uno:ConditionalFormatManagerDialog	c	
+.uno:Cone	id	Cone:bool
+.uno:ConfigName	m	ConfigName:string
+.uno:ConfigureDialog	wcidm	ResourceURL:string
+.uno:Connect	id	
+.uno:Connector	wcid	Connector:bool
+.uno:ConnectorArrowEnd	wcid	ConnectorArrowEnd:bool
+.uno:ConnectorArrowStart	wcid	ConnectorArrowStart:bool
+.uno:ConnectorArrows	wcid	ConnectorArrows:bool
+.uno:ConnectorAttributes	wcid	
+.uno:ConnectorCircleEnd	wcid	ConnectorCircleEnd:bool
+.uno:ConnectorCircleStart	wcid	ConnectorCircleStart:bool
+.uno:ConnectorCircles	wcid	ConnectorCircles:bool
+.uno:ConnectorCurve	wcid	ConnectorCurve:bool
+.uno:ConnectorCurveArrowEnd	wcid	ConnectorCurveArrowEnd:bool
+.uno:ConnectorCurveArrowStart	wcid	ConnectorCurveArrowStart:bool
+.uno:ConnectorCurveArrows	wcid	ConnectorCurveArrows:bool
+.uno:ConnectorCurveCircleEnd	wcid	ConnectorCurveCircleEnd:bool
+.uno:ConnectorCurveCircleStart	wcid	ConnectorCurveCircleStart:bool
+.uno:ConnectorCurveCircles	wcid	ConnectorCurveCircles:bool
+.uno:ConnectorLine	wcid	ConnectorLine:bool
+.uno:ConnectorLineArrowEnd	wcid	ConnectorLineArrowEnd:bool
+.uno:ConnectorLineArrowStart	wcid	ConnectorLineArrowStart:bool
+.uno:ConnectorLineArrows	wcid	ConnectorLineArrows:bool
+.uno:ConnectorLineCircleEnd	wcid	ConnectorLineCircleEnd:bool
+.uno:ConnectorLineCircleStart	wcid	ConnectorLineCircleStart:bool
+.uno:ConnectorLineCircles	wcid	ConnectorLineCircles:bool
+.uno:ConnectorLines	wcid	ConnectorLines:bool
+.uno:ConnectorLinesArrowEnd	wcid	ConnectorLinesArrowEnd:bool
+.uno:ConnectorLinesArrowStart	wcid	ConnectorLinesArrowStart:bool
+.uno:ConnectorLinesArrows	wcid	ConnectorLinesArrows:bool
+.uno:ConnectorLinesCircleEnd	wcid	ConnectorLinesCircleEnd:bool
+.uno:ConnectorLinesCircleStart	wcid	ConnectorLinesCircleStart:bool
+.uno:ConnectorLinesCircles	wcid	ConnectorLinesCircles:bool
+.uno:ConnectorToolbox	wcid	
+.uno:ConsolidateExec	c	
+.uno:ContentControlProperties	w	
+.uno:Context	id	Context:string
+.uno:ContinueNumbering	w	
+.uno:ContourDialog	w	ContourDialog:bool
+.uno:ContourExecute	w	ContourExecute:bool
+.uno:ControlCodes	w	ControlCodes:bool
+.uno:ControlProperties	wcid	ControlProperties:bool
+.uno:ConvertFormulaToValue	c	
+.uno:ConvertInto3D	id	
+.uno:ConvertInto3DLathe	id	
+.uno:ConvertInto3DLatheFast	id	
+.uno:ConvertIntoBitmap	id	
+.uno:ConvertIntoMetaFile	id	
+.uno:ConvertSelectedField	w	
+.uno:ConvertTableText	w	
+.uno:ConvertTableToText	w	Delimiter:string
+.uno:ConvertTextToTable	w	Delimiter:string,WithHeader:bool,RepeatHeaderLines:int,WithBorder:bool,DontSplitTable:bool
+.uno:ConvertToButton	wcid	ConvertToButton:bool
+.uno:ConvertToCheckBox	wcid	ConvertToCheckBox:bool
+.uno:ConvertToCombo	wcid	ConvertToCombo:bool
+.uno:ConvertToCurrency	wcid	ConvertToCurrency:bool
+.uno:ConvertToDate	wcid	ConvertToDate:bool
+.uno:ConvertToEdit	wcid	ConvertToEdit:bool
+.uno:ConvertToFileControl	wcid	ConvertToFileControl:bool
+.uno:ConvertToFixed	wcid	ConvertToFixed:bool
+.uno:ConvertToFormatted	wcid	ConvertToFormatted:bool
+.uno:ConvertToGroup	wcid	ConvertToGroup:bool
+.uno:ConvertToImageBtn	wcid	ConvertToImageBtn:bool
+.uno:ConvertToImageControl	wcid	ConvertToImageControl:bool
+.uno:ConvertToList	wcid	ConvertToList:bool
+.uno:ConvertToNavigationBar	wcid	ConvertToNavigationBar:bool
+.uno:ConvertToNumeric	wcid	ConvertToNumeric:bool
+.uno:ConvertToPattern	wcid	ConvertToPattern:bool
+.uno:ConvertToRadio	wcid	ConvertToRadio:bool
+.uno:ConvertToScrollBar	wcid	ConvertToScrollBar:bool
+.uno:ConvertToSpinButton	wcid	ConvertToSpinButton:bool
+.uno:ConvertToTime	wcid	ConvertToTime:bool
+.uno:Copy	wcidm	
+.uno:CopyDelete	c	
+.uno:CopyFieldDialog	w	
+.uno:CopyHyperlinkLocation	wcid	PositionX:int,PositionY:int
+.uno:CopyObject	m	
+.uno:CopyObjects	id	
+.uno:CopySlide	id	
+.uno:CorrelationDialog	c	
+.uno:CovarianceDialog	c	
+.uno:CreateAbstract	w	
+.uno:CreateControl	wcid	
+.uno:CreateFieldControl	wcid	
+.uno:CreateNames	c	
+.uno:CreateSWDrawView	wc	
+.uno:Credits	wcidm	
+.uno:CrookRotate	id	CrookRotate:bool
+.uno:CrookSlant	id	CrookSlant:bool
+.uno:CrookStretch	id	CrookStretch:bool
+.uno:Crop	wcid	
+.uno:Cube	id	Cube:bool
+.uno:CurrencyField	wcid	CurrencyField:bool
+.uno:CurrentBulletListType	wid	CurrentBulletListType:int
+.uno:CurrentConditionalFormatDialog	c	
+.uno:CurrentConditionalFormatManagerDialog	c	
+.uno:CurrentFootnoteDialog	w	
+.uno:CurrentFormulaRange	c	StartCol:int,StartRow:int,EndCol:int,EndRow:int,Table:int
+.uno:CurrentNumListType	wid	CurrentNumListType:int
+.uno:CurrentSheetVIew	c	CurrentSheetVIew:int
+.uno:CurrentValidation	c	
+.uno:CursorEndOfScreen	c	
+.uno:CursorTopOfScreen	c	
+.uno:CustomAnimation	i	CustomAnimation:bool
+.uno:CustomShape	wcid	CustomShape:string
+.uno:CustomShowDialog	id	
+.uno:Cut	wcidm	
+.uno:Cylinder	id	Cylinder:bool
+.uno:Cyramid	id	Cyramid:bool
+.uno:Dash	id	Name:string,Style:int,Dots:int,DotLen:int,Dashes:int,DashLen:int,Distance:int
+.uno:DataAreaRefresh	c	
+.uno:DataBarFormatDialog	c	IconSet:int
+.uno:DataConsolidate	c	
+.uno:DataDataPilotRun	c	
+.uno:DataFilterAutoFilter	c	
+.uno:DataFilterHideAutoFilter	c	
+.uno:DataFilterRemoveFilter	c	
+.uno:DataFilterSpecialFilter	c	
+.uno:DataFilterStandardFilter	c	
+.uno:DataForm	c	
+.uno:DataPilotExec	c	
+.uno:DataPilotFilter	c	
+.uno:DataProvider	c	
+.uno:DataProviderRefresh	c	
+.uno:DataReImport	c	
+.uno:DataSelect	c	
+.uno:DataSort	c	ByRows:bool,HasHeader:bool,CaseSensitive:bool,NaturalSort:bool,IncludeAttribs:bool,UserDefIndex:int,Col1:int,Ascending1:bool,Col2:int,Ascending2:bool,Col3:int,Ascending3:bool,IncludeComments:bool,IncludeImages:bool,NumberBehavior:int
+.uno:DataStreams	c	
+.uno:DataStreamsPlay	c	
+.uno:DataStreamsStop	c	
+.uno:DataSubTotals	c	
+.uno:DateField	wcid	DateField:bool
+.uno:DatePickerFormField	w	
+.uno:DeSelect	id	
+.uno:Deactivate	c	
+.uno:DecrementIndent	wcid	
+.uno:DecrementIndentValue	w	
+.uno:DecrementLevel	w	
+.uno:DecrementSubLevels	w	
+.uno:DefTabStop	w	DefTabStop:int
+.uno:DefaultBullet	wid	On:bool
+.uno:DefaultNumbering	wid	On:bool
+.uno:DefineCurrentName	c	Name:string,Symbol:string,Options:string
+.uno:DefineDBName	c	
+.uno:DefineLabelRange	c	
+.uno:DefineName	c	Name:string,Symbol:string,Options:string
+.uno:DefinePrintArea	c	
+.uno:DelLine	w	
+.uno:DelToEndOfLine	w	
+.uno:DelToEndOfPara	w	
+.uno:DelToEndOfSentence	w	
+.uno:DelToEndOfWord	w	
+.uno:DelToStartOfLine	w	
+.uno:DelToStartOfPara	w	
+.uno:DelToStartOfSentence	w	
+.uno:DelToStartOfWord	w	
+.uno:Delete	c	Flags:string
+.uno:Delete	wcidm	
+.uno:DeleteAllAnnotation	id	
+.uno:DeleteAllAnnotationByAuthor	id	
+.uno:DeleteAllBreaks	c	
+.uno:DeleteAllNotes	wc	
+.uno:DeleteAnnotation	id	Id:string
+.uno:DeleteAuthor	w	Author:string
+.uno:DeleteBookmark	w	Bookmark:string
+.uno:DeleteBookmarks	w	BookmarkNamePrefix:string
+.uno:DeleteCell	c	Flags:string
+.uno:DeleteColumnbreak	c	
+.uno:DeleteColumns	wcid	
+.uno:DeleteComment	w	Id:string
+.uno:DeleteCommentThread	w	Id:string
+.uno:DeleteContentControl	w	
+.uno:DeleteFields	w	TypeName:string,NamePrefix:string
+.uno:DeleteLayer	id	
+.uno:DeleteMasterPage	id	
+.uno:DeleteNote	c	Id:string
+.uno:DeletePage	id	
+.uno:DeletePivotTable	c	
+.uno:DeletePrintArea	c	
+.uno:DeleteRecord	wcid	
+.uno:DeleteRowbreak	c	
+.uno:DeleteRows	wcid	
+.uno:DeleteScenario	c	ScenarioName:string
+.uno:DeleteSections	w	SectionNamePrefix:string
+.uno:DeleteSnapItem	id	DeleteSnapItem:string
+.uno:DeleteSparkline	c	
+.uno:DeleteSparklineGroup	c	
+.uno:DeleteStyle	wcid	Param:string,Family:int
+.uno:DeleteTable	wid	
+.uno:DeleteTextFormFields	w	FieldType:string,FieldCommandPrefix:string
+.uno:DescriptiveStatisticsDialog	c	
+.uno:Deselect	c	
+.uno:DesignerDialog	wcidm	
+.uno:DevelopmentToolsDockingWindow	wcidm	DevelopmentToolsDockingWindow:bool
+.uno:DiaMode	id	DiaMode:bool
+.uno:Dismantle	id	
+.uno:DisplayMasterBackground	id	DisplayMasterBackground:bool
+.uno:DisplayMasterObjects	id	DisplayMasterObjects:bool
+.uno:DisplayMode	id	
+.uno:DistributeColumns	wid	
+.uno:DistributeHorzCenter	id	
+.uno:DistributeHorzDistance	id	
+.uno:DistributeHorzLeft	id	
+.uno:DistributeHorzRight	id	
+.uno:DistributeRows	wid	
+.uno:DistributeVertBottom	id	
+.uno:DistributeVertCenter	id	
+.uno:DistributeVertDistance	id	
+.uno:DistributeVertTop	id	
+.uno:DocPath	wcidm	DocPath:string
+.uno:DockingWindow0	wcidm	DockingWindow0:bool
+.uno:DockingWindow1	wcidm	DockingWindow1:bool
+.uno:DockingWindow2	wcidm	DockingWindow2:bool
+.uno:DockingWindow3	wcidm	DockingWindow3:bool
+.uno:DockingWindow4	wcidm	DockingWindow4:bool
+.uno:DockingWindow5	wcidm	DockingWindow5:bool
+.uno:DockingWindow6	wcidm	DockingWindow6:bool
+.uno:DockingWindow7	wcidm	DockingWindow7:bool
+.uno:DockingWindow8	wcidm	DockingWindow8:bool
+.uno:DockingWindow9	wcidm	DockingWindow9:bool
+.uno:DocumentLanguage	wcid	DocumentLanguage:int
+.uno:DocumentLanguageCJK	wcid	DocumentLanguageCJK:int
+.uno:DocumentLanguageCTL	wcid	DocumentLanguageCTL:int
+.uno:Documentation	wcidm	
+.uno:Donation	wcidm	
+.uno:DoubleClickTextEdit	id	DoubleClickTextEdit:bool
+.uno:Draw	m	
+.uno:DrawCaption	wcid	DrawCaption:bool
+.uno:DrawChart	c	
+.uno:DrawEditNote	c	
+.uno:DrawFontwork	id	DrawFontwork:bool
+.uno:DrawFontworkVertical	id	DrawFontworkVertical:bool
+.uno:DrawText	wc	CreateDirectly:bool
+.uno:DrawingMode	id	DrawingMode:bool
+.uno:DropDownFormField	w	
+.uno:DuplicatePage	id	PageName:string,WhatLayout:int,IsPageBack:bool,IsPageObj:bool,InsertPos:int
+.uno:DuplicateSheet	c	
+.uno:Edit	wcid	Edit:bool
+.uno:EditAnnotation	wcid	Id:string,Author:string,Date:string,Text:string,Html:string,PositionX:int
+.uno:EditBookmark	w	Bookmark:string
+.uno:EditCurIndex	w	
+.uno:EditCurrentRegion	w	
+.uno:EditDiagram	wcid	
+.uno:EditDoc	wcidm	Editable:bool
+.uno:EditFootnote	w	
+.uno:EditGlossary	w	
+.uno:EditHeaderAndFooter	c	
+.uno:EditHyperlink	wcid	PositionX:int,PositionY:int
+.uno:EditLinks	c	
+.uno:EditOutline	id	
+.uno:EditPrintArea	c	
+.uno:EditQrCode	wcid	
+.uno:EditRegion	w	
+.uno:EditScenario	c	ScenarioName:string
+.uno:EditSignatureLine	wc	
+.uno:EditSparkline	c	
+.uno:EditSparklineGroup	c	
+.uno:EditStyle	wcid	Param:string,Family:int
+.uno:EditStyleFont	w	Param:string,Family:int
+.uno:ElementsDockingWindow	m	
+.uno:Ellipse	wcid	CenterX:int,CenterY:int,AxisX:int,AxisY:int
+.uno:EllipseCut	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:EllipseCut_Unfilled	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:EllipseToolbox	id	
+.uno:Ellipse_Unfilled	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int
+.uno:EmphasisMark	wcid	EmphasisMark:struct,EmphasisMark.Emphasis:int
+.uno:EndOfDocumentSel	w	
+.uno:EndOfLineSel	w	
+.uno:EndOfParaSel	w	
+.uno:EndPara	wcid	EndPara:bool
+.uno:EnterGroup	wcid	
+.uno:EnterString	c	StringName:string,DontCommit:bool
+.uno:EntireCell	w	
+.uno:EntireColumn	wid	
+.uno:EntireRow	wid	
+.uno:EqualizeHeight	id	
+.uno:EqualizeWidth	id	
+.uno:Escape	w	
+.uno:Escapement	wcid	Escapement:struct,Escapement.Escapement:int,Escapement.Height:int,Escapement.Auto:bool
+.uno:EuroConverter	c	
+.uno:ExecuteAnimationEffect	i	
+.uno:ExecuteMacroField	w	
+.uno:ExecuteSearch	wcid	SearchItem:struct,SearchItem.StyleFamily:int,SearchItem.CellType:int,SearchItem.RowDirection:bool,SearchItem.AllTables:bool,SearchItem.SearchFiltered:bool,SearchItem.Backward:bool,SearchItem.Pattern:bool,SearchItem.Content:bool,SearchItem.AsianOptions:bool,SearchItem.AlgorithmType:int,SearchItem.SearchFlags:int,SearchItem.SearchString:string,SearchItem.ReplaceString:string,SearchItem.Locale:int,SearchItem.ChangedChars:int,SearchItem.DeletedChars:int,SearchItem.InsertedChars:int,SearchItem.TransliterateFlags:int,SearchItem.Command:int,SearchItem.SearchStartPointX:int,SearchItem.SearchStartPointY:int,SearchItem.SearchFormatted:bool,SearchItem.AlgorithmType2:int,Quiet:bool,UseAttrItemList:bool
+.uno:ExitSheetView	c	ExitSheetView:bool
+.uno:ExpandGlossary	w	
+.uno:ExpandPage	id	
+.uno:ExponentialSmoothingDialog	c	
+.uno:ExportAsGraphic	c	
+.uno:ExportDirectToEPUB	wcidm	URL:string,FilterName:string
+.uno:ExportDirectToPDF	wcidm	URL:string,FilterName:string,IsRedactMode:bool,RedactionStyle:string
+.uno:ExportTo	wcidm	URL:string,FilterName:string,Overwrite:bool,FilterOptions:string,SaveACopy:bool
+.uno:ExportToEPUB	wcidm	URL:string,FilterName:string
+.uno:ExportToPDF	wcidm	URL:string,FilterName:string
+.uno:ExtendedHelp	wcidm	ExtendedHelp:bool
+.uno:ExtensionManager	wcidm	
+.uno:ExternalEdit	wcid	
+.uno:Extrusion3DColor	wcid	Extrusion3DColor:struct,Extrusion3DColor.Color:int,Extrusion3DColor.ComplexColorJSON:string
+.uno:ExtrusionDepth	wcid	ExtrusionDepth:float
+.uno:ExtrusionDepthDialog	wcid	Depth:float,Metric:int
+.uno:ExtrusionDepthFloater	wcid	
+.uno:ExtrusionDirection	wcid	ExtrusionDirection:int
+.uno:ExtrusionDirectionFloater	wcid	
+.uno:ExtrusionLightingDirection	wcid	ExtrusionLightingDirection:int
+.uno:ExtrusionLightingFloater	wcid	
+.uno:ExtrusionLightingIntensity	wcid	ExtrusionLightingIntensity:int
+.uno:ExtrusionProjection	wcid	ExtrusionProjection:int
+.uno:ExtrusionSurface	wcid	ExtrusionSurface:int
+.uno:ExtrusionSurfaceFloater	wcid	
+.uno:ExtrusionTiltDown	wcid	
+.uno:ExtrusionTiltLeft	wcid	
+.uno:ExtrusionTiltRight	wcid	
+.uno:ExtrusionTiltUp	wcid	
+.uno:ExtrusionToggle	wcid	ExtrusionToggle:bool
+.uno:FTestDialog	c	
+.uno:FieldDialog	w	
+.uno:Fieldnames	w	Fieldnames:bool
+.uno:Fields	w	Fields:bool
+.uno:FileControl	wcid	FileControl:bool
+.uno:FillBitmap	wcid	FillBitmap:struct,FillBitmap.Name:string
+.uno:FillColor	wcid	FillColor:struct,FillColor.Color:int,FillColor.ComplexColorJSON:string
+.uno:FillDown	c	
+.uno:FillFloatTransparence	wcid	FillFloatTransparence:struct,FillFloatTransparence.Name:string,FillFloatTransparence.Style:int,FillFloatTransparence.StartColor:int,FillFloatTransparence.EndColor:int,FillFloatTransparence.Angle:int,FillFloatTransparence.Border:int,FillFloatTransparence.XOffset:int,FillFloatTransparence.YOffset:int,FillFloatTransparence.StartIntensity:int,FillFloatTransparence.EndIntensity:int,FillFloatTransparence.StepCount:int
+.uno:FillGradient	wcid	FillGradientJSON:string
+.uno:FillHatch	wcid	FillHatch:struct,FillHatch.Name:string,FillHatch.Style:int,FillHatch.Color:int,FillHatch.Distance:int,FillHatch.Angle:int
+.uno:FillLeft	c	
+.uno:FillModeEnd	c	
+.uno:FillModeRemovePredescessor	c	
+.uno:FillModeRemoveSuccessor	c	
+.uno:FillModeSelect	c	PosX:int,PosY:int
+.uno:FillModeTracePredescessor	c	
+.uno:FillModeTraceSuccessor	c	
+.uno:FillPageBitmap	wid	FillPageBitmap:struct,FillPageBitmap.Name:string
+.uno:FillPageColor	wid	FillColor:struct,FillColor.Color:int,FillColor.ComplexColorJSON:string
+.uno:FillPageGradient	wid	FillPageGradientJSON:string
+.uno:FillPageHatch	wid	FillPageHatch:struct,FillPageHatch.Name:string,FillPageHatch.Style:int,FillPageHatch.Color:int,FillPageHatch.Distance:int,FillPageHatch.Angle:int
+.uno:FillPageStyle	wid	FillPageStyle:int
+.uno:FillRight	c	
+.uno:FillSeries	c	FillDir:string,FillCmd:string,FillStep:string,FillDateCmd:string,FillStart:string,FillMax:string
+.uno:FillShadow	cid	FillShadow:bool
+.uno:FillShadowColor	cid	FillShadowColor:struct,FillShadowColor.Color:int,FillShadowColor.ComplexColorJSON:string
+.uno:FillShadowTransparency	cid	FillShadowTransparency:int
+.uno:FillShadowXDistance	cid	FillShadowXDistance:int
+.uno:FillShadowYDistance	cid	FillShadowYDistance:int
+.uno:FillSingleEdit	c	
+.uno:FillStyle	wcid	FillStyle:int
+.uno:FillTable	c	Flags:string
+.uno:FillTransparence	wcid	FillTransparence:int
+.uno:FillUp	c	
+.uno:FillUseSlideBackground	id	FillUseSlideBackground:bool
+.uno:FilterExecute	c	
+.uno:FirstPage	id	
+.uno:FirstRecord	wcid	
+.uno:FitCellSize	c	
+.uno:FlipHorizontal	wcid	
+.uno:FlipVertical	wcid	
+.uno:FlowChartShapes	wcid	FlowChartShapes:string
+.uno:FocusCellAddress	c	
+.uno:FocusInputLine	c	
+.uno:FocusUrlBox	wcidm	
+.uno:FontColor	w	FontColor:struct,FontColor.Color:int,FontColor.ComplexColorJSON:string
+.uno:FontDialog	wcid	Page:string
+.uno:FontDialogForParagraph	w	
+.uno:FontEffectsDialog	wcid	
+.uno:FontHeighLatin	wcid	FontHeighLatin:struct,FontHeighLatin.Height:float,FontHeighLatin.Prop:int,FontHeighLatin.Diff:float
+.uno:FontHeight	wcid	FontHeight:struct,FontHeight.Height:float,FontHeight.Prop:int,FontHeight.Diff:float
+.uno:FontHeightCJK	wcid	FontHeightCJK:struct,FontHeightCJK.Height:float,FontHeightCJK.Prop:int,FontHeightCJK.Diff:float
+.uno:FontHeightCTL	wcid	FontHeightCTL:struct,FontHeightCTL.Height:float,FontHeightCTL.Prop:int,FontHeightCTL.Diff:float
+.uno:FontPositionDialog	w	
+.uno:FontWork	wcid	FontWork:bool
+.uno:FontWorkTextAdjust	wcid	FontWorkTextAdjust:int
+.uno:FontWorkTextDistance	wcid	FontWorkTextDistance:int
+.uno:FontWorkTextMirror	wcid	FontWorkTextMirror:bool
+.uno:FontWorkTextOutline	wcid	FontWorkTextOutline:bool
+.uno:FontWorkTextShadow	wcid	FontWorkTextShadow:int
+.uno:FontWorkTextShadowColor	wcid	FontWorkTextShadowColor:int
+.uno:FontWorkTextShadowXVal	wcid	FontWorkTextShadowXVal:int
+.uno:FontWorkTextShadowYVal	wcid	FontWorkTextShadowYVal:int
+.uno:FontWorkTextStart	wcid	FontWorkTextStart:int
+.uno:FontWorkTextStyle	wcid	FontWorkTextStyle:int
+.uno:FontworkAlignment	wcid	FontworkAlignment:int
+.uno:FontworkAlignmentFloater	wcid	
+.uno:FontworkCharacterSpacing	wcid	FontworkCharacterSpacing:int
+.uno:FontworkCharacterSpacingDialog	wcid	FontworkCharacterSpacing:int
+.uno:FontworkCharacterSpacingFloater	wcid	
+.uno:FontworkGalleryFloater	wcid	
+.uno:FontworkKernCharacterPairs	wcid	FontworkKernCharacterPairs:bool
+.uno:FontworkSameLetterHeights	wcid	FontworkSameLetterHeights:bool
+.uno:FontworkShape	wcid	FontworkShape:int
+.uno:FontworkShapeType	wcid	FontworkShapeType:string
+.uno:FootnoteDialog	w	
+.uno:FormDesignTools	wcid	FormDesignTools:bool
+.uno:FormFilter	wcid	
+.uno:FormFilterExecute	wcid	
+.uno:FormFilterExit	wcid	
+.uno:FormFilterNavigator	wcid	
+.uno:FormFiltered	wcid	
+.uno:FormProperties	wcid	FormProperties:bool
+.uno:FormatAllNotes	w	
+.uno:FormatArea	wcid	
+.uno:FormatCellBorders	c	
+.uno:FormatCellDialog	c	
+.uno:FormatColumns	w	
+.uno:FormatDropcap	w	FormatDropcap:struct,FormatDropcap.Lines:int,FormatDropcap.Count:int,FormatDropcap.Distance:int,FormatDropcap.WholeWord:bool
+.uno:FormatFontWorkClose	wcid	FormatFontWorkClose:bool
+.uno:FormatGroup	wcid	
+.uno:FormatLine	wcid	
+.uno:FormatPaintbrush	wcid	PersistentCopy:bool
+.uno:FormatUngroup	wcid	
+.uno:FormattedField	wcid	FormattedField:bool
+.uno:FormelCursor	m	
+.uno:Forward	id	
+.uno:FourierAnalysisDialog	c	
+.uno:FrameDialog	w	
+.uno:FrameLineColor	wcid	FrameLineColor:struct,FrameLineColor.Color:int,FrameLineColor.ComplexColorJSON:string
+.uno:FrameStyle	cid	FrameStyle:string
+.uno:Freeline	wcid	Freeline:bool
+.uno:Freeline_Unfilled	wcid	Transparence:int,Color:string,Width:int,IsSticky:bool,ShapeName:string
+.uno:FreezePanes	c	
+.uno:FreezePanesColumn	c	Index:int
+.uno:FreezePanesRow	c	Index:int
+.uno:FullName	wcidm	FullName:string
+.uno:FullScreen	wcidm	FullScreen:bool
+.uno:FunctionBox	c	
+.uno:FunctionDialog	c	
+.uno:Gallery	wcid	
+.uno:GetBlue	id	WhatKind:int
+.uno:GetColorTable	wcid	
+.uno:GetFillStyle	id	GetFillStyle:int
+.uno:GetFrameWindow	wcidm	WindowName:string
+.uno:GetGreen	id	WhatKind:int
+.uno:GetInvolved	wcidm	
+.uno:GetLineStyle	id	GetLineStyle:int
+.uno:GetLineWidth	id	GetLineWidth:int
+.uno:GetRed	id	WhatKind:int
+.uno:GetRedoStrings	id	GetRedoStrings:string
+.uno:GetUndoStrings	id	GetUndoStrings:string
+.uno:GlowColor	wcid	GlowColor:struct,GlowColor.Color:int,GlowColor.ComplexColorJSON:string
+.uno:GlowRadius	wcid	GlowRadius:int
+.uno:GlowTextColor	wcid	GlowTextColor:struct,GlowTextColor.Color:int,GlowTextColor.ComplexColorJSON:string
+.uno:GlowTextRadius	wcid	GlowTextRadius:int
+.uno:GlowTextTransparency	wcid	GlowTextTransparency:int
+.uno:GlowTransparency	wcid	GlowTransparency:int
+.uno:GlueEditMode	id	GlueEditMode:bool
+.uno:GlueEscapeDirection	id	GlueEscapeDirection:int
+.uno:GlueEscapeDirectionBottom	id	GlueEscapeDirectionBottom:bool
+.uno:GlueEscapeDirectionLeft	id	GlueEscapeDirectionLeft:bool
+.uno:GlueEscapeDirectionRight	id	GlueEscapeDirectionRight:bool
+.uno:GlueEscapeDirectionTop	id	GlueEscapeDirectionTop:bool
+.uno:GlueHorzAlignCenter	id	GlueHorzAlignCenter:bool
+.uno:GlueHorzAlignLeft	id	GlueHorzAlignLeft:bool
+.uno:GlueHorzAlignRight	id	GlueHorzAlignRight:bool
+.uno:GlueInsertPoint	id	GlueInsertPoint:bool
+.uno:GluePercent	id	GluePercent:bool
+.uno:GlueVertAlignBottom	id	GlueVertAlignBottom:bool
+.uno:GlueVertAlignCenter	id	GlueVertAlignCenter:bool
+.uno:GlueVertAlignTop	id	GlueVertAlignTop:bool
+.uno:GoDown	c	By:int
+.uno:GoDown	c	By:int,Sel:bool
+.uno:GoDown	w	Count:int,Select:bool
+.uno:GoDownBlock	c	By:int,Sel:bool
+.uno:GoDownBlockSel	c	By:int
+.uno:GoDownSel	c	By:int
+.uno:GoDownToEndOfData	c	By:int,Sel:bool
+.uno:GoDownToEndOfDataSel	c	By:int
+.uno:GoLeft	c	By:int,Sel:bool
+.uno:GoLeft	w	Count:int,Select:bool
+.uno:GoLeftBlock	c	By:int,Sel:bool
+.uno:GoLeftBlockSel	c	By:int
+.uno:GoLeftSel	c	By:int
+.uno:GoLeftToStartOfData	c	By:int,Sel:bool
+.uno:GoLeftToStartOfDataSel	c	By:int
+.uno:GoRight	c	By:int,Sel:bool
+.uno:GoRight	w	Count:int,Select:bool
+.uno:GoRightBlock	c	By:int,Sel:bool
+.uno:GoRightBlockSel	c	By:int
+.uno:GoRightSel	c	By:int
+.uno:GoRightToEndOfData	c	By:int,Sel:bool
+.uno:GoRightToEndOfDataSel	c	By:int
+.uno:GoToAnchor	w	
+.uno:GoToCell	c	ToPoint:string
+.uno:GoToCurrentCell	c	
+.uno:GoToEnd	w	
+.uno:GoToEndOfColumn	w	
+.uno:GoToEndOfData	c	Sel:bool
+.uno:GoToEndOfDataSel	c	
+.uno:GoToEndOfDoc	w	
+.uno:GoToEndOfLine	w	
+.uno:GoToEndOfNextColumn	w	
+.uno:GoToEndOfNextPage	w	
+.uno:GoToEndOfNextPageSel	w	
+.uno:GoToEndOfPage	w	
+.uno:GoToEndOfPageSel	w	
+.uno:GoToEndOfPara	w	
+.uno:GoToEndOfPrevColumn	w	
+.uno:GoToEndOfPrevPage	w	
+.uno:GoToEndOfPrevPageSel	w	
+.uno:GoToEndOfRow	c	Sel:bool
+.uno:GoToEndOfRowSel	c	
+.uno:GoToNextPage	w	
+.uno:GoToNextPara	w	
+.uno:GoToNextSentence	w	
+.uno:GoToNextWord	w	
+.uno:GoToObject	c	ToObject:string
+.uno:GoToPrevPage	w	
+.uno:GoToPrevPara	w	
+.uno:GoToPrevSentence	w	
+.uno:GoToPrevWord	w	
+.uno:GoToStart	c	Sel:bool
+.uno:GoToStartOfColumn	w	
+.uno:GoToStartOfDoc	w	
+.uno:GoToStartOfLine	w	
+.uno:GoToStartOfNextColumn	w	
+.uno:GoToStartOfNextPage	w	
+.uno:GoToStartOfNextPageSel	w	
+.uno:GoToStartOfPage	w	
+.uno:GoToStartOfPageSel	w	
+.uno:GoToStartOfPara	w	
+.uno:GoToStartOfPrevColumn	w	
+.uno:GoToStartOfPrevPage	w	
+.uno:GoToStartOfPrevPageSel	w	
+.uno:GoToStartOfRow	c	
+.uno:GoToStartOfRow	c	Sel:bool
+.uno:GoToStartOfRowSel	c	
+.uno:GoToStartOfTable	w	
+.uno:GoToStartSel	c	
+.uno:GoUp	c	By:int,Sel:bool
+.uno:GoUp	w	Count:int,Select:bool
+.uno:GoUpBlock	c	By:int,Sel:bool
+.uno:GoUpBlockSel	c	By:int
+.uno:GoUpSel	c	By:int
+.uno:GoUpToStartOfData	c	By:int,Sel:bool
+.uno:GoUpToStartOfDataSel	c	By:int
+.uno:GoalSeek	c	
+.uno:GoalSeekDialog	c	
+.uno:GotoDocument	c	DocName:string
+.uno:GotoMark	w	GotoMark:string
+.uno:GotoNextIndexMark	w	
+.uno:GotoNextInputField	w	
+.uno:GotoNextObject	w	
+.uno:GotoNextPlacemarker	w	
+.uno:GotoNextSentenceSel	w	
+.uno:GotoNextTableFormula	w	
+.uno:GotoNextWrongTableFormula	w	
+.uno:GotoPage	wid	
+.uno:GotoPrevIndexMark	w	
+.uno:GotoPrevInputField	w	
+.uno:GotoPrevObject	w	
+.uno:GotoPrevPlacemarker	w	
+.uno:GotoPrevSentenceSel	w	
+.uno:GotoPrevTableFormula	w	
+.uno:GotoPrevWrongTableFormula	w	
+.uno:Gradient	id	Name:string,Style:int,Angle:int,Border:int,XOffset:int,YOffset:int,StartIntens:int,EndIntens:int
+.uno:GradientEndColor	id	Name:string,Red:int,Green:int,Blue:int
+.uno:GradientStartColor	id	Name:string,Red:int,Green:int,Blue:int
+.uno:GrafAttrCrop	cid	
+.uno:GrafBlue	wcid	GrafBlue:int
+.uno:GrafContrast	wcid	Contrast:int
+.uno:GrafGamma	wcid	GrafGamma:int
+.uno:GrafGreen	wcid	GrafGreen:int
+.uno:GrafInvert	wid	GrafInvert:bool
+.uno:GrafLuminance	wcid	Brightness:int
+.uno:GrafMode	wcid	ColorMode:int
+.uno:GrafRed	wcid	GrafRed:int
+.uno:GrafTransparence	wcid	Transparency:int
+.uno:Graphic	m	Graphic:int
+.uno:GraphicDialog	w	
+.uno:GraphicFilterInvert	wcid	
+.uno:GraphicFilterMosaic	wcid	
+.uno:GraphicFilterPopart	wcid	
+.uno:GraphicFilterPoster	wcid	
+.uno:GraphicFilterRelief	wcid	
+.uno:GraphicFilterRemoveNoise	wcid	
+.uno:GraphicFilterSepia	wcid	
+.uno:GraphicFilterSharpen	wcid	
+.uno:GraphicFilterSmooth	wcid	
+.uno:GraphicFilterSobel	wcid	
+.uno:GraphicFilterSolarize	wcid	
+.uno:GraphicFilterToolbox	wcid	
+.uno:GraphicSizeCheck	wid	
+.uno:Grid	wcid	Grid:bool
+.uno:GridFront	id	GridFront:bool
+.uno:GridUse	wcid	GridUse:bool
+.uno:GridVisible	wcid	GridVisible:bool
+.uno:Group	c	RowOrCol:string
+.uno:GroupBox	wcid	GroupBox:bool
+.uno:GroupSparklines	c	
+.uno:Grow	wcid	
+.uno:HScroll	w	HScroll:bool
+.uno:HalfSphere	id	HalfSphere:bool
+.uno:HandleDuplicateRecords	c	Remove:bool,IncludesHeaders:bool,DuplicateRows:bool,StartColumn:int,StartRow:int,EndColumn:int,EndRow:int,TabNo:int
+.uno:HandoutMode	id	HandoutMode:bool
+.uno:HangingIndent	wid	
+.uno:HangulHanjaConversion	wcid	
+.uno:Hatch	id	Name:string,Style:int,Distance:int,Angle:int
+.uno:HatchColor	id	Name:string,Red:int,Green:int,Blue:int
+.uno:HeaderAndFooter	id	
+.uno:HeaderFooterBorder	id	HeaderFooterBorder:struct,HeaderFooterBorder.Left:int,HeaderFooterBorder.Top:int,HeaderFooterBorder.Width:int,HeaderFooterBorder.Height:int
+.uno:HeadingRowsRepeat	w	
+.uno:HelpIndex	wcidm	
+.uno:HelpTip	wcidm	HelpTip:bool
+.uno:HelplinesFront	id	HelplinesFront:bool
+.uno:HelplinesMove	wcid	HelplinesMove:bool
+.uno:HelplinesUse	id	HelplinesUse:bool
+.uno:HelplinesVisible	id	HelplinesVisible:bool
+.uno:Hide	c	nTabNumber:int
+.uno:HideAllNotes	wc	
+.uno:HideAuthor	w	Author:string
+.uno:HideColumn	c	
+.uno:HideDetail	c	
+.uno:HideLastLevel	id	
+.uno:HideNote	c	HideNote:bool
+.uno:HideNote	w	
+.uno:HideRow	c	
+.uno:HideSlide	i	
+.uno:HideStyle	wcid	Param:string,Family:int
+.uno:HideWhitespace	w	HideWhitespace:bool
+.uno:HighlightCharDF	w	HighlightCharDF:bool
+.uno:HorizontalAlignment	c	HorizontalAlignment:int
+.uno:HorizontalJustification	c	HorizontalJustification:int
+.uno:HyperlinkAttributes	w	HyperlinkAttributes:struct,HyperlinkAttributes.URL:string,HyperlinkAttributes.Target:string,HyperlinkAttributes.Name:string,HyperlinkAttributes.VisitedFormat:string,HyperlinkAttributes.UnvisitedFormat:string
+.uno:HyperlinkDialog	wcidm	HyperlinkDialog:bool
+.uno:Hyphenate	wc	
+.uno:Hyphenation	id	Hyphenation:bool
+.uno:HyphenationMissing	wcidm	
+.uno:IconSetFormatDialog	c	IconSet:int
+.uno:ImageControl	wcid	ImageControl:bool
+.uno:ImageMapDialog	wcid	ImageMapDialog:bool
+.uno:ImageMapExecute	wcid	ImageMapExecute:bool
+.uno:Imagebutton	wcid	Imagebutton:bool
+.uno:ImportFormula	m	Name:string,Filter:string
+.uno:ImportFromFile	id	FileName:string,FilterName:string
+.uno:ImportMathMLClipboard	m	
+.uno:InPlaceObjectResize	cid	
+.uno:IncrementIndent	wcid	
+.uno:IncrementIndentValue	w	
+.uno:IncrementLevel	w	
+.uno:IncrementSubLevels	w	
+.uno:IndexEntryDialog	w	
+.uno:IndexMarkToIndex	w	
+.uno:InfoBar	wcidm	InfoBar:bool
+.uno:Init3D	id	Init3D:bool
+.uno:InputLineBlock	c	
+.uno:InputLineEnter	c	
+.uno:InputLineMatrix	c	
+.uno:InputLineVisible	c	InputLineVisible:bool
+.uno:Insert	c	Name:string,Index:int
+.uno:InsertAVMedia	wcid	URL:string,Size:struct,Size.Width:int,Size.Height:int,IsLink:bool
+.uno:InsertAnnotation	cid	Author:string,Date:string,Text:string,Html:string
+.uno:InsertAnnotation	w	Text:string,Html:string,Author:string,Date:string
+.uno:InsertAuthorField	wid	
+.uno:InsertAuthoritiesEntry	w	
+.uno:InsertBookmark	w	Bookmark:string,BookmarkText:string
+.uno:InsertBreak	w	Kind:int,TemplateName:string,PageNumber:int,PageNumberFilled:bool
+.uno:InsertBusinessCard	wcidm	Frame:string,Hidden:bool
+.uno:InsertCaptionDialog	w	
+.uno:InsertCell	c	Flags:string
+.uno:InsertCellsDown	c	
+.uno:InsertCellsRight	c	
+.uno:InsertCheckboxContentControl	w	
+.uno:InsertColumnBreak	wc	
+.uno:InsertColumnDialog	wid	
+.uno:InsertColumns	wcid	
+.uno:InsertColumnsAfter	wcid	
+.uno:InsertColumnsBefore	wcid	
+.uno:InsertComboBoxContentControl	w	
+.uno:InsertCommandText	m	Text:string
+.uno:InsertConfigName	m	
+.uno:InsertContentControl	w	
+.uno:InsertContents	c	Flags:string,FormulaCommand:int,SkipEmptyCells:bool,Transpose:bool,AsLink:bool,MoveMode:int
+.uno:InsertCurrentDate	c	
+.uno:InsertCurrentTime	c	
+.uno:InsertDBField	w	Type:int,DBName:string,Command:string,ColumnName:string,CommandType:int,Content:string,Format:int
+.uno:InsertDateAndTime	id	
+.uno:InsertDateContentControl	w	
+.uno:InsertDateField	w	
+.uno:InsertDateFieldFix	id	
+.uno:InsertDateFieldVar	wid	
+.uno:InsertDoc	w	Name:string,Filter:string
+.uno:InsertDropdownContentControl	w	
+.uno:InsertEndnote	w	FootnoteAnchorText:string,FontName:string
+.uno:InsertEnvelope	w	Envelope:struct,Envelope.AddrText:string,Envelope.Send:bool,Envelope.SendText:string,Envelope.AddrFromLeft:int,Envelope.AddrFromTop:int,Envelope.SendFromLeft:int,Envelope.SendFromTop:int,Envelope.Width:int,Envelope.Height:int,Envelope.Align:int,Envelope.PrintFromAbove:bool,Envelope.ShiftRight:int,Envelope.ShiftDown:int,NewDocument:bool
+.uno:InsertExternalDataSource	c	FileName:string,FilterName:string,Options:string,Source:string,Refresh:int
+.uno:InsertField	w	Type:int,SubType:int,Name:string,Content:string,Format:int,Separator:string,TypeName:string,Wrapper:string,NeverExpand:bool
+.uno:InsertFieldCtrl	w	InsertFieldCtrl:bool
+.uno:InsertFieldDataOnly	w	
+.uno:InsertFieldDateVariable	c	
+.uno:InsertFieldDocTitle	c	
+.uno:InsertFieldSheet	c	
+.uno:InsertFile	c	
+.uno:InsertFileField	id	
+.uno:InsertFootnote	w	NoteAnchorText:string,FontName:string
+.uno:InsertFootnoteDialog	w	
+.uno:InsertFormula	w	Formula:string
+.uno:InsertFrame	w	AnchorType:int,Pos:struct,Pos.X:int,Pos.Y:int,Size:struct,Size.Width:int,Size.Height:int
+.uno:InsertFrameInteract	w	Columns:int,Modifier:int
+.uno:InsertFunction	c	FunctionName:string,FunctionCategory:int,FunctionId:string
+.uno:InsertGalleryPic	wcid	GalleryItem:string
+.uno:InsertGlossary	w	Group:string,ShortName:string
+.uno:InsertGraphic	wcid	FileName:string,FilterName:string,AsLink:bool,Style:string
+.uno:InsertHardHyphen	wcid	
+.uno:InsertHyperlink	wcid	
+.uno:InsertIndexesEntry	w	
+.uno:InsertLRM	wcid	
+.uno:InsertLabels	wcidm	Frame:string,Hidden:bool
+.uno:InsertLayer	id	LayerName:string,IsVisible:bool,IsLocked:bool,IsPrintable:bool
+.uno:InsertLinebreak	w	
+.uno:InsertMasterPage	id	PageName:string,WhatLayout:int,IsPageBack:bool,IsPageObj:bool
+.uno:InsertMath	id	
+.uno:InsertMatrix	c	Formula:string
+.uno:InsertMode	wc	InsertMode:bool
+.uno:InsertMultiIndex	w	
+.uno:InsertName	c	
+.uno:InsertNarrowNobreakSpace	wcid	
+.uno:InsertNeutralParagraph	w	
+.uno:InsertNonBreakingSpace	wcid	
+.uno:InsertObject	wcid	ClassId:int
+.uno:InsertObjectChart	c	InNewTable:bool,RangeList:string
+.uno:InsertObjectChart	wcid	ColHeaders:bool,RowHeaders:bool,InNewTable:bool,RangeList:string
+.uno:InsertObjectFloatingFrame	wcid	Name:string,URL:string,Margin:struct,Margin.Width:int,Margin.Height:int,ScrollingMode:int,IsBorder:bool
+.uno:InsertObjectStarMath	wc	
+.uno:InsertPage	id	PageName:string,WhatLayout:int,IsPageBack:bool,IsPageObj:bool,InsertPos:int
+.uno:InsertPageCountField	w	
+.uno:InsertPageCountInRangeField	w	
+.uno:InsertPageField	id	
+.uno:InsertPageFooter	w	PageStyle:string,On:bool
+.uno:InsertPageHeader	w	PageStyle:string,On:bool
+.uno:InsertPageNumber	id	
+.uno:InsertPageNumberField	w	
+.uno:InsertPageQuick	id	
+.uno:InsertPageTitleField	id	
+.uno:InsertPagebreak	w	
+.uno:InsertPagesField	id	
+.uno:InsertPara	w	
+.uno:InsertPictureContentControl	w	
+.uno:InsertPlainTextContentControl	w	
+.uno:InsertQrCode	wcid	
+.uno:InsertRLM	wcid	
+.uno:InsertReferenceField	w	
+.uno:InsertRowBreak	c	
+.uno:InsertRowDialog	wid	
+.uno:InsertRows	wcid	
+.uno:InsertRowsAfter	wcid	
+.uno:InsertRowsBefore	wcid	
+.uno:InsertScript	w	Text:string,IsURL:bool,Type:string
+.uno:InsertSection	w	Columns:int,RegionName:string,RegionCondition:string,RegionHidden:bool,RegionProtect:bool,LinkName:string,FilterName:string,SubRegion:string,Content:string
+.uno:InsertSheetFromFile	c	Name:string,Index:int
+.uno:InsertSignatureLine	wcid	SignatureCert:string,SignatureKey:string,External:bool
+.uno:InsertSoftHyphen	wcid	
+.uno:InsertSparkline	c	
+.uno:InsertSpreadsheet	id	
+.uno:InsertSymbol	wcidm	Symbols:string,FontName:string
+.uno:InsertTable	id	Columns:int,Rows:int
+.uno:InsertTable	w	TableName:string,Columns:int,Rows:int,Flags:int,AutoFormat:string
+.uno:InsertText	w	Text:string
+.uno:InsertTextFrame	c	
+.uno:InsertTimeField	w	
+.uno:InsertTimeFieldFix	id	
+.uno:InsertTimeFieldVar	wid	
+.uno:InsertTitleField	w	
+.uno:InsertToolbox	id	
+.uno:InsertTopicField	w	
+.uno:InsertWJ	wcid	
+.uno:InsertZWSP	wcid	
+.uno:InspectSelectedObject	wcidm	
+.uno:InteractiveGradient	id	
+.uno:InteractiveTransparence	id	
+.uno:InternetDialog	wcidm	
+.uno:Intersect	id	
+.uno:InvertBackground	wcidm	NewTheme:string
+.uno:Italic	wcid	Italic:int
+.uno:ItalicCJK	wcid	ItalicCJK:int
+.uno:ItalicCTL	wcid	ItalicCTL:int
+.uno:ItalicLatin	wcid	ItalicLatin:int
+.uno:JumpDownThisLevel	w	
+.uno:JumpToFooter	w	
+.uno:JumpToFootnoteArea	w	
+.uno:JumpToFootnoteOrAnchor	w	
+.uno:JumpToHeader	w	
+.uno:JumpToMark	wcid	Bookmark:string
+.uno:JumpToNextBookmark	w	
+.uno:JumpToNextCell	c	
+.uno:JumpToNextCell	w	AppendLineInReadonlyFlag:bool
+.uno:JumpToNextFootnote	w	
+.uno:JumpToNextFrame	w	
+.uno:JumpToNextRegion	w	
+.uno:JumpToNextTable	wc	
+.uno:JumpToNextTableSel	c	
+.uno:JumpToNextUnprotected	c	
+.uno:JumpToPrevBookmark	w	
+.uno:JumpToPrevCell	w	
+.uno:JumpToPrevFootnote	w	
+.uno:JumpToPrevRegion	w	
+.uno:JumpToPrevTable	wc	
+.uno:JumpToPrevTableSel	c	
+.uno:JumpToPreviousCell	c	
+.uno:JumpToPreviousUnprotected	c	
+.uno:JumpToReference	w	
+.uno:JumpToSpecificPage	w	JumpToSpecificPage:int
+.uno:JumpToTable	c	Nr:int
+.uno:JumpUpThisLevel	w	
+.uno:JustifyPara	wcid	JustifyPara:bool
+.uno:Keywords	wcidm	Keywords:string
+.uno:Label	wcid	Label:bool
+.uno:Language	wcid	Language:int
+.uno:LanguageLatin	wcid	LanguageLatin:int
+.uno:LanguageStatus	wcid	Language:string
+.uno:LastPage	id	
+.uno:LastRecord	wcid	
+.uno:LayerMode	id	IsActive:bool,WhatLayer:int
+.uno:LayoutStatus	id	LayoutStatus:string
+.uno:LeaveAllGroups	id	LeaveAllGroups:bool
+.uno:LeaveFMCreateMode	wcid	Leave:bool
+.uno:LeaveGroup	wcid	
+.uno:LeftPaneDraw	id	LeftPaneDraw:bool
+.uno:LeftPaneImpress	id	LeftPaneImpress:bool
+.uno:LeftPara	wcid	LeftPara:bool
+.uno:LeftRightMargin	wcid	LeftRightMargin:struct,LeftRightMargin.LeftMargin:int,LeftRightMargin.TextLeftMargin:int,LeftRightMargin.RightMargin:int,LeftRightMargin.LeftRelMargin:int,LeftRightMargin.RightRelMargin:int,LeftRightMargin.FirstLineIndent:int,LeftRightMargin.FirstLineRelIdent:int,LeftRightMargin.AutoFirst:bool
+.uno:LeftRightParaMargin	wcid	LRSpace:struct,LRSpace.LeftMargin:int,LRSpace.TextLeftMargin:int,LRSpace.RightMargin:int,LRSpace.LeftRelMargin:int,LRSpace.RightRelMargin:int,LRSpace.FirstLineIndent:int,LRSpace.FirstLineRelIdent:int,LRSpace.AutoFirst:bool
+.uno:LeftRightParaMargin_Vertical	w	LRSpace:struct,LRSpace.LeftMargin:int,LRSpace.TextLeftMargin:int,LRSpace.RightMargin:int,LRSpace.LeftRelMargin:int,LRSpace.RightRelMargin:int,LRSpace.FirstLineIndent:int,LRSpace.FirstLineRelIdent:int,LRSpace.AutoFirst:bool
+.uno:Line	wcid	Line:bool
+.uno:LineArrowCircle	wcid	LineArrowCircle:bool
+.uno:LineArrowEnd	wcid	LineArrowEnd:bool
+.uno:LineArrowSquare	wcid	LineArrowSquare:bool
+.uno:LineArrowStart	wcid	LineArrowStart:bool
+.uno:LineArrows	wcid	LineArrows:bool
+.uno:LineCap	wcid	LineCap:int
+.uno:LineCircleArrow	wcid	LineCircleArrow:bool
+.uno:LineColor	id	Red:int,Green:int,Blue:int
+.uno:LineDash	wcid	LineDash:struct,LineDash.Name:string,LineDash.Style:int,LineDash.Dots:int,LineDash.DotLen:int,LineDash.Dashes:int,LineDash.DashLen:int,LineDash.Distance:int
+.uno:LineDownSel	w	
+.uno:LineEnd	wcid	LineEnd:struct,LineEnd.Name:string
+.uno:LineEndPolygon	id	
+.uno:LineEndStyle	wcid	LineStart:struct,LineStart.Name:string,LineEnd:struct,LineEnd.Name:string,StartWidth:int,EndWidth:int
+.uno:LineJoint	wcid	LineJoint:int
+.uno:LineNumber	w	LineNumber:struct,LineNumber.CountLines:bool,LineNumber.StartValue:int
+.uno:LineNumberingDialog	w	
+.uno:LineSpacing	wcid	LineSpacing:struct,LineSpacing.Mode:int,LineSpacing.Height:int
+.uno:LineSquareArrow	wcid	LineSquareArrow:bool
+.uno:LineStart	wcid	LineStart:struct,LineStart.Name:string
+.uno:LineStyle	wcid	LineStyle:struct,LineStyle.LineFGColor:int,LineStyle.LineOutWidth:int,LineStyle.LineInWidth:int,LineStyle.LineDistance:int,InnerLineWidth:int,OuterLineWidth:int,LineDistance:int
+.uno:LineTo	id	MouseEndX:int,MouseEndY:int
+.uno:LineToolbox	id	
+.uno:LineTransparence	wcid	LineTransparence:int
+.uno:LineUpSel	w	
+.uno:LineWidth	wcid	Width:float,LineWidth:int
+.uno:Line_Diagonal	wcid	Line_Diagonal:bool
+.uno:LinkDialog	w	
+.uno:ListBox	wcid	ListBox:bool
+.uno:ListStyle	id	ListStyle:string
+.uno:LoadAccel	wcidm	FileName:string
+.uno:LoadEvents	wcidm	FileName:string
+.uno:LoadMenu	wcidm	FileName:string
+.uno:LoadStatusBar	wcidm	FileName:string
+.uno:LoadStyles	w	FileName:string,Flags:int
+.uno:LoadSymbols	m	
+.uno:LoadToolBox	wcidm	
+.uno:MacroDialog	wcidm	
+.uno:MacroManager	wcidm	
+.uno:MacroOrganizer	wcidm	TabId:int,CurrentDocument:bool
+.uno:MacroRecorder	wcidm	MacroRecorder:bool
+.uno:MacroRecordingFloat	wcidm	MacroRecordingFloat:bool
+.uno:MacroSignature	wcidm	MacroSignature:int
+.uno:MailExportFinished	w	
+.uno:MailMergeCreateDocuments	w	
+.uno:MailMergeCurrentEntry	w	
+.uno:MailMergeEmailDocuments	w	
+.uno:MailMergeFirstEntry	w	
+.uno:MailMergeLastEntry	w	
+.uno:MailMergeNextEntry	w	
+.uno:MailMergePrevEntry	w	
+.uno:MailMergePrintDocuments	w	
+.uno:MailMergeSaveDocuments	w	
+.uno:MailMergeWizard	w	
+.uno:ManageLinks	id	
+.uno:ManageXMLSource	c	DbName:string
+.uno:MarkDependents	c	
+.uno:MarkPrecedents	c	
+.uno:Marks	w	Marks:bool
+.uno:MasterLayouts	id	
+.uno:MasterPage	id	Isactive:bool
+.uno:MasterSlidesPanel	i	MasterSlidesPanel:bool
+.uno:MeasureAttributes	wcid	
+.uno:MeasureLine	wcid	MeasureLine:bool
+.uno:Menubar	wcidm	Menubar:bool
+.uno:Merge	id	
+.uno:MergeCells	c	MoveContents:bool
+.uno:MergeCells	wid	
+.uno:MergeDialog	w	
+.uno:MergeDocuments	wc	URL:string,Version:int
+.uno:MergeTable	w	
+.uno:MetricUnit	wcid	MetricUnit:int
+.uno:Mirror	c	
+.uno:Mirror	id	MirrorVert:bool
+.uno:MirrorGraphicOnEvenPages	w	
+.uno:MirrorHorz	id	
+.uno:MirrorOnEvenPages	w	
+.uno:MirrorVert	id	
+.uno:Modified	wcidm	Modified:bool
+.uno:ModifyField	id	
+.uno:ModifyLayer	id	LayerName:string,IsVisible:bool,IsLocked:bool,IsPrintable:bool
+.uno:ModifyPage	i	PageName:string,WhatLayout:int,IsPageBack:bool,IsPageObj:bool
+.uno:ModifyPresentationObject	id	
+.uno:ModifyStatus	m	ModifyStatus:string
+.uno:MoreDictionaries	wcidm	
+.uno:Morphing	id	
+.uno:Move	c	DocName:string,Index:int,Copy:bool,UseCurrentDocument:bool,FromContextMenu:bool,ContextMenuIndex:int,MoveOrCopySheetDialog:bool
+.uno:MoveDown	w	
+.uno:MoveDownSubItems	w	
+.uno:MoveKeepInsertMode	c	Enable:bool
+.uno:MovePageDown	i	
+.uno:MovePageFirst	i	
+.uno:MovePageLast	i	
+.uno:MovePageUp	i	
+.uno:MoveShapeHandle	wcid	HandleNum:int
+.uno:MoveTo	id	MouseStartX:int,MouseStartY:int
+.uno:MoveUp	w	
+.uno:MoveUpSubItems	w	
+.uno:MovingAverageDialog	c	
+.uno:MultiplePagesPerRow	w	MultiplePagesPerRow:bool
+.uno:Name	c	Name:string,Index:int
+.uno:NameGroup	wid	
+.uno:NavElement	w	
+.uno:NavigateBack	w	
+.uno:NavigateForward	w	
+.uno:NavigationBar	wcid	NavigationBar:bool
+.uno:Navigator	wcidm	Navigator:bool
+.uno:NavigatorInit	id	NavigatorInit:bool
+.uno:NavigatorObject	id	NavigatorObject:string
+.uno:NavigatorPage	id	NavigatorPage:int
+.uno:NavigatorPageName	id	NavigatorPageName:string
+.uno:NavigatorSelectComment	wc	CommentId:int
+.uno:NavigatorState	id	NavigatorState:int
+.uno:NewDoc	wcidm	Region:string,Name:string
+.uno:NewGlobalDoc	w	FileName:string,TemplateName:string
+.uno:NewGlossary	w	Group:string,Name:string,ShortName:string
+.uno:NewHtmlDoc	w	FileName:string,TemplateName:string
+.uno:NewPresentation	wcidm	Frame:string,Hidden:bool
+.uno:NewRecord	wcid	
+.uno:NewRouting	id	NewRouting:bool
+.uno:NewSheetView	c	NewSheetView:bool
+.uno:NewStyle	wcid	Param:string,Family:int
+.uno:NewWindow	wcidm	
+.uno:NewXForms	wcidm	Frame:string,Hidden:bool
+.uno:NextAnnotation	id	
+.uno:NextError	m	
+.uno:NextMark	m	
+.uno:NextPage	id	
+.uno:NextRecord	wcid	
+.uno:NextTrackedChange	w	NextTrackedChange:int
+.uno:NoBreak	w	
+.uno:NormalMultiPaneGUI	id	NormalMultiPaneGUI:bool
+.uno:NormalViewMode	c	NormalViewMode:bool
+.uno:NoteText	c	NoteText:string
+.uno:NoteVisible	c	NoteVisible:bool
+.uno:Notebookbar	wcid	File:string
+.uno:NotesMasterPage	id	
+.uno:NotesMode	id	
+.uno:NumNewStartAt	w	NumNewStartAt:int
+.uno:NumRule	w	NumRule:string
+.uno:NumberFormat	wc	NumberFormat:string
+.uno:NumberFormatCurrency	c	NumberFormatCurrency:int
+.uno:NumberFormatCurrency	w	
+.uno:NumberFormatDate	wc	
+.uno:NumberFormatDecDecimals	c	
+.uno:NumberFormatDecimal	wc	
+.uno:NumberFormatIncDecimals	c	
+.uno:NumberFormatPercent	wc	
+.uno:NumberFormatScientific	wc	
+.uno:NumberFormatStandard	wc	
+.uno:NumberFormatThousands	c	
+.uno:NumberFormatTime	wc	
+.uno:NumberFormatType	c	NumberFormatType:int
+.uno:NumberFormatValue	c	NumberFormatValue:int
+.uno:NumberingStart	w	NumberingStart:bool
+.uno:NumericField	wcid	NumericField:bool
+.uno:ObjectAlignLeft	wcid	
+.uno:ObjectAlignRight	wcid	
+.uno:ObjectBackOne	wcid	
+.uno:ObjectForwardOne	wcid	
+.uno:ObjectHeight	c	ObjectHeight:int
+.uno:ObjectLeft	c	ObjectLeft:int
+.uno:ObjectMenue	wcidm	VerbID:int
+.uno:ObjectMirrorHorizontal	c	
+.uno:ObjectMirrorVertical	c	
+.uno:ObjectPosition	id	
+.uno:ObjectTitleDescription	wcid	
+.uno:ObjectTop	c	ObjectTop:int
+.uno:ObjectWidth	c	ObjectWidth:int
+.uno:Objects3DToolbox	id	
+.uno:OnlineAutoFormat	w	OnlineAutoFormat:bool
+.uno:Open	wcidm	URL:string,FilterName:string,OpenFlags:string,Password:string,FilterOptions:string,Version:int,Referer:string,SuggestedSaveAsDir:string,SuggestedSaveAsName:string
+.uno:OpenFromCalc	c	
+.uno:OpenFromWriter	w	
+.uno:OpenHyperlink	wcidm	URL:string,FilterName:string,OpenFlags:string,Password:string,FilterOptions:string,Version:int,Referer:string
+.uno:OpenHyperlinkOnCursor	wcid	
+.uno:OpenLocalURL	w	
+.uno:OpenReadOnly	wcid	OpenReadOnly:bool
+.uno:OpenRemote	wcidm	URL:string,FilterName:string,OpenFlags:string,Password:string,FilterOptions:string,Version:int,Referer:string,SuggestedSaveAsDir:string,SuggestedSaveAsName:string
+.uno:OpenSmartTagMenuOnCursor	w	
+.uno:OpenTemplate	wcidm	Region:string,Name:string
+.uno:OpenUrl	wcidm	OpenUrl:string
+.uno:OpenXMLFilterSettings	wcid	
+.uno:OptimizeTable	id	
+.uno:OptionsLocaleChanged	cid	OptionsLocaleChanged:bool
+.uno:OptionsSecurityDialog	wcidm	
+.uno:OptionsTreeDialog	wcidm	
+.uno:OrderCrit	wcid	
+.uno:Orientation	wc	isLandscape:bool
+.uno:OriginalSize	cid	
+.uno:Orphan	w	Orphan:int
+.uno:OutlineBullet	wid	Page:string
+.uno:OutlineCollapse	id	
+.uno:OutlineCollapseAll	id	
+.uno:OutlineDown	id	
+.uno:OutlineExpand	id	
+.uno:OutlineExpandAll	id	
+.uno:OutlineFont	wcid	OutlineFont:bool
+.uno:OutlineFormat	id	OutlineFormat:bool
+.uno:OutlineLeft	id	
+.uno:OutlineLevel	w	OutlineLevel:int
+.uno:OutlineLevelsShown	w	
+.uno:OutlineMode	id	
+.uno:OutlineRight	id	
+.uno:OutlineUp	id	
+.uno:OutputQualityBlackWhite	id	OutputQualityBlackWhite:bool
+.uno:OutputQualityColor	id	OutputQualityColor:bool
+.uno:OutputQualityContrast	id	OutputQualityContrast:bool
+.uno:OutputQualityGrayscale	id	OutputQualityGrayscale:bool
+.uno:Overline	wcid	Overline:struct,Overline.LineStyle:int,Overline.HasColor:bool,Overline.Color:int
+.uno:PageAreaDialog	w	
+.uno:PageColumnDialog	w	
+.uno:PageColumnType	w	PageColumnType:int
+.uno:PageDialog	w	
+.uno:PageDown	w	
+.uno:PageDownSel	w	
+.uno:PageFormatDialog	c	
+.uno:PageLRMargin	wid	Page:struct,Page.Left:int,Page.Right:int
+.uno:PageMargin	id	PageLeft:int,PageRight:int,PageTop:int,PageBottom:int,ScaleObjects:bool
+.uno:PageMode	id	IsActive:bool,WhatKind:int
+.uno:PageNumber	w	PageNumber:int
+.uno:PageNumberWizard	w	
+.uno:PageOffsetDialog	w	nOffset:int
+.uno:PagePaperBin	w	PagePaperBin:int
+.uno:PageSettingDialog	w	
+.uno:PageSetup	id	
+.uno:PageSize	id	PageWidth:int,PageHeight:int,ScaleObjects:bool
+.uno:PageStatus	id	PageStatus:string
+.uno:PageStyle	c	PageStyle:string
+.uno:PageStyleApply	w	
+.uno:PageStyleName	w	PageStyleName:string
+.uno:PageULMargin	wid	Page:struct,Page.Upper:int,Page.Lower:int
+.uno:PageUp	w	
+.uno:PageUpSel	w	
+.uno:Pagebreak	w	Pagebreak:int
+.uno:PagebreakMode	c	PagebreakMode:bool
+.uno:PagesPerRow	i	PagesPerRow:int
+.uno:PairKerning	wcid	PairKerning:bool
+.uno:ParaKeepTogether	w	ParaKeepTogether:bool
+.uno:ParaLeftToRight	wcidm	ParaLeftToRight:bool
+.uno:ParaRightToLeft	wcidm	ParaRightToLeft:bool
+.uno:ParaSplit	w	ParaSplit:bool
+.uno:ParaStyle	cid	ParaStyle:string
+.uno:ParagraphChangeState	w	FirstLineIndent:string,LeftParaIndent:string,RightParaIndent:string
+.uno:ParagraphClassificationDialog	w	
+.uno:ParagraphDialog	wcid	
+.uno:ParaspaceDecrease	wcid	
+.uno:ParaspaceIncrease	wcid	
+.uno:Paste	wcidm	AnchorType:int,IgnoreComments:bool,SkipDetection:bool
+.uno:PasteAsLink	c	
+.uno:PasteColumnsBefore	w	
+.uno:PasteNestedTable	w	
+.uno:PasteObject	m	
+.uno:PasteOnlyFormula	c	
+.uno:PasteOnlyText	c	
+.uno:PasteOnlyValue	c	
+.uno:PasteRowsBefore	w	
+.uno:PasteSlide	id	
+.uno:PasteSpecial	wcid	Format:int
+.uno:PasteTextImportDialog	c	
+.uno:PasteTransposed	c	
+.uno:PasteUnformatted	wcid	
+.uno:PatternField	wcid	PatternField:bool
+.uno:PhotoAlbumDialog	id	
+.uno:PickThrough	id	PickThrough:bool
+.uno:Pie	wcid	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:Pie_Unfilled	id	CenterX:int,CenterY:int,AxisX:int,AxisY:int,StartAngle:int,EndAngle:int
+.uno:Polygon	wcid	Polygon:bool
+.uno:Polygon_Diagonal	wcid	Polygon_Diagonal:bool
+.uno:Polygon_Diagonal_Unfilled	wcid	Polygon_Diagonal_Unfilled:bool
+.uno:Polygon_Unfilled	wcid	Polygon_Unfilled:bool
+.uno:Position	id	Position:struct,Position.X:int,Position.Y:int
+.uno:PrepareMailExport	w	On:bool
+.uno:Presentation	id	StartingSlide:int
+.uno:PresentationCurrentSlide	id	
+.uno:PresentationDialog	id	
+.uno:PresentationEnd	i	
+.uno:PresentationLayout	id	
+.uno:PresentationMinimizer	id	
+.uno:PrevError	m	
+.uno:PrevMark	m	
+.uno:PrevRecord	wcid	
+.uno:PreviewState	id	PreviewState:int
+.uno:PreviewZoom	w	PreviewZoom:int
+.uno:PreviousAnnotation	id	
+.uno:PreviousPage	id	
+.uno:PreviousTrackedChange	w	
+.uno:Print	wcidm	PrinterName:string,FileName:string,Copies:int,RangeText:string,Selection:bool,Asynchron:bool,Collate:bool,Silent:bool
+.uno:PrintDefault	wcidm	
+.uno:PrintLayout	w	PrintLayout:bool
+.uno:PrintOut	wcidm	copies:int,silent:bool
+.uno:PrintPagePreview	w	
+.uno:PrintPreview	wc	PrintPreview:bool
+.uno:Printer	wcidm	Printer:string
+.uno:PrinterSetup	wcidm	PrinterName:string
+.uno:PromoteComment	w	Id:string
+.uno:Protect	c	Protect:bool
+.uno:Protect	w	
+.uno:ProtectBookmarks	w	ProtectBookmarks:bool
+.uno:ProtectFields	w	ProtectFields:bool
+.uno:ProtectPos	wcid	ProtectPos:bool
+.uno:ProtectSize	wcid	ProtectSize:bool
+.uno:ProtectTraceChangeMode	c	
+.uno:ProtectTraceChangeMode	w	ProtectTraceChangeMode:bool
+.uno:Protection	c	
+.uno:Pushbutton	wcid	Pushbutton:bool
+.uno:PutCell	c	Column:int,Row:int,Table:int,Text:string
+.uno:QuestionAnswers	wcidm	
+.uno:QuickEdit	id	QuickEdit:bool
+.uno:QuickFind	wcidm	QuickFind:bool
+.uno:Quit	wcidm	
+.uno:RadioButton	wcid	RadioButton:bool
+.uno:RandomNumberGeneratorDialog	c	
+.uno:ReImportAfterLoad	c	
+.uno:ReadOnly	wcidm	ReadOnly:bool
+.uno:ReadOnlyDoc	wcidm	Editable:bool
+.uno:RecSave	wcid	
+.uno:RecSearch	wcid	
+.uno:RecUndo	wcid	
+.uno:RecalcPivotTable	c	
+.uno:RecheckDocument	w	
+.uno:RecordTrackedChangesMenu	w	
+.uno:Rect	wcid	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int,FillTransparence:int,FillColor:string,LineStyle:int,IsSticky:bool,ShapeName:string
+.uno:Rect_Rounded	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:Rect_Rounded_Unfilled	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:Rect_Unfilled	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:RectangleToolbox	id	
+.uno:RedactDoc	wcidm	URL:string,FilterName:string
+.uno:RedactedExportToolbox	id	
+.uno:RedlineRenderMode	w	RedlineRenderMode:bool
+.uno:Redo	wcidm	Redo:int,Repair:bool
+.uno:RedrawAutomatic	m	RedrawAutomatic:bool
+.uno:Refresh	wcid	
+.uno:RefreshArrows	c	
+.uno:RefreshFormControl	wcid	
+.uno:RefreshView	wc	
+.uno:RegenerateDiagram	wcid	
+.uno:RegisterTrue	w	RegisterTrue:bool
+.uno:RegressionDialog	c	
+.uno:RehearseTimings	i	
+.uno:ReinstateAllTrackedChanges	w	
+.uno:ReinstateTrackedChange	w	ReinstateTrackedChange:int
+.uno:ReinstateTrackedChangeToNext	w	ReinstateTrackedChangeToNext:int
+.uno:RejectAllTrackedChanges	w	
+.uno:RejectTrackedChange	w	RejectTrackedChange:int
+.uno:RejectTrackedChangeToNext	w	
+.uno:Reload	wcidm	
+.uno:Remote	id	
+.uno:Remove	c	Index:int
+.uno:RemoveBullets	w	
+.uno:RemoveDirectCharFormats	w	
+.uno:RemoveFilterSort	wcid	
+.uno:RemoveHyperlink	wcid	PositionX:int,PositionY:int
+.uno:RemoveSheetView	c	RemoveSheetView:bool
+.uno:RemoveTableOf	w	
+.uno:RemoveTextBox	w	
+.uno:RenameLayer	id	
+.uno:RenameMasterPage	id	
+.uno:RenameObject	c	
+.uno:RenamePage	id	Name:string
+.uno:RenamePageQuick	id	
+.uno:RenameTable	c	Name:string
+.uno:Repaginate	w	
+.uno:Repaint	c	
+.uno:Repeat	wcidm	
+.uno:RepeatSearch	c	
+.uno:RepeatSearch	w	Quiet:bool
+.uno:Replace	c	SearchString:string,ReplaceString:string
+.uno:ReplaceAll	c	SearchString:string,ReplaceString:string
+.uno:ReplaceSet	w	
+.uno:ReplyComment	w	Id:string,Text:string,Html:string
+.uno:ReplyToAnnotation	id	Id:string,Text:string,Html:string
+.uno:ResetAttributes	wc	
+.uno:ResetPrintZoom	c	
+.uno:ResetTableProtection	w	
+.uno:ResolveComment	w	Id:string
+.uno:ResolveCommentThread	w	Id:string
+.uno:RestoreEditingView	wid	
+.uno:ReverseOrder	id	
+.uno:RightPara	wcid	RightPara:bool
+.uno:Rotate180	w	
+.uno:RotateLeft	w	
+.uno:RotateReset	w	
+.uno:RotateRight	w	
+.uno:RowColSelCount	c	RowColSelCount:string
+.uno:RowHeight	c	RowHeight:int,Row:int
+.uno:RowOperations	c	
+.uno:RowSplit	w	RowSplit:bool
+.uno:RubyDialog	wcidm	RubyDialog:bool
+.uno:Ruler	w	Ruler:bool
+.uno:RulerBorders	w	RulerBorders:struct,RulerBorders.Columns:int,RulerBorders.Left:int,RulerBorders.Right:int,RulerBorders.Actual:int,RulerBorders.Orthogonal:bool,RulerBorders.Table:bool
+.uno:RulerBordersVertical	w	RulerBordersVertical:struct,RulerBordersVertical.Columns:int,RulerBordersVertical.Left:int,RulerBordersVertical.Right:int,RulerBordersVertical.Actual:int,RulerBordersVertical.Orthogonal:bool,RulerBordersVertical.Table:bool
+.uno:RulerChangeState	w	Margin1:string,Margin2:string
+.uno:RulerNullOffset	id	RulerNullOffset:struct,RulerNullOffset.X:int,RulerNullOffset.Y:int
+.uno:RulerObject	id	RulerObject:struct,RulerObject.StartX:int,RulerObject.StartY:int,RulerObject.EndX:int,RulerObject.EndY:int,RulerObject.Limited:bool
+.uno:RulerPagePos	wid	RulerPagePos:struct,RulerPagePos.XPos:int,RulerPagePos.YPos:int,RulerPagePos.Width:int,RulerPagePos.Height:int
+.uno:RulerRows	w	RulerRows:struct,RulerRows.Columns:int,RulerRows.Left:int,RulerRows.Right:int,RulerRows.Actual:int,RulerRows.Orthogonal:bool,RulerRows.Table:bool
+.uno:RulerRowsVertical	w	RulerRowsVertical:struct,RulerRowsVertical.Columns:int,RulerRowsVertical.Left:int,RulerRowsVertical.Right:int,RulerRowsVertical.Actual:int,RulerRowsVertical.Orthogonal:bool,RulerRowsVertical.Table:bool
+.uno:RunMacro	wcidm	
+.uno:SafeMode	wcidm	
+.uno:SamplingDialog	c	
+.uno:Save	wcidm	VersionComment:string,Author:string,DontTerminateEdit:bool,NoFileSync:bool
+.uno:SaveACopy	wcidm	URL:string,FilterName:string,Overwrite:bool,FilterOptions:string,SaveACopy:bool
+.uno:SaveAll	wcidm	
+.uno:SaveAs	wcidm	URL:string,FilterName:string,Password:string,PasswordInteraction:bool,FilterOptions:string,VersionComment:string,VersionAuthor:string,Overwrite:bool,Unpacked:bool,SaveTo:bool,NoFileSync:bool,NoThumbnail:bool
+.uno:SaveAsRemote	wcidm	URL:string,FilterName:string,Password:string,PasswordInteraction:bool,FilterOptions:string,VersionComment:string,VersionAuthor:string,Overwrite:bool,Unpacked:bool,SaveTo:bool
+.uno:SaveAsTemplate	wcidm	TemplateRegion:string,TemplateName:string
+.uno:SaveBackground	id	
+.uno:SaveFormula	m	
+.uno:SaveGraphic	wcid	
+.uno:SaveSymbols	m	
+.uno:Saved	wcidm	Saved:bool
+.uno:SbaBrwInsert	c	
+.uno:SbaImport	c	Query:string,Target:string
+.uno:SbaInsert	w	
+.uno:SbaInsertField	w	
+.uno:SbaMerge	w	
+.uno:Scale	c	
+.uno:Scale	id	Scale:string
+.uno:Scan	id	
+.uno:ScenarioManager	c	Name:string,Comment:string
+.uno:ScriptOrganizer	wcidm	ScriptOrganizer:struct,ScriptOrganizer.Language:string
+.uno:ScrollBar	wcid	ScrollBar:bool
+.uno:ScrollBodyPageDown	id	
+.uno:ScrollNavigation	w	ScrollNavigation:bool
+.uno:ScrollToNext	w	
+.uno:ScrollToPrevious	w	
+.uno:Search	c	SearchString:string
+.uno:SearchAll	c	SearchString:string
+.uno:SearchDialog	wcidm	SearchDialog:bool
+.uno:SearchOff	wid	SearchItem:struct,SearchItem.StyleFamily:int,SearchItem.CellType:int,SearchItem.RowDirection:bool,SearchItem.AllTables:bool,SearchItem.SearchFiltered:bool,SearchItem.Backward:bool,SearchItem.Pattern:bool,SearchItem.Content:bool,SearchItem.AsianOptions:bool,SearchItem.AlgorithmType:int,SearchItem.SearchFlags:int,SearchItem.SearchString:string,SearchItem.ReplaceString:string,SearchItem.Locale:int,SearchItem.ChangedChars:int,SearchItem.DeletedChars:int,SearchItem.InsertedChars:int,SearchItem.TransliterateFlags:int,SearchItem.Command:int,SearchItem.SearchStartPointX:int,SearchItem.SearchStartPointY:int,SearchItem.SearchFormatted:bool,SearchItem.AlgorithmType2:int
+.uno:SearchOn	wid	SearchItem:struct,SearchItem.StyleFamily:int,SearchItem.CellType:int,SearchItem.RowDirection:bool,SearchItem.AllTables:bool,SearchItem.SearchFiltered:bool,SearchItem.Backward:bool,SearchItem.Pattern:bool,SearchItem.Content:bool,SearchItem.AsianOptions:bool,SearchItem.AlgorithmType:int,SearchItem.SearchFlags:int,SearchItem.SearchString:string,SearchItem.ReplaceString:string,SearchItem.Locale:int,SearchItem.ChangedChars:int,SearchItem.DeletedChars:int,SearchItem.InsertedChars:int,SearchItem.TransliterateFlags:int,SearchItem.Command:int,SearchItem.SearchStartPointX:int,SearchItem.SearchStartPointY:int,SearchItem.SearchFormatted:bool,SearchItem.AlgorithmType2:int
+.uno:SearchOptions	cid	SearchOptions:int
+.uno:SearchProperties	wcid	SearchProperties:struct,SearchProperties.StyleFamily:int,SearchProperties.CellType:int,SearchProperties.RowDirection:bool,SearchProperties.AllTables:bool,SearchProperties.SearchFiltered:bool,SearchProperties.Backward:bool,SearchProperties.Pattern:bool,SearchProperties.Content:bool,SearchProperties.AsianOptions:bool,SearchProperties.AlgorithmType:int,SearchProperties.SearchFlags:int,SearchProperties.SearchString:string,SearchProperties.ReplaceString:string,SearchProperties.Locale:int,SearchProperties.ChangedChars:int,SearchProperties.DeletedChars:int,SearchProperties.InsertedChars:int,SearchProperties.TransliterateFlags:int,SearchProperties.Command:int,SearchProperties.SearchStartPointX:int,SearchProperties.SearchStartPointY:int,SearchProperties.SearchFormatted:bool,SearchProperties.AlgorithmType2:int
+.uno:SearchResultsDialog	c	Visible:bool
+.uno:SearchSet	w	
+.uno:SectionBoundaries	w	SectionBoundaries:bool
+.uno:Select	m	
+.uno:SelectAll	wcid	
+.uno:SelectArea	c	
+.uno:SelectArrayFormula	c	
+.uno:SelectBackground	id	FileName:string,FilterName:string,AsLink:bool,Style:string
+.uno:SelectColumn	c	Col:int,Modifier:int
+.uno:SelectDB	c	DbName:string
+.uno:SelectData	c	
+.uno:SelectGradient	id	Name:string
+.uno:SelectHatch	id	Name:string
+.uno:SelectOLE	c	
+.uno:SelectObject	wcid	SelectObject:bool
+.uno:SelectRow	c	Row:int,Modifier:int
+.uno:SelectScenario	c	Name:string
+.uno:SelectSentence	w	
+.uno:SelectSheetView	c	SelectSheetView:bool
+.uno:SelectTable	wid	
+.uno:SelectTables	c	
+.uno:SelectText	w	
+.uno:SelectTextMode	w	SelectTextMode:bool
+.uno:SelectUnprotectedCells	c	
+.uno:SelectVisibleColumns	c	
+.uno:SelectVisibleRows	c	
+.uno:SelectWord	w	
+.uno:SelectionCycle	w	
+.uno:SelectionMode	w	SelectionMode:int
+.uno:SelectionModeBlock	w	SelectionModeBlock:bool
+.uno:SelectionModeDefault	w	SelectionModeDefault:bool
+.uno:SendAbstractToStarImpress	w	
+.uno:SendFax	w	
+.uno:SendFeedback	wcidm	
+.uno:SendMail	wcidm	Recipient:string,Subject:string,MailText:string,Priority:int
+.uno:SendMailChildWindow	w	
+.uno:SendMailDocAsFormat	wcidm	Recipient:string,Subject:string,MailText:string,Priority:int,TypeName:string
+.uno:SendMailDocAsMS	wcidm	Recipient:string,Subject:string,MailText:string,Priority:int
+.uno:SendMailDocAsOOo	wcidm	Recipient:string,Subject:string,MailText:string,Priority:int
+.uno:SendMailDocAsPDF	wcidm	Recipient:string,Subject:string,MailText:string,Priority:int
+.uno:SendOutlineToClipboard	w	
+.uno:SendOutlineToImpress	id	RtfOutline:string
+.uno:SendOutlineToStarImpress	w	
+.uno:SendToBack	wcid	
+.uno:SendViaBluetooth	wcidm	
+.uno:SetActGlossaryGroup	w	Group:string
+.uno:SetAnchorAtChar	w	
+.uno:SetAnchorToCell	c	
+.uno:SetAnchorToCellResize	c	
+.uno:SetAnchorToChar	w	
+.uno:SetAnchorToFrame	w	
+.uno:SetAnchorToPage	wc	
+.uno:SetAnchorToPara	w	
+.uno:SetBorderStyle	wcid	OuterBorder:struct,OuterBorder.LeftBorder:int,OuterBorder.RightBorder:int,OuterBorder.TopBorder:int,OuterBorder.BottomBorder:int,InnerBorder:struct,InnerBorder.Horizontal:int,InnerBorder.Vertical:int,InnerBorder.Flags:int,InnerBorder.ValidFlags:int,InnerBorder.DefaultDistance:int
+.uno:SetBullet	wid	BulletChar:string,BulletFont:string,BulletIndex:int
+.uno:SetColumnWidth	w	
+.uno:SetDefault	id	
+.uno:SetDocumentProperties	wcidm	Properties:struct,Properties.UseUserData:bool,Properties.DeleteUserData:bool,Properties.Title:string,Properties.Subject:string,Properties.KeyWords:string,Properties.Description:string,Properties.AutoReload:bool,Properties.AutoReloadTime:int,Properties.AutoReloadURL:string,Properties.AutoReloadFrame:string,UpdatedProperties:string,FileSize:string
+.uno:SetDropCapCharStyleName	w	CharStyleName:string
+.uno:SetDropCapText	w	DropCapText:string
+.uno:SetExtSelection	w	
+.uno:SetFillColor	id	Red:int,Green:int,Blue:int
+.uno:SetFillStyle	id	Style:int
+.uno:SetHyperlink	wcid	Hyperlink:struct,Hyperlink.Text:string,Hyperlink.URL:string,Hyperlink.Target:string,Hyperlink.Name:string,Hyperlink.Type:int,Hyperlink.ReplacementText:string
+.uno:SetHyphenZone	w	SetHyphenZone:struct,SetHyphenZone.Hyphen:bool,SetHyphenZone.MinLead:int,SetHyphenZone.MinTrail:int,SetHyphenZone.MaxHyphens:int,SetHyphenZone.MinWordLength:int,SetHyphenZone.HyphenZone:int,SetHyphenZone.HyphenZoneAlways:int,SetHyphenZone.HyphenZoneColumn:int,SetHyphenZone.HyphenZonePage:int,SetHyphenZone.HyphenZoneSpread:int,SetHyphenZone.HyphenKeep:bool,SetHyphenZone.HyphenKeepType:int,SetHyphenZone.HyphenKeepLine:bool,SetHyphenZone.MinLead:int
+.uno:SetInputMode	c	
+.uno:SetLayer	id	
+.uno:SetLineStyle	id	Style:int
+.uno:SetLineWidth	id	Width:int
+.uno:SetLongLeftRightMargin	wid	SetLongLeftRightMargin:struct,SetLongLeftRightMargin.Left:int,SetLongLeftRightMargin.Right:int
+.uno:SetLongTopBottomMargin	wid	Space:struct,Space.Upper:int,Space.Lower:int
+.uno:SetMinimalColumnWidth	wid	
+.uno:SetMinimalRowHeight	wid	
+.uno:SetMultiSelection	w	
+.uno:SetNumber	wid	SetNumber:int
+.uno:SetObjectToBackground	wc	
+.uno:SetObjectToForeground	wc	
+.uno:SetOptimalColumnWidth	c	aExtraWidth:int,Column:int
+.uno:SetOptimalColumnWidth	wid	
+.uno:SetOptimalColumnWidthDirect	c	
+.uno:SetOptimalRowHeight	c	aExtraHeight:int
+.uno:SetOptimalRowHeight	wid	
+.uno:SetOptions	wcidm	
+.uno:SetOutline	w	SetOutline:int
+.uno:SetPageMaxSize	w	Size:struct,Size.Width:int,Size.Height:int
+.uno:SetPaperSize	m	
+.uno:SetReminder	w	
+.uno:SetRowHeight	w	
+.uno:SetSnapItem	id	SetSnapItem:string
+.uno:SetTabBgColor	c	TabBgColor:struct,TabBgColor.Color:int,TabBgColor.ComplexColorJSON:string
+.uno:SetTrackedChangesInText	w	
+.uno:SetTrackedDeletionsInMargin	w	
+.uno:SetTrackedInsertionsInMargin	w	
+.uno:ShadowBlur	cid	ShadowBlur:int
+.uno:ShadowCursor	w	ShadowCursor:bool
+.uno:Shadowed	wcid	Shadowed:bool
+.uno:ShareDocument	c	
+.uno:Shear	id	Shear:bool
+.uno:SheetRightToLeft	c	RightToLeft:bool
+.uno:Shell3D	id	Shell3D:bool
+.uno:ShiftBackspace	w	
+.uno:Show	c	aTableName:string
+.uno:ShowAllNotes	c	
+.uno:ShowAnnotations	wcid	
+.uno:ShowBookview	w	ShowBookview:bool
+.uno:ShowBoundaries	w	ShowBoundaries:bool
+.uno:ShowChanges	c	
+.uno:ShowChangesInMargin	w	
+.uno:ShowColumn	c	
+.uno:ShowCredits	wcidm	
+.uno:ShowDataNavigator	wcid	
+.uno:ShowDependents	c	
+.uno:ShowDetail	c	
+.uno:ShowErrors	c	
+.uno:ShowFmExplorer	wcid	ShowFmExplorer:bool
+.uno:ShowGraphics	w	ShowGraphics:bool
+.uno:ShowHiddenParagraphs	w	ShowHiddenParagraphs:bool
+.uno:ShowInlineTooltips	w	
+.uno:ShowInvalid	c	
+.uno:ShowLicense	wcidm	
+.uno:ShowMultiplePages	w	Columns:int,Rows:int
+.uno:ShowNextLevel	id	
+.uno:ShowNote	c	ShowNote:bool
+.uno:ShowOutlineContentVisibilityButton	w	
+.uno:ShowPopups	wcidm	ShowPopups:bool
+.uno:ShowPrecedents	c	
+.uno:ShowProperties	wcid	ShowProperties:bool
+.uno:ShowPropertyBrowser	wcid	
+.uno:ShowResolvedAnnotations	w	
+.uno:ShowRow	c	
+.uno:ShowRuler	id	ShowRuler:bool
+.uno:ShowSinglePage	w	
+.uno:ShowSlide	i	
+.uno:ShowStyle	wcid	Param:string,Family:int
+.uno:ShowTrackedChanges	w	ShowTrackedChanges:bool
+.uno:ShowTrackedChangesMenu	w	
+.uno:ShowTwoPages	w	
+.uno:ShowWhitespace	w	ShowWhitespace:bool
+.uno:Shrink	wcid	
+.uno:Sidebar	wcidm	Sidebar:bool
+.uno:SidebarDeck	wcidm	SidebarDeck:string,SidebarDeckToggle:bool
+.uno:SignPDF	wcidm	URL:string,FilterName:string,OpenFlags:string,Password:string,FilterOptions:string,Version:int,Referer:string,SuggestedSaveAsDir:string,SuggestedSaveAsName:string
+.uno:SignSignatureLine	wc	
+.uno:Signature	wcidm	SignatureCert:string,SignatureKey:string,SignatureTime:string,SignatureValue:string
+.uno:SimpleReferenz	c	
+.uno:SinglePagePerRow	w	SinglePagePerRow:bool
+.uno:Size	wid	Size:struct,Size.Width:int,Size.Height:int
+.uno:SlideChangeWindow	i	SlideChangeWindow:bool
+.uno:SlideMasterPage	id	
+.uno:SlideSorterMultiPaneGUI	id	SlideSorterMultiPaneGUI:bool
+.uno:SmallCaps	wid	SmallCaps:bool
+.uno:SnapBorder	id	SnapBorder:bool
+.uno:SnapFrame	id	SnapFrame:bool
+.uno:SnapPoints	id	SnapPoints:bool
+.uno:SoftEdgeRadius	wcid	SoftEdgeRadius:int
+.uno:SolidCreate	id	SolidCreate:bool
+.uno:SolverDialog	c	
+.uno:SortAscending	c	
+.uno:SortDescending	c	
+.uno:SortDialog	w	
+.uno:SortDown	wcid	
+.uno:Sortup	wcid	
+.uno:SpacePara1	wcid	SpacePara1:bool
+.uno:SpacePara115	w	SpacePara115:bool
+.uno:SpacePara15	wcid	SpacePara15:bool
+.uno:SpacePara2	wcid	SpacePara2:bool
+.uno:Spacing	wcid	Spacing:int
+.uno:SpellCheckApplySuggestion	wcid	ApplyRule:string
+.uno:SpellCheckIgnore	w	Type:string
+.uno:SpellCheckIgnoreAll	wcid	Type:string
+.uno:SpellCheckerChanged	w	
+.uno:SpellDialog	cid	SpellDialog:bool
+.uno:SpellOnline	wcid	Enable:bool
+.uno:SpellingAndGrammarDialog	w	SpellingAndGrammarDialog:bool
+.uno:Sphere	id	Sphere:bool
+.uno:SpinButton	wcid	SpinButton:bool
+.uno:SplitCell	c	
+.uno:SplitCell	wid	Amount:int,Horizontal:bool,Proportional:bool
+.uno:SplitTable	w	Type:int
+.uno:SplitWindow	c	
+.uno:SpotlightCharStyles	w	SpotlightCharStyles:bool
+.uno:SpotlightParaStyles	w	SpotlightParaStyles:bool
+.uno:Square	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:Square_Rounded	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:Square_Rounded_Unfilled	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:Square_Unfilled	id	MouseStartX:int,MouseStartY:int,MouseEndX:int,MouseEndY:int
+.uno:StandardTextAttributes	c	
+.uno:StarShapes	wcid	StarShapes:string
+.uno:StartAutoCorrect	w	
+.uno:StartFormula	c	
+.uno:StartOfDocumentSel	w	
+.uno:StartOfLineSel	w	
+.uno:StartOfParaSel	w	
+.uno:StartPara	wcid	StartPara:bool
+.uno:State3D	id	State3D:int
+.uno:StateAccessibilityCheck	w	StateAccessibilityCheck:int
+.uno:StateBookmark	w	
+.uno:StatePageNumber	w	StatePageNumber:string
+.uno:StateWordCount	w	StateWordCount:string
+.uno:StateZoom	w	
+.uno:StatusBarFunc	c	StatusBarFunc:int
+.uno:StatusBarVisible	wcidm	StatusBarVisible:bool
+.uno:StatusDocPos	c	StatusDocPos:string
+.uno:StatusFunction	c	StatusFunction:string
+.uno:StatusInputLine	c	
+.uno:StatusPageStyle	c	StatusPageStyle:string
+.uno:StatusScale	c	
+.uno:StatusSelectionMode	c	StatusSelectionMode:int
+.uno:StatusSelectionModeExp	c	StatusSelectionModeExp:int
+.uno:StatusSelectionModeExt	c	StatusSelectionModeExt:int
+.uno:StatusSelectionModeNorm	c	StatusSelectionModeNorm:int
+.uno:StopRecording	wcidm	DontRecord:bool
+.uno:Strikeout	wcid	Strikeout:struct,Strikeout.Kind:int
+.uno:StyleApply	wcid	Template:string,Family:int,FamilyName:string,Style:string
+.uno:StyleEndPreview	c	
+.uno:StyleNewByExample	wcid	Param:string,Family:int
+.uno:StylePreview	c	ParamName:string,FamilyType:int
+.uno:StyleUpdateByExample	wcid	Param:string,Family:int
+.uno:StyleWatercanMode	w	Param:string,Family:int
+.uno:StyleWatercanMode	wcid	StyleWatercanMode:bool
+.uno:SubScript	wcid	SubScript:bool
+.uno:Substract	id	
+.uno:SummaryPage	id	
+.uno:SuperScript	wcid	SuperScript:bool
+.uno:SwBackspace	w	
+.uno:SwPageFooterItem	w	SwPageFooterItem:bool
+.uno:SwPageFooterLRMargin	w	SwPageFooterLRMargin:struct,SwPageFooterLRMargin.Left:int,SwPageFooterLRMargin.Right:int
+.uno:SwPageFooterLayout	w	SwPageFooterLayout:int
+.uno:SwPageFooterSpacing	w	SwPageFooterSpacing:struct,SwPageFooterSpacing.Upper:int,SwPageFooterSpacing.Lower:int
+.uno:SwPageHeaderItem	w	SwPageHeaderItem:bool
+.uno:SwPageHeaderLRMargin	w	SwPageHeaderLRMargin:struct,SwPageHeaderLRMargin.Left:int,SwPageHeaderLRMargin.Right:int
+.uno:SwPageHeaderLayout	w	SwPageHeaderLayout:int
+.uno:SwPageHeaderSpacing	w	SwPageHeaderSpacing:struct,SwPageHeaderSpacing.Upper:int,SwPageHeaderSpacing.Lower:int
+.uno:SwitchControlDesignMode	wcid	SwitchControlDesignMode:bool
+.uno:SwitchLayer	id	WhatLayer:int
+.uno:SwitchPage	id	WhatPage:int,WhatKind:int
+.uno:SwitchPointEdit	id	
+.uno:SwitchToNextSheetView	c	SwitchToNextSheetView:bool
+.uno:SwitchToPreviousSheetView	c	SwitchToPreviousSheetView:bool
+.uno:SwitchViewShell	wcidm	SwitchViewShell:int
+.uno:SymbolCatalogue	m	
+.uno:SymbolShapes	wcid	SymbolShapes:string
+.uno:SynchronizeLabelsDlg	w	
+.uno:TTestDialog	c	
+.uno:TabBgColor	c	TabBgColor:struct,TabBgColor.Color:int,TabBgColor.ComplexColorJSON:string
+.uno:TabDialog	wcid	TabDialog:bool
+.uno:TableAlignment	w	TableLeftSpace:int,TableRightSpace:int
+.uno:TableBackground	w	TableBackground:struct,TableBackground.Transparent:bool,TableBackground.BackColor:int,TableBackground.URL:string,TableBackground.Filtername:string,TableBackground.Position:int
+.uno:TableBoundaries	w	TableBoundaries:bool
+.uno:TableCellBackgroundColor	w	TableCellBackgroundColor:struct,TableCellBackgroundColor.Color:int,TableCellBackgroundColor.ComplexColorJSON:string
+.uno:TableChangeCurrentBorderPosition	wid	BorderType:string,Index:int,Offset:int
+.uno:TableColumWidth	w	TableColumWidth:int
+.uno:TableDeselectAll	c	
+.uno:TableDesign	id	
+.uno:TableDialog	wid	
+.uno:TableEvents	c	
+.uno:TableModeFix	w	
+.uno:TableModeFixProp	w	
+.uno:TableModeVariable	w	
+.uno:TableNumberFormatDialog	w	
+.uno:TableNumberRecognition	w	TableNumberRecognition:bool
+.uno:TableOperation	c	
+.uno:TableOperationDialog	c	
+.uno:TableRowBackground	w	TableRowBackground:struct,TableRowBackground.Transparent:bool,TableRowBackground.BackColor:int,TableRowBackground.URL:string,TableRowBackground.Filtername:string,TableRowBackground.Position:int
+.uno:TableRowHeight	w	TableRowHeight:int
+.uno:TableSelectAll	c	
+.uno:TableSort	wid	
+.uno:Tabstops	wid	Tabstops:struct,Tabstops.TabStops:string
+.uno:TabstopsVertical	w	TabstopsVertical:struct,TabstopsVertical.TabStops:string
+.uno:TemplateManager	wcidm	
+.uno:TerminateInplaceActivation	wcidm	
+.uno:Text	id	CreateDirectly:bool
+.uno:TextAttributes	id	IsAutoGrow:bool,IsCenter:bool,IsFitToSize:bool,LeftBorder:int,RightBorder:int,TopBorder:int,BottomBorder:int
+.uno:TextAttributes	wc	
+.uno:TextAutoFitToSize	id	TextAutoFitToSize:bool
+.uno:TextAutoGrowHeight	id	TextAutoGrowHeight:bool
+.uno:TextAutoGrowWidth	id	TextAutoGrowWidth:bool
+.uno:TextColumnsNumber	wcid	TextColumnsNumber:int
+.uno:TextColumnsSpacing	wcid	TextColumnsSpacing:int
+.uno:TextCombine	id	
+.uno:TextFitToSize	id	TextFitToSize:int
+.uno:TextFitToSizeTool	id	TextFitToSizeTool:bool
+.uno:TextFormField	w	FieldType:string,FieldCommand:string,FieldResult:string,Wrapper:string
+.uno:TextFormFields	w	FieldType:string,FieldCommandPrefix:string,Fields:string
+.uno:TextLeftDist	id	TextLeftDist:int
+.uno:TextLowerDist	id	TextLowerDist:int
+.uno:TextRTL	id	TextRTL:bool
+.uno:TextRightDist	id	TextRightDist:int
+.uno:TextStatus	m	TextStatus:string
+.uno:TextToColumns	c	
+.uno:TextToolbox	id	
+.uno:TextUpperDist	id	TextUpperDist:int
+.uno:TextWrap	w	
+.uno:Text_Marquee	wc	Text_Marquee:bool
+.uno:TextdirectionLeftToRight	wcid	TextdirectionLeftToRight:bool
+.uno:TextdirectionTopToBottom	wcid	TextdirectionTopToBottom:bool
+.uno:Textmode	m	Textmode:bool
+.uno:ThemeDialog	wcid	
+.uno:ThesaurusDialog	wcid	
+.uno:ThesaurusFromContext	wcid	WordReplace:string
+.uno:TimeField	wcid	TimeField:bool
+.uno:TipOfTheDay	wcidm	
+.uno:Title	wcidm	Title:string
+.uno:TitlePageDialog	w	
+.uno:ToggleAnchorType	c	
+.uno:ToggleControlFocus	wcid	
+.uno:ToggleFormula	c	ToggleFormula:bool
+.uno:ToggleLayerVisibility	id	ToggleLayerVisibility:bool
+.uno:ToggleMergeCells	c	MoveContents:bool
+.uno:ToggleObjectBezierMode	wcid	
+.uno:ToggleObjectLayer	w	
+.uno:ToggleObjectRotateMode	wcid	
+.uno:ToggleOutlineContentVisibility	w	
+.uno:ToggleRelative	c	
+.uno:ToggleSheetGrid	c	ToggleSheetGrid:bool
+.uno:ToggleTabBarVisibility	id	ToggleTabBarVisibility:bool
+.uno:ToolEdit	id	ToolEdit:bool
+.uno:ToolProtectionDocument	c	Protect:bool
+.uno:ToolbarLock	wcidm	ToolbarLock:bool
+.uno:ToolbarMode	wcidm	Mode:string
+.uno:TopBottomMargin	wcid	TopBottomMargin:struct,TopBottomMargin.TopMargin:int,TopBottomMargin.BottomMargin:int,TopBottomMargin.ContextMargin:bool,TopBottomMargin.TopRelMargin:int,TopBottomMargin.BottomRelMargin:int
+.uno:Torus	id	Torus:bool
+.uno:TraceChangeMode	c	TraceChangeMode:bool
+.uno:TrackChanges	w	TrackChanges:bool
+.uno:TrackChangesBar	w	TrackChangesBar:bool
+.uno:TrackChangesInAllViews	w	
+.uno:TrackChangesInThisView	w	
+.uno:TransformDialog	wcid	TransformPosX:int,TransformPosY:int,TransformWidth:int,TransformHeight:int,TransformRotationDeltaAngle:int,TransformRotationAngle:int,TransformRotationX:int,TransformRotationY:int
+.uno:TransformDocumentStructure	wid	DataJson:string
+.uno:TransformHeight	id	TransformHeight:int
+.uno:TransformPosX	id	TransformPosX:int
+.uno:TransformPosY	id	TransformPosY:int
+.uno:TransformRotationAngle	wid	TransformRotationAngle:int
+.uno:TransformRotationX	id	TransformRotationX:int
+.uno:TransformRotationY	id	TransformRotationY:int
+.uno:TransformWidth	id	TransformWidth:int
+.uno:Translate	w	TargetLang:string
+.uno:TwainSelect	wid	
+.uno:TwainTransfer	wid	
+.uno:UIPicker	wcidm	
+.uno:ULSpacing	wcid	ULSpacing:struct,ULSpacing.TopMargin:int,ULSpacing.BottomMargin:int,ULSpacing.ContextMargin:bool,ULSpacing.TopRelMargin:int,ULSpacing.BottomRelMargin:int
+.uno:Underline	wcid	Underline:struct,Underline.LineStyle:int,Underline.HasColor:bool,Underline.Color:int
+.uno:UnderlineDotted	wcid	UnderlineDotted:bool
+.uno:UnderlineDouble	wcid	UnderlineDouble:bool
+.uno:UnderlineNone	wcid	UnderlineNone:bool
+.uno:UnderlineSingle	wcid	UnderlineSingle:bool
+.uno:Undo	wcidm	Undo:int,Repair:bool
+.uno:UndoCount	wcidm	UndoCount:int
+.uno:UnfloatFrame	w	
+.uno:Ungroup	c	RowOrCol:string
+.uno:UngroupSparklines	c	
+.uno:UnhainFrames	w	
+.uno:UnicodeNotationToggle	wcidm	
+.uno:UnsetCellsReadOnly	w	
+.uno:UpdateAll	w	
+.uno:UpdateAllIndexes	w	
+.uno:UpdateAllLinks	w	
+.uno:UpdateBookmark	w	BookmarkNamePrefix:string,Bookmark:string
+.uno:UpdateBookmarks	w	BookmarkNamePrefix:string,Bookmarks:string
+.uno:UpdateChart	c	AllCharts:bool
+.uno:UpdateCharts	w	
+.uno:UpdateCurIndex	w	
+.uno:UpdateField	w	TypeName:string,NamePrefix:string,Field:string
+.uno:UpdateFields	w	TypeName:string,NamePrefix:string,Fields:string,NeverExpand:bool
+.uno:UpdateInputFields	w	
+.uno:UpdateSections	w	SectionNamePrefix:string,Sections:string
+.uno:UpdateSelectedField	w	
+.uno:UpdateTableLinks	c	
+.uno:UpdateTextFormField	w	FieldType:string,FieldCommandPrefix:string,Field:string
+.uno:UseHeaderFooterMenu	w	
+.uno:UseWizards	wcid	UseWizards:bool
+.uno:VRuler	w	VRuler:bool
+.uno:VScroll	w	VScroll:bool
+.uno:Validation	c	
+.uno:VersionDialog	wcidm	
+.uno:VerticalAlignment	c	VerticalAlignment:int
+.uno:VerticalCaption	wcid	VerticalCaption:bool
+.uno:VerticalJustification	c	VerticalJustification:int
+.uno:VerticalParagraphAlignment	w	VerticalParagraphAlignment:int
+.uno:VerticalText	wcid	VerticalText:bool
+.uno:VerticalTextFitToSizeTool	id	VerticalTextFitToSizeTool:bool
+.uno:ViewBounds	w	ViewBounds:bool
+.uno:ViewColumnRowHighlighting	c	ViewColumnRowHighlighting:bool
+.uno:ViewDataSourceBrowser	wcidm	ViewDataSourceBrowser:bool
+.uno:ViewFormAsGrid	wcid	
+.uno:ViewHiddenColRow	c	ViewHiddenColRow:bool
+.uno:ViewLayout	w	ViewLayout:struct,ViewLayout.Columns:int,ViewLayout.BookMode:bool
+.uno:ViewRowColumnHeaders	c	ViewRowColumnHeaders:bool
+.uno:ViewValueHighlighting	c	ViewValueHighlighting:bool
+.uno:Visible	c	Visible:bool
+.uno:Watermark	w	Text:string,Font:string,Angle:int,Transparency:int,Color:int
+.uno:WebHtml	wcidm	
+.uno:WhatsNew	wcidm	
+.uno:WidgetTestDialog	wcidm	
+.uno:Widow	w	Widow:int
+.uno:Window3D	id	Window3D:bool
+.uno:WordCountDialog	w	
+.uno:WordLeftSel	w	
+.uno:WordMode	wcid	WordMode:bool
+.uno:WordRightSel	w	
+.uno:WrapAnchorOnly	w	
+.uno:WrapContour	w	
+.uno:WrapIdeal	w	
+.uno:WrapLeft	w	
+.uno:WrapOff	w	
+.uno:WrapOn	w	
+.uno:WrapRight	w	
+.uno:WrapText	c	WrapText:bool
+.uno:WrapThrough	w	
+.uno:WrapThroughTransparencyToggle	w	
+.uno:WrapThroughTransparent	w	
+.uno:XLineColor	wcid	XLineColor:struct,XLineColor.Color:int,XLineColor.ComplexColorJSON:string
+.uno:XLineStyle	wcid	XLineStyle:int
+.uno:Year2000	wcid	
+.uno:ZTestDialog	c	
+.uno:Zoom	wcidm	Zoom:struct,Zoom.Value:int,Zoom.ValueSet:int,Zoom.Type:int
+.uno:Zoom100Percent	wcidm	
+.uno:Zoom150Percent	wcidm	
+.uno:Zoom200Percent	wcidm	
+.uno:Zoom50Percent	wcidm	
+.uno:Zoom75Percent	wcidm	
+.uno:ZoomIn	m	
+.uno:ZoomMinus	wcid	
+.uno:ZoomMode	id	
+.uno:ZoomNext	id	
+.uno:ZoomObjects	id	
+.uno:ZoomOptimal	wcidm	
+.uno:ZoomOut	m	
+.uno:ZoomPage	wcidm	
+.uno:ZoomPageWidth	wcidm	
+.uno:ZoomPanning	id	
+.uno:ZoomPlus	wcid	
+.uno:ZoomPrevious	id	
+.uno:ZoomSlider	wcidm	ZoomSlider:struct,ZoomSlider.CurrentZoom:int,ZoomSlider.SnappingPoints:int,ZoomSlider.SvxMinZoom:int,ZoomSlider.SvxMaxZoom:int
+.uno:ZoomToolBox	id	
+.uno:ZoomVisArea	id	
+.uno:_SwitchViewShell0	wcidm	_SwitchViewShell0:bool
+.uno:_SwitchViewShell1	wcidm	_SwitchViewShell1:bool
+.uno:_SwitchViewShell2	wcidm	_SwitchViewShell2:bool
+.uno:_SwitchViewShell3	wcidm	_SwitchViewShell3:bool
+.uno:_SwitchViewShell4	wcidm	_SwitchViewShell4:bool
+.uno:convert_to_contour	id	

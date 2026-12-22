@@ -4,6 +4,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.UnoDialogPolicy
+import com.libreproject.core.model.testing.UnoContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,6 +59,16 @@ class LibreMenuCatalogTest {
         assertTrue(LibreMenuAction.OpenHyperlinkDialog in writerActions)
         assertTrue(LibreMenuAction.OpenSpecialCharacterDialog in writerActions)
         assertTrue(LibreMenuAction.OpenBookmarkDialog in writerActions)
+    }
+
+    @Test
+    fun everyMenuCommandRunsInTheApplicationThatShowsIt() {
+        val violations = (DocumentFamily.entries - DocumentFamily.BASE).flatMap { family ->
+            LibreMenuCatalog.sectionsFor(family).flatMap { it.items }
+                .mapNotNull { it.action as? LibreMenuAction.Uno }
+                .mapNotNull { UnoContract.violation(family, it.command, it.args) }
+        }
+        assertTrue(violations.joinToString("\n"), violations.isEmpty())
     }
 
     @Test
