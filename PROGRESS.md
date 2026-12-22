@@ -21,7 +21,8 @@
   - **R10-16**: Impress/Draw는 `InsertMath`·`SetDefault`를 씀. Math에서는 "서식 없이 붙여넣기"와 "모두 선택"을 메뉴와 오른쪽 클릭 메뉴에서 숨김.
   - **R10-18 (새 결함)**: Draw/Impress "균등 배분"이 보내던 `DistributeSelection`은 원본에서 메뉴 이름일 뿐이라 동작하지 않았음. "가로 간격 균등"·"세로 간격 균등" 두 항목으로 바꿈.
   - **검증**: 전체 명령 성공, **57개 스위트 · 424건 / 실패 0**(+8건).
-  - **다음 작업 (사용자 요청 시)**: R10-4·17 → A2 → 나머지 R10(10~13). E1(CI)과 매크로 화면 처리는 [사용자 결정이 필요한 항목] 참조.
+  - **다음 작업 (사용자 요청 시)**: R10-19(매크로 화면 제거), R10-4·17 → A2 → 나머지 R10(10~13). E1(CI)은 승인 대기.
+    - **R10-19는 방향만 결정됨(2026-12-22)**: 사용자가 메뉴에서 제거하는 B안을 골랐고, 작업은 아직 시작하지 말라고 함. 사용자가 요청하면 시작할 것.
 
 - **[2번 완료] 2026-12-22 — 권장 작업 순서 2번(데이터 손실 R10-3·7·8·9) 완료, D2·F4 포함 (Windows PC)**
   - **R10-3 시트 이동·복제**: `.uno:Move`에 `UseCurrentDocument=true`를 보내고 오른쪽 이동 위치를 바로잡음(`EditorCalcHandler.placeSheetBeforeArgs`).
@@ -81,7 +82,7 @@
   - **다음 작업 (사용자 요청 시)**
     1. ~~준비: D1(테스트 공용화), F3(`UnoCommand` 분리)~~ ✅ 완료
     2. ~~데이터 손실 수정: R10-3·7·8·9~~ ✅ 완료
-    3. 엔진 명령 정리: ~~A1(계약 테스트), R10-1·2·5·6·14·15·16~~ ✅ 완료. 남은 것은 R10-4·17, A2, R10-10~13
+    3. 엔진 명령 정리: ~~A1(계약 테스트), R10-1·2·5·6·14·15·16~~ ✅ 완료. 남은 것은 R10-19, R10-4·17, A2, R10-10~13
     4. 이후는 [권장 작업 순서] 4번부터. 사용자가 정할 내용은 리포트의 [사용자 결정이 필요한 항목] 참조.
 
 - **[R8·R9 완료 기준선] 2026-12-22 — R8 + R9 완료 및 `origin/main` 푸시 완료, Release APK 빌드 대기 (Windows PC)**
@@ -706,10 +707,20 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | R10-16 | 중간 | `LibreMenuCatalog.kt:118, 119, 177, 222`, `DrawShapeToolbarStrip.kt:213`, `ImpressDrawDeckPanels.kt:106` | Impress/Draw의 수식 삽입(`InsertObjectStarMath`)과 서식 지우기(`ResetAttributes`)는 Writer/Calc 전용. Math의 "서식 없이 붙여넣기"·"전체 선택"도 해당 명령 없음 | Impress/Draw는 `InsertMath`·`SetDefault` 사용, Math에서는 두 메뉴 숨김 | ✅ 수정 완료 (2026-12-22) |
 | R10-17 | 높음 | `lok_bridge_jni.cpp:520-530` | CSV를 옵션 없이 엶. 원본은 LOK에서 CSV 옵션 대화상자를 항상 요청하는데 해당 `.ui`가 번들에 없어 열기가 실패할 수 있음. "CSV로 다른 이름 저장" 뒤 다시 열 때도 같음 | CSV/TSV만 `documentLoadWithOptions`에 `구분자,34,인코딩,1,…,Batch=true` 전달. BOM → UTF-8 → CP949 순으로 판별 | 경로 확정, 증상 추정 |
 | R10-18 | 중간 | `DrawShapeToolbarStrip.kt`, `ImpressDrawDeckPanels.kt` | (A1 작업 중 발견) "균등 배분"이 보내는 `DistributeSelection`은 원본에서 실행할 수 없는 메뉴 이름이라 동작하지 않음 | `DistributeHorzDistance`·`DistributeVertDistance` 두 항목으로 교체 | ✅ 수정 완료 (2026-12-22) |
+| R10-19 | 낮음 | `EditorTopBar.kt`, `LibreMenuCatalog.toolsSection`, `MacroSandboxSheet` 등 | 번들 엔진으로 매크로를 실행할 수 없어(R10-6) 매크로 화면의 정책 선택과 실행 버튼이 쓸모없음 | 메뉴와 화면 제거(B안, 아래 "기존 항목 보충" 참조) | **방향 결정, 미착수** |
 | R12-17 | 중간 | `DocumentSecurityInspector.kt:783-791, 828-831` | 서명 대상이 항목당 64MiB나 합계 128MiB를 넘으면 예외가 빈 목록으로 바뀌어 "변조됨"으로 표시 | 스트리밍으로 해시하고, 검사하지 못한 경우를 별도 상태로 표시 | 확정 ◎ |
 
 기존 항목 보충:
 
+- **R10-19 매크로 화면 제거 (B안, 2026-12-22 사용자 결정, 미착수)**
+  - **검토한 안**: A 보기 전용, **B 메뉴에서 제거(선택)**, C 그대로 두기. B를 하면 문서에 매크로가 들어 있는지 앱에서 알 수 없게 됨.
+  - **제거할 화면**: 더보기 메뉴의 "StarBasic 매크로 샌드박스 (개수)"(`EditorTopBar.kt`), 도구 메뉴 항목(`LibreMenuCatalog.toolsSection`, `LibreMenuAction.OpenMacroSheet`), `MacroSandboxSheet`(`EditorSecurityDialogs.kt`)와 표시 상태 `showMacroSandboxSheet`(`EditorSheetsAndDialogs.kt`, `EditorScreen.kt`)
+  - **함께 정리할 코드**: 인텐트 `SetMacroPolicy`·`ApproveAndRunMacro`, 상태 `macroPolicy`·`detectedMacros`, `isMacroExecutionAllowed`, 문서를 열 때의 `scanStarBasicMacros`, 모델 `StarBasicMacroEntry`·`MacroExecutionPolicy`, 설정 `macroPolicyName`, 매크로 문자열. 설정 JSON은 `ignoreUnknownKeys`라 저장된 옛 값이 남아 있어도 읽는 데 문제없음.
+  - **남길 것**: `UnoDialogPolicy.ALWAYS_DIALOG`의 `.uno:RunMacro`(엔진으로 보내지 않게 막는 장치). 문서 안의 `Basic/` 파일은 읽거나 지우지 않고 그대로 보존해야 함.
+  - **영향**: 도구 메뉴는 Calc의 시트 보호만 남고, 다른 앱에서는 빈 메뉴라 자동으로 사라짐. `LibreMenuCatalogTest`의 메뉴 목록을 고쳐야 함.
+  - **고칠 테스트**: `EditorViewModelTest`, `DataSecurityAndBaseR4Test`, `DocumentSecurityHardeningTest`, `Milestone6DataServicesTest`의 매크로 부분. 다른 검증이 섞여 있으므로 테스트를 통째로 지우지 말고 매크로 부분만 뺄 것.
+  - **고칠 문서**: `README.md`의 공통 고급 기능·Milestone 6, `ARCHITECTURE.md`의 Q5·Milestone 6에 있는 "매크로 실행" 문구
+  - **겹치는 항목**: R12-2의 `scriptUri` 키 중복은 화면과 함께 없어짐. `serialHex`(서명 목록)는 그대로 고쳐야 함.
 - **R10-4**: 수식 전체 교체는 `.uno:ConfigName`에 같은 이름의 문자열 인자를 보내면 된다(`smath.sdi:127`, starmath `document.cxx:984-990`). `SelectAll`과 IME 전송은 제거한다. Writer·Calc·Impress에는 없는 명령이라 본문을 덮어쓸 위험이 없다. 기존 수식을 읽는 경로는 아직 확인하지 못했다. (실행 결과는 추정)
 - **R12-10**: 에디터에도 같은 문제가 있다. `WorkingCopyCoordinator.kt:407-420`의 `checkpointWorkingCopy`가 Room 쓰기를 감싸지 않아 자동 저장 중 DB 오류로 앱이 종료될 수 있다. 여기부터 `suspendRunCatching`으로 감싼다.
 
@@ -830,7 +841,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 1. **준비**: ✅ D1(테스트 공용화), ✅ F3(`UnoCommand` 분리), E1(CI, 승인 대기)
 2. **데이터 손실 먼저**: ✅ R10-3·7·8·9 (D2, F4와 함께)
-3. **엔진 명령 정리**: ✅ A1 → ✅ R10-1·2·5·6·14·15·16·18 → R10-4·17 → A2, 이어서 나머지 R10
+3. **엔진 명령 정리**: ✅ A1 → ✅ R10-1·2·5·6·14·15·16·18 → R10-19(사용자 요청 시) → R10-4·17 → A2, 이어서 나머지 R10
 4. **효과가 큰 작은 기능**: N1, N2, E2, E3, E4
 5. **R11**: F2·F6·F7·D4 → A3
 6. **R12**: F1·D5·E9 → A4·A5·D6·D7·F8
@@ -859,7 +870,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 - Calc 셀을 한 번 눌렀을 때 키보드를 계속 띄울지. 현재는 과거 기록에 따른 의도된 동작임.
 - 발표 중 홈으로 나갔을 때 외부 화면을 유지할지.
 - GitHub Actions로 main push마다 자동 검증을 돌릴지(E1).
-- 매크로 화면을 어떻게 할지(R10-6). 번들 엔진으로는 실행할 수 없어 지금은 목록과 소스를 보여 주고, 실행을 누르면 "지원하지 않음"으로 안내함. 보기 전용으로 바꾸거나 메뉴에서 뺄 수 있고, `README.md`와 `ARCHITECTURE.md`의 "매크로 실행" 문구도 함께 정해야 함.
+- ~~매크로 화면을 어떻게 할지~~ → 2026-12-22 결정: **메뉴에서 제거(B안)**. 작업 내용은 R10-19 참조(아직 시작하지 않음).
 - 성능 측정용 `androidx.benchmark`·`profileinstaller` 의존성을 추가할지(E5).
 
 ---
