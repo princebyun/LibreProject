@@ -7,7 +7,29 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-22 — 묶음 R11 전체와 F2·F6·F7·D4·A3 완료 (Windows PC)**
+- **★ [현재 상태] 2026-12-22 — 묶음 R12 전체와 F1·F8·D5·D6·D7·E9·A4·A5 완료 (Windows PC)**
+  - **서명 검증 (R12-1·2·3·17, E9)**: 데스크톱 LibreOffice로 서명한 문서를 "변조됨"으로 잘못 표시하던 문제를 고침. LibreOffice 저장소의 서명 파일 4개를 테스트에 넣어 확인함(`core/data/src/test/resources/signed/`, 출처는 그 폴더의 `README.md`).
+    - 파일을 통째로 메모리에 올리지 않고 읽으면서 검사함(`XmlDsigCanonicalizer`). 서명마다 따로 판정함.
+    - **"확인할 수 없음"(`SignatureState.UNVERIFIABLE`) 상태를 새로 둠.** 지원하지 않는 방식(GPG 등)이거나 너무 큰 경우이며, 변조로 표시하지 말 것.
+    - 작업 중 찾아 함께 고친 결함: rsa-sha1 서명 미지원(이제 검사는 하지만 신뢰하지는 않음), GPG 서명을 변조로 표시, ECDSA 서명값 형식 오류, `&#13;` 정규화 오류.
+  - **최근 문서 (R12-4·13, A5)**: 고정한 문서를 다시 열어도 고정이 유지됨. 정상으로 닫은 문서의 저널은 바로 지우고, 편집 없이 강제 종료된 저널은 다시 열 때나 앱을 시작할 때 정리함. **`recentDocumentDao`에 직접 쓰지 말고 `RecentDocumentsStore.recordOpened`를 쓸 것**(직접 쓰면 고정이 풀림).
+  - **WebDAV (R12-5~9)**: 여러 문서를 이어서 올려도 앞의 업로드가 취소되지 않음. 고정한 문서가 아니라 마지막에 연 문서를 올리고 이름을 알려 줌. 계정 목록에 대기 중, 실패 이유, 마지막 동기화 시각이 나옴.
+    - 서버에서 파일이 지워졌으면 새로 올리고, 올리는 사이 서버 파일이 바뀌었으면 충돌 사본으로 올림.
+    - `https://`와 호스트가 있는 주소만 추가할 수 있음. 리다이렉트는 따라가지 않고 실패로 알림. 전에 추가한 `http://` 계정은 남아 있지만 올릴 때 실패 이유가 표시됨.
+  - **실패 처리 (R12-10, A4·D7)**: 저장소 오류로 앱이 종료될 수 있던 `launch`를 `CoroutineScope.launchReporting`(`core:common`)으로 바꿈. **DB·파일·엔진을 쓰는 작업을 화면 쪽에서 시작할 때는 `launch` 대신 이것을 쓸 것.** 내보내기·인쇄·닫기가 실패해도 화면이 잠긴 채 남지 않음. 템플릿을 연속으로 눌러도 문서가 하나만 만들어짐.
+  - **Base (R12-11·15·16, D6·F8)**: 여러 줄 SQL과 큰따옴표 이름을 모든 문장에서 쓸 수 있음(`OdbSqlTokenizer`). 폴더가 다른 같은 이름의 쿼리를 따로 보여 주고 따로 저장함. 폼 초안은 입력한 표에만 저장됨. 적용되지 않은 SQL을 성공으로 표시하지 않고, 실패한 자동 저장은 다시 시도함.
+  - **템플릿·글꼴 (R12-12·14)**: 다른 프로그램이 만든 템플릿도 문서 형식이 올바르게 바뀜. 글꼴은 이름 부분만 읽고, TTC에 든 글꼴을 모두 목록에 보여 줌.
+  - **코드 이동·중복 제거**: F1(`DocumentSecurityInspector` 1,256 → 275줄, `OdfArchiveSealer`·`OdfSignatureVerifier` 분리), D5(`OdfPackage.writeOdf`, `BoundedZipReader.listEntries`), D6(`OdbSerialization`, `OdbContentXml`). 계획에 있던 `StarBasicMacroScanner`는 R10-19에서 매크로 기능을 없애 만들지 않음.
+  - **한계**
+    - 시스템 파일 선택기로 연 문서는 여전히 WebDAV로 올릴 수 없음(앱 안에 저장된 문서만 가능).
+    - GPG 서명은 내용을 확인하지 못하고 "확인할 수 없음"으로만 표시함.
+    - 한 `INSERT`에 값 묶음을 여러 개 쓰는 문장은 지원하지 않고 오류로 알림.
+    - 홈의 여러 오류가 "문서를 생성하지 못했습니다"로 나오는 문구는 R13에서 고침.
+  - **검증**: 전체 명령(네이티브 빌드 포함) 성공, **71개 스위트 · 535건 / 실패 0**(+30건). WebDAV 전송은 로컬 테스트 서버로 확인했으며, WorkManager 동작과 화면 결과는 추정.
+  - **중단 지점**: 사용자 요청으로 R12까지만 하고 멈춤. 진행 중이거나 커밋하지 않은 작업은 없으며 R13은 시작하지 않음.
+  - **다음 작업 (사용자 요청 시)**: 권장 작업 순서 7번(R13: F9·D8·D9·D10·E8). E1(CI)은 승인 대기.
+
+- **[R11 완료] 2026-12-22 — 묶음 R11 전체와 F2·F6·F7·D4·A3 완료 (Windows PC)**
   - **원칙 (A3)**: 엔진의 상태(시트 보호, 숨김, 보기 모드, 틀 고정, 열 너비·행 높이)는 엔진이 알려 준 값만 화면에 씀. 명령을 보낸 직후 앱이 결과를 미리 추측해 상태를 바꾸지 말 것.
   - **R11-1 숨김·보호 표시**: `getPartInfo`를 연결해 숨긴 슬라이드와 보호된 시트를 실제대로 보여 줌. 숨긴 슬라이드는 다시 표시할 수 있고 슬라이드쇼에서 빠짐.
     - **시트 보호는 "해제"만 됨.** 설정은 엔진이 번들에 없는 암호 대화상자를 항상 열어서 명령 표에서 막고(`UnoDialogUse.UNLESS_OFF`) 메뉴에서 뺌.
@@ -24,7 +46,6 @@
     - 고정한 영역이 화면의 70%를 넘으면(폰에서 넓은 열을 여러 개 고정한 경우) 스크롤할 자리가 없어 그 방향은 고정하지 않음.
     - 저장되지 않은 상태에서 이름을 바꾸거나 복제한 시트는 문서에 암호 걸린 시트가 하나라도 있으면 보호를 해제할 수 없음.
   - **검증**: 전체 명령(네이티브 빌드 포함) 성공, **69개 스위트 · 505건 / 실패 0**(+23건). 엔진 동작은 26.2.7.3 원본 코드로 확인했으며 화면 결과는 추정.
-  - **다음 작업 (사용자 요청 시)**: 권장 작업 순서 6번(R12: F1·D5·E9 → A4·A5·D6·D7·F8). E1(CI)은 승인 대기.
 
 - **[4번 완료] 2026-12-22 — 권장 작업 순서 4번(N1, N2, E2, E3, E4) 완료 (Windows PC)**
   - **N1 색·줄 간격**: 도구막대에 버튼을 추가함. 색 견본은 시트 탭 색 대화상자와 함께 씀(`FormattingColorControls.kt`의 `ColorPalettes`, `ColorSwatchGrid`).
@@ -768,22 +789,22 @@
 
 | # | 심각도 | 위치 | 문제 | 수정 방향 | 상태 |
 |---|---|---|---|---|---|
-| 1 | 높음 | `DocumentSecurityInspector.kt:822-836` | 패키지 항목의 C14N `Transform`을 무시하고 원본 바이트를 해시. 데스크톱 LibreOffice로 정상 서명한 ODF가 "변조됨"으로 표시될 것으로 보임 | 패키지 항목에도 C14N 적용, 모르는 Transform은 실패 처리, 실제 서명 파일로 테스트 추가 | 코드 확정 ◎, 증상 추정 |
-| 2 | 중간 | `EditorSecurityDialogs.kt:183, 317` | 목록 키가 `serialHex`·`scriptUri`뿐이라 같은 인증서로 두 번 서명한 문서 등에서 키 중복으로 크래시 가능 | 키에 인덱스 포함 | 확정 ◎ |
-| 3 | 중간 | `DocumentSecurityInspector.kt:795-838, 864-913` | 서명 범위를 전체 서명의 합집합으로 계산. 빈 `SignatureValue`는 `INVALID`가 아니라 `UNTRUSTED_CERT`. 인증서 순서가 뒤바뀐 정상 서명은 실패 | 서명별로 범위 계산, 빈 값은 `INVALID`, 인증서 체인 정렬 | 확정 |
-| 4 | 중간 | `WorkingCopyCoordinator.kt:315-324`, `LibreDatabase.kt:42` | 고정한 문서(Base 제외)를 다시 열면 고정이 풀림 | 충돌 시 `isPinned`를 보존하는 원자 upsert | 확정 ◎ |
-| 5 | 중간 | `WebDavSyncWorker.kt:125-129` | 계정 단위 고유 작업 이름과 `REPLACE` 때문에 대기 중인 다른 문서 업로드가 취소됨 | 이름에 `remoteUrl` 해시 포함 | 확정 ◎ |
-| 6 | 중간 | `WebDavSyncWorker.kt:153-163` | 정렬이 고정 우선이라 "가장 최근"이 아닌 고정 문서가 업로드됨 | `lastOpenedEpochMillis` 최댓값으로 선택, 안내에 파일명 표시 | 확정 ◎ |
-| 7 | 중간 | `WebDavSyncEngine.kt:185-201` | 서버에서 파일이 삭제돼도 `If-Match`를 보내 계속 412로 실패 | 파일이 없으면 `If-Match` 제외, 412는 충돌 사본으로 처리 | 확정 ◎ |
-| 8 | 중간 | `HomeViewModel.kt:304-310` | 업로드 실패(401·412·평문 차단)가 표시되지 않고 "예약됨"으로 끝남 | `WorkInfo` 관찰, 마지막 동기화 시각 표시 | 확정 |
-| 9 | 중간 | `HomeVaultSheets.kt:278`, `WebDavSyncEngine.kt:97-111` | `http://`와 빈 호스트 허용. 업로드 본문 전체를 메모리에 버퍼링. PUT 리다이렉트를 성공으로 오인 | https와 호스트 필수, `setFixedLengthStreamingMode`, PUT은 리다이렉트 끔 | 확정 |
-| 10 | 중간 | `HomeViewModel.kt:208-216, 277, 296`, `BaseStudioViewModel.kt:368-413` | 예외 처리 없는 `launch`에서 DataStore·Room 쓰기가 실패하면 앱 종료 | `launchReportingFailure`로 통일 | 확정 |
-| 11 | 중간 | `OdbSqlEngine.kt:48-52, 85-88, 160-163, 206-209, 263-266` | `SELECT` 바로 뒤나 열 목록·WHERE 안에서 줄바꿈하면 거절. 큰따옴표 식별자는 `CREATE`에서만 허용돼 만든 표를 조회할 수 없음 | 토크나이저 하나로 통합 | 확정 |
-| 12 | 중간 | `OdfPackage.kt:129-134` | `media-type`을 먼저 쓰는 템플릿은 MIME 교체가 안 돼 새 문서가 열리지 않을 수 있음 | 속성 순서와 무관하게 파싱 | 코드 확정, 증상 추정 |
-| 13 | 낮음 | `LibreDatabase.kt:75-76`, `WorkingCopyCoordinator.kt:186-221` | 닫힌 저널이 계속 쌓임. 편집 없이 종료된 `ACTIVE` 저널이 남아 URI 권한이 해제되지 않음 | 정상 종료 시 삭제, 다시 열 때 정리 | 확정 |
-| 14 | 낮음 | `TemplateAndFontVault.kt:176-184`, `FontFamilyNameReader.kt:23-25` | 에디터를 열 때마다 사용자 글꼴 전체를 메모리에 읽음. TTC는 첫 패밀리만 표시 | 헤더만 임의 접근으로 읽기 | 확정 |
-| 15 | 낮음 | `OdbDatabaseRepository.kt:102-104, 130-132, 442`, `BaseSqlQueriesTab.kt:76` | 이름의 XML 이스케이프 미복원. 폴더가 다른 동명 쿼리에서 키 중복 크래시, 저장 시 서로 덮어씀 | `XmlText.unescape` 적용, 폴더 경로를 키에 포함 | 확정 |
-| 16 | 낮음 | `BaseStudioViewModel.kt:65-71, 162, 530-536, 596` | 바인딩 표가 없는 폼의 초안이 다른 표에 저장될 수 있음. 버려진 SQL 변경을 성공으로 표시. 실패한 체크포인트를 완료로 기록 | 초안에 표 이름을 묶고, 결과 확인 후 상태 갱신 | 확정 |
+| 1 | 높음 | `DocumentSecurityInspector.kt:822-836` | 패키지 항목의 C14N `Transform`을 무시하고 원본 바이트를 해시. 데스크톱 LibreOffice로 정상 서명한 ODF가 "변조됨"으로 표시될 것으로 보임 | 패키지 항목에도 C14N 적용, 모르는 Transform은 실패 처리, 실제 서명 파일로 테스트 추가 | ✅ 수정 완료 (2026-12-22) |
+| 2 | 중간 | `EditorSecurityDialogs.kt:183, 317` | 목록 키가 `serialHex`·`scriptUri`뿐이라 같은 인증서로 두 번 서명한 문서 등에서 키 중복으로 크래시 가능 | 키에 인덱스 포함 | ✅ 수정 완료 (2026-12-22) |
+| 3 | 중간 | `DocumentSecurityInspector.kt:795-838, 864-913` | 서명 범위를 전체 서명의 합집합으로 계산. 빈 `SignatureValue`는 `INVALID`가 아니라 `UNTRUSTED_CERT`. 인증서 순서가 뒤바뀐 정상 서명은 실패 | 서명별로 범위 계산, 빈 값은 `INVALID`, 인증서 체인 정렬 | ✅ 수정 완료 (2026-12-22) |
+| 4 | 중간 | `WorkingCopyCoordinator.kt:315-324`, `LibreDatabase.kt:42` | 고정한 문서(Base 제외)를 다시 열면 고정이 풀림 | 충돌 시 `isPinned`를 보존하는 원자 upsert | ✅ 수정 완료 (2026-12-22) |
+| 5 | 중간 | `WebDavSyncWorker.kt:125-129` | 계정 단위 고유 작업 이름과 `REPLACE` 때문에 대기 중인 다른 문서 업로드가 취소됨 | 이름에 `remoteUrl` 해시 포함 | ✅ 수정 완료 (2026-12-22) |
+| 6 | 중간 | `WebDavSyncWorker.kt:153-163` | 정렬이 고정 우선이라 "가장 최근"이 아닌 고정 문서가 업로드됨 | `lastOpenedEpochMillis` 최댓값으로 선택, 안내에 파일명 표시 | ✅ 수정 완료 (2026-12-22) |
+| 7 | 중간 | `WebDavSyncEngine.kt:185-201` | 서버에서 파일이 삭제돼도 `If-Match`를 보내 계속 412로 실패 | 파일이 없으면 `If-Match` 제외, 412는 충돌 사본으로 처리 | ✅ 수정 완료 (2026-12-22) |
+| 8 | 중간 | `HomeViewModel.kt:304-310` | 업로드 실패(401·412·평문 차단)가 표시되지 않고 "예약됨"으로 끝남 | `WorkInfo` 관찰, 마지막 동기화 시각 표시 | ✅ 수정 완료 (2026-12-22) |
+| 9 | 중간 | `HomeVaultSheets.kt:278`, `WebDavSyncEngine.kt:97-111` | `http://`와 빈 호스트 허용. 업로드 본문 전체를 메모리에 버퍼링. PUT 리다이렉트를 성공으로 오인 | https와 호스트 필수, `setFixedLengthStreamingMode`, PUT은 리다이렉트 끔 | ✅ 수정 완료 (2026-12-22) |
+| 10 | 중간 | `HomeViewModel.kt:208-216, 277, 296`, `BaseStudioViewModel.kt:368-413` | 예외 처리 없는 `launch`에서 DataStore·Room 쓰기가 실패하면 앱 종료 | `launchReportingFailure`로 통일 | ✅ 수정 완료 (2026-12-22) |
+| 11 | 중간 | `OdbSqlEngine.kt:48-52, 85-88, 160-163, 206-209, 263-266` | `SELECT` 바로 뒤나 열 목록·WHERE 안에서 줄바꿈하면 거절. 큰따옴표 식별자는 `CREATE`에서만 허용돼 만든 표를 조회할 수 없음 | 토크나이저 하나로 통합 | ✅ 수정 완료 (2026-12-22) |
+| 12 | 중간 | `OdfPackage.kt:129-134` | `media-type`을 먼저 쓰는 템플릿은 MIME 교체가 안 돼 새 문서가 열리지 않을 수 있음 | 속성 순서와 무관하게 파싱 | ✅ 수정 완료 (2026-12-22) |
+| 13 | 낮음 | `LibreDatabase.kt:75-76`, `WorkingCopyCoordinator.kt:186-221` | 닫힌 저널이 계속 쌓임. 편집 없이 종료된 `ACTIVE` 저널이 남아 URI 권한이 해제되지 않음 | 정상 종료 시 삭제, 다시 열 때 정리 | ✅ 수정 완료 (2026-12-22) |
+| 14 | 낮음 | `TemplateAndFontVault.kt:176-184`, `FontFamilyNameReader.kt:23-25` | 에디터를 열 때마다 사용자 글꼴 전체를 메모리에 읽음. TTC는 첫 패밀리만 표시 | 헤더만 임의 접근으로 읽기 | ✅ 수정 완료 (2026-12-22) |
+| 15 | 낮음 | `OdbDatabaseRepository.kt:102-104, 130-132, 442`, `BaseSqlQueriesTab.kt:76` | 이름의 XML 이스케이프 미복원. 폴더가 다른 동명 쿼리에서 키 중복 크래시, 저장 시 서로 덮어씀 | `XmlText.unescape` 적용, 폴더 경로를 키에 포함 | ✅ 수정 완료 (2026-12-22) |
+| 16 | 낮음 | `BaseStudioViewModel.kt:65-71, 162, 530-536, 596` | 바인딩 표가 없는 폼의 초안이 다른 표에 저장될 수 있음. 버려진 SQL 변경을 성공으로 표시. 실패한 체크포인트를 완료로 기록 | 초안에 표 이름을 묶고, 결과 확인 후 상태 갱신 | ✅ 수정 완료 (2026-12-22) |
 
 ### 묶음 R13 — 화면·슬라이드쇼·접근성
 
@@ -820,7 +841,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | R10-20 ✅ | 높음 | `lok_bridge_jni.cpp`(타일·`saveAs`), 엔진 `doc_getDocumentType`·`doc_saveAs` | (R10-4 작업 중 발견) 독립 수식 문서(`.odf`)는 엔진이 LOK 문서 종류로 인정하지 않음. 타일을 그리지 못하고 `saveAs`가 항상 실패해 자동 저장도 되지 않음 | (완료) 앱이 `.odf`를 직접 저장하고, 화면은 임시 `.odt`에 담아 그림(ADR-06) | 경로 확정, 증상 추정 |
 | R10-21 | 중간 | `DelimitedTextFormat.loadOptions` | (R10-17 작업 중 발견) CSV의 `010…` 전화번호·우편번호 같은 앞자리 0과 16자리 이상 숫자가 숫자로 읽혀, 저장하면 값이 바뀔 수 있음(데스크톱 LibreOffice의 기본 동작과 같음) | 앞자리 0이나 긴 숫자가 있는 열을 찾아 옵션의 열 형식을 "문자"로 지정 | ✅ 수정 완료 (2026-12-22) |
 | R10-22 | 중간 | Calc 셀 입력 | (R10-21 작업 중 발견) 열려 있는 시트의 빈 셀에 `010…`을 새로 입력하면 숫자로 바뀌어 앞자리 0이 사라질 수 있음(데스크톱의 기본 동작과 같음). 연락처 CSV에 행을 추가하는 경우가 대표적. 이미 있던 문자 셀을 고치는 것은 해당 없음 | 문자 열의 새 셀에는 문자 형식을 먼저 지정하거나, 숫자만으로 된 `0…` 입력을 문자로 보냄 | ✅ 수정 완료 (2026-12-22) |
-| R12-17 | 중간 | `DocumentSecurityInspector.kt:783-791, 828-831` | 서명 대상이 항목당 64MiB나 합계 128MiB를 넘으면 예외가 빈 목록으로 바뀌어 "변조됨"으로 표시 | 스트리밍으로 해시하고, 검사하지 못한 경우를 별도 상태로 표시 | 확정 ◎ |
+| R12-17 | 중간 | `DocumentSecurityInspector.kt:783-791, 828-831` | 서명 대상이 항목당 64MiB나 합계 128MiB를 넘으면 예외가 빈 목록으로 바뀌어 "변조됨"으로 표시 | 스트리밍으로 해시하고, 검사하지 못한 경우를 별도 상태로 표시 | ✅ 수정 완료 (2026-12-22) |
 
 기존 항목 보충:
 
@@ -834,7 +855,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
   - **고칠 문서**: `README.md`의 공통 고급 기능·Milestone 6, `ARCHITECTURE.md`의 Q5·Milestone 6에 있는 "매크로 실행" 문구
   - **겹치는 항목**: R12-2의 `scriptUri` 키 중복은 화면과 함께 없어짐. `serialHex`(서명 목록)는 그대로 고쳐야 함.
 - **R10-4**: 수식 전체 교체는 `.uno:ConfigName`에 같은 이름의 문자열 인자를 보내면 된다(`smath.sdi:127`, starmath `document.cxx:984-990`). `SelectAll`과 IME 전송은 제거한다. Writer·Calc·Impress에는 없는 명령이라 본문을 덮어쓸 위험이 없다. 문서 안 기존 수식을 읽는 LOK API는 없음을 확인했다. ✅ 수정 완료. (실행 결과는 추정)
-- **R12-10**: 에디터에도 같은 문제가 있다. `WorkingCopyCoordinator.kt:407-420`의 `checkpointWorkingCopy`가 Room 쓰기를 감싸지 않아 자동 저장 중 DB 오류로 앱이 종료될 수 있다. 여기부터 `suspendRunCatching`으로 감싼다.
+- **R12-10**: 에디터에도 같은 문제가 있다. `WorkingCopyCoordinator.kt:407-420`의 `checkpointWorkingCopy`가 Room 쓰기를 감싸지 않아 자동 저장 중 DB 오류로 앱이 종료될 수 있다. 여기부터 `suspendRunCatching`으로 감싼다. ✅ 수정 완료.
 
 ### 묶음 R14 — 추상화·중복·리팩토링 (재분석 반영)
 
@@ -851,8 +872,8 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | A1 ✅ | 높음 | **(완료 2026-12-22)** **UNO 계약표와 테스트**: 원본 `.sdi`에서 명령 이름·지원 앱·인자 이름·타입을 뽑아 테스트 자료로 둔다. 명령 상수, 앱별 메뉴, `LokJson` 타입을 대조하고, `EditorViewModelTest`의 가짜 `postUnoCommand`로 들어온 모든 호출도 대조한다 | R10-1·2·5·6·15·16 | 표는 `core:model`의 `testFixtures`에 둔다(일반 테스트 리소스는 다른 모듈에서 읽을 수 없음). **R10-3·4는 막지 못함.** 차트 명령은 `.sdi`에 없어 예외 목록 필요 |
 | A2 ✅ | 중간 | **(완료 2026-12-22, `EngineCommands`·`UnoCommandPolicy`)** **계산이 있는 명령만 빌더로**: 시트 이동·복제·이름 변경, 열 너비·행 높이, 틀 고정, 레이어, 파일 URL 등 약 12종. 기존 `NativeInsertCommands`를 확장한다. 3개 파일에 흩어진 명령 분류 집합 6개는 `effect`·`dialog`·`allowedReadOnly`를 가진 표 하나로 모은다 | R10-2·3·5 | 인자 있는 32종 전체를 옮기면 단순 전달 계층이 됨(ADR-03). `DataSort` 정책을 바꾸면 `ARCHITECTURE.md` 3.3절도 수정 |
 | A3 ✅ | 높음 | **(완료 2026-12-22)** **엔진 상태는 엔진에서만 읽기**: ① 이미 오는 `FreezePanesColumn/Row` 상태를 해석하고 추측 갱신 제거 ② `getPartInfo` JNI 연결(숨김·보호·보기 모드) ③ `SheetGeometryData`를 시트별로 저장 | R10-5, R11-1·4·5·8 | ③은 행별로 펼치지 말고 원본처럼 **구간 목록**으로 보관(최대 1,048,576행). `CalcAxisLayoutIndex`도 구간 기반으로 바꿔야 해 별도 작업으로 나눔. 현재 시트 값만 조회됨 |
-| A4 | 중간 | **실패 보고 통일**: `core:common`에 `CoroutineScope.launchReporting(onFailure, onFinally, block)`을 두고 처리 없는 `launch`를 교체. 홈 12곳, Base 5곳, 에디터 13곳(일부는 이미 내부에서 처리) | R12-10·16, R13 오류 문구 | 취소 예외는 다시 던짐. 효과 타입은 기능별로 유지. 업로드 실패(R12-8)는 `WorkInfo` 관찰이 따로 필요 |
-| A5 | 중간 | **작업 사본 공통 부품**: 최근 문서 등록과 권한 해제를 `RecentDocumentsStore`로 모으고, 원본별 대기 작업만 작은 `internal` 클래스로 추출. 최근 목록 확인 3곳은 DAO 단건 조회로 변경 | R12-4·13 | `WorkingCopyCoordinator`와 `OdbWorkingCopyStore`는 잠금 단위와 파일 형식이 달라 **합치지 않음**. 정상 닫기가 아닌 격리·열기 취소에서는 권한을 해제하면 안 됨 |
+| A4 ✅ | 중간 | **(완료 2026-12-22)** **실패 보고 통일**: `core:common`에 `CoroutineScope.launchReporting(onFailure, onFinally, block)`을 두고 처리 없는 `launch`를 교체. 홈 12곳, Base 5곳, 에디터 13곳(일부는 이미 내부에서 처리) | R12-10·16, R13 오류 문구 | 취소 예외는 다시 던짐. 효과 타입은 기능별로 유지. 업로드 실패(R12-8)는 `WorkInfo` 관찰이 따로 필요 |
+| A5 ✅ | 중간 | **(완료 2026-12-22)** **작업 사본 공통 부품**: 최근 문서 등록과 권한 해제를 `RecentDocumentsStore`로 모으고, 원본별 대기 작업만 작은 `internal` 클래스로 추출. 최근 목록 확인 3곳은 DAO 단건 조회로 변경 | R12-4·13 | `WorkingCopyCoordinator`와 `OdbWorkingCopyStore`는 잠금 단위와 파일 형식이 달라 **합치지 않음**. 정상 닫기가 아닌 격리·열기 취소에서는 권한을 해제하면 안 됨 |
 
 #### 중복
 
@@ -862,14 +883,14 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | D2 ✅ | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
 | D3 | 중간 | 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
 | D4 ✅ | 중간 | **(완료 2026-12-22)** 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
-| D5 | 중간 | ODF ZIP 쓰기 **5곳**, 항목 열거 6곳, 제한 읽기 2곳 | `OdfPackage.writeOdf`, `BoundedZipReader.listEntries` | F1 직후 | OOXML은 `mimetype` 항목이 없어야 함. `.odb`의 스트리밍 복사 유지 |
-| D6 | 중간 | `.odb` 표 변환 2쌍, 속성 정규식 10곳, 폼·보고서 읽기 2벌 | `OdbSerialization.kt`, `OdbContentXml` | R12-15 | 전체 검색·태그 안 검색, 빈 값 허용 여부가 다름 |
-| D7 | 중간 | 홈 문서 생성 3종, 가져오기 2종. 템플릿 경로만 연속 탭 방지가 없음 | `launchCreate`, 기존 `launchReportingFailure` | R12-10, R13 | — |
+| D5 ✅ | 중간 | **(완료 2026-12-22)** ODF ZIP 쓰기 **5곳**, 항목 열거 6곳, 제한 읽기 2곳 | `OdfPackage.writeOdf`, `BoundedZipReader.listEntries` | F1 직후 | OOXML은 `mimetype` 항목이 없어야 함. `.odb`의 스트리밍 복사 유지 |
+| D6 ✅ | 중간 | **(완료 2026-12-22)** `.odb` 표 변환 2쌍, 속성 정규식 10곳, 폼·보고서 읽기 2벌 | `OdbSerialization.kt`, `OdbContentXml` | R12-15 | 전체 검색·태그 안 검색, 빈 값 허용 여부가 다름 |
+| D7 ✅ | 중간 | **(완료 2026-12-22)** 홈 문서 생성 3종, 가져오기 2종. 템플릿 경로만 연속 탭 방지가 없음 | `launchCreate`, 기존 `launchReportingFailure` | R12-10, R13 | — |
 | D8 | 중간 | 도구막대: 실행 취소 3벌, 글자·정렬 토글 2벌, 띠 틀 7곳, 차트 바 2벌, 메뉴 항목. 폰·태블릿 연결 코드 2벌 | `ToolbarParts.kt`, `SuiteToolbarSlots.kt` | R13 접근성 앞 | 간격과 읽기 전용 표시 조건이 다름 |
 | D9 | 중간 | Writer·Calc·Impress 인스펙터 덱의 같은 매개변수 16개, 댓글 분기 3벌 | `InspectorCommonState`/`InspectorCommonActions` 약 -100줄 | R13 | 묶음은 `remember`로 한 번만 생성 |
 | D10 | 중간 | `AlertDialog` 17곳의 틀, Base 표 3벌 | `designsystem`의 `LibreFormDialog`(세로 스크롤 기본), `OdbGrid` | R13 대화상자 잘림·많은 행 그리기 | 암호·충돌 창은 유지. 스크롤 본문 안에 높이 제한 없는 `LazyColumn` 금지 |
 | D11 | 낮음 | `SafeOriginWriter`의 원자적 쓰기, `parseXml`·열 이름 변환, 색 파싱 4곳 | `AtomicFiles`, `XmlText`, `columnIndexToLabel`, `HexColor` | 해당 파일을 고칠 때 | 빈 원본 거부 유지. 서명 정규화 이스케이프와 "색 없음"(-1) 처리는 제외 |
-| D12 | 낮음 | 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, `onUpdateLaser`와 `laserPoint` 연쇄, `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, `observeRecentDocuments`·`togglePinRecent` | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13 폰 체크박스 수정 방향에 따라 연결하거나 삭제 |
+| D12 | 낮음 | 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, `onUpdateLaser`와 `laserPoint` 연쇄, `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, ~~`observeRecentDocuments`·`togglePinRecent`~~(2026-12-22 삭제) | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13 폰 체크박스 수정 방향에 따라 연결하거나 삭제 |
 
 #### 파일 분리
 
@@ -877,14 +898,14 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 | # | 우선 | 파일 | 분리안 | 시점 |
 |---|---|---|---|---|
-| F1 | 높음 | `DocumentSecurityInspector.kt`(1,256줄) | `OdfArchiveSealer`, `OdfSignatureVerifier`, `StarBasicMacroScanner`(주입하지 않는 `internal object`) | R12-1·3·17 앞 |
+| F1 ✅ | 높음 | **(완료 2026-12-22, `StarBasicMacroScanner`는 R10-19로 불필요)** `DocumentSecurityInspector.kt`(1,256줄) | `OdfArchiveSealer`, `OdfSignatureVerifier`, `StarBasicMacroScanner`(주입하지 않는 `internal object`) | R12-1·3·17 앞 |
 | F2 ✅ | 높음 | **(완료 2026-12-22)** `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
 | F3 ✅ | 중간 | **(1차 완료 2026-12-22, `UnoCommand`·`ExportFormat`만)** `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
 | F4 ✅ | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
 | F5 | 중간 | `EditorRoute.kt`(468줄 함수) | ~~`EditorDocumentPickers`~~ ✅(2026-12-22), `EditorCanvasHost` | 캔버스 연결 코드를 고칠 때 |
 | F6 ✅ | 중간 | **(완료 2026-12-22)** `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
 | F7 ✅ | 중간 | **(완료 2026-12-22)** `DefaultLokEngineGateway.kt`(883줄) | 파일은 유지. `loadDocument`(142줄)를 둘로 나누고 이벤트 순번 처리만 `LokEventStream`으로 이동 | R11-1·4 앞 |
-| F8 | 중간 | `OdbSqlEngine.kt`(775줄) | 따옴표 스캐너 5개를 토크나이저 하나로 통합. 전체 재작성은 하지 않음 | R12-11과 함께 |
+| F8 ✅ | 중간 | **(완료 2026-12-22)** `OdbSqlEngine.kt`(775줄) | 따옴표 스캐너 5개를 토크나이저 하나로 통합. 전체 재작성은 하지 않음 | R12-11과 함께 |
 | F9 | 중간 | `ImpressSlideshowOverlay.kt`(504줄 함수), `ImpressSlideSorter.kt`(820줄) | 창 효과·외부 화면·조작부 / 폰 막대·썸네일 카드 | R13 슬라이드 항목과 함께 |
 | F10 | 낮음 | `HomeScreen.kt`, `SelectionOverlayCanvas.kt`, Calc 도구막대·시트 탭 | 해당 화면을 고칠 때만 | N3, R13 |
 
@@ -902,7 +923,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | E6 | 중간 | **보이게 된 타일의 우선순위 승격** | 미리 요청한 타일이 화면에 들어와도 낮은 순위(P2)로 남음(`TileRenderScheduler.kt:307-312, 351-366`) | E5 뒤 |
 | E7 | 중간 | **최신 타일을 버리고 다시 그리는 낭비 제거** | 무효화 번호를 그리기 직전이 아닌 큐에 넣을 때 기록(`:358`). 스케줄러와 `HardwareBufferTileCache.invalidate`를 함께 수정 | E6 뒤 |
 | E8 | 중간 | **슬라이드 이미지를 실제 비율로 렌더** | 정사각형으로 그린 뒤 잘라 16:9에서 약 44%를 버림. 직사각형 렌더와 썸네일 캐시 도입 | R13과 함께 |
-| E9 | 중간 | **서명 검증·생성 스트리밍** | 패키지나 서명 항목 전체를 메모리에 적재. 스트리밍 해시로 바꾸면 R12-17도 해결 | R12-1·3과 함께 |
+| E9 ✅ | 중간 | **(완료 2026-12-22)** **서명 검증·생성 스트리밍** | 패키지나 서명 항목 전체를 메모리에 적재. 스트리밍 해시로 바꾸면 R12-17도 해결 | R12-1·3과 함께 |
 | E10 | 중간 | **가려진 문서 창의 타일 캐시 회수** | 창이 가려져도 창당 24~64MiB 유지. 일정 시간 뒤 비움 | E2와 함께 |
 | E11 | 중간 | **엔진 실패 원인 표시** | `lastInitDiagnostic`을 읽는 화면이 0곳이라 미리보기로 전환된 이유가 보이지 않음. 먼저 안내에 문구만 추가(약 20줄) | 독립 |
 | E12 | 중간 | **마우스 드래그 선택과 단축키 도움말** | 마우스 드래그도 화면을 밀기만 함. 길게 누르기 경로를 재사용하지 말고 마우스 이벤트를 따로 전달 | E3 뒤 |
@@ -956,7 +977,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 3. **엔진 명령 정리**: ✅ A1 → ✅ R10-1·2·4·5·6·14~22 → ✅ A2 → ✅ R10-10~13. **묶음 R10 전체 완료**
 4. **효과가 큰 작은 기능**: ✅ N1, ✅ N2, ✅ E2, ✅ E3, ✅ E4
 5. **R11**: ✅ F2·F6·F7·D4 → ✅ A3. **묶음 R11 전체 완료**
-6. **R12**: F1·D5·E9 → A4·A5·D6·D7·F8
+6. **R12**: ✅ F1·D5·E9 → ✅ A4·A5·D6·D7·F8. **묶음 R12 전체 완료**
 7. **R13**: F9·D8·D9·D10·E8
 8. **나머지**: 기능 N3부터 순위대로, E5 측정 뒤 E6·E7
 
