@@ -22,6 +22,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.URI
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BaseStudioViewModelTest {
@@ -380,6 +382,110 @@ class BaseStudioViewModelTest {
         val freshState = freshVm.uiState.value as BaseStudioUiState.Loaded
         assertFalse(freshState.hasUnsavedChanges)
         assertEquals(3, freshState.activeTable!!.rows.size)
+    }
+
+    /** Another app saves the same `.odb` after the studio read it. */
+    private suspend fun changeOutsideTheStudio(odbUri: DocumentUri) {
+        val document = repoFor.openDatabase(odbUri).getOrThrow()
+        val items = document.tables.first { it.name == "ITEMS" }
+        val changed = items.copy(rows = items.rows + listOf(listOf("77", "External", "Other", "1", "1")))
+        repoFor.saveDatabase(document.copy(tables = listOf(changed))).getOrThrow()
+        File(URI(odbUri.raw)).setLastModified(document.originModifiedMillis + 60_000L)
+    }
+
+    private suspend fun storedItemNames(odbUri: DocumentUri): List<String> =
+        repoFor.openDatabase(odbUri).getOrThrow().tables.first { it.name == "ITEMS" }.rows.map { it[1] }
+
+    @Test
+    fun save_ofADatabaseChangedElsewhere_asksInsteadOfOverwriting() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("Conflict")
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "Mine", "Accessory", "3", "9000")))
+        changeOutsideTheStudio(odbUri)
+
+        vm.sideEffects.test {
+            vm.onIntent(BaseStudioIntent.SaveAndClose)
+            advanceUntilIdle()
+            val refused = vm.uiState.value as BaseStudioUiState.Loaded
+            assertEquals(BaseOriginConflict(closeAfterSave = true), refused.originConflict)
+            assertFalse(refused.isSaving)
+            assertTrue(refused.hasUnsavedChanges)
+            assertTrue("External" in storedItemNames(odbUri))
+            expectNoEvents()
+
+            // Cancel keeps both versions; the next save asks again.
+            vm.onIntent(BaseStudioIntent.DismissOriginConflict)
+            vm.onIntent(BaseStudioIntent.SaveDatabase)
+            advanceUntilIdle()
+            assertEquals(BaseOriginConflict(closeAfterSave = false), (vm.uiState.value as BaseStudioUiState.Loaded).originConflict)
+
+            vm.onIntent(BaseStudioIntent.OverwriteChangedOrigin)
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowSavedNotice, awaitItem())
+            assertTrue("Mine" in storedItemNames(odbUri))
+            assertFalse("External" in storedItemNames(odbUri))
+
+            // The overwritten version is the new baseline.
+            vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("10", "Again", "Accessory", "1", "1")))
+            vm.onIntent(BaseStudioIntent.SaveDatabase)
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowSavedNotice, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun reloadingAChangedOrigin_dropsTheEditsOnlyWhenTheOriginCouldBeRead() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("ConflictReload")
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "Mine", "Accessory", "3", "9000")))
+        changeOutsideTheStudio(odbUri)
+        vm.onIntent(BaseStudioIntent.SaveDatabase)
+        advanceUntilIdle()
+
+        val originFile = File(URI(odbUri.raw))
+        val parked = File(originFile.parentFile, "parked.odb")
+        assertTrue(originFile.renameTo(parked))
+        vm.onIntent(BaseStudioIntent.ReloadChangedOrigin)
+        advanceUntilIdle()
+        val kept = vm.uiState.value as BaseStudioUiState.Loaded
+        assertTrue(kept.hasUnsavedChanges)
+        assertTrue(kept.activeTable!!.rows.any { it[1] == "Mine" })
+
+        assertTrue(parked.renameTo(originFile))
+        vm.onIntent(BaseStudioIntent.SaveDatabase)
+        advanceUntilIdle()
+        vm.onIntent(BaseStudioIntent.ReloadChangedOrigin)
+        advanceUntilIdle()
+        val reloaded = vm.uiState.value as BaseStudioUiState.Loaded
+        assertFalse(reloaded.hasUnsavedChanges)
+        assertEquals(storedItemNames(odbUri), reloaded.activeTable!!.rows.map { it[1] })
+
+        // The dropped edits do not come back as a recovery, and saving works again.
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("11", "Later", "Accessory", "1", "1")))
+        vm.onIntent(BaseStudioIntent.SaveDatabase)
+        advanceUntilIdle()
+        assertEquals(null, (vm.uiState.value as BaseStudioUiState.Loaded).originConflict)
+        assertEquals(listOf("External", "Later"), storedItemNames(odbUri).takeLast(2))
+    }
+
+    @Test
+    fun recoveredEdits_ofADatabaseChangedMeanwhile_alsoAskBeforeOverwriting() = runTest(testDispatcher) {
+        val (vm, odbUri) = loadedStudio("ConflictRecovery")
+        vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "Mine", "Accessory", "3", "9000")))
+        vm.onIntent(BaseStudioIntent.OnAppBackgrounded)
+        advanceUntilIdle()
+        changeOutsideTheStudio(odbUri)
+
+        val recoveredVm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
+        recoveredVm.onIntent(BaseStudioIntent.Load(odbUri))
+        advanceUntilIdle()
+        recoveredVm.onIntent(BaseStudioIntent.SaveDatabase)
+        advanceUntilIdle()
+
+        assertEquals(
+            BaseOriginConflict(closeAfterSave = false),
+            (recoveredVm.uiState.value as BaseStudioUiState.Loaded).originConflict,
+        )
+        assertTrue("External" in storedItemNames(odbUri))
     }
 
     private lateinit var repoFor: OdbDatabaseRepository

@@ -167,7 +167,8 @@ class OdbWorkingCopyStore @Inject constructor(
 
             val freshSessionId = SessionId("$BASE_SESSION_PREFIX${UUID.randomUUID()}")
             val draftFile = draftFileFor(freshSessionId)
-            val baseline = meta?.lastModifiedMillis ?: 0L
+            // The time the content was read, not now: a change in between must still count as external.
+            val baseline = originDocument.originModifiedMillis.takeIf { it > 0L } ?: meta?.lastModifiedMillis ?: 0L
             sessionJournalDao.upsert(
                 SessionJournalEntity(
                     sessionId = freshSessionId.value,

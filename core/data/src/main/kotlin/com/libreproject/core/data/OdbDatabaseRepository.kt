@@ -30,6 +30,9 @@ import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** The origin `.odb` changed outside the app since it was read; nothing was written. */
+class OdbOriginChangedException : IOException("The original database changed outside the app")
+
 /**
  * Interactive `.odb` database repository reading/persisting tables, saved SQL queries,
  * embedded forms, and reports directly inside standards-compliant OpenDocument Database archives.
@@ -164,6 +167,7 @@ class OdbDatabaseRepository @Inject constructor(
                     savedQueries = savedQueries,
                     forms = forms,
                     reports = reports,
+                    originModifiedMillis = meta.lastModifiedMillis,
                 )
             } finally {
                 tempFile.delete()
@@ -176,9 +180,17 @@ class OdbDatabaseRepository @Inject constructor(
      * origin archive is re-read and every entry this studio does not own (embedded Firebird/HSQLDB
      * database, `META-INF/manifest.xml`, desktop form/report documents, settings, images…) is carried
      * over byte-for-byte. `content.xml` is only touched to update `<db:queries>` when they changed.
+     *
+     * Tables and queries are replaced as a whole, so an origin modified after
+     * [baselineOriginModifiedMillis] is left untouched and the save fails with
+     * [OdbOriginChangedException]. `0L` writes unconditionally.
      */
-    suspend fun saveDatabase(document: OdbDatabaseDocument): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun saveDatabase(
+        document: OdbDatabaseDocument,
+        baselineOriginModifiedMillis: Long = 0L,
+    ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
+            requireOriginUnchanged(document.uri, baselineOriginModifiedMillis)
             val root = originConnector.workingSessionsRootDir()
             val baseFile = File(root, "odb_base_${System.nanoTime()}.odb")
             val outFile = File(root, "odb_save_${System.nanoTime()}.odb")
@@ -192,12 +204,19 @@ class OdbDatabaseRepository @Inject constructor(
                 } finally {
                     baseZip?.close()
                 }
+                // Copying and merging a large archive takes a while: look again right before writing.
+                requireOriginUnchanged(document.uri, baselineOriginModifiedMillis)
                 originConnector.writeFromWorkingFile(outFile, document.uri).getOrThrow()
             } finally {
                 baseFile.delete()
                 outFile.delete()
             }
         }
+    }
+
+    private fun requireOriginUnchanged(uri: DocumentUri, baselineModifiedMillis: Long) {
+        val current = originConnector.resolveMetadata(uri).getOrNull() ?: return
+        if (current.isModifiedSince(baselineModifiedMillis)) throw OdbOriginChangedException()
     }
 
     /**

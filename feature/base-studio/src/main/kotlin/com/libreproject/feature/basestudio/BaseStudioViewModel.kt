@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.DefaultDispatcher
 import com.libreproject.core.data.OdbDatabaseRepository
+import com.libreproject.core.data.OdbOriginChangedException
 import com.libreproject.core.data.OdbWorkingCopyStore
 import com.libreproject.core.data.OdbWorkingDraft
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.OdbColumnSpec
+import com.libreproject.core.model.OdbDatabaseDocument
 import com.libreproject.core.model.OdbSavedQuery
 import com.libreproject.core.model.OdbTableData
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -215,6 +217,13 @@ class BaseStudioViewModel @Inject constructor(
                 closeSessionCleanAndFinish()
             }
             BaseStudioIntent.DismissUnsavedChangesDialog -> updateLoaded { it.copy(showUnsavedChangesDialog = false) }
+            BaseStudioIntent.OverwriteChangedOrigin -> {
+                val conflict = (_uiState.value as? BaseStudioUiState.Loaded)?.originConflict ?: return
+                updateLoaded { it.copy(originConflict = null) }
+                persistCurrentDatabase(closeOnSuccess = conflict.closeAfterSave, overwriteChangedOrigin = true)
+            }
+            BaseStudioIntent.ReloadChangedOrigin -> reloadChangedOrigin()
+            BaseStudioIntent.DismissOriginConflict -> updateLoaded { it.copy(originConflict = null) }
         }
     }
 
@@ -245,54 +254,79 @@ class BaseStudioViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = BaseStudioUiState.Loading
             repository.openDatabase(uri)
-                .onSuccess { originDoc ->
-                    val acquired = workingCopyStore.openOrRecoverSession(uri, originDoc)
-                    checkpointer.attach(uri, acquired)
-                    val doc = acquired.document
-                    val draft = acquired.recoveredDraft
-                    val selectedTable = draft?.selectedTableName
-                        ?.takeIf { name -> doc.tables.any { it.name.equals(name, ignoreCase = true) } }
-                        ?: doc.tables.firstOrNull()?.name.orEmpty()
-                    val initialSql = draft?.sqlDraft?.takeIf { it.isNotEmpty() }
-                        ?: doc.savedQueries.firstOrNull()?.sql
-                        ?: if (selectedTable.isNotEmpty()) "SELECT * FROM $selectedTable" else ""
-                    val selectedFormId = draft?.selectedFormId
-                        ?.takeIf { id -> doc.forms.any { it.id == id } }
-                        ?: doc.forms.firstOrNull()?.id
-                    val selectedReportId = draft?.selectedReportId
-                        ?.takeIf { id -> doc.reports.any { it.id == id } }
-                        ?: doc.reports.firstOrNull()?.id
-                    val recoveredRecordIdx = draft?.activeFormRecordIndex?.coerceAtLeast(0) ?: 0
-                    val recoveredFormDraft = draft?.formFieldDraft
-                    val tablesOrQueriesChanged = acquired.recoveredFromCrash &&
-                        (doc.tables != originDoc.tables || doc.savedQueries != originDoc.savedQueries)
-                    val loadedState = BaseStudioUiState.Loaded(
-                        document = doc,
-                        selectedTableName = selectedTable,
-                        sqlDraft = initialSql,
-                        selectedFormId = selectedFormId,
-                        activeFormRecordIndex = recoveredRecordIdx,
-                        formFieldDraft = recoveredFormDraft,
-                        selectedReportId = selectedReportId,
-                        isDirty = tablesOrQueriesChanged || (acquired.recoveredFromCrash && recoveredFormDraft == null),
-                    )
-                    _uiState.value = loadedState
-                    when {
-                        acquired.recoveredFromCrash -> {
-                            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovered_notice))
-                        }
-                        acquired.corruptDraftQuarantined -> {
-                            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovery_corrupt_notice))
-                        }
-                    }
-                }
+                .onSuccess { originDoc -> showOpenedDatabase(uri, originDoc) }
                 .onFailure { err ->
                     _uiState.value = BaseStudioUiState.Error(err.message)
                 }
         }
     }
 
-    private fun persistCurrentDatabase(closeOnSuccess: Boolean) {
+    /** Starts a session on the freshly read [originDoc], recovering edits a killed process left behind. */
+    private suspend fun showOpenedDatabase(uri: DocumentUri, originDoc: OdbDatabaseDocument) {
+        val acquired = workingCopyStore.openOrRecoverSession(uri, originDoc)
+        checkpointer.attach(uri, acquired)
+        val doc = acquired.document
+        val draft = acquired.recoveredDraft
+        val selectedTable = draft?.selectedTableName
+            ?.takeIf { name -> doc.tables.any { it.name.equals(name, ignoreCase = true) } }
+            ?: doc.tables.firstOrNull()?.name.orEmpty()
+        val initialSql = draft?.sqlDraft?.takeIf { it.isNotEmpty() }
+            ?: doc.savedQueries.firstOrNull()?.sql
+            ?: if (selectedTable.isNotEmpty()) "SELECT * FROM $selectedTable" else ""
+        val selectedFormId = draft?.selectedFormId
+            ?.takeIf { id -> doc.forms.any { it.id == id } }
+            ?: doc.forms.firstOrNull()?.id
+        val selectedReportId = draft?.selectedReportId
+            ?.takeIf { id -> doc.reports.any { it.id == id } }
+            ?: doc.reports.firstOrNull()?.id
+        val recoveredRecordIdx = draft?.activeFormRecordIndex?.coerceAtLeast(0) ?: 0
+        val recoveredFormDraft = draft?.formFieldDraft
+        val tablesOrQueriesChanged = acquired.recoveredFromCrash &&
+            (doc.tables != originDoc.tables || doc.savedQueries != originDoc.savedQueries)
+        val loadedState = BaseStudioUiState.Loaded(
+            document = doc,
+            selectedTableName = selectedTable,
+            sqlDraft = initialSql,
+            selectedFormId = selectedFormId,
+            activeFormRecordIndex = recoveredRecordIdx,
+            formFieldDraft = recoveredFormDraft,
+            selectedReportId = selectedReportId,
+            isDirty = tablesOrQueriesChanged || (acquired.recoveredFromCrash && recoveredFormDraft == null),
+        )
+        _uiState.value = loadedState
+        when {
+            acquired.recoveredFromCrash -> {
+                _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovered_notice))
+            }
+            acquired.corruptDraftQuarantined -> {
+                _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovery_corrupt_notice))
+            }
+        }
+    }
+
+    /** Drops the unsaved edits for the origin's current version, but only once that could be read. */
+    private fun reloadChangedOrigin() {
+        val previous = _uiState.value as? BaseStudioUiState.Loaded ?: return
+        val uri = requestedUri ?: return
+        if (previous.originConflict == null) return
+        sqlJob?.cancel()
+        checkpointer.cancelIdleCheckpoint()
+        _uiState.value = BaseStudioUiState.Loading
+        viewModelScope.launch {
+            repository.openDatabase(uri)
+                .onSuccess { originDoc ->
+                    checkpointer.discardDraft()
+                    showOpenedDatabase(uri, originDoc)
+                }
+                .onFailure {
+                    _uiState.value = previous.copy(originConflict = null)
+                    checkpointer.syncSchedule()
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_reload))
+                }
+        }
+    }
+
+    private fun persistCurrentDatabase(closeOnSuccess: Boolean, overwriteChangedOrigin: Boolean = false) {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
         if (loaded.isSaving) return
         val committedState = commitPendingFormDraft(loaded)
@@ -303,7 +337,10 @@ class BaseStudioViewModel @Inject constructor(
         checkpointer.cancelIdleCheckpoint()
         viewModelScope.launch {
             updateLoaded { it.copy(isSaving = true) }
-            repository.saveDatabase(savedDocument)
+            repository.saveDatabase(
+                document = savedDocument,
+                baselineOriginModifiedMillis = if (overwriteChangedOrigin) 0L else checkpointer.originBaselineModifiedMillis,
+            )
                 .onSuccess {
                     var stillDirty = false
                     var remainingDraft: OdbWorkingDraft? = null
@@ -326,8 +363,10 @@ class BaseStudioViewModel @Inject constructor(
                     }
                 }
                 .onFailure { err ->
-                    updateLoaded { it.copy(isSaving = false) }
+                    val conflict = if (err is OdbOriginChangedException) BaseOriginConflict(closeOnSuccess) else null
+                    updateLoaded { it.copy(isSaving = false, originConflict = conflict) }
                     checkpointer.syncSchedule()
+                    if (conflict != null) return@onFailure
                     val detail = err.message?.takeIf { it.isNotBlank() }
                     _sideEffects.trySend(
                         if (detail != null) {

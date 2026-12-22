@@ -487,6 +487,8 @@ data class OdbDatabaseDocument(
     val savedQueries: List<OdbSavedQuery>,
     val forms: List<OdbFormEntry>,
     val reports: List<OdbReportEntry>,
+    /** The origin's modification time when this content was read; `0L` when the provider reports none. */
+    val originModifiedMillis: Long = 0L,
 )
 
 data class X509CertificateSummary(

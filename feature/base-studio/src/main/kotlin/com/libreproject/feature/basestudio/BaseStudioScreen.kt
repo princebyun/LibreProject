@@ -104,7 +104,10 @@ fun BaseStudioRoute(
         onClose = { viewModel.onIntent(BaseStudioIntent.RequestClose) },
     )
 
-    if ((uiState as? BaseStudioUiState.Loaded)?.showUnsavedChangesDialog == true) {
+    val loaded = uiState as? BaseStudioUiState.Loaded
+    if (loaded?.originConflict != null) {
+        OriginConflictDialog(onIntent = viewModel::onIntent)
+    } else if (loaded?.showUnsavedChangesDialog == true) {
         UnsavedChangesDialog(onIntent = viewModel::onIntent)
     }
 }
@@ -127,6 +130,29 @@ private fun UnsavedChangesDialog(onIntent: (BaseStudioIntent) -> Unit) {
                 }
                 TextButton(onClick = { onIntent(BaseStudioIntent.DiscardAndClose) }) {
                     Text(stringResource(R.string.base_unsaved_discard))
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun OriginConflictDialog(onIntent: (BaseStudioIntent) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onIntent(BaseStudioIntent.DismissOriginConflict) },
+        title = { Text(stringResource(R.string.base_conflict_title)) },
+        text = { Text(stringResource(R.string.base_conflict_message)) },
+        confirmButton = {
+            // Three long labels do not fit next to each other.
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = { onIntent(BaseStudioIntent.OverwriteChangedOrigin) }) {
+                    Text(stringResource(R.string.base_conflict_overwrite))
+                }
+                TextButton(onClick = { onIntent(BaseStudioIntent.ReloadChangedOrigin) }) {
+                    Text(stringResource(R.string.base_conflict_reload))
+                }
+                TextButton(onClick = { onIntent(BaseStudioIntent.DismissOriginConflict) }) {
+                    Text(stringResource(R.string.base_dialog_cancel))
                 }
             }
         },

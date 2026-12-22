@@ -23,7 +23,10 @@ internal class BaseDraftCheckpointer(
     private class Session(val id: SessionId, val originUri: DocumentUri)
 
     private var session: Session? = null
-    private var originBaselineModifiedMillis: Long = 0L
+
+    /** The origin version the open edits are based on; a newer origin is a conflict. */
+    var originBaselineModifiedMillis: Long = 0L
+        private set
     private var idleCheckpointJob: Job? = null
     private var lastCheckpointedDraft: OdbWorkingDraft? = null
     private var closedCleanly: Boolean = false
@@ -105,6 +108,13 @@ internal class BaseDraftCheckpointer(
             )
         }
         lastCheckpointedDraft = remainingDraft
+    }
+
+    /** The user gave up the unsaved edits for the origin's version: nothing may be recovered from them. */
+    suspend fun discardDraft() {
+        cancelIdleCheckpoint()
+        lastCheckpointedDraft = null
+        session?.let { store.clearDraftWhileOpen(it.id, it.originUri) }
     }
 
     /** Ends the session with nothing left to recover (saved, unchanged or discarded). */

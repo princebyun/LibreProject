@@ -27,12 +27,7 @@ internal class WorkingCopyOriginSync(
         baselineOriginModifiedMillis: Long,
     ): SaveOriginOutcome {
         val currentMeta = originConnector.resolveMetadata(session.originUri).getOrNull()
-        // Providers without COLUMN_LAST_MODIFIED report 0L, which keeps the baseline at 0L and skips this check.
-        val externallyChanged = currentMeta != null &&
-            baselineOriginModifiedMillis > 0L &&
-            currentMeta.lastModifiedMillis > baselineOriginModifiedMillis
-
-        if (externallyChanged) {
+        if (currentMeta != null && currentMeta.isModifiedSince(baselineOriginModifiedMillis)) {
             val now = System.currentTimeMillis()
             val conflictDir = File(originConnector.workingSessionsRootDir(), WorkingCopyCoordinator.CONFLICTS_DIR)
                 .apply { mkdirs() }

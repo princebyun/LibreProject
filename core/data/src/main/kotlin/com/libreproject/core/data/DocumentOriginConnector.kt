@@ -31,6 +31,13 @@ data class OriginFileMetadata(
 )
 
 /**
+ * Whether the origin changed after [baselineMillis]. Providers without COLUMN_LAST_MODIFIED report
+ * `0L`, which keeps the baseline at `0L` and disables the check instead of raising false conflicts.
+ */
+internal fun OriginFileMetadata.isModifiedSince(baselineMillis: Long): Boolean =
+    baselineMillis > 0L && lastModifiedMillis > baselineMillis
+
+/**
  * External file/SAF I/O boundary (ARCHITECTURE.md ADR-03).
  * Abstracts ContentResolver SAF streams and local file URIs for clean JVM unit testing.
  */

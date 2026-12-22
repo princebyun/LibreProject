@@ -46,6 +46,10 @@
     <string name="base_unsaved_message">데이터베이스에 저장하지 않은 변경사항이 있습니다. 닫기 전에 저장할까요?</string>
     <string name="base_unsaved_save">저장 후 닫기</string>
     <string name="base_unsaved_discard">저장 안 함</string>
+    <string name="base_conflict_title">외부에서 변경된 데이터베이스</string>
+    <string name="base_conflict_message">이 파일을 연 뒤에 다른 곳에서 내용이 바뀌어 저장하지 않았습니다. 내 변경으로 덮어쓰면 다른 곳에서 바꾼 표와 쿼리가 사라지고, 원본을 다시 불러오면 저장하지 않은 내 변경이 사라집니다.</string>
+    <string name="base_conflict_overwrite">내 변경으로 덮어쓰기</string>
+    <string name="base_conflict_reload">원본 다시 불러오기</string>
     <string name="base_title_fallback">LibreOffice Base</string>
     <string name="base_table_chip">%1$s (%2$d)</string>
     <string name="base_engine_label">데이터베이스 엔진: %1$s</string>
@@ -57,5 +61,6 @@
     <string name="base_error_open">데이터베이스(.odb)를 열지 못했습니다.</string>
     <string name="base_error_save">데이터베이스를 저장하지 못했습니다.</string>
     <string name="base_error_save_detail">데이터베이스를 저장하지 못했습니다 (%1$s)</string>
+    <string name="base_error_reload">원본을 다시 불러오지 못했습니다. 저장하지 않은 변경은 그대로 있습니다.</string>
     <string name="base_sql_not_applied_notice">SQL을 실행하는 동안 데이터가 바뀌어 결과를 적용하지 않았습니다. 다시 실행해 주세요.</string>
 </resources>

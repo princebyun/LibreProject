@@ -35,6 +35,8 @@ sealed interface BaseStudioUiState {
         val isSaving: Boolean = false,
         /** Shown when leaving with unsaved edits: save, discard or keep editing. */
         val showUnsavedChangesDialog: Boolean = false,
+        /** Set when a save found the `.odb` changed elsewhere: overwrite it, reload it or keep editing. */
+        val originConflict: BaseOriginConflict? = null,
     ) : BaseStudioUiState {
         val activeTable: OdbTableData?
             get() = document.tables.firstOrNull { it.name.equals(selectedTableName, ignoreCase = true) }
@@ -69,6 +71,9 @@ sealed interface BaseStudioUiState {
     }
 }
 
+/** [closeAfterSave]: the refused save was "save and close". */
+data class BaseOriginConflict(val closeAfterSave: Boolean)
+
 sealed interface BaseStudioIntent {
     data class Load(val uri: DocumentUri) : BaseStudioIntent
     data class SelectTab(val tab: BaseStudioTab) : BaseStudioIntent
@@ -101,6 +106,11 @@ sealed interface BaseStudioIntent {
     data object SaveAndClose : BaseStudioIntent
     data object DiscardAndClose : BaseStudioIntent
     data object DismissUnsavedChangesDialog : BaseStudioIntent
+
+    /** Answers to [BaseStudioUiState.Loaded.originConflict]. */
+    data object OverwriteChangedOrigin : BaseStudioIntent
+    data object ReloadChangedOrigin : BaseStudioIntent
+    data object DismissOriginConflict : BaseStudioIntent
 }
 
 sealed interface BaseStudioSideEffect {
