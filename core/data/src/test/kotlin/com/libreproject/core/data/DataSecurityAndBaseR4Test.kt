@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.OdfPackage
 import com.libreproject.core.common.XmlText
 import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesStore

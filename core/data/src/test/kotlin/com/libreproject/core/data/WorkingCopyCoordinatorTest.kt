@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.OdfPackage
 import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity

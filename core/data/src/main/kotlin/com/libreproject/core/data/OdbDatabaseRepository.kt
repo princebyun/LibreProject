@@ -3,6 +3,7 @@ package com.libreproject.core.data
 import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.common.OdfPackage
 import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.ZipLimitExceededException
 import com.libreproject.core.common.ZipReadLimits

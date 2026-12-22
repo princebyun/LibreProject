@@ -1,9 +1,5 @@
-package com.libreproject.core.data
+package com.libreproject.core.common
 
-import com.libreproject.core.common.AtomicFiles
-import com.libreproject.core.common.BoundedZipReader
-import com.libreproject.core.common.XmlText
-import com.libreproject.core.common.ZipReadLimits
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -18,7 +14,7 @@ import java.util.zip.ZipOutputStream
  * compression method, `META-INF/manifest.xml` lists the files of the package, and writes flush +
  * `fsync` before closing or atomically replacing targets.
  */
-internal object OdfPackage {
+object OdfPackage {
     const val MIMETYPE_ENTRY = "mimetype"
     const val MANIFEST_ENTRY = "META-INF/manifest.xml"
 
