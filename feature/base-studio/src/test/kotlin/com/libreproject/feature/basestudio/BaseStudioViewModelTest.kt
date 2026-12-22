@@ -196,6 +196,56 @@ class BaseStudioViewModelTest {
     }
 
     @Test
+    fun formFieldDraft_isKeptWhenMovingOnWithoutSavingTheRecord() = runTest(testDispatcher) {
+        val leaveForm = mapOf(
+            "next record" to BaseStudioIntent.NavigateFormRecord(1),
+            "another form" to BaseStudioIntent.SelectForm("Obj11"),
+            "another tab" to BaseStudioIntent.SelectTab(BaseStudioTab.TABLES),
+            "another table" to BaseStudioIntent.SelectTable("ITEMS"),
+            "new table" to BaseStudioIntent.CreateTable("EXTRA", listOf("ID")),
+            "new row" to BaseStudioIntent.AddTableRow("ITEMS", listOf("9", "Cable", "Accessory", "3", "9000")),
+            "new form record" to BaseStudioIntent.AppendFormRecord("ITEMS", List(5) { "" }),
+            "deleted other row" to BaseStudioIntent.DeleteTableRow("ITEMS", rowIndex = 2),
+        )
+        leaveForm.entries.forEachIndexed { index, (name, intent) ->
+            val (vm, _) = loadedStudio("KeepDraft$index")
+            vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 0, columnIndex = 1, value = "Typed"))
+
+            vm.onIntent(intent)
+
+            val state = vm.uiState.value as BaseStudioUiState.Loaded
+            assertEquals(name, "Typed", state.document.tables.first { it.name == "ITEMS" }.rows[0][1])
+            assertEquals(name, null, state.formFieldDraft)
+            assertTrue(name, state.isDirty)
+        }
+    }
+
+    @Test
+    fun runSqlQuery_seesTheFormDraftAndNeverOverwritesEditsMadeWhileItRan() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("SqlDraft")
+        fun items() = (vm.uiState.value as BaseStudioUiState.Loaded).document.tables.first { it.name == "ITEMS" }.rows
+
+        vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 0, columnIndex = 1, value = "Typed"))
+        vm.onIntent(BaseStudioIntent.UpdateSqlDraft("DELETE FROM ITEMS WHERE ID = '3'"))
+        vm.onIntent(BaseStudioIntent.RunSqlQuery)
+        advanceUntilIdle()
+        assertEquals(2, items().size)
+        assertEquals("Typed", items()[0][1])
+
+        vm.sideEffects.test {
+            vm.onIntent(BaseStudioIntent.UpdateSqlDraft("DELETE FROM ITEMS WHERE ID = '2'"))
+            vm.onIntent(BaseStudioIntent.RunSqlQuery)
+            // Typed before the statement finished on the background dispatcher.
+            vm.onIntent(BaseStudioIntent.UpdateFormField("ITEMS", recordIndex = 1, columnIndex = 1, value = "Late"))
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_sql_not_applied_notice), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(2, items().size)
+        assertEquals("Late", (vm.uiState.value as BaseStudioUiState.Loaded).formFieldDraft?.get(1))
+    }
+
+    @Test
     fun loadSavedQuery_runsSelectReadOnlyButNeverAutoExecutesDmlOrMultiStatement() = runTest(testDispatcher) {
         assertTrue(isReadOnlySelectSql("SELECT * FROM ITEMS"))
         assertTrue(isReadOnlySelectSql("  -- header\n  select NAME from ITEMS;  "))

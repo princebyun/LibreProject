@@ -47,8 +47,11 @@ class BaseStudioViewModel @Inject constructor(
     fun onIntent(intent: BaseStudioIntent) {
         when (intent) {
             is BaseStudioIntent.Load -> loadDatabase(intent.uri)
-            is BaseStudioIntent.SelectTab -> updateLoaded { it.copy(activeTab = intent.tab) }
-            is BaseStudioIntent.SelectTable -> updateLoaded {
+            is BaseStudioIntent.SelectTab -> {
+                // The other tabs (tables, SQL, reports) must show what was typed into the form.
+                editLoaded { it.copy(activeTab = intent.tab) }
+            }
+            is BaseStudioIntent.SelectTable -> editLoaded {
                 it.copy(selectedTableName = intent.tableName)
             }
             is BaseStudioIntent.AddTableRow -> mutateTable(intent.tableName) { table ->
@@ -77,7 +80,7 @@ class BaseStudioViewModel @Inject constructor(
                     _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, cleanName))
                     return
                 }
-                updateLoaded { loaded ->
+                editLoaded { loaded ->
                     val newTable = OdbTableData(
                         name = cleanName,
                         columns = cols.mapIndexed { idx, col -> OdbColumnSpec(col, "TEXT", isPrimaryKey = idx == 0) },
@@ -102,6 +105,7 @@ class BaseStudioViewModel @Inject constructor(
                 }
             }
             BaseStudioIntent.RunSqlQuery -> {
+                editLoaded { it }
                 val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
                 executeSqlAsync(
                     sql = loaded.sqlDraft,
@@ -148,13 +152,13 @@ class BaseStudioViewModel @Inject constructor(
                 checkpointer.syncSchedule()
             }
             is BaseStudioIntent.SelectForm -> {
-                updateLoaded {
+                editLoaded {
                     it.copy(selectedFormId = intent.formId, activeFormRecordIndex = 0, formFieldDraft = null)
                 }
                 checkpointer.syncSchedule()
             }
             is BaseStudioIntent.NavigateFormRecord -> {
-                updateLoaded {
+                editLoaded {
                     it.copy(activeFormRecordIndex = intent.recordIndex.coerceAtLeast(0), formFieldDraft = null)
                 }
                 checkpointer.syncSchedule()
@@ -337,13 +341,12 @@ class BaseStudioViewModel @Inject constructor(
     }
 
     private fun mutateTable(tableName: String, transform: (OdbTableData) -> OdbTableData) {
-        updateLoaded { loaded ->
+        editLoaded { loaded ->
             val nextTables = loaded.document.tables.map { table ->
                 if (table.name.equals(tableName, ignoreCase = true)) transform(table) else table
             }
             loaded.copy(
                 document = loaded.document.copy(tables = nextTables),
-                formFieldDraft = null,
                 isDirty = true,
             )
         }
@@ -361,17 +364,18 @@ class BaseStudioViewModel @Inject constructor(
             val (updatedDoc, result) = withContext(defaultDispatcher) {
                 repository.executeSql(snapshot, sql)
             }
+            val mutated = allowMutation && !result.isError && updatedDoc.tables != snapshot.tables
             var appliedMutation = false
             updateLoaded { current ->
-                if (allowMutation) {
-                    val mutated = !result.isError && updatedDoc.tables != snapshot.tables
-                    val canApplyMutation = mutated && current.document == snapshot
-                    appliedMutation = canApplyMutation
+                if (mutated) {
+                    // Computed from [snapshot]: applying it would drop edits made while it ran.
+                    appliedMutation = current.document == snapshot && !current.hasUnsavedFormDraft
+                    if (!appliedMutation) return@updateLoaded current
                     current.copy(
-                        document = if (canApplyMutation) updatedDoc else current.document,
+                        document = updatedDoc,
                         lastQueryResult = result,
-                        isDirty = current.isDirty || canApplyMutation,
-                        formFieldDraft = if (canApplyMutation) null else current.formFieldDraft,
+                        isDirty = true,
+                        formFieldDraft = null,
                     )
                 } else {
                     current.copy(
@@ -382,6 +386,8 @@ class BaseStudioViewModel @Inject constructor(
             }
             if (appliedMutation) {
                 checkpointer.syncSchedule()
+            } else if (mutated) {
+                _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_sql_not_applied_notice))
             }
         }
     }
@@ -392,6 +398,13 @@ class BaseStudioViewModel @Inject constructor(
     }
 
     internal fun releaseSessionOnTeardown() = checkpointer.releaseOnTeardown()
+
+    /**
+     * [updateLoaded] for changes that move the form to another record or rewrite the tables: fields
+     * typed without "save record" are first written into the record they belong to, not dropped.
+     */
+    private fun editLoaded(transform: (BaseStudioUiState.Loaded) -> BaseStudioUiState.Loaded) =
+        updateLoaded { transform(commitPendingFormDraft(it)) }
 
     private fun updateLoaded(transform: (BaseStudioUiState.Loaded) -> BaseStudioUiState.Loaded) {
         _uiState.update { current ->
