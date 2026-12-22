@@ -109,17 +109,16 @@ internal object LibreMenuCatalog {
         category = LibreMenuCategory.EDIT,
         titleRes = R.string.editor_menu_edit,
         items = buildList {
+            // A formula is edited in the text field of its panel, which has its own clipboard menu.
+            if (family == DocumentFamily.MATH) return@buildList
             add(LibreMenuItem(R.string.editor_menu_item_undo, LibreMenuAction.Uno(UnoCommand.UNDO), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_redo, LibreMenuAction.Uno(UnoCommand.REDO), requiresWritable = true))
             add(LibreMenuItem(R.string.editor_context_cut, LibreMenuAction.Uno(UnoCommand.CUT), requiresWritable = true, dividerBefore = true))
             add(LibreMenuItem(R.string.editor_context_copy, LibreMenuAction.Uno(UnoCommand.COPY)))
             add(LibreMenuItem(R.string.editor_context_paste, LibreMenuAction.Uno(UnoCommand.PASTE), requiresWritable = true))
-            // Math has neither command.
-            if (family != DocumentFamily.MATH) {
-                add(LibreMenuItem(R.string.editor_context_paste_unformatted, LibreMenuAction.Uno(UnoCommand.PASTE_UNFORMATTED), requiresWritable = true))
-                add(LibreMenuItem(R.string.editor_context_select_all, LibreMenuAction.Uno(UnoCommand.SELECT_ALL), dividerBefore = true))
-            }
-            add(LibreMenuItem(R.string.editor_context_find, LibreMenuAction.ToggleSearchBar, dividerBefore = family == DocumentFamily.MATH))
+            add(LibreMenuItem(R.string.editor_context_paste_unformatted, LibreMenuAction.Uno(UnoCommand.PASTE_UNFORMATTED), requiresWritable = true))
+            add(LibreMenuItem(R.string.editor_context_select_all, LibreMenuAction.Uno(UnoCommand.SELECT_ALL), dividerBefore = true))
+            add(LibreMenuItem(R.string.editor_context_find, LibreMenuAction.ToggleSearchBar))
             if (family.supportsTrackedChanges) {
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_record, LibreMenuAction.Uno(UnoCommand.TRACK_CHANGES), requiresWritable = true, dividerBefore = true))
                 add(LibreMenuItem(R.string.editor_menu_item_track_changes_show, LibreMenuAction.Uno(UnoCommand.SHOW_TRACKED_CHANGES)))

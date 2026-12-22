@@ -123,6 +123,7 @@ internal class EditorPresentationHandler(
                         ),
                     )
                 }
+                storeFormulaDocument(redraw = false)
             }
             is EditorIntent.UpdateStarMathCursor -> {
                 uiState.update { current ->
@@ -147,6 +148,7 @@ internal class EditorPresentationHandler(
                         ),
                     )
                 }
+                storeFormulaDocument(redraw = false)
             }
             is EditorIntent.CommitStarMathMarkup -> commitStarMathMarkup(intent.markup)
         }
@@ -370,17 +372,6 @@ internal class EditorPresentationHandler(
     private fun commitStarMathMarkup(markup: String) {
         val session = editableSession() ?: return
         if (markup.isBlank()) return
-        // Math has no "select all", and typing into it does not reach the formula text. While a formula
-        // is open inside another document the engine routes the command to it; Writer, Calc and Impress
-        // do not know the command, so it can never overwrite the document around the formula.
-        launchEngine {
-            gateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = UnoCommand.MATH_SET_FORMULA,
-                args = mapOf("ConfigName" to UnoArgValue.Str(markup)),
-            )
-        }
         uiState.update { current ->
             current.copy(
                 starMathState = current.starMathState.copy(
@@ -390,6 +381,25 @@ internal class EditorPresentationHandler(
                 ),
             )
         }
+        if (session.family == DocumentFamily.MATH) {
+            storeFormulaDocument(redraw = true)
+        } else {
+            // Math has no "select all", and typing into it does not reach the formula text. While a
+            // formula is open inside another document the engine routes the command to it; Writer, Calc
+            // and Impress do not know the command, so it can never overwrite the document around it.
+            editUno(UnoCommand.MATH_SET_FORMULA, mapOf("ConfigName" to UnoArgValue.Str(markup)))
+        }
+    }
+
+    /**
+     * Puts the text of the formula panel into an open `.odf`; does nothing for a formula inside another
+     * document. Every change is stored, so saving or leaving never drops text that was typed but not
+     * applied; only applying it ([redraw]) paints it, because a half-typed formula shows as an error.
+     */
+    private fun storeFormulaDocument(redraw: Boolean) {
+        val session = editableSession()?.takeIf { it.family == DocumentFamily.MATH } ?: return
+        val markup = uiState.value.starMathState.markupText
+        launchEngine { gateway.setFormulaMarkup(session.sessionId, markup, redraw).getOrThrow() }
         markModified()
     }
 }

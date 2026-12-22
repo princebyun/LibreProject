@@ -44,6 +44,8 @@ class LibreMenuCatalogTest {
 
         val mathSections = LibreMenuCatalog.sectionsFor(DocumentFamily.MATH)
         assertFalse(mathSections.any { it.category == LibreMenuCategory.DOMAIN })
+        // The formula is edited in its panel: an edit command would have nothing to act on.
+        assertFalse(mathSections.any { it.category == LibreMenuCategory.EDIT })
     }
 
     @Test

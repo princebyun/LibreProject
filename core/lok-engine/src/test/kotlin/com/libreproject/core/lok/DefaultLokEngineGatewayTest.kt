@@ -1,7 +1,10 @@
 package com.libreproject.core.lok
 
 import app.cash.turbine.test
+import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.common.OdfPackage
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
@@ -974,6 +977,126 @@ class DefaultLokEngineGatewayTest {
         gateway.closeSession(session.sessionId)
     }
 
+    private val oldFormula = """<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>x</mi>""" +
+        """<annotation encoding="StarMath 5.0">x</annotation></semantics></math>"""
+
+    private suspend fun DefaultLokEngineGateway.openFormula(file: java.io.File, readOnly: Boolean = false) = openSession(
+        sessionId = SessionId("odf"),
+        workingFilePath = file.absolutePath,
+        displayName = "f.odf",
+        mimeType = "application/vnd.oasis.opendocument.formula",
+        originUriRaw = file.toURI().toString(),
+        readOnly = readOnly,
+    )
+
+    private fun formulaFile(): java.io.File = tempFolder.newFile("document-1.odf").also { file ->
+        OdfPackage.write(file, OdfFormats.MIME_ODF, listOf(OdfPackage.Entry("content.xml", oldFormula.toByteArray())))
+    }
+
+    @Test
+    fun formulaDocument_isShownThroughAWriterPageAndSavedByTheApp() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.TEXT
+            nativeReadOnly = true
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val working = formulaFile()
+        val session = gateway.openFormula(working).getOrThrow()
+
+        assertEquals(DocumentFamily.MATH, session.family)
+        assertFalse("only the page around the formula is read-only", session.isReadOnly)
+        assertEquals("x", gateway.formulaMarkup(session.sessionId))
+        assertTrue(fakeBackend.openedFiles.single().first.endsWith(".odt"))
+        assertEquals(listOf(true), fakeBackend.openReadOnlyFlags)
+        assertEquals("the page is not left on disk", listOf(working.name), working.parentFile!!.list()!!.toList())
+
+        // Typed text is saved even before it is painted.
+        gateway.setFormulaMarkup(session.sessionId, "x over y", redraw = false).getOrThrow()
+        assertEquals(1, fakeBackend.openedFiles.size)
+        gateway.saveWorkingCopy(session.sessionId).getOrThrow()
+        assertEquals("x over y", FormulaDocument.read(working)!!.markup)
+        assertTrue("the engine refuses to save a formula", fakeBackend.savedTargets.isEmpty())
+
+        gateway.setFormulaMarkup(session.sessionId, "x over z", redraw = true).getOrThrow()
+        assertEquals(2, fakeBackend.openedFiles.size)
+        assertEquals("the old page is closed", 1, fakeBackend.closedHandles.size)
+
+        // A PDF shows what was typed last.
+        gateway.setFormulaMarkup(session.sessionId, "x + z", redraw = false).getOrThrow()
+        val pdf = java.io.File(tempFolder.root, "f.pdf")
+        gateway.saveWorkingCopy(session.sessionId, exportFormatFilter = "pdf", targetPath = pdf.path).getOrThrow()
+        assertEquals(3, fakeBackend.openedFiles.size)
+        assertTrue(fakeBackend.savedTargets.single().endsWith("|pdf"))
+
+        gateway.closeSession(session.sessionId)
+        assertEquals("every page is closed", 3, fakeBackend.closedHandles.toSet().size)
+    }
+
+    @Test
+    fun formulaDocument_ignoresInputAndReportsOfThePageAroundIt() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply { mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        gateway.events.test {
+            // The page reports while it is still loading, before the session is known.
+            fakeBackend.onOpenDocumentBlock = {
+                fakeBackend.emitNativeCallback("odf", 0, LokCallbackType.STATE_CHANGED, ".uno:ModifiedStatus=true")
+            }
+            val session = gateway.openFormula(formulaFile()).getOrThrow()
+            assertEquals(EditingContext.EMBEDDED_MATH, (awaitItem() as LokCallbackEvent.ContextChanged).context)
+
+            fakeBackend.emitNativeCallback("odf", 0, LokCallbackType.CONTEXT_CHANGED, "com.sun.star.text.TextDocument Text")
+            fakeBackend.emitNativeCallback("odf", 0, LokCallbackType.INVALIDATE_TILES, "0, 0, 100, 100, 0")
+            assertTrue(awaitItem() is LokCallbackEvent.InvalidateTiles)
+
+            gateway.postUnoCommand(session.sessionId, ViewId(0), UnoCommand.UNDO)
+            gateway.postKeyEvent(session.sessionId, ViewId(0), LokEngineGateway.KeyAction.PRESS, 'a'.code, 0)
+            gateway.postTouchEvent(session.sessionId, ViewId(0), LokEngineGateway.TouchAction.DOWN, Twip(1), Twip(1))
+            assertTrue(fakeBackend.commandOrder.toString(), fakeBackend.commandOrder.isEmpty())
+            gateway.closeSession(session.sessionId)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun formulaThatCannotBeRedrawn_isKeptAndTheOldPageStays() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply { mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val working = formulaFile()
+        val session = gateway.openFormula(working).getOrThrow()
+
+        fakeBackend.openResults += 0L
+        assertTrue(gateway.setFormulaMarkup(session.sessionId, "y", redraw = true).isFailure)
+        assertTrue(fakeBackend.closedHandles.isEmpty())
+        gateway.saveWorkingCopy(session.sessionId).getOrThrow()
+        assertEquals("y", FormulaDocument.read(working)!!.markup)
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun readOnlyFormula_isNotChanged() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply { mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val session = gateway.openFormula(formulaFile(), readOnly = true).getOrThrow()
+        assertTrue(session.isReadOnly)
+        assertTrue(gateway.setFormulaMarkup(session.sessionId, "y", redraw = false).isFailure)
+        assertEquals("x", gateway.formulaMarkup(session.sessionId))
+        gateway.closeSession(session.sessionId)
+    }
+
+    @Test
+    fun documentTheEngineCanNeitherPaintNorSave_failsToOpenInsteadOfShowingAnEmptyPage() = runTest {
+        val fakeBackend = FakeLokNativeBackend().apply {
+            mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            documentType = LokDocumentType.OTHER
+        }
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        // E.g. a formula encrypted by another program: its content.xml is not readable.
+        val encrypted = tempFolder.newFile("encrypted.odf").apply { writeText("not a package") }
+        assertTrue(gateway.openFormula(encrypted).isFailure)
+        assertEquals("closed again", 1, fakeBackend.closedHandles.size)
+    }
+
     @Test
     fun nonDelimitedDocument_opensWithoutLoadOptions() = runTest {
         val fakeBackend = FakeLokNativeBackend().apply { mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
@@ -1261,6 +1384,7 @@ class DefaultLokEngineGatewayTest {
         val clientViewportCalls = mutableListOf<String>()
         val queriedCommands = mutableListOf<String>()
         var lastSelectedPartIndex: Int = -1
+        val openedFiles = mutableListOf<Pair<String, ByteArray>>()
         val openPasswords = mutableListOf<String?>()
         val openReadOnlyFlags = mutableListOf<Boolean>()
         val openLoadOptions = mutableListOf<String?>()
@@ -1317,6 +1441,7 @@ class DefaultLokEngineGatewayTest {
             openPasswords += password
             openReadOnlyFlags += readOnly
             openLoadOptions += loadOptions
+            openedFiles += java.io.File(filePath).let { it.name to it.readBytes() }
             onOpenDocumentBlock?.invoke()
             return openResults.removeFirstOrNull() ?: nextHandle++
         }

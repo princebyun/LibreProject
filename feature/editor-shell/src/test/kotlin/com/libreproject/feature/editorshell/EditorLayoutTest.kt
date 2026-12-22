@@ -86,6 +86,9 @@ class EditorLayoutTest {
             editable,
         )
         // A read-only phone document cannot be saved in place: Save As takes the slot instead.
+        val formula = EditorLayout.topBarActions(WindowWidthSizeClass.Compact, isReadOnly = false, canSearch = false)
+        assertEquals(editable - EditorLayout.TopBarAction.SEARCH, formula)
+
         val readOnly = EditorLayout.topBarActions(WindowWidthSizeClass.Compact, isReadOnly = true)
         assertEquals(4, readOnly.size)
         assertTrue(EditorLayout.TopBarAction.SEARCH in readOnly)

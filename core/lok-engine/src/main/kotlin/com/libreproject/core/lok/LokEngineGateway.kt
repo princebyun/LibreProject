@@ -140,6 +140,16 @@ interface LokEngineGateway {
         readOnly: Boolean = false,
     ): Result<DocumentSession>
 
+    /** The StarMath text of an open `.odf`; `null` for other documents and for a file without one. */
+    suspend fun formulaMarkup(sessionId: SessionId): String? = null
+
+    /**
+     * Replaces the formula of an open `.odf`. Saving writes it from then on; [redraw] also paints it.
+     * A formula inside another document is changed with `UnoCommand.MATH_SET_FORMULA` instead.
+     */
+    suspend fun setFormulaMarkup(sessionId: SessionId, markup: String, redraw: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Not a formula document"))
+
     suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId>
     suspend fun closeView(sessionId: SessionId, viewId: ViewId)
     suspend fun closeSession(sessionId: SessionId)
@@ -274,4 +284,9 @@ interface LokEngineGateway {
 
     enum class ImeCompositionPhase { COMPOSING, COMMITTED }
     enum class KeyAction { PRESS, RELEASE }
+
+    companion object {
+        /** Name prefix of the short-lived plaintext file through which an `.odf` is shown (next to the working copy). */
+        const val FORMULA_VIEW_PREFIX = ".formula_view_"
+    }
 }

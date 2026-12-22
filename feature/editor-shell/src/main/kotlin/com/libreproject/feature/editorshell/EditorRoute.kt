@@ -361,7 +361,8 @@ fun EditorRoute(
 
             Box(modifier = Modifier.fillMaxSize()) {
                 DocumentTiledSurface(
-                    session = session,
+                    // The page of an `.odf` only shows the formula; it is edited in the formula panel.
+                    session = if (session.family == DocumentFamily.MATH) session.copy(isReadOnly = true) else session,
                     lokEngineGateway = viewModel.lokEngineGateway,
                     viewportController = viewportController,
                     selectionOverlay = uiState.selectionOverlay,

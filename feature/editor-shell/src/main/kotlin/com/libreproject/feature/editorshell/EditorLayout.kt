@@ -32,21 +32,26 @@ internal object EditorLayout {
      * Phones get four icons (the menu sheet carries the rest); medium windows lean on the desktop
      * menu bar under the top bar for Save As, export and zoom; expanded windows show everything.
      */
-    fun topBarActions(width: WindowWidthSizeClass, isReadOnly: Boolean): List<TopBarAction> = when (width) {
-        WindowWidthSizeClass.Compact -> listOf(
+    fun topBarActions(
+        width: WindowWidthSizeClass,
+        isReadOnly: Boolean,
+        /** `false` for a formula: there is no text to search. */
+        canSearch: Boolean = true,
+    ): List<TopBarAction> = when (width) {
+        WindowWidthSizeClass.Compact -> listOfNotNull(
             TopBarAction.MENU_SHEET,
-            TopBarAction.SEARCH,
+            TopBarAction.SEARCH.takeIf { canSearch },
             if (isReadOnly) TopBarAction.SAVE_AS else TopBarAction.SAVE,
             TopBarAction.INSPECTOR,
         )
         WindowWidthSizeClass.Medium -> listOfNotNull(
-            TopBarAction.SEARCH,
+            TopBarAction.SEARCH.takeIf { canSearch },
             TopBarAction.SAVE.takeUnless { isReadOnly },
             TopBarAction.INSPECTOR,
             TopBarAction.MORE,
         )
         else -> listOfNotNull(
-            TopBarAction.SEARCH,
+            TopBarAction.SEARCH.takeIf { canSearch },
             TopBarAction.SAVE.takeUnless { isReadOnly },
             TopBarAction.SAVE_AS,
             TopBarAction.ZOOM,

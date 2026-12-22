@@ -765,6 +765,7 @@ class WorkingCopyCoordinatorTest {
         val recoverableSessionDir = File(sessionsDir, "recoverable-session-id").apply { mkdirs(); File(this, "document.odt").writeText("unsaved") }
         // Plaintext left behind by a process death between an engine save and its reseal.
         val leftoverStaging = File(recoverableSessionDir, "${WorkingCopyCoordinator.SEAL_STAGING_PREFIX}123.odt").apply { writeText("plain") }
+        val leftoverFormulaView = File(recoverableSessionDir, "${LokEngineGateway.FORMULA_VIEW_PREFIX}123.odt").apply { writeText("plain") }
 
         val journalDao = InMemorySessionJournalDao()
         journalDao.upsert(
@@ -796,6 +797,7 @@ class WorkingCopyCoordinatorTest {
         assertTrue("Conflict copies must be preserved", conflictFile.exists())
         assertTrue("Recoverable session working copy must be preserved", File(recoverableSessionDir, "document.odt").exists())
         assertFalse("Unsealed staging plaintext must be purged", leftoverStaging.exists())
+        assertFalse(leftoverFormulaView.exists())
     }
 
     @Test

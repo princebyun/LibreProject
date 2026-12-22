@@ -152,11 +152,7 @@ internal class EditorSessionController(
         val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
         val security = securityInspector.inspectSecurity(session.workingFilePath)
         val enrichedSession = session.copy(signatureState = security.signatureState)
-        val formula = if (session.family == DocumentFamily.MATH) {
-            workingCopyCoordinator.readFormulaMarkup(session.workingFilePath).orEmpty()
-        } else {
-            ""
-        }
+        val formula = gateway.formulaMarkup(session.sessionId).orEmpty()
         uiState.update {
             it.copy(
                 loadingPhase = EditorUiState.LoadingPhase.Ready,

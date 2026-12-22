@@ -103,6 +103,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
     private val callbackRouter = LokNativeCallbackRouter(emit = ::emitEvent)
 
+    /** Sessions showing an `.odf`, known before their record exists: the engine reports while loading. */
+    private val formulaSessions = ConcurrentHashMap.newKeySet<SessionId>()
+
     @Volatile
     private var initializedMode: EngineRuntimeMode? = null
 
@@ -133,7 +136,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             withContext(NonCancellable) { closeSession(sessionId) }
             throw cancelled
         }
-    }
+    }.onFailure { formulaSessions.remove(sessionId) }
 
     private suspend fun loadDocument(
         sessionId: SessionId,
@@ -147,6 +150,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
     ): DocumentSession {
         // Reads the whole file: done here, not on the engine thread that also draws other documents.
         val detectedText = DelimitedTextFormat.detect(file)
+        val formula = if (TwipConverter.inferDocumentFamily(displayName, mimeType) == DocumentFamily.MATH) {
+            FormulaDocument.read(file)
+        } else {
+            null
+        }
+        if (formula != null) formulaSessions.add(sessionId)
         return dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             val runtimeMode = initializedMode ?: nativeBackend.initialize("", "").also {
                 initializedMode = it
@@ -168,19 +177,24 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
             val delimitedText = detectedText.takeIf { runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
 
-            val handle = nativeBackend.openDocument(
-                sessionId = sessionId.value,
-                filePath = workingFilePath,
-                title = parsed?.title ?: displayName,
-                familyOrdinal = inferredFamily.ordinal,
-                widthTwips = fallbackSize.width.value,
-                heightTwips = fallbackSize.height.value,
-                partNames = partNames,
-                partLineBlocks = partLineBlocks,
-                password = password,
-                readOnly = readOnly,
-                loadOptions = delimitedText?.loadOptions(),
-            )
+            val showsFormula = formula != null && runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+            val handle = if (formula != null && showsFormula) {
+                openFormulaView(sessionId, workingFilePath, formula)
+            } else {
+                nativeBackend.openDocument(
+                    sessionId = sessionId.value,
+                    filePath = workingFilePath,
+                    title = parsed?.title ?: displayName,
+                    familyOrdinal = inferredFamily.ordinal,
+                    widthTwips = fallbackSize.width.value,
+                    heightTwips = fallbackSize.height.value,
+                    partNames = partNames,
+                    partLineBlocks = partLineBlocks,
+                    password = password,
+                    readOnly = readOnly,
+                    loadOptions = delimitedText?.loadOptions(),
+                )
+            }
             when (handle) {
                 LokOpenResult.PASSWORD_REQUIRED, LokOpenResult.PASSWORD_TO_MODIFY_REQUIRED ->
                     throw DocumentPasswordRequiredException(
@@ -197,8 +211,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
             // From here on the document is loaded: any failure must close it, or it stays open
             // in the engine with nobody holding its handle.
             try {
-                val family = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                    resolveNativeFamily(nativeBackend.getDocumentType(handle), inferredFamily)
+                val family = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && !showsFormula) {
+                    val nativeType = nativeBackend.getDocumentType(handle)
+                    // The engine loads such a document but can neither paint nor save it: better an
+                    // error than an empty page whose edits are lost.
+                    check(nativeType != LokDocumentType.OTHER) { "The engine cannot show or save this kind of document" }
+                    resolveNativeFamily(nativeType, inferredFamily)
                 } else {
                     inferredFamily
                 }
@@ -228,7 +246,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
                 val effectiveReadOnly = readOnly ||
                     runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
-                    (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && nativeBackend.isDocumentReadOnly(handle))
+                    // The view of a formula is always read-only; the formula itself need not be.
+                    (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && !showsFormula && nativeBackend.isDocumentReadOnly(handle))
 
                 val record = LokSessionRecord(
                     nativeHandle = handle,
@@ -239,6 +258,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     currentPartIndex = currentPartIndex,
                     isReadOnly = effectiveReadOnly,
                     delimitedText = delimitedText,
+                    formula = formula,
                 )
                 sessions[sessionId] = record
 
@@ -278,11 +298,72 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 )
             } catch (failure: Throwable) {
                 sessions.remove(sessionId)
+                formulaSessions.remove(sessionId)
                 nativeBackend.closeDocument(handle)
                 throw failure
             }
         }
     }
+
+    /**
+     * Loads a page showing [formula] and returns its handle. The file is needed only while loading:
+     * the engine keeps it open, as it does a working copy that a save replaces. Engine thread only.
+     */
+    private fun openFormulaView(sessionId: SessionId, workingFilePath: String, formula: FormulaDocument): Long {
+        val view = File(
+            File(workingFilePath).absoluteFile.parentFile,
+            "${LokEngineGateway.FORMULA_VIEW_PREFIX}${System.nanoTime()}.odt",
+        )
+        val size = defaultSizeForFamily(DocumentFamily.WRITER)
+        val handle = try {
+            formula.writeView(view)
+            nativeBackend.openDocument(
+                sessionId = sessionId.value,
+                filePath = view.path,
+                title = view.name,
+                familyOrdinal = DocumentFamily.WRITER.ordinal,
+                widthTwips = size.width.value,
+                heightTwips = size.height.value,
+                partNames = emptyArray(),
+                partLineBlocks = emptyArray(),
+                password = null,
+                // Typing into the page around the formula would go nowhere.
+                readOnly = true,
+                loadOptions = null,
+            )
+        } finally {
+            view.delete()
+        }
+        check(handle > 0L) { "Native engine failed to show the formula" }
+        return handle
+    }
+
+    /** Repaints a formula changed since it was last drawn; `false` when there was nothing to do. Engine thread only. */
+    private fun redrawFormula(sessionId: SessionId, record: LokSessionRecord): Boolean {
+        val formula = record.formula ?: return false
+        if (!record.isOpen || formula === record.drawnFormula) return false
+        // The old view stays until the new one is loaded, so a failure leaves something to show.
+        val handle = openFormulaView(sessionId, record.workingFilePath, formula)
+        nativeBackend.closeDocument(record.replaceFormulaView(handle, formula))
+        nativeBackend.getDocumentSizeTwips(handle)
+            ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+            ?.let { record.sizeTwips = TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+        return true
+    }
+
+    override suspend fun formulaMarkup(sessionId: SessionId): String? = sessions[sessionId]?.formula?.markup
+
+    override suspend fun setFormulaMarkup(sessionId: SessionId, markup: String, redraw: Boolean): Result<Unit> =
+        suspendRunCatching {
+            val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
+            val formula = checkNotNull(record.formula) { "Not a formula document" }
+            check(!record.isReadOnly) { "The document is read-only" }
+            // Before anything suspends: a save right after this call already writes the new formula.
+            record.formula = formula.withMarkup(markup)
+            if (!redraw) return@suspendRunCatching
+            val redrawn = dispatcher.execute(LokCommandPriority.P0_REALTIME) { redrawFormula(sessionId, record) }
+            if (redrawn) emitPartsChanged(sessionId, ViewId(0), record)
+        }
 
     override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = runCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
@@ -298,6 +379,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         // native close: a caller cancelled midway can no longer drop the record and leak the document.
         withContext(NonCancellable) {
             dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+                formulaSessions.remove(sessionId)
                 val record = sessions.remove(sessionId) ?: return@execute
                 nativeBackend.closeDocument(record.markClosed())
             }
@@ -548,7 +630,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
     ) {
         // The bundled engine has no .ui layout for dialogs/sidebar decks; never ask it for one.
         if (UnoCommandPolicy.opensUnbundledDialog(command, args)) return
-        val record = sessions[sessionId] ?: return
+        val record = editedByEngine(sessionId) ?: return
         val argsJson = serializeUnoArgs(args)
         // Undo/Redo can bring back or remove a sheet/slide too; Writer's parts are its pages,
         // which its own size-change callback already covers.
@@ -654,6 +736,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
         checkNotNull(raw) { "getCommandValues($command) unavailable in current runtime" }
     }
 
+    /** The session if the engine holds its document; an `.odf` is changed only by [setFormulaMarkup]. */
+    private fun editedByEngine(sessionId: SessionId): LokSessionRecord? =
+        sessions[sessionId]?.takeIf { it.formula == null }
+
     override suspend fun postTouchEvent(
         sessionId: SessionId,
         viewId: ViewId,
@@ -663,7 +749,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         clickCount: Int,
         modifiers: Int,
     ) {
-        val record = sessions[sessionId] ?: return
+        val record = editedByEngine(sessionId) ?: return
         val lokType = when (action) {
             LokEngineGateway.TouchAction.DOWN -> 0
             LokEngineGateway.TouchAction.UP -> 1
@@ -689,7 +775,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         xTwip: Twip,
         yTwip: Twip,
     ) {
-        val record = sessions[sessionId] ?: return
+        val record = editedByEngine(sessionId) ?: return
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.setTextSelection(
                 docHandle = record.docHandle,
@@ -707,7 +793,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         xTwip: Twip,
         yTwip: Twip,
     ) {
-        val record = sessions[sessionId] ?: return
+        val record = editedByEngine(sessionId) ?: return
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.setGraphicSelection(
                 docHandle = record.docHandle,
@@ -724,7 +810,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         phase: LokEngineGateway.ImeCompositionPhase,
         text: String,
     ) {
-        val record = sessions[sessionId] ?: return
+        val record = editedByEngine(sessionId) ?: return
         val phaseCode = if (phase == LokEngineGateway.ImeCompositionPhase.COMPOSING) 0 else 1
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postExtTextInput(record.docHandle, phaseCode, text)
@@ -738,7 +824,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         charCode: Int,
         keyCode: Int,
     ) {
-        val record = sessions[sessionId] ?: return
+        val record = editedByEngine(sessionId) ?: return
         val lokType = if (type == LokEngineGateway.KeyAction.PRESS) 0 else 1
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postKeyEvent(record.docHandle, lokType, charCode, keyCode)
@@ -780,6 +866,17 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 File(record.workingFilePath).copyTo(File(destination), overwrite = true)
             }
             return@suspendRunCatching
+        }
+
+        val formula = record.formula
+        if (formula != null) {
+            if (exportFormatFilter.isNullOrBlank() || exportFormatFilter.equals("odf", ignoreCase = true)) {
+                formula.writeTo(File(destination))
+                return@suspendRunCatching
+            }
+            // Other formats show the formula, which may have been typed without being drawn yet.
+            val redrawn = dispatcher.execute(LokCommandPriority.P0_REALTIME) { redrawFormula(sessionId, record) }
+            if (redrawn) emitPartsChanged(sessionId, ViewId(0), record)
         }
 
         val workingFile = File(record.workingFilePath)
@@ -832,6 +929,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         callbackType: Int,
         payload: String,
     ) {
+        // The page around a formula has a cursor, a context and a modified state of its own, none of
+        // which say anything about the `.odf`.
+        if (sessionId in formulaSessions && callbackType !in FORMULA_VIEW_CALLBACKS) return
         val record = sessions[sessionId]
         callbackRouter.route(sessionId, viewId, record, callbackType, payload)
         if (callbackType == LokCallbackType.DOCUMENT_SIZE_CHANGED && record != null) {
@@ -879,6 +979,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
     private companion object {
         const val EVENT_BUFFER_CAPACITY = 512
+        val FORMULA_VIEW_CALLBACKS = setOf(LokCallbackType.INVALIDATE_TILES, LokCallbackType.DOCUMENT_SIZE_CHANGED)
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
         const val VIEW_ROW_COLUMN_HEADERS_COMMAND = ".uno:ViewRowColumnHeaders"
         const val VIEW_ANNOTATIONS_COMMAND = ".uno:ViewAnnotations"

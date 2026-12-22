@@ -1351,13 +1351,8 @@ class EditorViewModelTest {
 
     @Test
     fun formulaDocument_showsItsStoredMarkupWhenOpened() = runTest(testDispatcher) {
-        val docFile = tempFolder.newFile("stored.odf")
-        java.util.zip.ZipOutputStream(docFile.outputStream()).use { zip ->
-            zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
-            zip.write("""<math><semantics><annotation encoding="StarMath 5.0">a &lt; b</annotation></semantics></math>""".toByteArray())
-            zip.closeEntry()
-        }
-        val fakeLok = TestLokGateway(family = DocumentFamily.MATH)
+        val docFile = tempFolder.newFile("stored.odf").apply { writeText("math") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.MATH).apply { formula = "a < b" }
         val viewModel = newEditor(docFile, fakeLok)
 
         viewModel.open(docFile)
@@ -1370,6 +1365,27 @@ class EditorViewModelTest {
         )
         runCurrent()
         assertEquals("a < b", viewModel.uiState.value.starMathState.markupText)
+    }
+
+    @Test
+    fun formulaDocument_storesTypedTextAtOnceAndPaintsItWhenApplied() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("typed.odf").apply { writeText("math") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.MATH)
+        val viewModel = newEditor(docFile, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.UpdateStarMathMarkup("a"))
+        viewModel.onIntent(EditorIntent.InsertStarMathSymbol("over"))
+        viewModel.onIntent(EditorIntent.CommitStarMathMarkup("a over b"))
+        runCurrent()
+
+        assertEquals(listOf("a:false", "a over:false", "a over b:true"), fakeLok.formulaLog)
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+        assertFalse(viewModel.uiState.value.starMathState.isDirty)
+        // The command is for a formula inside another document.
+        assertTrue(fakeLok.unoLog.none { it.startsWith(UnoCommand.MATH_SET_FORMULA.command) })
+        advanceUntilIdle()
     }
 
     @Test
@@ -2336,6 +2352,8 @@ class EditorViewModelTest {
         val unoLog = mutableListOf<String>()
         val imeLog = mutableListOf<String>()
         val jsDialogLog = mutableListOf<String>()
+        val formulaLog = mutableListOf<String>()
+        var formula: String? = null
         var openSessionCount: Int = 0
         var saveWorkingCopyCount: Int = 0
         var closeSessionCount: Int = 0
@@ -2408,6 +2426,11 @@ class EditorViewModelTest {
         val movePartLog = mutableListOf<String>()
         override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> {
             movePartLog += "MOVE:$fromIndex->$toIndex"
+            return Result.success(Unit)
+        }
+        override suspend fun formulaMarkup(sessionId: SessionId): String? = formula
+        override suspend fun setFormulaMarkup(sessionId: SessionId, markup: String, redraw: Boolean): Result<Unit> {
+            formulaLog += "$markup:$redraw"
             return Result.success(Unit)
         }
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: TwipRect) = Unit

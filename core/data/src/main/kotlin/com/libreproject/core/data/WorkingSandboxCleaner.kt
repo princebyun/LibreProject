@@ -2,6 +2,7 @@ package com.libreproject.core.data
 
 import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.data.db.SessionJournalDao
+import com.libreproject.core.lok.LokEngineGateway
 import kotlin.coroutines.cancellation.CancellationException
 import java.io.File
 
@@ -65,9 +66,10 @@ internal class WorkingSandboxCleaner(
             if (entry.name in reservedDirs) return@forEach
             if (entry.name in liveSessionIds) return@forEach
             if (entry.name in recoverableIds || entry.name in sealedSessionIds) {
-                // Kept for recovery, but plaintext a killed save left behind while sealing must go.
+                // Kept for recovery, but plaintext left behind by a process killed while sealing or
+                // while loading a formula must go.
                 entry.listFiles().orEmpty()
-                    .filter { it.isFile && it.name.startsWith(WorkingCopyCoordinator.SEAL_STAGING_PREFIX) }
+                    .filter { it.isFile && PLAINTEXT_PREFIXES.any(it.name::startsWith) }
                     .forEach { if (it.delete()) removed += 1 }
                 return@forEach
             }
@@ -102,6 +104,7 @@ internal class WorkingSandboxCleaner(
 
     private companion object {
         const val STALE_ODB_TEMP_GRACE_MS = 60_000L
+        val PLAINTEXT_PREFIXES = listOf(WorkingCopyCoordinator.SEAL_STAGING_PREFIX, LokEngineGateway.FORMULA_VIEW_PREFIX)
         val ODB_TEMP_FILE_REGEX = Regex("""odb_(?:open|base|save)_\d+\.odb""")
     }
 }

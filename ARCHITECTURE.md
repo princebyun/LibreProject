@@ -95,6 +95,13 @@
 - **회귀 방지**: `UnoCommandPolicyTest`, `UnoContractTest.everyCommandWithARuleExistsInTheEngine`(표의 오타 검사), `LibreMenuCatalogTest.noMenuItemSendsADialogTheBundledEngineCannotBuild`(전 패밀리 메뉴 검사), `NativeInsertCommandsTest.everyBuiltCommandPassesTheDialogPolicy`, `DefaultLokEngineGatewayTest`. 새 UNO 진입점을 추가할 때는 대화상자 여부와 문서 변경 여부를 확인해 `UnoCommandPolicy` 표에 반영해야 한다.
 - **해제 조건**: 향후 `.ui` 전체(`soffice.cfg/*/ui`)를 포함한 엔진 빌드로 교체하면 JSDialog(`:core:jsdialog-compose`) 경로로 데스크톱 대화상자를 다시 열 수 있다. 그때 `UnoCommandPolicy` 표의 `dialog` 값을 비우고 위 진입점을 복원한다.
 
+### 3.4 수식 문서(`.odf`)는 앱이 보관하고 엔진은 보여 주기만 한다 (ADR-06, 2026-12-22)
+
+- **사실**: LibreOfficeKit은 독립 수식 문서를 지원하지 않는다. `getDocumentType`이 `OTHER`를 돌려주고, `doc_saveAs`는 `OTHER`를 항상 거부하며, 타일도 그리지 못한다. Writer 문서 **안에** 든 수식은 정상으로 그린다.
+- **결정**: `.odf`의 내용은 `:core:lok-engine`의 `FormulaDocument`가 보관하고 직접 저장한다. 화면과 PDF에는 수식 하나를 담은 한 쪽짜리 임시 `.odt`를 만들어 엔진에 **읽기 전용**으로 연다. 임시 파일은 엔진이 연 직후 지운다.
+- **규칙**: `.odf`의 수식은 `LokEngineGateway.setFormulaMarkup`으로만 바꾼다. 게이트웨이는 `.odf` 세션으로 온 터치·키·UNO 명령을 버리고, 엔진 콜백은 다시 그리기와 문서 크기만 전달한다(임시 문서의 "수정됨" 상태가 실제 문서의 상태를 덮어쓰지 않게 함). 다른 문서 안의 수식은 지금처럼 `.uno:ConfigName`으로 바꾼다.
+- **열지 않는 문서**: 엔진이 `OTHER`로 분류하는 나머지 문서(다른 프로그램이 암호화한 `.odf` 등)는 빈 화면 대신 오류로 알린다.
+
 ---
 
 ## 4. Gradle 모듈 구조 및 의존성 규칙

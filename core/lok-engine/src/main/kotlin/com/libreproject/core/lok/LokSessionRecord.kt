@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Native handle and live part/selection state of one open document in [DefaultLokEngineGateway]. */
 internal data class LokSessionRecord(
-    private val nativeHandle: Long,
+    @Volatile private var nativeHandle: Long,
     val workingFilePath: String,
     val family: DocumentFamily,
     /** Follows LOK_CALLBACK_DOCUMENT_SIZE_CHANGED, so part switches never report a stale size. */
@@ -20,6 +20,8 @@ internal data class LokSessionRecord(
     val isReadOnly: Boolean = false,
     /** How a CSV/TSV document's file is written; `null` for every other format. */
     val delimitedText: DelimitedTextFormat? = null,
+    /** The document itself when it is an `.odf`: [docHandle] is then only a view of it. */
+    @Volatile var formula: FormulaDocument? = null,
     val partsLock: Any = Any(),
     val nextViewId: AtomicInteger = AtomicInteger(1),
     val selectionReducers: ConcurrentHashMap<ViewId, ViewSelectionStateReducer> = ConcurrentHashMap(),
@@ -27,6 +29,18 @@ internal data class LokSessionRecord(
 ) {
     @Volatile
     private var closed = false
+
+    /** The [formula] that [docHandle] shows. Engine thread only. */
+    var drawnFormula: FormulaDocument? = formula
+        private set
+
+    /** Makes the native document [handle], showing [drawn], current and returns the handle to destroy. Engine thread only. */
+    fun replaceFormulaView(handle: Long, drawn: FormulaDocument): Long {
+        val previous = docHandle
+        nativeHandle = handle
+        drawnFormula = drawn
+        return previous
+    }
 
     /** A parts refresh is queued on the engine thread; size-change callbacks do not queue another. */
     val partsRefreshQueued = AtomicBoolean(false)

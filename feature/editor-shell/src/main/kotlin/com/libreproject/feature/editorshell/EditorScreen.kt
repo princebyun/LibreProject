@@ -194,7 +194,11 @@ fun EditorScreen(
                     EditorTopBar(
                         uiState = uiState,
                         isCompact = isCompact,
-                        actions = EditorLayout.topBarActions(widthSizeClass, uiState.session?.isReadOnly ?: false),
+                        actions = EditorLayout.topBarActions(
+                            width = widthSizeClass,
+                            isReadOnly = uiState.session?.isReadOnly ?: false,
+                            canSearch = uiState.session?.family != DocumentFamily.MATH,
+                        ),
                         condensed = condensed,
                         dialogs = dialogs,
                         onIntent = onIntent,
