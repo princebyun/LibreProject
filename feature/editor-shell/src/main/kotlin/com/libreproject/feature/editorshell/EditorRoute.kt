@@ -262,6 +262,9 @@ fun EditorRoute(
                     onCalcHeaderResize = { axis, index, newSizeTwips ->
                         viewModel.onIntent(EditorIntent.ResizeCalcHeader(axis, index, newSizeTwips))
                     },
+                    onCalcRevealHidden = { axis, hidden ->
+                        viewModel.onIntent(EditorIntent.RevealHiddenCalcHeaders(axis, hidden))
+                    },
                     onCalcHeaderTap = { axis, index ->
                         viewModel.onIntent(EditorIntent.SelectCalcHeader(axis, index))
                     },

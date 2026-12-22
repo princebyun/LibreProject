@@ -143,7 +143,12 @@ enum class SlideViewMode(val engineMode: Int) {
  * The columns (or rows) after the previous span up to and including [lastIndex], each [sizeTwips]
  * wide (or high); 0 when hidden. A sheet has over a million rows, so sizes are never listed one by one.
  */
-data class CalcSizeSpan(val lastIndex: Int, val sizeTwips: Long)
+data class CalcSizeSpan(
+    val lastIndex: Int,
+    val sizeTwips: Long,
+    /** Out of sight because of a filter, which decides when it comes back. */
+    val isFiltered: Boolean = false,
+)
 
 /** Column widths and row heights of one sheet as the engine lays it out. */
 data class CalcSheetGeometry(val columns: List<CalcSizeSpan>, val rows: List<CalcSizeSpan>)

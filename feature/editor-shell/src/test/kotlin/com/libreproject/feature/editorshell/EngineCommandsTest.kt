@@ -16,6 +16,12 @@ class EngineCommandsTest {
     private val layer = DrawLayer(index = 3, name = "메모", isVisible = false, isLocked = true, internalName = "notes")
 
     @Test
+    fun headerRange_namesWholeColumnsAndRows() {
+        assertEquals("B:AB", EngineCommands.headerRange(CalcHeaderAxis.COLUMN, 1..27))
+        assertEquals("1:3", EngineCommands.headerRange(CalcHeaderAxis.ROW, 0..2))
+    }
+
+    @Test
     fun everyCallIsOneTheEngineReads() {
         val calc = listOf(
             EngineCommands.insertSheet("A", 2),

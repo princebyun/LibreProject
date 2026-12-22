@@ -67,6 +67,7 @@ fun DocumentTiledSurface(
     calcState: CalcSpreadsheetState? = null,
     onCalcHeaderResize: (CalcHeaderAxis, Int, Twip) -> Unit = { _, _, _ -> },
     onCalcHeaderTap: (CalcHeaderAxis, Int) -> Unit = { _, _ -> },
+    onCalcRevealHidden: (CalcHeaderAxis, IntRange) -> Unit = { _, _ -> },
     onCalcSelectAll: () -> Unit = {},
     onDocumentDoubleTap: (Twip, Twip) -> Unit = { _, _ -> },
     onDocumentLongPressDrag: (LongPressDragPhase, Twip, Twip) -> Unit = { _, _, _ -> },
@@ -107,6 +108,7 @@ fun DocumentTiledSurface(
     val latestOnSelectionHandleDrag by rememberUpdatedState(onSelectionHandleDrag)
     val latestOnCalcHeaderResize by rememberUpdatedState(onCalcHeaderResize)
     val latestOnCalcHeaderTap by rememberUpdatedState(onCalcHeaderTap)
+    val latestOnCalcRevealHidden by rememberUpdatedState(onCalcRevealHidden)
     val latestOnCalcSelectAll by rememberUpdatedState(onCalcSelectAll)
     val hapticFeedback = LocalHapticFeedback.current
     val latestOnSecondaryContextClick by rememberUpdatedState(onSecondaryContextClick)
@@ -436,6 +438,7 @@ fun DocumentTiledSurface(
                     inputSequencer.submit { latestOnCalcHeaderResize(axis, index, size) }
                 },
                 onHeaderTap = { axis, index -> inputSequencer.submit { latestOnCalcHeaderTap(axis, index) } },
+                onRevealHidden = { axis, hidden -> inputSequencer.submit { latestOnCalcRevealHidden(axis, hidden) } },
                 onSelectAll = { inputSequencer.submit { latestOnCalcSelectAll() } },
                 modifier = Modifier.fillMaxSize(),
             )

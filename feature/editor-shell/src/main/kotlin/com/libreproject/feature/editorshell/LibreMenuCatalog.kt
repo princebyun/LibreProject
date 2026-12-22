@@ -247,6 +247,10 @@ internal object LibreMenuCatalog {
                     add(LibreMenuItem(R.string.editor_menu_item_format_merge_cells, LibreMenuAction.Uno(UnoCommand.CALC_TOGGLE_MERGE_CELLS), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_format_optimal_col, LibreMenuAction.Uno(UnoCommand.CALC_OPTIMAL_COLUMN_WIDTH), requiresWritable = true))
                     add(LibreMenuItem(R.string.editor_menu_item_format_optimal_row, LibreMenuAction.Uno(UnoCommand.CALC_OPTIMAL_ROW_HEIGHT), requiresWritable = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_hide_columns, LibreMenuAction.Uno(UnoCommand.CALC_HIDE_COLUMNS), requiresWritable = true, dividerBefore = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_show_columns, LibreMenuAction.Uno(UnoCommand.CALC_SHOW_COLUMNS), requiresWritable = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_hide_rows, LibreMenuAction.Uno(UnoCommand.CALC_HIDE_ROWS), requiresWritable = true))
+                    add(LibreMenuItem(R.string.editor_menu_item_show_rows, LibreMenuAction.Uno(UnoCommand.CALC_SHOW_ROWS), requiresWritable = true))
                 }
                 else -> Unit
             }

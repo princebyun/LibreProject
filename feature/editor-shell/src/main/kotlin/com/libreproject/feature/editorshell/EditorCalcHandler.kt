@@ -63,18 +63,13 @@ internal class EditorCalcHandler(
             // The engine reports the sizes it settled on; the headers follow those.
             is EditorIntent.ResizeCalcHeader ->
                 editUno(EngineCommands.resizeHeader(intent.axis, intent.index, intent.newSizeTwips))
-            is EditorIntent.SelectCalcHeader -> {
-                val rangeAddress = when (intent.axis) {
-                    CalcHeaderAxis.COLUMN -> {
-                        val col = CalcSpreadsheetState.columnIndexToLabel(intent.index)
-                        "$col:$col"
-                    }
-                    CalcHeaderAxis.ROW -> {
-                        val rowNum = intent.index + 1
-                        "$rowNum:$rowNum"
-                    }
-                }
-                goToCellAddress(rangeAddress)
+            is EditorIntent.SelectCalcHeader ->
+                goToCellAddress(EngineCommands.headerRange(intent.axis, intent.index..intent.index))
+            is EditorIntent.RevealHiddenCalcHeaders -> {
+                if (editableSession() == null) return
+                // The engine shows what is selected.
+                goToCellAddress(EngineCommands.headerRange(intent.axis, intent.hidden))
+                editUno(if (intent.axis == CalcHeaderAxis.COLUMN) UnoCommand.CALC_SHOW_COLUMNS else UnoCommand.CALC_SHOW_ROWS)
             }
             EditorIntent.SelectAllCalcCells -> {
                 val session = uiState.value.session ?: return

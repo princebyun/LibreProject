@@ -156,7 +156,7 @@ internal fun planCalcHeaderLabels(
  */
 internal class CalcAxisLayoutIndex(
     axis: CalcHeaderAxis,
-    spans: List<CalcSizeSpan>,
+    private val spans: List<CalcSizeSpan>,
     private val pixelsPerTwip: Double = 1.0,
 ) {
     private val lastIndices = IntArray(spans.size) { spans[it].lastIndex }
@@ -200,6 +200,23 @@ internal class CalcAxisLayoutIndex(
         if (position < sizesPx.size && sizesPx[position] > 0L) return index
         while (position < sizesPx.size && sizesPx[position] == 0L) position++
         return if (position < sizesPx.size) firstIndexOf(position) else lastIndex + 1
+    }
+
+    /**
+     * What was hidden by hand right before [index], `null` when nothing was. Goes by the reported
+     * sizes: far zoomed out, rows that are not hidden take no pixel either.
+     */
+    fun hiddenBefore(index: Int): IntRange? {
+        if (index <= 0) return null
+        var position = spanOf(index - 1)
+        var range: IntRange? = null
+        while (position in spans.indices && spans[position].sizeTwips == 0L) {
+            if (!spans[position].isFiltered) {
+                range = firstIndexOf(position)..(range?.last ?: minOf(spans[position].lastIndex, index - 1))
+            }
+            position--
+        }
+        return range
     }
 
     /** The first shown index that ends after [visibleStartTwips]; the last index when all end before. */
@@ -323,6 +340,56 @@ internal fun computeVisibleCalcHeaders(
     if (frozenEnd > 0L) addHeaders(from = 0, endTwips = frozenEnd)
     addHeaders(from = layoutIndex.firstVisibleIndex(visibleStart + frozenEnd), endTwips = visibleEnd + 1L)
     return result
+}
+
+/** Where columns or rows were hidden: at the edge [atTwip] between two shown headers. */
+internal data class CalcHiddenMarker(
+    val hidden: IntRange,
+    val atTwip: Twip,
+    /** On-screen room for touching it, in twips of the narrower header beside it. */
+    val besideTwips: Twip,
+)
+
+internal fun computeCalcHiddenMarkers(
+    visibleHeaders: List<CalcHeaderEntry>,
+    layoutIndex: CalcAxisLayoutIndex,
+): List<CalcHiddenMarker> = buildList {
+    for ((position, header) in visibleHeaders.withIndex()) {
+        val previous = visibleHeaders.getOrNull(position - 1)
+        // Otherwise its leading edge is scrolled out of sight.
+        val isEdgeVisible = if (previous == null) {
+            header.startTwip == Twip.ZERO
+        } else {
+            layoutIndex.nextShownIndex(previous.index + 1) == header.index
+        }
+        if (!isEdgeVisible) continue
+        val hidden = layoutIndex.hiddenBefore(header.index) ?: continue
+        val beside = minOf(header.sizeTwip.value, previous?.sizeTwip?.value ?: Long.MAX_VALUE)
+        add(CalcHiddenMarker(hidden, header.startTwip, Twip(beside)))
+    }
+    val last = visibleHeaders.lastOrNull() ?: return@buildList
+    if (layoutIndex.nextShownIndex(last.index + 1) > layoutIndex.lastIndex) {
+        layoutIndex.hiddenBefore(layoutIndex.lastIndex + 1)?.let { add(CalcHiddenMarker(it, last.endTwip, last.sizeTwip)) }
+    }
+}
+
+/** The marker touched at [pointerPx]; easier to hit than a plain divider, but the headers beside it keep half. */
+internal fun hitTestCalcHiddenMarker(
+    pointerPx: Float,
+    axis: CalcHeaderAxis,
+    markers: List<CalcHiddenMarker>,
+    viewportController: ViewportController,
+    hitSlopPx: Float,
+): CalcHiddenMarker? {
+    val snapshot = viewportController.currentSnapshot()
+    return markers
+        .map { it to abs(pointerPx - twipToAxisScreenPx(axis, it.atTwip, snapshot)) }
+        .filter { (marker, distance) ->
+            val besidePx = TwipConverter.twipToPx(marker.besideTwips, snapshot.dpi, snapshot.zoomMilli)
+            distance <= minOf(hitSlopPx, besidePx / 2)
+        }
+        .minByOrNull { it.second }
+        ?.first
 }
 
 /**

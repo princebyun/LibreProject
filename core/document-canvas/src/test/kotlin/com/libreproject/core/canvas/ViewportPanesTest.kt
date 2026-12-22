@@ -41,6 +41,36 @@ class ViewportPanesTest {
     }
 
     @Test
+    fun hiddenColumns_areMarkedWhereTheyWereAndCanBeTouched() {
+        val controller = controller(frozenWidthPx = 0, frozenHeightPx = 0)
+        val layout = CalcAxisLayoutIndex(
+            CalcHeaderAxis.COLUMN,
+            listOf(
+                CalcSizeSpan(0, 0L),
+                CalcSizeSpan(2, 1_500L),
+                CalcSizeSpan(4, 0L),
+                CalcSizeSpan(5, 0L, isFiltered = true),
+                CalcSizeSpan(6, 1_500L),
+                CalcSizeSpan(7, 0L, isFiltered = true),
+                CalcSizeSpan(9, 1_500L),
+            ),
+        )
+        val headers = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, layout, controller)
+        val markers = computeCalcHiddenMarkers(headers, layout)
+        assertEquals(listOf(0..0 to px(0), 3..4 to px(200)), markers.map { it.hidden to it.atTwip })
+
+        fun touched(xPx: Float) =
+            hitTestCalcHiddenMarker(xPx, CalcHeaderAxis.COLUMN, markers, controller, hitSlopPx = 12f)?.hidden
+        assertEquals(3..4, touched(210f))
+        assertEquals(null, touched(230f))
+
+        // The edge of what is scrolled half out of sight cannot be seen.
+        controller.panBy(deltaXPx = -250f, deltaYPx = 0f)
+        val scrolled = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, layout, controller)
+        assertEquals(emptyList<CalcHiddenMarker>(), computeCalcHiddenMarkers(scrolled, layout))
+    }
+
+    @Test
     fun whatIsScrolledUnderTheFrozenArea_endsAtItsEdge() {
         val controller = controller()
         controller.panBy(deltaXPx = -500f, deltaYPx = 0f)

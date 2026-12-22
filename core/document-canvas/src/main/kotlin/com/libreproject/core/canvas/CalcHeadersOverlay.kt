@@ -52,6 +52,7 @@ internal fun CalcHeadersOverlay(
     isReadOnly: Boolean,
     onHeaderResize: (CalcHeaderAxis, Int, Twip) -> Unit,
     onHeaderTap: (CalcHeaderAxis, Int) -> Unit,
+    onRevealHidden: (CalcHeaderAxis, IntRange) -> Unit,
     onSelectAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -75,6 +76,7 @@ internal fun CalcHeadersOverlay(
     val latestIsReadOnly by rememberUpdatedState(isReadOnly)
     val latestOnResize by rememberUpdatedState(onHeaderResize)
     val latestOnHeaderTap by rememberUpdatedState(onHeaderTap)
+    val latestOnRevealHidden by rememberUpdatedState(onRevealHidden)
     val latestOnSelectAll by rememberUpdatedState(onSelectAll)
 
     val activeResizeGuideState = remember { mutableStateOf<ActiveHeaderResizeGuide?>(null) }
@@ -132,7 +134,22 @@ internal fun CalcHeadersOverlay(
                 null
             }
 
-            fun selectHeaderUnderPointer() {
+            fun onHeaderTapped() {
+                val marker = if (latestIsReadOnly) {
+                    null
+                } else {
+                    hitTestCalcHiddenMarker(
+                        pointerPx = pointerCoord,
+                        axis = axis,
+                        markers = computeCalcHiddenMarkers(visibleHeaders, layoutIndex),
+                        viewportController = viewportController,
+                        hitSlopPx = dividerHitSlopPx,
+                    )
+                }
+                if (marker != null) {
+                    latestOnRevealHidden(axis, marker.hidden)
+                    return
+                }
                 val cellTarget = hitTestCalcHeaderCell(
                     pointerPx = pointerCoord,
                     axis = axis,
@@ -182,7 +199,7 @@ internal fun CalcHeadersOverlay(
                         )
                         latestOnResize(axis, dividerTarget.index, resizedTwips)
                     }
-                    CalcHeaderGestureOutcome.SELECT_HEADER -> selectHeaderUnderPointer()
+                    CalcHeaderGestureOutcome.SELECT_HEADER -> onHeaderTapped()
                     CalcHeaderGestureOutcome.IGNORE -> Unit
                 }
             } else {
@@ -204,7 +221,7 @@ internal fun CalcHeadersOverlay(
                 if (decideCalcHeaderGestureOutcome(completed, isResizing = false, movedBeyondTapSlop = swiped) ==
                     CalcHeaderGestureOutcome.SELECT_HEADER
                 ) {
-                    selectHeaderUnderPointer()
+                    onHeaderTapped()
                 }
             }
         }
@@ -280,6 +297,7 @@ private fun CalcHeadersOverlayPreview() {
                 isReadOnly = false,
                 onHeaderResize = { _, _, _ -> },
                 onHeaderTap = { _, _ -> },
+                onRevealHidden = { _, _ -> },
                 onSelectAll = {},
             )
         }

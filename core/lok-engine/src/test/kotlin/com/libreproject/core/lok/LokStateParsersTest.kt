@@ -49,6 +49,14 @@ class LokStateParsersTest {
         )
         assertEquals(listOf(CalcSizeSpan(0, 0L), CalcSizeSpan(1_048_575, 256L)), geometry.rows)
 
+        val filtered = SheetGeometryParser.parse(
+            """{"columns":{"sizes":"1280:9 ","hidden":"0:9 "},"rows":{"sizes":"256:99 ","hidden":"0:1 8 99 ","filtered":"0:4 8 99 "}}""",
+        )!!
+        assertEquals(
+            listOf(CalcSizeSpan(1, 256L), CalcSizeSpan(4, 0L), CalcSizeSpan(8, 0L, isFiltered = true), CalcSizeSpan(99, 256L)),
+            filtered.rows,
+        )
+
         assertNull(SheetGeometryParser.parse(null))
         assertNull(SheetGeometryParser.parse("{}"))
         assertNull(SheetGeometryParser.parse("""{"columns":{"sizes":"x:1"},"rows":{"sizes":"256:9"}}"""))

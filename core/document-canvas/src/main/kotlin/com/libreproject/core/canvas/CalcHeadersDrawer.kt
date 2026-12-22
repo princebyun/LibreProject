@@ -71,8 +71,9 @@ internal fun DrawScope.drawCalcHeaders(
         freezeLineColor = palette.freezeLineColor,
     )
 
+    val visibleCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, colLayoutIndex, viewportController)
     drawColumnHeaderStrip(
-        visibleCols = computeVisibleCalcHeaders(CalcHeaderAxis.COLUMN, colLayoutIndex, viewportController),
+        visibleCols = visibleCols,
         snapshot = snapshot,
         activeCol = activeCol,
         selectionArea = selectionArea,
@@ -86,8 +87,9 @@ internal fun DrawScope.drawCalcHeaders(
         minLabelGapPx = minLabelGapPx,
     )
 
+    val visibleRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, rowLayoutIndex, viewportController)
     drawRowHeaderStrip(
-        visibleRows = computeVisibleCalcHeaders(CalcHeaderAxis.ROW, rowLayoutIndex, viewportController),
+        visibleRows = visibleRows,
         snapshot = snapshot,
         activeRow = activeRow,
         selectionArea = selectionArea,
@@ -104,6 +106,19 @@ internal fun DrawScope.drawCalcHeaders(
     )
     labelPaint.textSize = baseTextSizePx
 
+    clipRect(left = rowHeaderWidthPx, bottom = colHeaderHeightPx) {
+        for (marker in computeCalcHiddenMarkers(visibleCols, colLayoutIndex)) {
+            val x = twipToAxisScreenPx(CalcHeaderAxis.COLUMN, marker.atTwip, snapshot)
+            drawHiddenMarker(Offset(x, 0f), Offset(x, colHeaderHeightPx), Offset(HIDDEN_MARKER_GAP.toPx(), 0f), palette)
+        }
+    }
+    clipRect(top = colHeaderHeightPx, right = rowHeaderWidthPx) {
+        for (marker in computeCalcHiddenMarkers(visibleRows, rowLayoutIndex)) {
+            val y = twipToAxisScreenPx(CalcHeaderAxis.ROW, marker.atTwip, snapshot)
+            drawHiddenMarker(Offset(0f, y), Offset(rowHeaderWidthPx, y), Offset(0f, HIDDEN_MARKER_GAP.toPx()), palette)
+        }
+    }
+
     drawSelectAllCorner(
         rowHeaderWidthPx = rowHeaderWidthPx,
         colHeaderHeightPx = colHeaderHeightPx,
@@ -118,6 +133,15 @@ internal fun DrawScope.drawCalcHeaders(
             resizeDashEffect = resizeDashEffect,
         )
     }
+}
+
+private val HIDDEN_MARKER_GAP = 2.dp
+
+/** Two lines [gap] to either side of the edge, over the plain divider. */
+private fun DrawScope.drawHiddenMarker(start: Offset, end: Offset, gap: Offset, palette: CalcHeaderPalette) {
+    val strokePx = 1.5.dp.toPx()
+    drawLine(palette.freezeLineColor, start - gap, end - gap, strokePx)
+    drawLine(palette.freezeLineColor, start + gap, end + gap, strokePx)
 }
 
 private fun DrawScope.drawFreezePaneLines(

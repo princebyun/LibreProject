@@ -176,6 +176,7 @@ sealed interface EditorIntent {
     data class InsertCalcFunctionTemplate(val functionName: String, val cursor: Int? = null) : Calc
     data class ResizeCalcHeader(val axis: CalcHeaderAxis, val index: Int, val newSizeTwips: Twip) : Calc
     data class SelectCalcHeader(val axis: CalcHeaderAxis, val index: Int) : Calc
+    data class RevealHiddenCalcHeaders(val axis: CalcHeaderAxis, val hidden: IntRange) : Calc
     data object SelectAllCalcCells : Calc
     data class ToggleCalcFreezePanes(val mode: CalcFreezeMode) : Calc
     data class AddCalcSheet(val name: String) : Calc

@@ -66,6 +66,13 @@ internal object EngineCommands {
         mapOf("TabBgColor" to UnoArgValue.Int32(colorHex?.trim()?.removePrefix("#")?.toIntOrNull(16) ?: -1)),
     )
 
+    /** The address of whole columns or rows: `B:D` or `2:4`. */
+    fun headerRange(axis: CalcHeaderAxis, indices: IntRange): String {
+        fun label(index: Int) =
+            if (axis == CalcHeaderAxis.COLUMN) CalcSpreadsheetState.columnIndexToLabel(index) else (index + 1).toString()
+        return "${label(indices.first)}:${label(indices.last)}"
+    }
+
     /** Sets the width of column [index] or the height of row [index]. */
     fun resizeHeader(axis: CalcHeaderAxis, index: Int, size: Twip): UnoCall {
         val hundredthsMm = UnoArgValue.UnsignedInt32(CalcSpreadsheetState.twipsToHundredthsMm(size.value))
