@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,8 +100,11 @@ fun EditorScreen(
         }
     }
 
+    // Reads the session when an action runs. Capturing uiState would make this a new lambda on every
+    // state change (each cursor move), and the whole menu bar would run again with it.
+    val latestSession by rememberUpdatedState(uiState.session)
     val dispatchMenuAction: (LibreMenuAction) -> Unit = { action ->
-        val session = uiState.session
+        val session = latestSession
         when (action) {
             is LibreMenuAction.Uno -> onIntent(EditorIntent.ExecuteUno(action.command, action.args))
             LibreMenuAction.Save -> onIntent(EditorIntent.SaveToOrigin)

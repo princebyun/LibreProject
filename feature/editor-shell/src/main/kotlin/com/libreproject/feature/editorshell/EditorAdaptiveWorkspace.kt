@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -189,11 +190,16 @@ internal fun EditorAdaptiveWorkspace(
 
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (isImpressOrDraw && !isCompact) {
+                // The same Set until the selection or the slides change, so cursor moves skip the sorter.
+                val selectedSlideHashes = uiState.impressDrawState.selectedSlideHashes
+                val selectedSlideIndices = remember(selectedSlideHashes, session.parts) {
+                    uiState.impressDrawState.selectedSlideIndices(session.parts)
+                }
                 ImpressSlideSorterPanel(
                     family = session.family,
                     parts = session.parts,
                     currentPartIndex = session.currentPartIndex,
-                    selectedSlideIndices = uiState.impressDrawState.selectedSlideIndices(session.parts),
+                    selectedSlideIndices = selectedSlideIndices,
                     isMasterView = uiState.impressDrawState.isMasterView,
                     isExpanded = isExpanded,
                     isReadOnly = session.isReadOnly,
