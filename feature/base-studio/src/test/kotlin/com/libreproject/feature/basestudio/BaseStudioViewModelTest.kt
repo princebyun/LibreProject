@@ -1,30 +1,20 @@
 package com.libreproject.feature.basestudio
 
 import app.cash.turbine.test
-import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.OdbDatabaseRepository
 import com.libreproject.core.data.OdbWorkingCopyStore
-import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.SampleDocumentCreator
-import com.libreproject.core.data.WorkingCopyCoordinator
-import com.libreproject.core.data.db.RecentDocumentDao
-import com.libreproject.core.data.db.RecentDocumentEntity
-import com.libreproject.core.data.db.SessionJournalDao
-import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.data.testing.FileOriginConnector
+import com.libreproject.core.data.testing.InMemoryRecentDocumentDao
+import com.libreproject.core.data.testing.InMemorySessionJournalDao
+import com.libreproject.core.data.testing.MainDispatcherRule
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,8 +22,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
-import java.net.URI
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BaseStudioViewModelTest {
@@ -41,41 +29,18 @@ class BaseStudioViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private val testDispatcher = StandardTestDispatcher()
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    private val testDispatcher = mainDispatcherRule.dispatcher
 
     @Test
     fun loadEditTableRunSqlFormAndPersistOdb_roundTripsCleanly() = runTest(testDispatcher) {
         val workDir = tempFolder.newFolder("base_work", "working_sessions")
-        val connector = object : DocumentOriginConnector {
-            override fun workingSessionsRootDir(): File = workDir
-            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
-                val f = File(URI(uri.raw))
-                OriginFileMetadata(f.name, "application/vnd.oasis.opendocument.database", f.length(), f.lastModified())
-            }
-            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
-                val src = File(URI(uri.raw))
-                destinationFile.parentFile?.mkdirs()
-                src.copyTo(destinationFile, overwrite = true)
-                destinationFile.length()
-            }
-            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
-                val dst = File(URI(targetUri.raw))
-                sourceFile.copyTo(dst, overwrite = true)
-            }
-        }
+        val connector = FileOriginConnector(workDir)
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val repo = OdbDatabaseRepository(connector, testDispatcher)
-        val workingStore = OdbWorkingCopyStore(connector, InMemoryRecentDao(), InMemoryJournalDao(), testDispatcher)
+        val workingStore = OdbWorkingCopyStore(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), testDispatcher)
         val odbUri = creator.createNewDocument(DocumentFamily.BASE, "Warehouse").getOrThrow()
 
         val vm = BaseStudioViewModel(repo, workingStore, testDispatcher)
@@ -372,83 +337,13 @@ class BaseStudioViewModelTest {
 
     private suspend fun kotlinx.coroutines.test.TestScope.loadedStudio(title: String): Pair<BaseStudioViewModel, DocumentUri> {
         val workDir = tempFolder.newFolder("base_$title", "working_sessions")
-        val connector = object : DocumentOriginConnector {
-            override fun workingSessionsRootDir(): File = workDir
-            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
-                val f = File(URI(uri.raw))
-                OriginFileMetadata(f.name, "application/vnd.oasis.opendocument.database", f.length(), f.lastModified())
-            }
-            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
-                destinationFile.parentFile?.mkdirs()
-                File(URI(uri.raw)).copyTo(destinationFile, overwrite = true).length()
-            }
-            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
-                sourceFile.copyTo(File(URI(targetUri.raw)), overwrite = true)
-                Unit
-            }
-        }
+        val connector = FileOriginConnector(workDir)
         val odbUri = SampleDocumentCreator(connector, testDispatcher).createNewDocument(DocumentFamily.BASE, title).getOrThrow()
         repoFor = OdbDatabaseRepository(connector, testDispatcher)
-        storeFor = OdbWorkingCopyStore(connector, InMemoryRecentDao(), InMemoryJournalDao(), testDispatcher)
+        storeFor = OdbWorkingCopyStore(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), testDispatcher)
         val vm = BaseStudioViewModel(repoFor, storeFor, testDispatcher)
         vm.onIntent(BaseStudioIntent.Load(odbUri))
         advanceUntilIdle()
         return vm to odbUri
-    }
-
-    private class InMemoryRecentDao : RecentDocumentDao {
-        private val items = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
-        override fun observeAll(): Flow<List<RecentDocumentEntity>> = items
-        override suspend fun upsert(entity: RecentDocumentEntity) {
-            items.value = items.value.filterNot { it.uriRaw == entity.uriRaw } + entity
-        }
-        override suspend fun setPinned(uriRaw: String, pinned: Boolean) {
-            items.value = items.value.map { if (it.uriRaw == uriRaw) it.copy(isPinned = pinned) else it }
-        }
-        override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) {
-            items.value = items.value.map { if (it.uriRaw == uriRaw) it.copy(fileSizeBytes = fileSizeBytes) else it }
-        }
-        override suspend fun deleteByUri(uriRaw: String) {
-            items.value = items.value.filterNot { it.uriRaw == uriRaw }
-        }
-    }
-
-    private class InMemoryJournalDao : SessionJournalDao {
-        private val entries = MutableStateFlow<Map<String, SessionJournalEntity>>(emptyMap())
-        override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? =
-            entries.value.values
-                .filter { it.originUriRaw == originUriRaw && it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN }
-                .maxByOrNull { it.lastCheckpointMillis }
-
-        override fun observePendingRecoveryUris(): Flow<List<String>> = entries.map { map ->
-            map.values
-                .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
-                .map { it.originUriRaw }
-        }
-
-        override suspend fun findRecoverableSessionIds(): List<String> =
-            entries.value.values
-                .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
-                .map { it.sessionId }
-
-        override suspend fun upsert(entity: SessionJournalEntity) {
-            entries.value = entries.value + (entity.sessionId to entity)
-        }
-
-        override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
-            val cur = entries.value[sessionId] ?: return
-            entries.value = entries.value + (
-                sessionId to cur.copy(state = state, lastCheckpointMillis = timestamp, hasUnflushedChanges = unflushed)
-                )
-        }
-
-        override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) {
-            val cur = entries.value[sessionId] ?: return
-            entries.value = entries.value + (sessionId to cur.copy(originLastModifiedMillis = originModifiedMillis))
-        }
-
-        override suspend fun delete(sessionId: String) {
-            entries.value = entries.value - sessionId
-        }
     }
 }

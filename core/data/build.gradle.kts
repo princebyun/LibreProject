@@ -6,6 +6,8 @@ plugins {
 
 android {
     namespace = "com.libreproject.core.data"
+    // Shared test fakes (src/testFixtures), also used by the feature modules' unit tests.
+    testFixtures.enable = true
 }
 
 dependencies {
@@ -24,6 +26,12 @@ dependencies {
     ksp(libs.androidx.hilt.compiler)
     implementation(libs.kotlinx.serialization.json)
 
+    testFixturesImplementation(projects.core.common)
+    testFixturesImplementation(libs.androidx.datastore)
+    testFixturesImplementation(libs.junit)
+    testFixturesImplementation(libs.kotlinx.coroutines.test)
+
+    testImplementation(testFixtures(project))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.data.testing.FileOriginConnector
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
@@ -58,7 +59,7 @@ class OdbDatabaseRepositoryTest {
     fun desktopOdb_opensWithoutFakeTables_andSavePreservesEveryEntryItDoesNotOwn() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = writeDesktopOdb(tempFolder.newFile("Shop.odb"))
-        val repo = OdbDatabaseRepository(fileConnector(tempFolder.newFolder("work")), dispatcher)
+        val repo = OdbDatabaseRepository(FileOriginConnector(tempFolder.newFolder("work")), dispatcher)
         val uri = DocumentUri(origin.toURI().toString())
 
         val opened = repo.openDatabase(uri).getOrThrow()
@@ -136,7 +137,7 @@ class OdbDatabaseRepositoryTest {
             zip.write(storedBytes); zip.closeEntry()
             zip.putNextEntry(ZipEntry(OdfPackage.MANIFEST_ENTRY)); zip.write(desktopManifest.toByteArray()); zip.closeEntry()
         }
-        val repo = OdbDatabaseRepository(fileConnector(tempFolder.newFolder("work_big")), dispatcher)
+        val repo = OdbDatabaseRepository(FileOriginConnector(tempFolder.newFolder("work_big")), dispatcher)
         val uri = DocumentUri(origin.toURI().toString())
 
         val opened = repo.openDatabase(uri).getOrThrow()
@@ -157,7 +158,7 @@ class OdbDatabaseRepositoryTest {
     fun saveWithUnchangedQueries_leavesContentXmlByteIdentical() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = writeDesktopOdb(tempFolder.newFile("Same.odb"))
-        val repo = OdbDatabaseRepository(fileConnector(tempFolder.newFolder("work_same")), dispatcher)
+        val repo = OdbDatabaseRepository(FileOriginConnector(tempFolder.newFolder("work_same")), dispatcher)
         val opened = repo.openDatabase(DocumentUri(origin.toURI().toString())).getOrThrow()
 
         repo.saveDatabase(opened).getOrThrow()
@@ -171,7 +172,7 @@ class OdbDatabaseRepositoryTest {
     fun nonZipOrigin_failsBeforeWritingAnything() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("NotAZip.odb").apply { writeText("this is not a zip archive") }
-        val repo = OdbDatabaseRepository(fileConnector(tempFolder.newFolder("work_bad")), dispatcher)
+        val repo = OdbDatabaseRepository(FileOriginConnector(tempFolder.newFolder("work_bad")), dispatcher)
         val doc = repo.openDatabase(DocumentUri(origin.toURI().toString()))
         assertTrue(doc.isFailure)
 
@@ -196,7 +197,7 @@ class OdbDatabaseRepositoryTest {
             zip.write("""{"tables":[{"name":"ITEMS","columns":[{"name":"ID","type":"INTEGER","isPrimaryKey":true}],"rows":[["1"]]}]}""".toByteArray())
             zip.closeEntry()
         }
-        val repo = OdbDatabaseRepository(fileConnector(tempFolder.newFolder("work_legacy")), dispatcher)
+        val repo = OdbDatabaseRepository(FileOriginConnector(tempFolder.newFolder("work_legacy")), dispatcher)
         val opened = repo.openDatabase(DocumentUri(origin.toURI().toString())).getOrThrow()
         assertEquals(listOf("ITEMS"), opened.tables.map { it.name })
 
@@ -215,7 +216,7 @@ class OdbDatabaseRepositoryTest {
     @Test
     fun sampleDocuments_followOdfAndOoxmlPackagingRules() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val creator = SampleDocumentCreator(fileConnector(tempFolder.newFolder("samples", "working_sessions")), dispatcher)
+        val creator = SampleDocumentCreator(FileOriginConnector(tempFolder.newFolder("samples", "working_sessions")), dispatcher)
 
         // OpenDocument preference generates valid STORED-mimetype ODF archives for every family.
         for (family in DocumentFamily.entries) {
@@ -288,20 +289,4 @@ class OdbDatabaseRepositoryTest {
     }
 
     private fun ZipFile.read(name: String): ByteArray = getInputStream(getEntry(name)!!).use { it.readBytes() }
-
-    private fun fileConnector(workDir: File): DocumentOriginConnector = object : DocumentOriginConnector {
-        override fun workingSessionsRootDir(): File = workDir
-        override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
-            val f = File(URI(uri.raw))
-            OriginFileMetadata(f.name, OdbDatabaseRepository.ODB_MIME_TYPE, f.length(), f.lastModified())
-        }
-        override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
-            destinationFile.parentFile?.mkdirs()
-            File(URI(uri.raw)).copyTo(destinationFile, overwrite = true).length()
-        }
-        override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
-            sourceFile.copyTo(File(URI(targetUri.raw)), overwrite = true)
-            Unit
-        }
-    }
 }

@@ -11,6 +11,7 @@ import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.data.testing.MainDispatcherRule
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CalcFreezeMode
@@ -41,7 +42,6 @@ import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.StarBasicMacroEntry
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
-import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
@@ -49,7 +49,6 @@ import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import com.libreproject.feature.suite.NativeInsertCommands
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,17 +57,13 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -80,26 +75,18 @@ class EditorViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private val testDispatcher = StandardTestDispatcher()
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    private val testDispatcher = mainDispatcherRule.dispatcher
 
     @Test
     fun openDocument_successTransitionsToReady_andHandlesUnoAndContextEvents() = runTest {
         val sampleFile = tempFolder.newFile("spec.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         advanceUntilIdle()
 
         assertEquals(EditorUiState.LoadingPhase.Ready, viewModel.uiState.value.loadingPhase)
@@ -118,10 +105,9 @@ class EditorViewModelTest {
     fun openDocument_failureTransitionsToFatalErrorState() = runTest {
         val missingFile = File(tempFolder.root, "missing.odt")
         val fakeLok = TestLokGateway(failOpen = true)
-        val coordinator = createCoordinator(missingFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(missingFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(missingFile.toURI().toString())))
+        viewModel.open(missingFile)
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.loadingPhase is EditorUiState.LoadingPhase.FatalError)
@@ -131,10 +117,9 @@ class EditorViewModelTest {
     fun backNavigationPriorityChain_dismissesModalThenInspectorThenOleThenClosesActivity() = runTest {
         val sampleFile = tempFolder.newFile("chain.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         advanceUntilIdle()
         val session = viewModel.uiState.value.session!!
 
@@ -180,10 +165,9 @@ class EditorViewModelTest {
     fun selectionCallback_backPriorityClearsSelectionBeforeClosing_andTouchIntentsForwardProperly() = runTest {
         val sampleFile = tempFolder.newFile("select.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         advanceUntilIdle()
         val session = viewModel.uiState.value.session!!
 
@@ -242,10 +226,9 @@ class EditorViewModelTest {
     fun unoStateChanged_updatesFullFormattingToolbarStateAndModifiedFlag() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("format.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
@@ -279,10 +262,9 @@ class EditorViewModelTest {
     fun autoCheckpointScheduler_debounces15sIdleAndFlushesImmediatelyOnBackground() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("autosave.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
 
         // First edit schedules 15s idle timer
@@ -319,10 +301,9 @@ class EditorViewModelTest {
         val sampleFile = tempFolder.newFile("exportable.odt").apply { writeText("content") }
         val exportFile = tempFolder.newFile("exportable.pdf")
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -362,9 +343,9 @@ class EditorViewModelTest {
             originLastModifiedProvider = { originModifiedMillis },
             onOriginWritten = { originModifiedMillis = writeStampMillis },
         )
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(coordinator, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -396,9 +377,8 @@ class EditorViewModelTest {
     fun editDuringInFlightSave_staysModifiedAndGetsCheckpointedLater() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("inflight.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -433,8 +413,8 @@ class EditorViewModelTest {
         var originWrites = 0
         val fakeLok = TestLokGateway()
         val coordinator = createCoordinator(sampleFile, fakeLok, onOriginWritten = { originWrites++ })
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
@@ -468,8 +448,8 @@ class EditorViewModelTest {
             journalUpdates = journal,
             onOriginWritten = { throw java.io.IOException("ENOSPC") },
         )
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -506,8 +486,8 @@ class EditorViewModelTest {
         val journal = mutableListOf<Pair<String, Boolean>>()
         val fakeLok = TestLokGateway()
         val coordinator = createCoordinator(sampleFile, fakeLok, journalUpdates = journal)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
         viewModel.onIntent(EditorIntent.MarkDocumentModified)
         val savesBefore = fakeLok.saveWorkingCopyCount
@@ -534,8 +514,8 @@ class EditorViewModelTest {
         val journal = mutableListOf<Pair<String, Boolean>>()
         val fakeLok = TestLokGateway()
         val coordinator = createCoordinator(sampleFile, fakeLok, journalUpdates = journal)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
         val savesBefore = fakeLok.saveWorkingCopyCount
 
@@ -550,10 +530,9 @@ class EditorViewModelTest {
     fun jsDialogPartialUpdate_mergesWidgetIntoModalAndSidebarCleanly() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("dialog.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
@@ -596,10 +575,9 @@ class EditorViewModelTest {
         val sampleFile = tempFolder.newFile("main_v1.odt").apply { writeText("v1") }
         val compareFile = tempFolder.newFile("main_v2.odt").apply { writeText("v2") }
         val fakeLok = TestLokGateway()
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
@@ -652,10 +630,9 @@ class EditorViewModelTest {
     fun calcFormulaBarHeadersFreezeSheetLifecycleAutoFillAndChart2_workEndToEnd() = runTest(testDispatcher) {
         val calcFile = tempFolder.newFile("budget.ods").apply { writeText("sheet") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
-        val coordinator = createCoordinator(calcFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(calcFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        viewModel.open(calcFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
@@ -757,10 +734,9 @@ class EditorViewModelTest {
                 DocumentPart(1, "Slide 2", "h1"),
             ),
         )
-        val coordinator = createCoordinator(deckFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(deckFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(deckFile.toURI().toString())))
+        viewModel.open(deckFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
 
@@ -905,9 +881,9 @@ class EditorViewModelTest {
         var originModifiedMillis = 1_000L
         val fakeLok = TestLokGateway()
         val coordinator = createCoordinator(docFile, fakeLok) { originModifiedMillis }
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(coordinator, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -1001,9 +977,9 @@ class EditorViewModelTest {
         val docFile = tempFolder.newFile("vault.odt")
         DocumentSecurityInspector(testDispatcher).savePasswordProtectedArchive(plain, docFile, "right").getOrThrow()
         val fakeLok = TestLokGateway()
-        val viewModel = EditorViewModel(createCoordinator(docFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         advanceUntilIdle()
         assertEquals(
             EditorUiState.LoadingPhase.PasswordPrompt(isToModify = false, wrongPassword = false),
@@ -1028,10 +1004,9 @@ class EditorViewModelTest {
         val sampleFile = tempFolder.newFile("split_doc.odt").apply { writeText("Initial doc") }
         val droppedImage = tempFolder.newFile("diagram.png").apply { writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)) }
         val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
-        val coordinator = createCoordinator(sampleFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -1081,6 +1056,15 @@ class EditorViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    private fun newEditor(file: File, lok: LokEngineGateway): EditorViewModel =
+        newEditor(createCoordinator(file, lok), lok)
+
+    private fun newEditor(coordinator: WorkingCopyCoordinator, lok: LokEngineGateway): EditorViewModel =
+        EditorViewModel(coordinator, lok, DocumentSecurityInspector(testDispatcher))
+
+    private fun EditorViewModel.open(file: File) =
+        onIntent(EditorIntent.OpenDocument(DocumentUri(file.toURI().toString())))
 
     private fun createCoordinator(
         file: File,
@@ -1147,8 +1131,8 @@ class EditorViewModelTest {
     fun longPressDragInText_selectsWordThenMovesOnlyTheSelectionEnd() = runTest {
         val sampleFile = tempFolder.newFile("drag.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
         advanceUntilIdle()
 
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(100), Twip(200)))
@@ -1174,8 +1158,8 @@ class EditorViewModelTest {
     fun longPressDragInCalc_isAMouseDragAndCancelStillReleasesTheButton() = runTest {
         val calcFile = tempFolder.newFile("range.ods").apply { writeText("sheet") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
-        val viewModel = EditorViewModel(createCoordinator(calcFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
         advanceUntilIdle()
 
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(10), Twip(20)))
@@ -1197,8 +1181,8 @@ class EditorViewModelTest {
     fun graphicHandleDrag_grabsOnDownDropsOnUpAndMarksModified() = runTest {
         val deckFile = tempFolder.newFile("shape.odp").apply { writeText("slides") }
         val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
-        val viewModel = EditorViewModel(createCoordinator(deckFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(deckFile.toURI().toString())))
+        val viewModel = newEditor(deckFile, fakeLok)
+        viewModel.open(deckFile)
         advanceUntilIdle()
 
         for ((action, x) in listOf(
@@ -1218,8 +1202,8 @@ class EditorViewModelTest {
     fun textHandleDrag_movesTheMatchingEndAndIgnoresTheDown() = runTest {
         val sampleFile = tempFolder.newFile("handles.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
         advanceUntilIdle()
 
         viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.START, LokEngineGateway.TouchAction.DOWN, Twip(5), Twip(5)))
@@ -1235,8 +1219,8 @@ class EditorViewModelTest {
     fun readOnlyCalcSession_ignoresAutoFillHandleDragWhileAllowingRangeHandle() = runTest(testDispatcher) {
         val sheetFile = tempFolder.newFile("readonly_sheet.ods").apply { writeText("cells") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC, forceReadOnly = true)
-        val viewModel = EditorViewModel(createCoordinator(sheetFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sheetFile.toURI().toString())))
+        val viewModel = newEditor(sheetFile, fakeLok)
+        viewModel.open(sheetFile)
         advanceUntilIdle()
 
         viewModel.onIntent(EditorIntent.DragSelectionHandle(SelectionHandleKind.CELL_AUTO_FILL, LokEngineGateway.TouchAction.DOWN, Twip(1280), Twip(256)))
@@ -1260,8 +1244,8 @@ class EditorViewModelTest {
             fakeLok,
             onWorkingCopy = { uri -> if (uri.raw.endsWith("photo.png")) events += "COPY" },
         )
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(docFile)
         advanceUntilIdle()
 
         viewModel.onIntent(
@@ -1288,8 +1272,8 @@ class EditorViewModelTest {
             fakeLok,
             onOriginWritten = { if (failOriginWrite) throw java.io.IOException("disk full") },
         )
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
         viewModel.onIntent(EditorIntent.MarkDocumentModified)
 
@@ -1339,7 +1323,7 @@ class EditorViewModelTest {
     fun droppedImageWithoutAnOpenDocument_releasesTheGrantAtOnce() = runTest {
         val docFile = tempFolder.newFile("none.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val viewModel = EditorViewModel(createCoordinator(docFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
         var releases = 0
 
         viewModel.onIntent(EditorIntent.HandleDroppedImage(DocumentUri("file:///x.png"), Twip(1), Twip(1)) { releases++ })
@@ -1352,9 +1336,9 @@ class EditorViewModelTest {
     fun starMathCursorTracking_insertsSymbolAtCaretPositionInsteadOfAlwaysAppending() = runTest(testDispatcher) {
         val docFile = tempFolder.newFile("formula.odf").apply { writeText("math") }
         val fakeLok = TestLokGateway(family = DocumentFamily.MATH)
-        val viewModel = EditorViewModel(createCoordinator(docFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
 
         viewModel.onIntent(EditorIntent.UpdateStarMathMarkup("a b"))
@@ -1370,10 +1354,9 @@ class EditorViewModelTest {
     fun nonOdfEncryptAndSaveFailure_keepsSubsequentPlainSaveWorking() = runTest(testDispatcher) {
         val docxFile = tempFolder.newFile("notes.docx").apply { writeText("docx-v1") }
         val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
-        val coordinator = createCoordinator(docxFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docxFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docxFile.toURI().toString())))
+        viewModel.open(docxFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -1444,9 +1427,9 @@ class EditorViewModelTest {
         var originModifiedMillis = 1_000L
         val fakeLok = TestLokGateway()
         val coordinator = createCoordinator(docFile, fakeLok) { originModifiedMillis }
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(coordinator, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
 
         originModifiedMillis = 9_000L
@@ -1469,10 +1452,9 @@ class EditorViewModelTest {
     fun readOnlySession_blocksMutatingUnoJsDialogMacrosBezierAndLayers_whileAllowingReadAndClose() = runTest(testDispatcher) {
         val drawFile = tempFolder.newFile("locked.odg").apply { writeText("drawing") }
         val fakeLok = TestLokGateway(family = DocumentFamily.DRAW, forceReadOnly = true)
-        val coordinator = createCoordinator(drawFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(drawFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(drawFile.toURI().toString())))
+        viewModel.open(drawFile)
         runCurrent()
         assertTrue(viewModel.uiState.value.session!!.isReadOnly)
 
@@ -1522,8 +1504,8 @@ class EditorViewModelTest {
             throwOnNextUno = true
             throwOnNextTouch = true
         }
-        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.sideEffects.test {
@@ -1564,7 +1546,7 @@ class EditorViewModelTest {
             DocumentSecurityInspector(securityDispatcher),
         )
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
         // Engine open completed, now paused inside securityInspector before Ready.
         assertNotNull(openedSessionId)
@@ -1590,9 +1572,9 @@ class EditorViewModelTest {
     fun closeDocumentFromBack_transitionsToClosedPhaseAndBlocksSubsequentIntents() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("close_state.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway()
-        val viewModel = EditorViewModel(createCoordinator(sampleFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sampleFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sampleFile.toURI().toString())))
+        viewModel.open(sampleFile)
         runCurrent()
 
         viewModel.onIntent(EditorIntent.RequestNavigateBack)
@@ -1611,10 +1593,9 @@ class EditorViewModelTest {
     fun calcFreezePanes_guardsUnfreezeWhenUnfrozenAndRefreezesAtCursorCleanly() = runTest(testDispatcher) {
         val sheetFile = tempFolder.newFile("budget.ods").apply { writeText("sheet") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
-        val coordinator = createCoordinator(sheetFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sheetFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sheetFile.toURI().toString())))
+        viewModel.open(sheetFile)
         runCurrent()
 
         // UNFREEZE while not frozen must NOT send the .uno:FreezePanes toggle (would accidentally turn freeze ON).
@@ -1682,10 +1663,9 @@ class EditorViewModelTest {
             DocumentPart(2, "Slide 3", "s2"),
         )
         val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS, initialParts = threeSlides)
-        val coordinator = createCoordinator(odpFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(odpFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(odpFile.toURI().toString())))
+        viewModel.open(odpFile)
         runCurrent()
 
         // Selecting unsupported TRACK_CHANGES deck on Impress clamps to PROPERTIES.
@@ -1721,10 +1701,9 @@ class EditorViewModelTest {
     fun jsDialogBackPriority_dismissesPopupBeforeModalAndForwardsWidgetType() = runTest(testDispatcher) {
         val docFile = tempFolder.newFile("dialog.odt").apply { writeText("doc") }
         val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
-        val coordinator = createCoordinator(docFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
         val sessionId = viewModel.uiState.value.session!!.sessionId
         val dummyRoot = JsWidgetNode.Container("r", true, true, JsWidgetNode.Orientation.VERTICAL, emptyList())
@@ -1773,9 +1752,9 @@ class EditorViewModelTest {
         var originModifiedMillis = 1_000L
         val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
         val coordinator = createCoordinator(docFile, fakeLok) { originModifiedMillis }
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(coordinator, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
 
         // Simulate external modification before local save -> CONFLICT
@@ -1822,10 +1801,9 @@ class EditorViewModelTest {
     fun passwordPrompt_openReadOnlyWithoutModifyPassword_reopensInReadOnlyMode() = runTest(testDispatcher) {
         val docFile = tempFolder.newFile("modify_locked.odt").apply { writeText("locked") }
         val fakeLok = TestLokGateway(requireModifyPassword = true)
-        val coordinator = createCoordinator(docFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
         val prompt = viewModel.uiState.value.loadingPhase as EditorUiState.LoadingPhase.PasswordPrompt
         assertTrue(prompt.isToModify)
@@ -1844,9 +1822,9 @@ class EditorViewModelTest {
         val coordinator = createCoordinator(readOnlyFile, fakeLok, writableOverride = { uri ->
             uri.raw != readOnlyFile.toURI().toString()
         })
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(coordinator, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(readOnlyFile.toURI().toString())))
+        viewModel.open(readOnlyFile)
         runCurrent()
         assertTrue(viewModel.uiState.value.session!!.isReadOnly)
 
@@ -1864,10 +1842,9 @@ class EditorViewModelTest {
         val savedDocx = tempFolder.newFile("draft_converted.docx")
         val exportedPdf = tempFolder.newFile("draft_export.pdf")
         val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
-        val coordinator = createCoordinator(sourceFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(sourceFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(sourceFile.toURI().toString())))
+        viewModel.open(sourceFile)
         runCurrent()
         assertEquals(DocumentUri(sourceFile.toURI().toString()), viewModel.uiState.value.session!!.originUri)
 
@@ -1896,10 +1873,9 @@ class EditorViewModelTest {
         val docFile = tempFolder.newFile("report.docx").apply { writeText("body") }
         val imageFile = tempFolder.newFile("chart image.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
         val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
-        val coordinator = createCoordinator(docFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
         assertFalse(viewModel.uiState.value.session!!.isModified)
 
@@ -1943,8 +1919,8 @@ class EditorViewModelTest {
     fun calcFormulaCommit_writesIntoTheCellTheEditStartedOnEvenAfterTheCursorMoved() = runTest(testDispatcher) {
         val calcFile = tempFolder.newFile("pinned.ods").apply { writeText("sheet") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
-        val viewModel = EditorViewModel(createCoordinator(calcFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
         suspend fun moveCursorTo(label: String) {
@@ -1984,8 +1960,8 @@ class EditorViewModelTest {
     fun comments_sendTheOpenApplicationsOwnCommands() = runTest(testDispatcher) {
         val calcFile = tempFolder.newFile("notes.ods").apply { writeText("sheet") }
         val calcLok = TestLokGateway(family = DocumentFamily.CALC)
-        val calcVm = EditorViewModel(createCoordinator(calcFile, calcLok), calcLok, DocumentSecurityInspector(testDispatcher))
-        calcVm.onIntent(EditorIntent.OpenDocument(DocumentUri(calcFile.toURI().toString())))
+        val calcVm = newEditor(calcFile, calcLok)
+        calcVm.open(calcFile)
         runCurrent()
         calcVm.onIntent(EditorIntent.ReplyToComment("n1", "ignored"))
         calcVm.onIntent(EditorIntent.ResolveComment("n1"))
@@ -1995,8 +1971,8 @@ class EditorViewModelTest {
 
         val odpFile = tempFolder.newFile("notes.odp").apply { writeText("deck") }
         val impressLok = TestLokGateway(family = DocumentFamily.IMPRESS)
-        val impressVm = EditorViewModel(createCoordinator(odpFile, impressLok), impressLok, DocumentSecurityInspector(testDispatcher))
-        impressVm.onIntent(EditorIntent.OpenDocument(DocumentUri(odpFile.toURI().toString())))
+        val impressVm = newEditor(odpFile, impressLok)
+        impressVm.open(odpFile)
         runCurrent()
         impressVm.onIntent(EditorIntent.ReplyToComment("a1", "Thanks"))
         impressVm.onIntent(EditorIntent.ResolveComment("a1"))
@@ -2012,8 +1988,8 @@ class EditorViewModelTest {
     fun slideThumbnails_refreshOncePerBurstOfRepaintsOnThatSlide() = runTest(testDispatcher) {
         val odpFile = tempFolder.newFile("thumbs.odp").apply { writeText("deck") }
         val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
-        val viewModel = EditorViewModel(createCoordinator(odpFile, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(odpFile.toURI().toString())))
+        val viewModel = newEditor(odpFile, fakeLok)
+        viewModel.open(odpFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
         repeat(5) {
@@ -2031,12 +2007,12 @@ class EditorViewModelTest {
         val first = tempFolder.newFile("first.odt").apply { writeText("one") }
         val second = tempFolder.newFile("second.odt").apply { writeText("two") }
         val fakeLok = TestLokGateway()
-        val viewModel = EditorViewModel(createCoordinator(first, fakeLok), fakeLok, DocumentSecurityInspector(testDispatcher))
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(first.toURI().toString())))
+        val viewModel = newEditor(first, fakeLok)
+        viewModel.open(first)
         runCurrent()
         assertEquals(0, fakeLok.closeSessionCount)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(second.toURI().toString())))
+        viewModel.open(second)
         advanceUntilIdle()
         assertEquals(2, fakeLok.openSessionCount)
         assertEquals(1, fakeLok.closeSessionCount)
@@ -2077,10 +2053,9 @@ class EditorViewModelTest {
     fun toggleObjectRotateMode_syncsEngineCallbacksDoesNotMarkModifiedAndResetsOnDeselect() = runTest(testDispatcher) {
         val docFile = tempFolder.newFile("rotate_writer.odt").apply { writeText("odt") }
         val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
-        val coordinator = createCoordinator(docFile, fakeLok)
-        val viewModel = EditorViewModel(coordinator, fakeLok, DocumentSecurityInspector(testDispatcher))
+        val viewModel = newEditor(docFile, fakeLok)
 
-        viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(docFile.toURI().toString())))
+        viewModel.open(docFile)
         runCurrent()
         val session = viewModel.uiState.value.session!!
         val graphicBounds = TwipRect(Twip(1000), Twip(2000), Twip(3000), Twip(1500))

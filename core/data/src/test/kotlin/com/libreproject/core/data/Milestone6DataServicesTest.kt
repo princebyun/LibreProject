@@ -3,12 +3,13 @@ package com.libreproject.core.data
 import androidx.datastore.core.DataStore
 import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesStore
+import com.libreproject.core.data.testing.FileOriginConnector
+import com.libreproject.core.data.testing.InMemoryDataStore
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.SignatureState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -113,7 +114,7 @@ End Sub</script:module>""".toByteArray(),
     @Test
     fun templateAndFontVault_seedsBuiltInsCreatesDocumentAndValidatesFontHeader() = runTest(testDispatcher) {
         val workDir = tempFolder.newFolder("vault_root", "working_sessions")
-        val connector = createFileConnector(workDir)
+        val connector = FileOriginConnector(workDir)
         val prefsStore = UserPreferencesStore(InMemoryDataStore(UserPreferences()))
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
 
@@ -142,7 +143,7 @@ End Sub</script:module>""".toByteArray(),
     @Test
     fun vaultImport_rejectedFileKeepsTheExistingOneAndBuiltInPrefixStaysReserved() = runTest(testDispatcher) {
         val workDir = tempFolder.newFolder("vault_atomic_ws")
-        val vault = TemplateAndFontVault(createFileConnector(workDir), UserPreferencesStore(InMemoryDataStore(UserPreferences())), testDispatcher)
+        val vault = TemplateAndFontVault(FileOriginConnector(workDir), UserPreferencesStore(InMemoryDataStore(UserPreferences())), testDispatcher)
         val sourceDir = tempFolder.newFolder("vault_atomic_src")
 
         val goodFont = File(sourceDir, "Same.ttf").apply { writeBytes(byteArrayOf(0, 1, 0, 0, 9, 9)) }
@@ -233,7 +234,7 @@ End Sub</script:module>""".toByteArray(),
     @Test
     fun templateAndFontVault_mirrorsFontsIntoTheEngineProfileUnderTheirRealFamilyName() = runTest(testDispatcher) {
         val workDir = tempFolder.newFolder("font_root", "working_sessions")
-        val vault = TemplateAndFontVault(createFileConnector(workDir), UserPreferencesStore(InMemoryDataStore(UserPreferences())), testDispatcher)
+        val vault = TemplateAndFontVault(FileOriginConnector(workDir), UserPreferencesStore(InMemoryDataStore(UserPreferences())), testDispatcher)
         val fontFile = tempFolder.newFile("NanumGothicBold.ttf").apply {
             writeBytes(syntheticFont(listOf(1, 3, 0x0409, "NanumGothic")))
         }
@@ -383,33 +384,6 @@ End Sub</script:module>""".toByteArray(),
         assertFalse(isPermanentWebDavFailure(WebDavHttpException(429, "Rate limited"), runAttemptCount = 1))
         assertFalse(isPermanentWebDavFailure(WebDavHttpException(503, "Service Unavailable"), runAttemptCount = 1))
         assertFalse(isPermanentWebDavFailure(java.io.IOException("reset"), runAttemptCount = 2))
-    }
-
-    private fun createFileConnector(workDir: File): DocumentOriginConnector = object : DocumentOriginConnector {
-        override fun workingSessionsRootDir(): File = workDir
-        override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
-            val f = File(URI(uri.raw))
-            OriginFileMetadata(f.name, "application/octet-stream", f.length(), f.lastModified())
-        }
-        override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
-            val f = File(URI(uri.raw))
-            destinationFile.parentFile?.mkdirs()
-            f.copyTo(destinationFile, overwrite = true)
-            destinationFile.length()
-        }
-        override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
-            sourceFile.copyTo(File(URI(targetUri.raw)), overwrite = true)
-        }
-    }
-
-    private class InMemoryDataStore<T>(initial: T) : DataStore<T> {
-        private val state = MutableStateFlow(initial)
-        override val data: Flow<T> = state
-        override suspend fun updateData(transform: suspend (t: T) -> T): T {
-            val updated = transform(state.value)
-            state.value = updated
-            return updated
-        }
     }
 
     private class FakeWebDavClient(

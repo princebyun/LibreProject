@@ -1,37 +1,33 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.OfficeFormats
-import com.libreproject.core.data.db.RecentDocumentDao
-import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
+import com.libreproject.core.data.testing.FileOriginConnector
+import com.libreproject.core.data.testing.InMemoryRecentDocumentDao
+import com.libreproject.core.data.testing.InMemorySessionJournalDao
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
-import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
-import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,9 +46,9 @@ class WorkingCopyCoordinatorTest {
     fun acquireAndOpenSession_copiesToSandboxAndPersistsRecentAndJournal() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sourceFile = tempFolder.newFile("proposal.odt").apply { writeText("sample payload") }
-        val connector = FakeOriginConnector(tempFolder.newFolder("sessions"), sourceFile)
-        val recentDao = InMemoryRecentDao()
-        val journalDao = InMemoryJournalDao()
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions"), sourceFile)
+        val recentDao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
         val fakeLok = FakeLokGateway()
 
         val coordinator = WorkingCopyCoordinator(connector, recentDao, journalDao, fakeLok, dispatcher)
@@ -71,9 +67,9 @@ class WorkingCopyCoordinatorTest {
         val sessionsDir = tempFolder.newFolder("sessions_recover")
         val recoveredWorking = File(sessionsDir, "recovered_doc.odt").apply { writeText("unsaved edits") }
 
-        val connector = FakeOriginConnector(sessionsDir, sourceFile)
-        val recentDao = InMemoryRecentDao()
-        val journalDao = InMemoryJournalDao()
+        val connector = FileOriginConnector(sessionsDir, sourceFile)
+        val recentDao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
         journalDao.upsert(
             SessionJournalEntity(
                 sessionId = "crash-session-1",
@@ -100,7 +96,7 @@ class WorkingCopyCoordinatorTest {
     fun sampleDocumentCreator_generatesValidArchivesForAllSixSuites() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sessionsDir = tempFolder.newFolder("sample_root", "working_sessions")
-        val connector = FakeOriginConnector(sessionsDir, null)
+        val connector = FileOriginConnector(sessionsDir, null)
         val creator = SampleDocumentCreator(connector, dispatcher)
         val odbRepo = OdbDatabaseRepository(connector, dispatcher)
 
@@ -121,7 +117,7 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sessionsDir = tempFolder.newFolder("saf_create_root", "working_sessions")
         val targetFile = tempFolder.newFile("Budget2026.xlsx")
-        val connector = FakeOriginConnector(sessionsDir, targetFile)
+        val connector = FileOriginConnector(sessionsDir, targetFile)
         val creator = SampleDocumentCreator(connector, dispatcher)
 
         val uri = creator.createNewDocumentAtUri(
@@ -160,7 +156,7 @@ class WorkingCopyCoordinatorTest {
             override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = Result.success(Unit)
         }
         val fakeLok = FakeLokGateway()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), fakeLok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), fakeLok, dispatcher)
 
         val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://cloud/doc/42")).getOrThrow()
         assertTrue(
@@ -173,9 +169,9 @@ class WorkingCopyCoordinatorTest {
     fun checkpointAndSaveToOrigin_updatesJournalRecoveryFlagsAndFlushesFile() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sourceFile = tempFolder.newFile("draft.odt").apply { writeText("v1") }
-        val connector = FakeOriginConnector(tempFolder.newFolder("sessions_save"), sourceFile)
-        val recentDao = InMemoryRecentDao()
-        val journalDao = InMemoryJournalDao()
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_save"), sourceFile)
+        val recentDao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
         val fakeLok = FakeLokGateway()
 
         val coordinator = WorkingCopyCoordinator(connector, recentDao, journalDao, fakeLok, dispatcher)
@@ -204,13 +200,13 @@ class WorkingCopyCoordinatorTest {
         val sourceFile = tempFolder.newFile("report.odt").apply { writeText("odt content") }
         val exportTarget = tempFolder.newFile("report.pdf")
         val sessionsDir = tempFolder.newFolder("sessions_export")
-        val connector = FakeOriginConnector(sessionsDir, null)
+        val connector = FileOriginConnector(sessionsDir, null)
         val fakeLok = FakeLokGateway(writeExportBytes = "PDF-1.7-DATA")
 
         val coordinator = WorkingCopyCoordinator(
             connector,
-            InMemoryRecentDao(),
-            InMemoryJournalDao(),
+            InMemoryRecentDocumentDao(),
+            InMemorySessionJournalDao(),
             fakeLok,
             dispatcher,
         )
@@ -233,11 +229,11 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val compareSource = tempFolder.newFile("revised_v2.docx").apply { writeText("docx bytes") }
         val sessionsDir = tempFolder.newFolder("sessions_compare")
-        val connector = FakeOriginConnector(sessionsDir, null)
+        val connector = FileOriginConnector(sessionsDir, null)
         val coordinator = WorkingCopyCoordinator(
             connector,
-            InMemoryRecentDao(),
-            InMemoryJournalDao(),
+            InMemoryRecentDocumentDao(),
+            InMemorySessionJournalDao(),
             FakeLokGateway(),
             dispatcher,
         )
@@ -253,8 +249,8 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("saf_doc.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_saf"), origin, modifiedMillis = 1_000L)
-        val journalDao = InMemoryJournalDao()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val journalDao = InMemorySessionJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
 
         val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/saf_doc")).getOrThrow()
         assertEquals(1_000L, acquired.originBaselineModifiedMillis)
@@ -291,7 +287,7 @@ class WorkingCopyCoordinatorTest {
         val recoveredWorking = File(sessionsDir, "recovered.odt").apply { writeText("my unsaved edits") }
         // The origin was last saved by this app at 1_000; a colleague changed it to 5_000 afterwards.
         val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 5_000L)
-        val journalDao = InMemoryJournalDao()
+        val journalDao = InMemorySessionJournalDao()
         val originUri = DocumentUri("content://provider/document/shared")
         journalDao.upsert(
             SessionJournalEntity(
@@ -306,7 +302,7 @@ class WorkingCopyCoordinatorTest {
                 hasUnflushedChanges = true,
             ),
         )
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
 
         val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
 
@@ -324,8 +320,8 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("baseline.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_baseline"), origin, modifiedMillis = 1_000L)
-        val journalDao = InMemoryJournalDao()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val journalDao = InMemorySessionJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/baseline")).getOrThrow().session
         fun journalBaseline() = journalDao.entries.getValue(session.sessionId.value).originLastModifiedMillis
 
@@ -353,7 +349,7 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("no_stamp.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_nostamp"), origin, modifiedMillis = 0L)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
 
         val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/no_stamp")).getOrThrow()
         File(acquired.session.workingFilePath).writeText("v2")
@@ -369,7 +365,7 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("pw_doc.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_pw"), origin, modifiedMillis = 10L)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/pw_doc")).getOrThrow().session
 
         connector.nextWriteStampMillis = 77L
@@ -381,7 +377,7 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("locked.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_ro"), origin, modifiedMillis = 5L, writable = false)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
 
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/locked")).getOrThrow().session
 
@@ -395,8 +391,8 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("unsaved.odt").apply { writeText("origin v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_unflushed"), origin, modifiedMillis = 10L)
-        val journalDao = InMemoryJournalDao()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val journalDao = InMemorySessionJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
         val uri = DocumentUri("content://provider/document/unsaved")
         val session = coordinator.acquireAndOpenSession(uri).getOrThrow().session
         File(session.workingFilePath).writeText("checkpointed edits")
@@ -420,8 +416,8 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("clean.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_clean"), origin, modifiedMillis = 10L)
-        val journalDao = InMemoryJournalDao()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val journalDao = InMemorySessionJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/clean")).getOrThrow().session
 
         assertTrue(coordinator.flushAndCloseSession(session, flushToOrigin = false).isSuccess)
@@ -436,9 +432,9 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("locked_later.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_failflush"), origin, modifiedMillis = 10L)
-        val journalDao = InMemoryJournalDao()
+        val journalDao = InMemorySessionJournalDao()
         val lok = FakeLokGateway()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/locked_later")).getOrThrow().session
         assertTrue(coordinator.checkpointWorkingCopy(session).isSuccess)
 
@@ -458,7 +454,7 @@ class WorkingCopyCoordinatorTest {
         val origin = tempFolder.newFile("shared_close.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_close_conflict"), origin, modifiedMillis = 1_000L)
         val lok = FakeLokGateway()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher)
         val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/shared_close")).getOrThrow()
         val session = acquired.session
         File(session.workingFilePath).writeText("my edits")
@@ -497,8 +493,8 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("now_locked.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_ro_recover"), origin, modifiedMillis = 10L, writable = false)
-        val journalDao = InMemoryJournalDao()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val journalDao = InMemorySessionJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/now_locked")).getOrThrow().session
         assertTrue(session.isReadOnly)
 
@@ -512,9 +508,9 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("swiped.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_swipe"), origin, modifiedMillis = 10L)
-        val journalDao = InMemoryJournalDao()
+        val journalDao = InMemorySessionJournalDao()
         val lok = FakeLokGateway()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
         val uri = DocumentUri("content://provider/document/swiped")
         val session = coordinator.acquireAndOpenSession(uri).getOrThrow().session
         val savesBefore = lok.saveWorkingCopyCount
@@ -538,9 +534,9 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("reopen.odt").apply { writeText("v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_reopen"), origin, modifiedMillis = 10L)
-        val journalDao = InMemoryJournalDao()
+        val journalDao = InMemorySessionJournalDao()
         val lok = FakeLokGateway()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
         val uri = DocumentUri("content://provider/document/reopen")
         val first = coordinator.acquireAndOpenSession(uri).getOrThrow().session
         File(first.workingFilePath).writeText("edits from first window")
@@ -590,35 +586,6 @@ class WorkingCopyCoordinatorTest {
         }
     }
 
-    private class FakeOriginConnector(
-        private val rootDir: File,
-        private val fixedSource: File?,
-    ) : DocumentOriginConnector {
-        override fun workingSessionsRootDir(): File = rootDir
-
-        override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
-            val file = fixedSource ?: File(java.net.URI(uri.raw))
-            OriginFileMetadata(
-                displayName = file.name,
-                mimeType = AndroidDocumentOriginConnector.mimeTypeForExtension(file.extension),
-                sizeBytes = file.length(),
-                lastModifiedMillis = file.lastModified(),
-            )
-        }
-
-        override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
-            val file = fixedSource ?: File(java.net.URI(uri.raw))
-            destinationFile.parentFile?.mkdirs()
-            file.copyTo(destinationFile, overwrite = true)
-            destinationFile.length()
-        }
-
-        override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
-            val file = fixedSource ?: File(java.net.URI(targetUri.raw))
-            sourceFile.copyTo(file, overwrite = true)
-        }
-    }
-
     private fun writePlainOdt(target: File, body: String) {
         OdfPackage.write(
             target,
@@ -650,13 +617,13 @@ class WorkingCopyCoordinatorTest {
     fun passwordSealing_reEncryptsEveryEngineSaveBeforeItReachesTheOrigin() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sourceFile = tempFolder.newFile("secret.odt").also { writePlainOdt(it, "v1") }
-        val connector = FakeOriginConnector(tempFolder.newFolder("sessions_seal"), sourceFile)
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_seal"), sourceFile)
         val lok = FakeLokGateway()
         // The engine always writes the document in plain ODF.
         val engineWrites = mutableListOf<File>()
         lok.onSaveWorkingCopy = { file -> engineWrites += file; writePlainOdt(file, "v2 edited") }
         val inspector = DocumentSecurityInspector(dispatcher)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher, inspector)
         val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
         val workingFile = File(session.workingFilePath)
 
@@ -688,9 +655,9 @@ class WorkingCopyCoordinatorTest {
         val plainSource = tempFolder.newFile("locked_plain.odt").also { writePlainOdt(it, "classified") }
         inspector.savePasswordProtectedArchive(plainSource, sourceFile, "open-sesame").getOrThrow()
         val sessionsDir = tempFolder.newFolder("sessions_locked")
-        val connector = FakeOriginConnector(sessionsDir, sourceFile)
+        val connector = FileOriginConnector(sessionsDir, sourceFile)
         val lok = FakeLokGateway()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher, inspector)
         val uri = DocumentUri(sourceFile.toURI().toString())
 
         val missing = coordinator.acquireAndOpenSession(uri).exceptionOrNull()
@@ -745,9 +712,9 @@ class WorkingCopyCoordinatorTest {
         val origin = tempFolder.newFile("cleanup_target.odt").apply { writeText("v1") }
         val compareSrc = tempFolder.newFile("compare_src.odt").apply { writeText("compare") }
         val sessionsDir = tempFolder.newFolder("sessions_cleanup")
-        val connector = FakeOriginConnector(sessionsDir, null)
-        val journalDao = InMemoryJournalDao()
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val connector = FileOriginConnector(sessionsDir, null)
+        val journalDao = InMemorySessionJournalDao()
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
 
         val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
         val workingFile = File(session.workingFilePath)
@@ -780,7 +747,7 @@ class WorkingCopyCoordinatorTest {
         // Plaintext left behind by a process death between an engine save and its reseal.
         val leftoverStaging = File(recoverableSessionDir, "${WorkingCopyCoordinator.SEAL_STAGING_PREFIX}123.odt").apply { writeText("plain") }
 
-        val journalDao = InMemoryJournalDao()
+        val journalDao = InMemorySessionJournalDao()
         journalDao.upsert(
             SessionJournalEntity(
                 sessionId = "recoverable-session-id",
@@ -794,8 +761,8 @@ class WorkingCopyCoordinatorTest {
                 hasUnflushedChanges = true,
             ),
         )
-        val connector = FakeOriginConnector(sessionsDir, null)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val connector = FileOriginConnector(sessionsDir, null)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
 
         val removed = coordinator.cleanupStaleTempArtifacts()
         assertTrue(removed >= 3)
@@ -817,7 +784,7 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("memo.docx").apply { writeText("plain-docx-v1") }
         val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_docx_enc"), origin, modifiedMillis = 100L)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
 
         val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/memo.docx"))
             .getOrThrow().session
@@ -840,21 +807,23 @@ class WorkingCopyCoordinatorTest {
         val originUri = DocumentUri("content://provider/document/report.odt")
         val brokenDir = File(sessionsDir, "poisoned-session").apply { mkdirs() }
         val brokenFile = File(brokenDir, "document.odt").apply { writeText("corrupt-sigsegv-bytes") }
-        val journalDao = InMemoryJournalDao().apply {
-            entries["poisoned-session"] = SessionJournalEntity(
-                sessionId = "poisoned-session",
-                originUriRaw = originUri.raw,
-                workingFilePath = brokenFile.absolutePath,
-                displayName = origin.name,
-                mimeType = "application/vnd.oasis.opendocument.text",
-                state = WorkingCopyCoordinator.STATE_OPENING,
-                originLastModifiedMillis = 1_000L,
-                lastCheckpointMillis = 2_000L,
-                hasUnflushedChanges = true,
+        val journalDao = InMemorySessionJournalDao().apply {
+            upsert(
+                SessionJournalEntity(
+                    sessionId = "poisoned-session",
+                    originUriRaw = originUri.raw,
+                    workingFilePath = brokenFile.absolutePath,
+                    displayName = origin.name,
+                    mimeType = "application/vnd.oasis.opendocument.text",
+                    state = WorkingCopyCoordinator.STATE_OPENING,
+                    originLastModifiedMillis = 1_000L,
+                    lastCheckpointMillis = 2_000L,
+                    hasUnflushedChanges = true,
+                ),
             )
         }
         val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 3_000L)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
 
         val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
 
@@ -877,17 +846,19 @@ class WorkingCopyCoordinatorTest {
         val originUri = DocumentUri("content://provider/document/slides.odp")
         val brokenDir = File(sessionsDir, "bad-recovered").apply { mkdirs() }
         val brokenFile = File(brokenDir, "document.odp").apply { writeText("truncated-zip") }
-        val journalDao = InMemoryJournalDao().apply {
-            entries["bad-recovered"] = SessionJournalEntity(
-                sessionId = "bad-recovered",
-                originUriRaw = originUri.raw,
-                workingFilePath = brokenFile.absolutePath,
-                displayName = origin.name,
-                mimeType = "application/vnd.oasis.opendocument.presentation",
-                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
-                originLastModifiedMillis = 1_000L,
-                lastCheckpointMillis = 2_000L,
-                hasUnflushedChanges = true,
+        val journalDao = InMemorySessionJournalDao().apply {
+            upsert(
+                SessionJournalEntity(
+                    sessionId = "bad-recovered",
+                    originUriRaw = originUri.raw,
+                    workingFilePath = brokenFile.absolutePath,
+                    displayName = origin.name,
+                    mimeType = "application/vnd.oasis.opendocument.presentation",
+                    state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                    originLastModifiedMillis = 1_000L,
+                    lastCheckpointMillis = 2_000L,
+                    hasUnflushedChanges = true,
+                ),
             )
         }
         val lok = object : LokEngineGateway by FakeLokGateway() {
@@ -909,7 +880,7 @@ class WorkingCopyCoordinatorTest {
             }
         }
         val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 4_000L)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
 
         val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
 
@@ -927,17 +898,19 @@ class WorkingCopyCoordinatorTest {
         val originUri = DocumentUri("content://provider/document/secret_native.odt")
         val recoveredDir = File(sessionsDir, "recover-pw-session").apply { mkdirs() }
         val recoveredFile = File(recoveredDir, "document.odt").apply { writeText("unsaved-encrypted-edits") }
-        val journalDao = InMemoryJournalDao().apply {
-            entries["recover-pw-session"] = SessionJournalEntity(
-                sessionId = "recover-pw-session",
-                originUriRaw = originUri.raw,
-                workingFilePath = recoveredFile.absolutePath,
-                displayName = origin.name,
-                mimeType = "application/vnd.oasis.opendocument.text",
-                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
-                originLastModifiedMillis = 1_000L,
-                lastCheckpointMillis = 2_000L,
-                hasUnflushedChanges = true,
+        val journalDao = InMemorySessionJournalDao().apply {
+            upsert(
+                SessionJournalEntity(
+                    sessionId = "recover-pw-session",
+                    originUriRaw = originUri.raw,
+                    workingFilePath = recoveredFile.absolutePath,
+                    displayName = origin.name,
+                    mimeType = "application/vnd.oasis.opendocument.text",
+                    state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                    originLastModifiedMillis = 1_000L,
+                    lastCheckpointMillis = 2_000L,
+                    hasUnflushedChanges = true,
+                ),
             )
         }
         val delegate = FakeLokGateway()
@@ -959,7 +932,7 @@ class WorkingCopyCoordinatorTest {
             }
         }
         val connector = ClockedOriginConnector(sessionsDir, origin, modifiedMillis = 1_000L)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
 
         // 1st attempt (no password): must ask for password without leaving STATE_OPENING behind.
         val missing = coordinator.acquireAndOpenSession(originUri).exceptionOrNull()
@@ -994,17 +967,19 @@ class WorkingCopyCoordinatorTest {
         val recoveredFile = File(recoveredDir, "document.odt")
         inspector.savePasswordProtectedArchive(plainRecovered, recoveredFile, "vault-pw").getOrThrow()
 
-        val journalDao = InMemoryJournalDao().apply {
-            entries["recover-sealed"] = SessionJournalEntity(
-                sessionId = "recover-sealed",
-                originUriRaw = originUri.raw,
-                workingFilePath = recoveredFile.absolutePath,
-                displayName = origin.name,
-                mimeType = "application/vnd.oasis.opendocument.text",
-                state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
-                originLastModifiedMillis = 1_000L,
-                lastCheckpointMillis = 2_000L,
-                hasUnflushedChanges = true,
+        val journalDao = InMemorySessionJournalDao().apply {
+            upsert(
+                SessionJournalEntity(
+                    sessionId = "recover-sealed",
+                    originUriRaw = originUri.raw,
+                    workingFilePath = recoveredFile.absolutePath,
+                    displayName = origin.name,
+                    mimeType = "application/vnd.oasis.opendocument.text",
+                    state = WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                    originLastModifiedMillis = 1_000L,
+                    lastCheckpointMillis = 2_000L,
+                    hasUnflushedChanges = true,
+                ),
             )
         }
         val openEntered = CompletableDeferred<Unit>()
@@ -1030,8 +1005,8 @@ class WorkingCopyCoordinatorTest {
                 )
             }
         }
-        val connector = FakeOriginConnector(sessionsDir, origin)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), journalDao, lok, dispatcher, inspector)
+        val connector = FileOriginConnector(sessionsDir, origin)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher, inspector)
 
         val openJob = launch(dispatcher) {
             coordinator.acquireAndOpenSession(originUri, password = "vault-pw")
@@ -1062,14 +1037,14 @@ class WorkingCopyCoordinatorTest {
         val recoverableDir = File(sessionsDir, "keep-me").apply { mkdirs(); File(this, "document.odt").writeText("unsaved") }
         val otherDir = File(sessionsDir, "also-untouched").apply { mkdirs(); File(this, "document.odt").writeText("maybe") }
 
-        val brokenJournalDao = object : SessionJournalDao by InMemoryJournalDao() {
+        val brokenJournalDao = object : SessionJournalDao by InMemorySessionJournalDao() {
             override suspend fun findRecoverableSessionIds(): List<String> {
                 throw IllegalStateException("SQLite database busy")
             }
         }
         val coordinator = WorkingCopyCoordinator(
-            FakeOriginConnector(sessionsDir, null),
-            InMemoryRecentDao(),
+            FileOriginConnector(sessionsDir, null),
+            InMemoryRecentDocumentDao(),
             brokenJournalDao,
             FakeLokGateway(),
             dispatcher,
@@ -1111,9 +1086,9 @@ class WorkingCopyCoordinatorTest {
             }
         }
         val coordinator = WorkingCopyCoordinator(
-            FakeOriginConnector(sessionsDir, origin),
-            InMemoryRecentDao(),
-            InMemoryJournalDao(),
+            FileOriginConnector(sessionsDir, origin),
+            InMemoryRecentDocumentDao(),
+            InMemorySessionJournalDao(),
             lok,
             dispatcher,
         )
@@ -1140,7 +1115,7 @@ class WorkingCopyCoordinatorTest {
             onSaveWorkingCopy = { file -> writePlainOdt(file, "local-edits") }
         }
         val inspector = DocumentSecurityInspector(dispatcher)
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), lok, dispatcher, inspector)
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher, inspector)
 
         val acquired = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/shared_sec.odt")).getOrThrow()
         val session = acquired.session
@@ -1199,9 +1174,9 @@ class WorkingCopyCoordinatorTest {
             }
         }
         val coordinator = WorkingCopyCoordinator(
-            FakeOriginConnector(sessionsDir, origin),
-            InMemoryRecentDao(),
-            InMemoryJournalDao(),
+            FileOriginConnector(sessionsDir, origin),
+            InMemoryRecentDocumentDao(),
+            InMemorySessionJournalDao(),
             lok,
             dispatcher,
         )
@@ -1220,9 +1195,9 @@ class WorkingCopyCoordinatorTest {
         val sessionsDir = tempFolder.newFolder("sessions_export_missing")
         // FakeLokGateway with writeExportBytes = null returns success without writing targetPath.
         val coordinator = WorkingCopyCoordinator(
-            FakeOriginConnector(sessionsDir, null),
-            InMemoryRecentDao(),
-            InMemoryJournalDao(),
+            FileOriginConnector(sessionsDir, null),
+            InMemoryRecentDocumentDao(),
+            InMemorySessionJournalDao(),
             FakeLokGateway(writeExportBytes = null),
             dispatcher,
         )
@@ -1243,16 +1218,16 @@ class WorkingCopyCoordinatorTest {
         val origin = tempFolder.newFile("notes.odt").apply { writeBytes(ByteArray(600) { 1 }) }
         val originUri = DocumentUri(origin.toURI().toString())
         val sessionsDir = tempFolder.newFolder("sessions_recent_size_save")
-        val recentDao = InMemoryRecentDao()
+        val recentDao = InMemoryRecentDocumentDao()
         val lok = FakeLokGateway().apply {
             onSaveWorkingCopy = { workingFile ->
                 workingFile.writeBytes(ByteArray(12_288) { 2 })
             }
         }
         val coordinator = WorkingCopyCoordinator(
-            FakeOriginConnector(sessionsDir, origin),
+            FileOriginConnector(sessionsDir, origin),
             recentDao,
-            InMemoryJournalDao(),
+            InMemorySessionJournalDao(),
             lok,
             dispatcher,
         )
@@ -1278,16 +1253,16 @@ class WorkingCopyCoordinatorTest {
         val origin = tempFolder.newFile("close_flush.odt").apply { writeBytes(ByteArray(512) { 3 }) }
         val originUri = DocumentUri(origin.toURI().toString())
         val sessionsDir = tempFolder.newFolder("sessions_recent_size_close")
-        val recentDao = InMemoryRecentDao()
+        val recentDao = InMemoryRecentDocumentDao()
         val lok = FakeLokGateway().apply {
             onSaveWorkingCopy = { workingFile ->
                 workingFile.writeBytes(ByteArray(9_216) { 4 })
             }
         }
         val coordinator = WorkingCopyCoordinator(
-            FakeOriginConnector(sessionsDir, origin),
+            FileOriginConnector(sessionsDir, origin),
             recentDao,
-            InMemoryJournalDao(),
+            InMemorySessionJournalDao(),
             lok,
             dispatcher,
         )
@@ -1309,14 +1284,10 @@ class WorkingCopyCoordinatorTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("open_while_removed.odt").apply { writeText("body") }
         val originUri = DocumentUri(origin.toURI().toString())
-        val released = mutableListOf<DocumentUri>()
-        val connector = object : DocumentOriginConnector by FakeOriginConnector(tempFolder.newFolder("sessions_release"), origin) {
-            override fun releasePersistableUriPermission(uri: DocumentUri) {
-                released += uri
-            }
-        }
-        val recentDao = InMemoryRecentDao()
-        val journalDao = InMemoryJournalDao()
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_release"), origin)
+        val released = connector.releasedUris
+        val recentDao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
         val coordinator = WorkingCopyCoordinator(connector, recentDao, journalDao, FakeLokGateway(), dispatcher)
         val store = RecentDocumentsStore(recentDao, journalDao, connector, dispatcher)
         val session = coordinator.acquireAndOpenSession(originUri).getOrThrow().session
@@ -1333,75 +1304,13 @@ class WorkingCopyCoordinatorTest {
     fun closingADocumentStillInRecents_keepsItsUriPermission() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val origin = tempFolder.newFile("kept.odt").apply { writeText("body") }
-        val released = mutableListOf<DocumentUri>()
-        val connector = object : DocumentOriginConnector by FakeOriginConnector(tempFolder.newFolder("sessions_keep"), origin) {
-            override fun releasePersistableUriPermission(uri: DocumentUri) {
-                released += uri
-            }
-        }
-        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDao(), InMemoryJournalDao(), FakeLokGateway(), dispatcher)
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_keep"), origin)
+        val released = connector.releasedUris
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
         val session = coordinator.acquireAndOpenSession(DocumentUri(origin.toURI().toString())).getOrThrow().session
 
         coordinator.flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = false).getOrThrow()
         assertTrue(released.isEmpty())
-    }
-
-    private class InMemoryRecentDao : RecentDocumentDao {
-        private val flow = MutableStateFlow<List<RecentDocumentEntity>>(emptyList())
-        override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
-        override suspend fun upsert(entity: RecentDocumentEntity) {
-            flow.value = (flow.value.filterNot { it.uriRaw == entity.uriRaw } + entity)
-        }
-        override suspend fun setPinned(uriRaw: String, pinned: Boolean) {
-            flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(isPinned = pinned) else it }
-        }
-        override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) {
-            flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(fileSizeBytes = fileSizeBytes) else it }
-        }
-        override suspend fun deleteByUri(uriRaw: String) {
-            flow.value = flow.value.filterNot { it.uriRaw == uriRaw }
-        }
-    }
-
-    private class InMemoryJournalDao : SessionJournalDao {
-        val entries = linkedMapOf<String, SessionJournalEntity>()
-        private val pendingFlow = MutableStateFlow<List<String>>(emptyList())
-
-        override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? =
-            entries.values.lastOrNull { it.originUriRaw == originUriRaw && it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN }
-
-        override fun observePendingRecoveryUris(): Flow<List<String>> = pendingFlow
-
-        override suspend fun findRecoverableSessionIds(): List<String> = entries.values
-            .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
-            .map { it.sessionId }
-
-        override suspend fun upsert(entity: SessionJournalEntity) {
-            entries[entity.sessionId] = entity
-            syncPending()
-        }
-
-        override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
-            entries[sessionId]?.let {
-                entries[sessionId] = it.copy(state = state, lastCheckpointMillis = timestamp, hasUnflushedChanges = unflushed)
-            }
-            syncPending()
-        }
-
-        override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) {
-            entries[sessionId]?.let { entries[sessionId] = it.copy(originLastModifiedMillis = originModifiedMillis) }
-        }
-
-        override suspend fun delete(sessionId: String) {
-            entries.remove(sessionId)
-            syncPending()
-        }
-
-        private fun syncPending() {
-            pendingFlow.value = entries.values
-                .filter { it.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && it.hasUnflushedChanges }
-                .map { it.originUriRaw }
-        }
     }
 
     private class FakeLokGateway(

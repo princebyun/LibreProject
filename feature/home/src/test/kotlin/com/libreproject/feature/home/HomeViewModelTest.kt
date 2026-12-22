@@ -1,6 +1,5 @@
 package com.libreproject.feature.home
 
-import androidx.datastore.core.DataStore
 import app.cash.turbine.test
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.OriginFileMetadata
@@ -12,27 +11,21 @@ import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.WebDavUploadQueue
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
-import com.libreproject.core.data.db.SessionJournalDao
-import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.data.prefs.UserPreferences
 import com.libreproject.core.data.prefs.UserPreferencesStore
+import com.libreproject.core.data.testing.InMemoryDataStore
+import com.libreproject.core.data.testing.InMemoryRecentDocumentDao
+import com.libreproject.core.data.testing.InMemorySessionJournalDao
+import com.libreproject.core.data.testing.MainDispatcherRule
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.WebDavAccount
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -43,21 +36,14 @@ class HomeViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private val testDispatcher = StandardTestDispatcher()
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(testDispatcher)
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
+    private val testDispatcher = mainDispatcherRule.dispatcher
 
     @Test
     fun searchAndFamilyFilter_filtersRecentDocumentsReactively() = runTest {
-        val recentDao = FakeRecentDao(
+        val recentDao = InMemoryRecentDocumentDao(
             listOf(
                 RecentDocumentEntity("file:///a.odt", "Alpha.odt", "application/odt", DocumentFamily.WRITER.name, 200L, 1024L),
                 RecentDocumentEntity("file:///b.ods", "Budget.ods", "application/ods", DocumentFamily.CALC.name, 100L, 2048L),
@@ -85,7 +71,7 @@ class HomeViewModelTest {
 
     @Test
     fun createNewDocument_createsArchiveAndEmitsNavigationSideEffect() = runTest {
-        val viewModel = buildViewModel(FakeRecentDao(emptyList()))
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
 
         viewModel.sideEffects.test {
             // Default preference is MS Office Open XML (.pptx for Impress).
@@ -103,7 +89,7 @@ class HomeViewModelTest {
 
     @Test
     fun formatPreferenceAndExplicitCreation_switchBetweenMsOfficeAndOdfAndSupportSafUri() = runTest(testDispatcher) {
-        val viewModel = buildViewModel(FakeRecentDao(emptyList()))
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
         advanceUntilIdle()
 
         viewModel.uiState.test {
@@ -152,7 +138,7 @@ class HomeViewModelTest {
 
     @Test
     fun createFromTemplateAndWebDavAccountManagement_workEndToEnd() = runTest(testDispatcher) {
-        val viewModel = buildViewModel(FakeRecentDao(emptyList()))
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
         advanceUntilIdle()
 
         viewModel.uiState.test {
@@ -179,7 +165,7 @@ class HomeViewModelTest {
     @Test
     fun webDavSecrets_areKeptInTheCredentialStoreAndSyncOnlyPromisesWhatItCanDo() = runTest(testDispatcher) {
         val localDoc = tempFolder.newFile("budget.ods").apply { writeText("cells") }
-        val recents = FakeRecentDao(
+        val recents = InMemoryRecentDocumentDao(
             listOf(
                 RecentDocumentEntity(
                     uriRaw = "content://com.android.providers/document/42",
@@ -247,7 +233,7 @@ class HomeViewModelTest {
     fun removeRecent_releasesSafPersistablePermission() = runTest(testDispatcher) {
         val safUri = DocumentUri("content://com.android.externalstorage.documents/document/primary:Report.odt")
         val releasedUris = mutableListOf<DocumentUri>()
-        val recentDao = FakeRecentDao(
+        val recentDao = InMemoryRecentDocumentDao(
             listOf(
                 RecentDocumentEntity(
                     uriRaw = safUri.raw,
@@ -275,7 +261,7 @@ class HomeViewModelTest {
             override suspend fun remove(accountId: String) = Unit
             override suspend fun accountsWithSecret(): Set<String> = emptySet()
         }
-        val viewModel = buildViewModel(FakeRecentDao(emptyList()), credentials = failingCredentials)
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao(), credentials = failingCredentials)
 
         viewModel.sideEffects.test {
             viewModel.onIntent(
@@ -303,7 +289,7 @@ class HomeViewModelTest {
     @Test
     fun vaultFailureAtStartup_becomesAnErrorMessageInsteadOfCrashing() = runTest(testDispatcher) {
         // A plain file where the template folder belongs: seeding the built-in templates throws on init.
-        val viewModel = buildViewModel(FakeRecentDao(emptyList()), prepareStorage = { File(it, "templates_vault").writeText("x") })
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao(), prepareStorage = { File(it, "templates_vault").writeText("x") })
         viewModel.sideEffects.test {
             advanceUntilIdle()
             assertTrue(awaitItem() is HomeSideEffect.ShowErrorMessage)
@@ -348,45 +334,11 @@ class HomeViewModelTest {
                 releasedUris += uri
             }
         }
-        val journalDao = object : SessionJournalDao {
-            override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? = null
-            override fun observePendingRecoveryUris(): Flow<List<String>> = MutableStateFlow(emptyList())
-            override suspend fun findRecoverableSessionIds(): List<String> = emptyList()
-            override suspend fun upsert(entity: SessionJournalEntity) = Unit
-            override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) = Unit
-            override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) = Unit
-            override suspend fun delete(sessionId: String) = Unit
-        }
-        val recentStore = RecentDocumentsStore(recentDao, journalDao, connector, testDispatcher)
+        val recentStore = RecentDocumentsStore(recentDao, InMemorySessionJournalDao(), connector, testDispatcher)
         val creator = SampleDocumentCreator(connector, testDispatcher)
-        val prefsStore = UserPreferencesStore(InMemoryPrefsDataStore())
+        val prefsStore = UserPreferencesStore(InMemoryDataStore(UserPreferences()))
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
         val syncScheduler = WebDavSyncScheduler(recentStore, uploads, testDispatcher)
         return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler)
-    }
-
-    private class InMemoryPrefsDataStore : DataStore<UserPreferences> {
-        private val flow = MutableStateFlow(UserPreferences())
-        override val data: Flow<UserPreferences> = flow
-        override suspend fun updateData(transform: suspend (t: UserPreferences) -> UserPreferences): UserPreferences {
-            val next = transform(flow.value)
-            flow.value = next
-            return next
-        }
-    }
-
-    private class FakeRecentDao(initial: List<RecentDocumentEntity>) : RecentDocumentDao {
-        private val flow = MutableStateFlow(initial)
-        override fun observeAll(): Flow<List<RecentDocumentEntity>> = flow
-        override suspend fun upsert(entity: RecentDocumentEntity) { flow.value = flow.value + entity }
-        override suspend fun setPinned(uriRaw: String, pinned: Boolean) {
-            flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(isPinned = pinned) else it }
-        }
-        override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) {
-            flow.value = flow.value.map { if (it.uriRaw == uriRaw) it.copy(fileSizeBytes = fileSizeBytes) else it }
-        }
-        override suspend fun deleteByUri(uriRaw: String) {
-            flow.value = flow.value.filterNot { it.uriRaw == uriRaw }
-        }
     }
 }
