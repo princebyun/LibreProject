@@ -89,8 +89,14 @@ sealed interface EditorIntent {
     /** Calc formula bar, headers, freeze panes and sheet tabs ([EditorCalcHandler]). */
     sealed interface Calc : EditorIntent
 
-    /** Impress/Draw slides and layers, the slideshow and StarMath ([EditorPresentationHandler]). */
+    /** Impress/Draw slides, views and layers ([EditorPresentationHandler]). */
     sealed interface Presentation : EditorIntent
+
+    /** The slideshow and its presenter console ([EditorSlideshowHandler]). */
+    sealed interface Slideshow : EditorIntent
+
+    /** The StarMath editor ([EditorMathHandler]). */
+    sealed interface Formula : EditorIntent
 
     /** Taps, long-press drags and selection handles on the canvas ([EditorCanvasInputHandler]). */
     sealed interface Canvas : EditorIntent
@@ -179,25 +185,25 @@ sealed interface EditorIntent {
     data class SelectDrawLayer(val index: Int) : Presentation
     data class ToggleDrawLayerVisibility(val index: Int) : Presentation
     data class DeleteDrawLayer(val index: Int) : Presentation
-    data object StartSlideshow : Presentation
-    data object StopSlideshow : Presentation
-    data class SlideshowGoToSlide(val slideIndex: Int) : Presentation
-    data object ToggleSlideshowTimer : Presentation
-    data object ResetSlideshowTimer : Presentation
-    data object TickSlideshowTimer : Presentation
-    data object ToggleSlideshowLaser : Presentation
-    data class UpdateSlideshowLaser(val point: PresentationLaserPoint?) : Presentation
-    data object ToggleSlideshowInk : Presentation
-    data class SelectSlideshowInkColor(val colorHex: String) : Presentation
-    data class AppendSlideshowInkStroke(val slideIndex: Int, val stroke: PresentationInkStroke) : Presentation
-    data class ClearSlideshowInk(val slideIndex: Int) : Presentation
-    data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : Presentation
-    data class EditSlideNotesInDocument(val partIndex: Int) : Presentation
-    data class UpdateExternalDisplayName(val displayName: String?) : Presentation
-    data class UpdateStarMathMarkup(val markup: String) : Presentation
-    data class UpdateStarMathCursor(val cursorPosition: Int) : Presentation
-    data class InsertStarMathSymbol(val token: String) : Presentation
-    data class CommitStarMathMarkup(val markup: String) : Presentation
+    data object StartSlideshow : Slideshow
+    data object StopSlideshow : Slideshow
+    data class SlideshowGoToSlide(val slideIndex: Int) : Slideshow
+    data object ToggleSlideshowTimer : Slideshow
+    data object ResetSlideshowTimer : Slideshow
+    data object TickSlideshowTimer : Slideshow
+    data object ToggleSlideshowLaser : Slideshow
+    data class UpdateSlideshowLaser(val point: PresentationLaserPoint?) : Slideshow
+    data object ToggleSlideshowInk : Slideshow
+    data class SelectSlideshowInkColor(val colorHex: String) : Slideshow
+    data class AppendSlideshowInkStroke(val slideIndex: Int, val stroke: PresentationInkStroke) : Slideshow
+    data class ClearSlideshowInk(val slideIndex: Int) : Slideshow
+    data class UpdateSpeakerNotes(val slideIndex: Int, val notes: String) : Slideshow
+    data class EditSlideNotesInDocument(val partIndex: Int) : Slideshow
+    data class UpdateExternalDisplayName(val displayName: String?) : Slideshow
+    data class UpdateStarMathMarkup(val markup: String) : Formula
+    data class UpdateStarMathCursor(val cursorPosition: Int) : Formula
+    data class InsertStarMathSymbol(val token: String) : Formula
+    data class CommitStarMathMarkup(val markup: String) : Formula
     // Milestone 6: Security, X.509 Signatures, Print & Conflict Compare
     data object PrintDocument : DocumentServices
     data class SaveEncryptedCopy(val password: String) : DocumentServices

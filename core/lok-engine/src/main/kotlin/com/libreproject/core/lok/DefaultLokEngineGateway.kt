@@ -22,11 +22,7 @@ import com.libreproject.core.model.UnoEffect
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -41,41 +37,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
 ) : LokEngineGateway {
 
     private val sessions = ConcurrentHashMap<SessionId, LokSessionRecord>()
-    /**
-     * Callbacks never wait for a slow collector (the LOK thread must not block), so the oldest
-     * events go when one falls 512 behind. Each event carries a sequence number: a collector that
-     * sees a gap gets a resync instead (see [resyncAfterDroppedEvents]), because a lost tile
-     * invalidation would otherwise leave old content on screen for good.
-     */
-    private class SequencedEvent(val sequence: Long, val event: LokCallbackEvent)
+    private val eventStream = LokEventStream(resync = ::resyncAfterDroppedEvents)
+    override val events: Flow<LokCallbackEvent> = eventStream.events
 
-    private val emitLock = Any()
-    private var nextSequence = 0L
-    private val _events = MutableSharedFlow<SequencedEvent>(
-        replay = 0,
-        extraBufferCapacity = EVENT_BUFFER_CAPACITY,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
-    override val events: Flow<LokCallbackEvent> = flow {
-        // Baseline taken once subscribed: events numbered below it may still arrive (emitted while
-        // subscribing) and are no gap; one numbered above the next expected means some were dropped.
-        var lastSequence = -1L
-        _events
-            .onSubscription { lastSequence = synchronized(emitLock) { nextSequence } - 1 }
-            .collect { sequenced ->
-                if (sequenced.sequence > lastSequence + 1) {
-                    resyncAfterDroppedEvents().forEach { emit(it) }
-                }
-                lastSequence = maxOf(lastSequence, sequenced.sequence)
-                emit(sequenced.event)
-            }
-    }
-
-    private fun emitEvent(event: LokCallbackEvent) {
-        synchronized(emitLock) {
-            _events.tryEmit(SequencedEvent(nextSequence++, event))
-        }
-    }
+    private fun emitEvent(event: LokCallbackEvent) = eventStream.emit(event)
 
     /** What a collector that missed events needs: every open document's size, parts and a full repaint. */
     private fun resyncAfterDroppedEvents(): List<LokCallbackEvent> = sessions.entries
@@ -211,90 +176,23 @@ internal class DefaultLokEngineGateway @Inject constructor(
             // From here on the document is loaded: any failure must close it, or it stays open
             // in the engine with nobody holding its handle.
             try {
-                val family = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && !showsFormula) {
-                    val nativeType = nativeBackend.getDocumentType(handle)
-                    // The engine loads such a document but can neither paint nor save it: better an
-                    // error than an empty page whose edits are lost.
-                    check(nativeType != LokDocumentType.OTHER) { "The engine cannot show or save this kind of document" }
-                    resolveNativeFamily(nativeType, inferredFamily)
-                } else {
-                    inferredFamily
-                }
-
-                val parts = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                    queryNativeParts(handle, family)
-                        ?: parsed?.parts?.map { it.part }
-                        ?: listOf(DocumentPart(index = 0, name = defaultPartName(family, 0), hash = "lok-0"))
-                } else {
-                    parsed!!.parts.map { it.part }
-                }
-
-                val currentPartIndex = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                    nativeBackend.getCurrentPart(handle)
-                        .takeIf { it >= 0 }
-                        ?.coerceIn(0, (parts.size - 1).coerceAtLeast(0))
-                        ?: 0
-                } else {
-                    0
-                }
-
-                // The full engine knows the real laid-out size; the parser's size is only an estimate.
-                val sizeTwips = nativeBackend.getDocumentSizeTwips(handle)
-                    ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-                    ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
-                    ?: fallbackSize
-
-                val effectiveReadOnly = readOnly ||
-                    runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
-                    // The view of a formula is always read-only; the formula itself need not be.
-                    (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && !showsFormula && nativeBackend.isDocumentReadOnly(handle))
-
-                val record = LokSessionRecord(
-                    nativeHandle = handle,
-                    workingFilePath = workingFilePath,
-                    family = family,
-                    sizeTwips = sizeTwips,
-                    parts = parts,
-                    currentPartIndex = currentPartIndex,
-                    isReadOnly = effectiveReadOnly,
-                    delimitedText = delimitedText,
-                    formula = formula,
-                )
-                sessions[sessionId] = record
-
-                val defaultContext = when (family) {
-                    DocumentFamily.WRITER -> EditingContext.WRITER_TEXT
-                    DocumentFamily.CALC -> EditingContext.CALC_CELL
-                    DocumentFamily.IMPRESS -> EditingContext.SLIDE_PAGE
-                    DocumentFamily.DRAW -> EditingContext.DRAW_SHAPE
-                    DocumentFamily.MATH -> EditingContext.EMBEDDED_MATH
-                    DocumentFamily.BASE -> EditingContext.DEFAULT
-                }
-
-                emitEvent(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
-                if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                    emitExistingComments(sessionId, handle, record)
-                }
-
-                DocumentSession(
-                    sessionId = sessionId,
-                    primaryViewId = ViewId(0),
-                    originUri = DocumentUri(originUriRaw),
+                registerLoadedDocument(
+                    LoadedDocument(
+                        sessionId = sessionId,
+                        handle = handle,
+                        runtimeMode = runtimeMode,
+                        inferredFamily = inferredFamily,
+                        fallbackSize = fallbackSize,
+                        previewParts = parsed?.parts?.map { it.part },
+                        delimitedText = delimitedText,
+                        formula = formula,
+                        showsFormula = showsFormula,
+                    ),
                     workingFilePath = workingFilePath,
                     displayName = displayName,
                     mimeType = mimeType,
-                    family = family,
-                    pageOrPartCount = parts.size,
-                    currentPartIndex = currentPartIndex,
-                    parts = parts,
-                    documentSizeTwips = sizeTwips,
-                    // The embedded preview runtime cannot edit or save documents, and LibreOffice
-                    // also opens modify-password-protected documents read-only when no modify
-                    // password was supplied.
-                    isReadOnly = effectiveReadOnly,
-                    isModified = false,
-                    signatureState = SignatureState.NONE,
-                    runtimeMode = runtimeMode,
+                    originUriRaw = originUriRaw,
+                    readOnly = readOnly,
                 )
             } catch (failure: Throwable) {
                 sessions.remove(sessionId)
@@ -303,6 +201,118 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 throw failure
             }
         }
+    }
+
+    /** What [loadDocument] knows about the document it just loaded into the engine. */
+    private class LoadedDocument(
+        val sessionId: SessionId,
+        val handle: Long,
+        val runtimeMode: EngineRuntimeMode,
+        val inferredFamily: DocumentFamily,
+        val fallbackSize: TwipRect,
+        val previewParts: List<DocumentPart>?,
+        val delimitedText: DelimitedTextFormat?,
+        val formula: FormulaDocument?,
+        val showsFormula: Boolean,
+    )
+
+    /** Reads the loaded document's kind, parts and size and makes it a session. Engine thread only. */
+    private fun registerLoadedDocument(
+        loaded: LoadedDocument,
+        workingFilePath: String,
+        displayName: String,
+        mimeType: String,
+        originUriRaw: String,
+        readOnly: Boolean,
+    ): DocumentSession {
+        val sessionId = loaded.sessionId
+        val handle = loaded.handle
+        val runtimeMode = loaded.runtimeMode
+        val family = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && !loaded.showsFormula) {
+            val nativeType = nativeBackend.getDocumentType(handle)
+            // The engine loads such a document but can neither paint nor save it: better an
+            // error than an empty page whose edits are lost.
+            check(nativeType != LokDocumentType.OTHER) { "The engine cannot show or save this kind of document" }
+            resolveNativeFamily(nativeType, loaded.inferredFamily)
+        } else {
+            loaded.inferredFamily
+        }
+
+        val parts = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            queryNativeParts(handle, family)
+                ?: loaded.previewParts
+                ?: listOf(DocumentPart(index = 0, name = defaultPartName(family, 0), hash = "lok-0"))
+        } else {
+            checkNotNull(loaded.previewParts)
+        }
+
+        val currentPartIndex = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            nativeBackend.getCurrentPart(handle)
+                .takeIf { it >= 0 }
+                ?.coerceIn(0, (parts.size - 1).coerceAtLeast(0))
+                ?: 0
+        } else {
+            0
+        }
+
+        // The full engine knows the real laid-out size; the parser's size is only an estimate.
+        val sizeTwips = nativeBackend.getDocumentSizeTwips(handle)
+            ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
+            ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
+            ?: loaded.fallbackSize
+
+        val effectiveReadOnly = readOnly ||
+            runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
+            // The view of a formula is always read-only; the formula itself need not be.
+            (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT && !loaded.showsFormula && nativeBackend.isDocumentReadOnly(handle))
+
+        val record = LokSessionRecord(
+            nativeHandle = handle,
+            workingFilePath = workingFilePath,
+            family = family,
+            sizeTwips = sizeTwips,
+            parts = parts,
+            currentPartIndex = currentPartIndex,
+            isReadOnly = effectiveReadOnly,
+            delimitedText = loaded.delimitedText,
+            formula = loaded.formula,
+        )
+        sessions[sessionId] = record
+
+        val defaultContext = when (family) {
+            DocumentFamily.WRITER -> EditingContext.WRITER_TEXT
+            DocumentFamily.CALC -> EditingContext.CALC_CELL
+            DocumentFamily.IMPRESS -> EditingContext.SLIDE_PAGE
+            DocumentFamily.DRAW -> EditingContext.DRAW_SHAPE
+            DocumentFamily.MATH -> EditingContext.EMBEDDED_MATH
+            DocumentFamily.BASE -> EditingContext.DEFAULT
+        }
+
+        emitEvent(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
+        if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            emitExistingComments(sessionId, handle, record)
+        }
+
+        return DocumentSession(
+            sessionId = sessionId,
+            primaryViewId = ViewId(0),
+            originUri = DocumentUri(originUriRaw),
+            workingFilePath = workingFilePath,
+            displayName = displayName,
+            mimeType = mimeType,
+            family = family,
+            pageOrPartCount = parts.size,
+            currentPartIndex = currentPartIndex,
+            parts = parts,
+            documentSizeTwips = sizeTwips,
+            // The embedded preview runtime cannot edit or save documents, and LibreOffice
+            // also opens modify-password-protected documents read-only when no modify
+            // password was supplied.
+            isReadOnly = effectiveReadOnly,
+            isModified = false,
+            signatureState = SignatureState.NONE,
+            runtimeMode = runtimeMode,
+        )
     }
 
     /**
@@ -978,7 +988,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private fun serializeUnoArgs(args: Map<String, UnoArgValue>): String = LokJson.unoArgs(args)
 
     private companion object {
-        const val EVENT_BUFFER_CAPACITY = 512
         val FORMULA_VIEW_CALLBACKS = setOf(LokCallbackType.INVALIDATE_TILES, LokCallbackType.DOCUMENT_SIZE_CHANGED)
         const val CALC_CELL_CURSOR_COMMAND = ".uno:CellCursor"
         const val VIEW_ROW_COLUMN_HEADERS_COMMAND = ".uno:ViewRowColumnHeaders"

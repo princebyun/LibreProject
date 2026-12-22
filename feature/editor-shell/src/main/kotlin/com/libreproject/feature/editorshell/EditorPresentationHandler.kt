@@ -1,23 +1,18 @@
 package com.libreproject.feature.editorshell
 
-import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ImpressDrawState
-import com.libreproject.core.model.SlideshowState
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
-import com.libreproject.feature.suite.math.insertStarMathToken
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
-/** Impress/Draw slides, master view, transitions and layers, the slideshow and the StarMath editor. */
+/** Impress/Draw slides, master view and layers. */
 internal class EditorPresentationHandler(
     host: EditorHost,
     markModified: () -> Unit,
-    private val workingCopyCoordinator: WorkingCopyCoordinator,
 ) : EditorDomainHandler(host, markModified) {
 
     fun handle(intent: EditorIntent.Presentation) {
@@ -60,106 +55,11 @@ internal class EditorPresentationHandler(
             is EditorIntent.SelectDrawLayer -> selectDrawLayer(intent.index)
             is EditorIntent.ToggleDrawLayerVisibility -> toggleDrawLayerVisibility(intent.index)
             is EditorIntent.DeleteDrawLayer -> deleteDrawLayer(intent.index)
-            EditorIntent.StartSlideshow -> startSlideshow()
-            EditorIntent.StopSlideshow -> {
-                updateSlideshow { it.copy(isActive = false, isTimerRunning = false, laserPoint = null) }
-            }
-            is EditorIntent.SlideshowGoToSlide -> slideshowGoToSlide(intent.slideIndex)
-            EditorIntent.ToggleSlideshowTimer -> updateSlideshow { it.copy(isTimerRunning = !it.isTimerRunning) }
-            EditorIntent.ResetSlideshowTimer -> updateSlideshow { it.copy(elapsedSeconds = 0L) }
-            EditorIntent.TickSlideshowTimer -> {
-                updateSlideshow { show ->
-                    if (!show.isActive || !show.isTimerRunning) show else show.copy(elapsedSeconds = show.elapsedSeconds + 1L)
-                }
-            }
-            EditorIntent.ToggleSlideshowLaser -> {
-                updateSlideshow { show ->
-                    val nextLaser = !show.isLaserActive
-                    show.copy(
-                        isLaserActive = nextLaser,
-                        isInkModeActive = if (nextLaser) false else show.isInkModeActive,
-                        laserPoint = if (!nextLaser) null else show.laserPoint,
-                    )
-                }
-            }
-            is EditorIntent.UpdateSlideshowLaser -> updateSlideshow { it.copy(laserPoint = intent.point) }
-            EditorIntent.ToggleSlideshowInk -> {
-                updateSlideshow { show ->
-                    val nextInk = !show.isInkModeActive
-                    show.copy(
-                        isInkModeActive = nextInk,
-                        isLaserActive = if (nextInk) false else show.isLaserActive,
-                        laserPoint = if (nextInk) null else show.laserPoint,
-                    )
-                }
-            }
-            is EditorIntent.SelectSlideshowInkColor -> updateSlideshow { it.copy(activeInkColorHex = intent.colorHex) }
-            is EditorIntent.AppendSlideshowInkStroke -> {
-                updateSlideshow { show ->
-                    val existing = show.strokesBySlide[intent.slideIndex].orEmpty()
-                    show.copy(strokesBySlide = show.strokesBySlide + (intent.slideIndex to (existing + intent.stroke)))
-                }
-            }
-            is EditorIntent.ClearSlideshowInk -> {
-                updateSlideshow { show -> show.copy(strokesBySlide = show.strokesBySlide - intent.slideIndex) }
-            }
-            is EditorIntent.UpdateSpeakerNotes -> {
-                updateSlideshow { show ->
-                    show.copy(speakerNotesBySlide = show.speakerNotesBySlide + (intent.slideIndex to intent.notes))
-                }
-            }
-            is EditorIntent.EditSlideNotesInDocument -> editSlideNotesInDocument(intent.partIndex)
-            is EditorIntent.UpdateExternalDisplayName -> {
-                updateSlideshow { it.copy(externalDisplayName = intent.displayName) }
-            }
-            is EditorIntent.UpdateStarMathMarkup -> {
-                if (editableSession() == null) return
-                uiState.update { current ->
-                    current.copy(
-                        starMathState = current.starMathState.copy(
-                            markupText = intent.markup,
-                            cursorPosition = intent.markup.length,
-                            isDirty = true,
-                        ),
-                    )
-                }
-                storeFormulaDocument(redraw = false)
-            }
-            is EditorIntent.UpdateStarMathCursor -> {
-                uiState.update { current ->
-                    val maxLen = current.starMathState.markupText.length
-                    current.copy(
-                        starMathState = current.starMathState.copy(
-                            cursorPosition = intent.cursorPosition.coerceIn(0, maxLen),
-                        ),
-                    )
-                }
-            }
-            is EditorIntent.InsertStarMathSymbol -> {
-                if (editableSession() == null) return
-                uiState.update { current ->
-                    val cur = current.starMathState
-                    val (nextText, nextCursor) = insertStarMathToken(cur.markupText, cur.cursorPosition, intent.token)
-                    current.copy(
-                        starMathState = cur.copy(
-                            markupText = nextText,
-                            cursorPosition = nextCursor,
-                            isDirty = true,
-                        ),
-                    )
-                }
-                storeFormulaDocument(redraw = false)
-            }
-            is EditorIntent.CommitStarMathMarkup -> commitStarMathMarkup(intent.markup)
         }
     }
 
     private inline fun updateImpressDraw(crossinline transform: (ImpressDrawState) -> ImpressDrawState) {
         uiState.update { current -> current.copy(impressDrawState = transform(current.impressDrawState)) }
-    }
-
-    private inline fun updateSlideshow(crossinline transform: (SlideshowState) -> SlideshowState) {
-        updateImpressDraw { it.copy(slideshow = transform(it.slideshow)) }
     }
 
     private fun toggleMasterView() {
@@ -315,91 +215,5 @@ internal class EditorPresentationHandler(
         // DrawViewShell::DeleteActualLayer() always opens a synchronous Yes/No MessageDialog
         // (unbundled messagedialog.ui) — blocked under ADR-05 (UnoCommandPolicy.ALWAYS_DIALOG).
         sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable))
-    }
-
-    private fun startSlideshow() {
-        val session = uiState.value.session ?: return
-        val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
-        val startSlideIdx = visibleSlides.indexOfFirst { it.index == session.currentPartIndex }.coerceAtLeast(0)
-        updateSlideshow {
-            it.copy(
-                isActive = true,
-                currentSlideIndex = startSlideIdx,
-                isTimerRunning = true,
-                laserPoint = null,
-            )
-        }
-        // Populate Presenter Console speaker notes from the presentation file without overwriting in-session edits.
-        val sessionId = session.sessionId
-        val workingPath = session.workingFilePath
-        scope.launch {
-            val docNotes = runCatching { workingCopyCoordinator.readPresentationSpeakerNotes(workingPath) }
-                .getOrDefault(emptyMap())
-            if (docNotes.isEmpty()) return@launch
-            if (uiState.value.session?.sessionId != sessionId) return@launch
-            updateSlideshow { show ->
-                val merged = docNotes.toMutableMap()
-                show.speakerNotesBySlide.forEach { (idx, existingNote) ->
-                    if (existingNote.isNotBlank()) merged[idx] = existingNote
-                }
-                show.copy(speakerNotesBySlide = merged)
-            }
-        }
-    }
-
-    private fun editSlideNotesInDocument(partIndex: Int) {
-        val session = editableSession() ?: return
-        if (session.family != DocumentFamily.IMPRESS) return
-        updateSlideshow { it.copy(isActive = false, isTimerRunning = false, laserPoint = null) }
-        launchEngine {
-            gateway.selectPart(session.sessionId, partIndex).getOrThrow()
-            gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_NOTES_MODE)
-        }
-    }
-
-    /** [slideIndex] counts visible slides only; the engine's current part follows it. */
-    private fun slideshowGoToSlide(slideIndex: Int) {
-        val session = uiState.value.session ?: return
-        val visibleSlides = session.parts.filter { it.isVisible }.ifEmpty { session.parts }
-        val bounded = slideIndex.coerceIn(0, (visibleSlides.size - 1).coerceAtLeast(0))
-        val targetPart = visibleSlides.getOrNull(bounded)
-        updateSlideshow { it.copy(currentSlideIndex = bounded, laserPoint = null) }
-        if (targetPart != null) {
-            launchEngine { gateway.selectPart(session.sessionId, targetPart.index).getOrThrow() }
-        }
-    }
-
-    private fun commitStarMathMarkup(markup: String) {
-        val session = editableSession() ?: return
-        if (markup.isBlank()) return
-        uiState.update { current ->
-            current.copy(
-                starMathState = current.starMathState.copy(
-                    markupText = markup,
-                    cursorPosition = markup.length,
-                    isDirty = false,
-                ),
-            )
-        }
-        if (session.family == DocumentFamily.MATH) {
-            storeFormulaDocument(redraw = true)
-        } else {
-            // Math has no "select all", and typing into it does not reach the formula text. While a
-            // formula is open inside another document the engine routes the command to it; Writer, Calc
-            // and Impress do not know the command, so it can never overwrite the document around it.
-            editUno(UnoCommand.MATH_SET_FORMULA, mapOf("ConfigName" to UnoArgValue.Str(markup)))
-        }
-    }
-
-    /**
-     * Puts the text of the formula panel into an open `.odf`; does nothing for a formula inside another
-     * document. Every change is stored, so saving or leaving never drops text that was typed but not
-     * applied; only applying it ([redraw]) paints it, because a half-typed formula shows as an error.
-     */
-    private fun storeFormulaDocument(redraw: Boolean) {
-        val session = editableSession()?.takeIf { it.family == DocumentFamily.MATH } ?: return
-        val markup = uiState.value.starMathState.markupText
-        launchEngine { gateway.setFormulaMarkup(session.sessionId, markup, redraw).getOrThrow() }
-        markModified()
     }
 }

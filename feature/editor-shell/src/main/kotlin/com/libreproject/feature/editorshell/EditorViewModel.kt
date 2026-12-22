@@ -63,7 +63,9 @@ class EditorViewModel @Inject constructor(
     private val canvas = EditorCanvasInputHandler(host, markModified)
     private val writer = EditorWriterHandler(host, markModified, workingCopyCoordinator)
     private val calc = EditorCalcHandler(host, markModified)
-    private val presentation = EditorPresentationHandler(host, markModified, workingCopyCoordinator)
+    private val presentation = EditorPresentationHandler(host, markModified)
+    private val slideshow = EditorSlideshowHandler(host, markModified, workingCopyCoordinator)
+    private val formula = EditorMathHandler(host, markModified)
     private val services = EditorDocumentServicesHandler(
         host = host,
         persistence = persistence,
@@ -114,6 +116,8 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.Writer -> writer.handle(intent)
             is EditorIntent.Calc -> calc.handle(intent)
             is EditorIntent.Presentation -> presentation.handle(intent)
+            is EditorIntent.Slideshow -> slideshow.handle(intent)
+            is EditorIntent.Formula -> formula.handle(intent)
             is EditorIntent.DocumentServices -> services.handle(intent)
             is EditorIntent.OpenDocument -> sessionController.openDocument(intent.uri)
             EditorIntent.RetryOpen -> sessionController.retryOpen()
