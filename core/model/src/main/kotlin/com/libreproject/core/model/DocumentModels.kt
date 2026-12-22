@@ -384,6 +384,10 @@ data class TrackChangesState(
     val isRecording: Boolean = false,
     val isShowingChanges: Boolean = true,
     val lastComparedDocumentName: String? = null,
+    /** `null` until the list was read; it is only kept up to date while it is on screen. */
+    val changes: List<TrackedChange>? = null,
+    /** Goes up whenever the engine reports a change to the list. */
+    val changesRevision: Int = 0,
 )
 
 enum class CalcHeaderAxis {

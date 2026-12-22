@@ -162,6 +162,8 @@ sealed interface EditorIntent {
     data class ReplyToComment(val parentId: String, val text: String) : Writer
     data class ResolveComment(val commentId: String) : Writer
     data class DeleteComment(val commentId: String) : Writer
+    data class SettleTrackedChange(val changeId: Long, val accept: Boolean) : Writer
+    data class GoToTrackedChange(val changeId: Long) : Writer
     data class CompareWithDocument(val compareUri: DocumentUri) : Writer, PickerResult
     data class UpdateFormulaInput(val text: String) : Calc
     data class CommitFormulaBarText(val formula: String) : Calc

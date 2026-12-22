@@ -56,6 +56,7 @@ import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.TrackChangesState
+import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 
@@ -445,6 +446,8 @@ internal fun SharedTrackChangesDeck(
     isReadOnly: Boolean,
     state: TrackChangesState,
     onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
+    onSettleChange: (id: Long, accept: Boolean) -> Unit,
+    onGoToChange: (id: Long) -> Unit,
     onRequestCompareDocument: () -> Unit,
 ) {
     LazyColumn(
@@ -516,6 +519,23 @@ internal fun SharedTrackChangesDeck(
             }
         }
 
+        state.changes?.let { changes ->
+            item {
+                Text(
+                    text = if (changes.isEmpty()) {
+                        stringResource(R.string.suite_track_list_empty)
+                    } else {
+                        stringResource(R.string.suite_track_list_header, changes.size)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            items(changes, key = { it.id }) { change ->
+                TrackedChangeCard(change, isReadOnly, onSettleChange, onGoToChange)
+            }
+        }
+
         item {
             HorizontalDivider(modifier = Modifier.padding(vertical = LibreSpacing.xs))
             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
@@ -553,3 +573,41 @@ internal fun SharedTrackChangesDeck(
         }
     }
 }
+
+@Composable
+private fun TrackedChangeCard(
+    change: TrackedChange,
+    isReadOnly: Boolean,
+    onSettle: (id: Long, accept: Boolean) -> Unit,
+    onGoTo: (id: Long) -> Unit,
+) {
+    OutlinedCard(onClick = { onGoTo(change.id) }, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(LibreSpacing.sm)) {
+            Text(text = stringResource(change.kind.labelRes), style = MaterialTheme.typography.titleSmall)
+            if (change.excerpt.isNotEmpty()) {
+                Text(text = change.excerpt, style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(
+                text = listOf(change.author, change.dateTime).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!isReadOnly) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { onSettle(change.id, false) }) { Text(stringResource(R.string.suite_track_reject)) }
+                    TextButton(onClick = { onSettle(change.id, true) }) { Text(stringResource(R.string.suite_track_accept)) }
+                }
+            }
+        }
+    }
+}
+
+private val TrackedChange.Kind.labelRes: Int
+    get() = when (this) {
+        TrackedChange.Kind.INSERTED -> R.string.suite_track_kind_inserted
+        TrackedChange.Kind.DELETED -> R.string.suite_track_kind_deleted
+        TrackedChange.Kind.FORMATTED -> R.string.suite_track_kind_formatted
+        TrackedChange.Kind.PARAGRAPH -> R.string.suite_track_kind_paragraph
+        TrackedChange.Kind.TABLE -> R.string.suite_track_kind_table
+        TrackedChange.Kind.OTHER -> R.string.suite_track_kind_other
+    }

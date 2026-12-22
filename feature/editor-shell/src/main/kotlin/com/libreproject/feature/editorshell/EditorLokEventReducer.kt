@@ -139,6 +139,11 @@ internal object EditorLokEventReducer {
             val validSelection = current.selectedCommentId?.takeIf { id -> event.comments.any { it.id == id } }
             current.copy(comments = event.comments, selectedCommentId = validSelection)
         }
+        is LokCallbackEvent.TrackedChangesChanged -> current.copy(
+            trackChangesState = current.trackChangesState.copy(
+                changesRevision = current.trackChangesState.changesRevision + 1,
+            ),
+        )
         is LokCallbackEvent.SearchNotFound -> current.copy(
             searchBarState = current.searchBarState?.copy(matchCount = 0, notFound = true),
         )

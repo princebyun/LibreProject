@@ -9,6 +9,10 @@ import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.writer.LokSearchCommand
 import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 /** Writer search & replace bar, comment threads and document comparison (track changes). */
@@ -56,7 +60,53 @@ internal class EditorWriterHandler(
             is EditorIntent.DeleteComment -> {
                 postCommentCommand(commentCommands()?.delete ?: return, mapOf("Id" to UnoArgValue.Str(intent.commentId)))
             }
+            is EditorIntent.SettleTrackedChange -> settleTrackedChange(intent.changeId, intent.accept)
+            is EditorIntent.GoToTrackedChange -> {
+                val session = uiState.value.session ?: return
+                postUno(
+                    session,
+                    UnoCommand.NEXT_TRACKED_CHANGE,
+                    mapOf("NextTrackedChange" to UnoArgValue.Int32(intent.changeId.toInt())),
+                )
+            }
             is EditorIntent.CompareWithDocument -> compareWithSecondaryDocument(intent.compareUri)
+        }
+    }
+
+    /**
+     * Reads the list of tracked changes while it is on screen. Typing with recording on reports a
+     * change per key, so a list already shown is read again only once that has settled.
+     */
+    suspend fun keepTrackedChangesCurrent() {
+        uiState
+            .map { state ->
+                val session = state.session?.takeIf {
+                    it.family.supportsTrackedChanges && state.activeInspectorSheet == InspectorDeckType.TRACK_CHANGES
+                }
+                session?.sessionId to state.trackChangesState.changesRevision
+            }
+            .distinctUntilChanged()
+            .collectLatest { (sessionId, _) ->
+                if (sessionId == null) return@collectLatest
+                if (uiState.value.trackChangesState.changes != null) delay(CHANGES_SETTLE_MS)
+                // Leaves the list as it was: the buttons above it work without it.
+                val changes = gateway.trackedChanges(sessionId).getOrNull() ?: return@collectLatest
+                uiState.update { current ->
+                    if (current.session?.sessionId != sessionId) return@update current
+                    current.copy(trackChangesState = current.trackChangesState.copy(changes = changes))
+                }
+            }
+    }
+
+    private fun settleTrackedChange(changeId: Long, accept: Boolean) {
+        val session = editableSession() ?: return
+        launchEngine {
+            if (gateway.settleTrackedChange(session.sessionId, changeId, accept).getOrThrow()) markModified()
+            // Not every kind of change is reported when it goes.
+            uiState.update { current ->
+                val state = current.trackChangesState
+                current.copy(trackChangesState = state.copy(changesRevision = state.changesRevision + 1))
+            }
         }
     }
 
@@ -150,5 +200,9 @@ internal class EditorWriterHandler(
                     emitError(R.string.editor_error_compare_stage, err.message)
                 }
         }
+    }
+
+    private companion object {
+        const val CHANGES_SETTLE_MS = 300L
     }
 }

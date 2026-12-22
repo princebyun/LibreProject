@@ -17,6 +17,7 @@ import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -903,6 +904,33 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
         checkNotNull(raw) { "getCommandValues($command) unavailable in current runtime" }
     }
+
+    override suspend fun trackedChanges(sessionId: SessionId): Result<List<TrackedChange>> = suspendRunCatching {
+        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) { readTrackedChanges(record) }
+    }
+
+    override suspend fun settleTrackedChange(
+        sessionId: SessionId,
+        changeId: Long,
+        accept: Boolean,
+    ): Result<Boolean> = suspendRunCatching {
+        val record = editedByEngine(sessionId) ?: error("Session not found: ${sessionId.value}")
+        val command = if (accept) UnoCommand.ACCEPT_TRACKED_CHANGE else UnoCommand.REJECT_TRACKED_CHANGE
+        val args = serializeUnoArgs(mapOf(command.command.removePrefix(".uno:") to UnoArgValue.Int32(changeId.toInt())))
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            val exists = readTrackedChanges(record).any { it.id == changeId }
+            (exists && record.settledChangeIds.add(changeId)).also { send ->
+                if (send) nativeBackend.postUnoCommand(record.docHandle, command.command, args, false)
+            }
+        }
+    }
+
+    /** Engine thread only. */
+    private fun readTrackedChanges(record: LokSessionRecord): List<TrackedChange> =
+        nativeBackend.getCommandValues(record.docHandle, TrackedChangesParser.COMMAND)
+            ?.let(TrackedChangesParser::parse)
+            .orEmpty()
 
     /** The session if the engine holds its document; an `.odf` is changed only by [setFormulaMarkup]. */
     private fun editedByEngine(sessionId: SessionId): LokSessionRecord? =

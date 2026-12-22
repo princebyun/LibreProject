@@ -40,6 +40,9 @@ internal data class LokSessionRecord(
     @Volatile
     var clipboardToken: String? = null
 
+    /** Tracked changes the engine was told to accept or reject; it does so later. Engine thread only. */
+    val settledChangeIds = mutableSetOf<Long>()
+
     /** The [formula] that [docHandle] shows. Engine thread only. */
     var drawnFormula: FormulaDocument? = formula
         private set

@@ -43,6 +43,7 @@ import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
+import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
@@ -480,6 +481,44 @@ class EditorViewModelTest {
         advanceTimeBy(1_001L)
         runCurrent()
         assertEquals(1, fakeLok.saveWorkingCopyCount)
+    }
+
+    @Test
+    fun trackedChanges_areReadWhileTheListIsOpenAndSettledOneByOne() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("changes.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway().apply {
+            trackedChanges = listOf(3L, 5L).map { TrackedChange(it, TrackedChange.Kind.INSERTED, "Kim", "", "글") }
+        }
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        fun shownIds() = viewModel.uiState.value.trackChangesState.changes?.map { it.id }
+        assertEquals(0, fakeLok.trackedChangesReads)
+
+        viewModel.onIntent(EditorIntent.ToggleInspectorDeck(InspectorDeckType.TRACK_CHANGES))
+        runCurrent()
+        assertEquals(listOf(3L, 5L), shownIds())
+
+        // One change per key while typing: read once it has settled.
+        repeat(5) { fakeLok.eventsFlow.emit(LokCallbackEvent.TrackedChangesChanged(session.sessionId, session.primaryViewId)) }
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(2, fakeLok.trackedChangesReads)
+
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+        viewModel.onIntent(EditorIntent.SettleTrackedChange(4, accept = true))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+        viewModel.onIntent(EditorIntent.SettleTrackedChange(3, accept = true))
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+        assertEquals(listOf(5L), shownIds())
+
+        viewModel.onIntent(EditorIntent.GoToTrackedChange(5))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.last().contains("NextTrackedChange"))
     }
 
     @Test
@@ -2782,6 +2821,17 @@ class EditorViewModelTest {
                 ),
             )
             return Result.success(Unit)
+        }
+        var trackedChanges: List<TrackedChange> = emptyList()
+        var trackedChangesReads = 0
+        override suspend fun trackedChanges(sessionId: SessionId): Result<List<TrackedChange>> {
+            trackedChangesReads++
+            return Result.success(trackedChanges)
+        }
+        override suspend fun settleTrackedChange(sessionId: SessionId, changeId: Long, accept: Boolean): Result<Boolean> {
+            val exists = trackedChanges.any { it.id == changeId }
+            trackedChanges = trackedChanges.filterNot { it.id == changeId }
+            return Result.success(exists)
         }
         val movePartLog = mutableListOf<String>()
         override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> {

@@ -91,6 +91,8 @@ internal class LokNativeCallbackRouter(
             LokCallbackType.SEARCH_NOT_FOUND -> {
                 emit(LokCallbackEvent.SearchNotFound(sessionId, viewId, payload))
             }
+            LokCallbackType.REDLINE_TABLE_SIZE_CHANGED, LokCallbackType.REDLINE_TABLE_ENTRY_MODIFIED ->
+                emit(LokCallbackEvent.TrackedChangesChanged(sessionId, viewId))
             LokCallbackType.COMMENT -> {
                 val updated = record?.commentStore?.applyPayload(payload) ?: return
                 emit(LokCallbackEvent.CommentsUpdated(sessionId, viewId, updated))

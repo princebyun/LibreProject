@@ -87,6 +87,7 @@ class EditorViewModel @Inject constructor(
             val families = customFontCatalog.familyNames()
             _uiState.update { it.copy(customFontFamilies = families) }
         }
+        viewModelScope.launchReporting(host::reportEngineError) { writer.keepTrackedChangesCurrent() }
         // Without them the defaults stay.
         viewModelScope.launchReporting(onFailure = {}) {
             appSettings.settings.collect { settings ->

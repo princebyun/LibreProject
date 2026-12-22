@@ -206,6 +206,7 @@ internal fun EditorAdaptiveWorkspace(
                     session = session,
                     showZoomControls = false,
                     onSelectPart = { idx -> onIntent(EditorIntent.SelectPart(idx)) },
+                    onGoToChange = { id -> onIntent(EditorIntent.GoToTrackedChange(id)) },
                     onIntent = onIntent,
                     onZoomStep = onZoomStep,
                     onRequestCompareDocument = onRequestCompareDocument,
@@ -230,6 +231,11 @@ internal fun EditorAdaptiveWorkspace(
                     onIntent(EditorIntent.SelectPart(idx))
                     onIntent(EditorIntent.ToggleInspectorDeck(null))
                 },
+                // The sheet covers the page the change is on.
+                onGoToChange = { id ->
+                    onIntent(EditorIntent.GoToTrackedChange(id))
+                    onIntent(EditorIntent.ToggleInspectorDeck(null))
+                },
                 onIntent = onIntent,
                 onZoomStep = onZoomStep,
                 onRequestCompareDocument = onRequestCompareDocument,
@@ -241,7 +247,7 @@ internal fun EditorAdaptiveWorkspace(
     }
 }
 
-/** The family's inspector decks; [onSelectPart] differs between the docked panel and the sheet. */
+/** The family's inspector decks; [onSelectPart] and [onGoToChange] differ between the docked panel and the sheet. */
 @Composable
 private fun EditorInspectorDeckContent(
     activeDeck: InspectorDeckType,
@@ -249,6 +255,7 @@ private fun EditorInspectorDeckContent(
     session: DocumentSession,
     showZoomControls: Boolean,
     onSelectPart: (Int) -> Unit,
+    onGoToChange: (Long) -> Unit,
     onIntent: (EditorIntent) -> Unit,
     onZoomStep: (Int) -> Unit,
     onRequestCompareDocument: () -> Unit,
@@ -301,6 +308,8 @@ private fun EditorInspectorDeckContent(
             common = common,
             actions = actions,
             trackChangesState = uiState.trackChangesState,
+            onSettleChange = { id, accept -> onIntent(EditorIntent.SettleTrackedChange(id, accept)) },
+            onGoToChange = onGoToChange,
             onRequestCompareDocument = onRequestCompareDocument,
             modifier = modifier,
         )

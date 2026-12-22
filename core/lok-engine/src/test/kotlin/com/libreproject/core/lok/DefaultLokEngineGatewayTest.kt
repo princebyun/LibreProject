@@ -8,6 +8,7 @@ import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SlideViewMode
+import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
@@ -109,6 +110,37 @@ class DefaultLokEngineGatewayTest {
             assertEquals(1, fakeBackend.closedHandles.size)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun settleTrackedChange_sendsOnlyChangesThatStillExist() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val doc = tempFolder.newFile("changes.txt").apply { writeText("Text") }
+        val sessionId = SessionId("changes")
+        gateway.openSession(sessionId, doc.absolutePath, "changes.txt", "text/plain", doc.toURI().toString()).getOrThrow()
+        fakeBackend.commandValuesResponses[".uno:AcceptTrackedChanges"] =
+            """{"redlines":[{"index":7,"author":"Kim","type":"Insert","comment":"","description":"Inserted “새 “문장””","dateTime":"2026-12-03T10:20:30Z"},""" +
+            """{"index":9,"author":"Lee","type":"ParagraphFormat","comment":"","description":"Paragraph formatting changed","dateTime":""}]}"""
+        val posted = mutableListOf<String>()
+        fakeBackend.onPostUno = { posted += it }
+
+        assertEquals(
+            listOf(
+                TrackedChange(7, TrackedChange.Kind.INSERTED, "Kim", "2026-12-03 10:20", "새 “문장”"),
+                TrackedChange(9, TrackedChange.Kind.PARAGRAPH, "Lee", "", ""),
+            ),
+            gateway.trackedChanges(sessionId).getOrThrow(),
+        )
+        assertTrue(gateway.settleTrackedChange(sessionId, 7, accept = true).getOrThrow())
+        // The engine has not run it yet, so the list still names the change.
+        assertFalse(gateway.settleTrackedChange(sessionId, 7, accept = true).getOrThrow())
+        assertFalse(gateway.settleTrackedChange(sessionId, 8, accept = false).getOrThrow())
+        assertTrue(gateway.settleTrackedChange(sessionId, 9, accept = false).getOrThrow())
+        assertEquals(2, posted.size)
+        assertTrue(posted[0].contains(".uno:AcceptTrackedChange"))
+        assertTrue(posted[1].contains(".uno:RejectTrackedChange"))
+        gateway.closeSession(sessionId)
     }
 
     @Test

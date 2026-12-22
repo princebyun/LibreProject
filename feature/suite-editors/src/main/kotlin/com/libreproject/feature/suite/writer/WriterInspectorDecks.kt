@@ -33,6 +33,7 @@ import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.TrackChangesState
+import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -70,6 +71,8 @@ fun WriterInspectorDecks(
     common: InspectorCommonState,
     actions: InspectorCommonActions,
     trackChangesState: TrackChangesState,
+    onSettleChange: (id: Long, accept: Boolean) -> Unit,
+    onGoToChange: (id: Long) -> Unit,
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -109,6 +112,8 @@ fun WriterInspectorDecks(
                 isReadOnly = session.isReadOnly,
                 state = trackChangesState,
                 onExecuteUno = actions.onExecuteUno,
+                onSettleChange = onSettleChange,
+                onGoToChange = onGoToChange,
                 onRequestCompareDocument = onRequestCompareDocument,
             )
         }
@@ -253,7 +258,15 @@ private fun WriterInspectorDecksPreview() {
                 ),
             ),
             actions = InspectorCommonActions.NONE,
-            trackChangesState = TrackChangesState(isRecording = true, isShowingChanges = true),
+            trackChangesState = TrackChangesState(
+                isRecording = true,
+                changes = listOf(
+                    TrackedChange(1, TrackedChange.Kind.INSERTED, "Kim", "2026-12-03 10:20", "새 문장"),
+                    TrackedChange(2, TrackedChange.Kind.FORMATTED, "Lee", "2026-12-03 10:25", ""),
+                ),
+            ),
+            onSettleChange = { _, _ -> },
+            onGoToChange = {},
             onRequestCompareDocument = {},
         )
     }

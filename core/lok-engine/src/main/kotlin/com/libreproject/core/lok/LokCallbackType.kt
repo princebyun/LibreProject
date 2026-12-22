@@ -23,6 +23,8 @@ internal object LokCallbackType {
     const val CELL_FORMULA = 19
     const val DOCUMENT_PASSWORD = 20
     const val DOCUMENT_PASSWORD_TO_MODIFY = 21
+    const val REDLINE_TABLE_SIZE_CHANGED = 30
+    const val REDLINE_TABLE_ENTRY_MODIFIED = 31
     const val COMMENT = 32
     const val INVALIDATE_HEADER = 33
     const val CELL_ADDRESS = 34

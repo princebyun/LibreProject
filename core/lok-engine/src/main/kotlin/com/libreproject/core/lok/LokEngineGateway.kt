@@ -13,6 +13,7 @@ import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -65,6 +66,12 @@ sealed interface LokCallbackEvent {
         override val sessionId: SessionId,
         override val viewId: ViewId,
         val comments: List<DocumentComment>,
+    ) : LokCallbackEvent
+
+    /** Changes were recorded, accepted or rejected; [LokEngineGateway.trackedChanges] has the new list. */
+    data class TrackedChangesChanged(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
     ) : LokCallbackEvent
 
     data class SearchNotFound(
@@ -231,6 +238,17 @@ interface LokEngineGateway {
         sessionId: SessionId,
         command: String,
     ): Result<String> = Result.failure(UnsupportedOperationException("getCommandValues not supported"))
+
+    /** The recorded changes of a Writer document, in document order. */
+    suspend fun trackedChanges(sessionId: SessionId): Result<List<TrackedChange>> =
+        Result.failure(UnsupportedOperationException("trackedChanges not supported"))
+
+    /**
+     * Accepts or rejects the change [changeId]. `false` when it is gone or already on its way: for an
+     * unknown id the engine would settle whatever change is at the cursor instead.
+     */
+    suspend fun settleTrackedChange(sessionId: SessionId, changeId: Long, accept: Boolean): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("settleTrackedChange not supported"))
 
     suspend fun postTouchEvent(
         sessionId: SessionId,
