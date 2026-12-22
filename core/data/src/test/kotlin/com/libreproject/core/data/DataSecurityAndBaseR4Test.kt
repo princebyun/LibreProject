@@ -160,7 +160,7 @@ class DataSecurityAndBaseR4Test {
             "application/vnd.oasis.opendocument.text",
             listOf(
                 OdfPackage.Entry("content.xml", contentBytes),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, finalSigXml.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, finalSigXml.toByteArray()),
                 OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, OdfPackage.buildManifest("application/vnd.oasis.opendocument.text", listOf("content.xml")).toByteArray()),
             ),
         )
@@ -174,7 +174,7 @@ class DataSecurityAndBaseR4Test {
             listOf(
                 OdfPackage.Entry("content.xml", contentBytes),
                 OdfPackage.Entry("styles.xml", stylesBytes),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, finalSigXml.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, finalSigXml.toByteArray()),
                 OdfPackage.Entry(OdfPackage.MANIFEST_ENTRY, OdfPackage.buildManifest("application/vnd.oasis.opendocument.text", listOf("content.xml", "styles.xml")).toByteArray()),
             ),
         )

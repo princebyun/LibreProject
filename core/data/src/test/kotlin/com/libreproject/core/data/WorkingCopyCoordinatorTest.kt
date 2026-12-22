@@ -628,7 +628,7 @@ class WorkingCopyCoordinatorTest {
         java.util.zip.ZipFile(file).use { zip ->
             assertEquals(java.util.zip.ZipEntry.STORED, zip.getEntry("mimetype").method)
         }
-        assertTrue(DocumentSecurityInspector.ENCRYPTED_CONTENT_ENTRY in names)
+        assertTrue(OdfArchiveSealer.ENCRYPTED_CONTENT_ENTRY in names)
         assertFalse("content.xml" in names)
     }
 

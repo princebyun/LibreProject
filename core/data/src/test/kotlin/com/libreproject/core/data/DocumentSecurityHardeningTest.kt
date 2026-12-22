@@ -64,7 +64,7 @@ class DocumentSecurityHardeningTest {
             "forged.odt",
             listOf(
                 OdfPackage.Entry("content.xml", contentBytes),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, forgedSigXml.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, forgedSigXml.toByteArray()),
             ),
         )
 
@@ -89,7 +89,7 @@ class DocumentSecurityHardeningTest {
             "no_digest.odt",
             listOf(
                 OdfPackage.Entry("content.xml", "<office:document-content>Hello</office:document-content>".toByteArray()),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, noDigestSig.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, noDigestSig.toByteArray()),
             ),
         )
         assertEquals(SignatureState.INVALID, inspector.inspectSecurity(missingDigestFile.absolutePath).signatureState)
@@ -195,7 +195,7 @@ class DocumentSecurityHardeningTest {
             "real_x509.odt",
             listOf(
                 OdfPackage.Entry("content.xml", contentBytes),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, xmlSig.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, xmlSig.toByteArray()),
             ),
         )
 
@@ -220,7 +220,7 @@ class DocumentSecurityHardeningTest {
             "tampered_sigval.odt",
             listOf(
                 OdfPackage.Entry("content.xml", contentBytes),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, tamperedSigXml.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, tamperedSigXml.toByteArray()),
             ),
         )
         assertEquals(SignatureState.INVALID, trustedInspector.inspectSecurity(tamperedSigOdt.absolutePath).signatureState)
@@ -238,7 +238,7 @@ class DocumentSecurityHardeningTest {
             "wrapped_signature.odt",
             listOf(
                 OdfPackage.Entry("content.xml", forgedContent),
-                OdfPackage.Entry(DocumentSecurityInspector.SIGNATURES_ENTRY, wrappedXml.toByteArray()),
+                OdfPackage.Entry(OdfSignatureVerifier.SIGNATURES_ENTRY, wrappedXml.toByteArray()),
             ),
         )
         val wrappedState = trustedInspector.inspectSecurity(wrappedOdt.absolutePath)
@@ -277,7 +277,7 @@ class DocumentSecurityHardeningTest {
 
         // Verify PBKDF2 iteration count = 600,000 and unique per-entry IVs
         val sealedManifest = sealedEntries.getValue(OdfPackage.MANIFEST_ENTRY).bytes.decodeToString()
-        assertTrue(sealedManifest.contains("""manifest:iteration-count="${DocumentSecurityInspector.PBKDF2_ITERATIONS}""""))
+        assertTrue(sealedManifest.contains("""manifest:iteration-count="${OdfArchiveSealer.PBKDF2_ITERATIONS}""""))
         val ivs = Regex("""initialisation-vector="([^"]+)"""").findAll(sealedManifest).map { it.groupValues[1] }.toList()
         assertEquals(originalEntries.size, ivs.size)
         assertEquals("Every encrypted entry must have a unique GCM IV", originalEntries.size, ivs.toSet().size)

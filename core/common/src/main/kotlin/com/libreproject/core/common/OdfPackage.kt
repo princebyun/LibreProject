@@ -17,6 +17,7 @@ import java.util.zip.ZipOutputStream
 object OdfPackage {
     const val MIMETYPE_ENTRY = "mimetype"
     const val MANIFEST_ENTRY = "META-INF/manifest.xml"
+    const val CONTENT_ENTRY = "content.xml"
 
     class Entry(val name: String, val bytes: ByteArray, val method: Int = ZipEntry.DEFLATED)
 
