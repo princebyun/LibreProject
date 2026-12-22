@@ -54,7 +54,10 @@ class EditorViewModel @Inject constructor(
         workingCopyCoordinator = workingCopyCoordinator,
         securityInspector = securityInspector,
         onCurrentCellReported = { calc.onCurrentCellReported() },
+        onDocumentOpened = ::runAwaitingPickerResults,
     )
+
+    private val awaitingPickerResults = ArrayDeque<EditorIntent.PickerResult>()
 
     private val markModified: () -> Unit = persistence::markModifiedAndScheduleCheckpoint
     private val canvas = EditorCanvasInputHandler(host, markModified)
@@ -100,6 +103,10 @@ class EditorViewModel @Inject constructor(
         if ((state.isClosing || state.loadingPhase == EditorUiState.LoadingPhase.Closed) &&
             intent !is EditorIntent.OpenDocument
         ) {
+            return
+        }
+        if (intent is EditorIntent.PickerResult && state.session == null) {
+            awaitingPickerResults += intent
             return
         }
         when (intent) {
@@ -154,6 +161,10 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.DismissJsDialog -> dismissJsDialog(intent.dialogId)
             EditorIntent.RequestNavigateBack -> handleBackPriorityChain()
         }
+    }
+
+    private fun runAwaitingPickerResults() {
+        while (awaitingPickerResults.isNotEmpty()) onIntent(awaitingPickerResults.removeFirst())
     }
 
     private fun executeUno(intent: EditorIntent.ExecuteUno) {

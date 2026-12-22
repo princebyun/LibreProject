@@ -95,10 +95,16 @@ sealed interface EditorIntent {
     /** Print, encryption/signing, save conflicts and drops ([EditorDocumentServicesHandler]). */
     sealed interface DocumentServices : EditorIntent
 
+    /**
+     * A file the user chose in a system picker. The picker can outlive the process: its result is then
+     * delivered before the document is open again, and waits for it instead of being dropped.
+     */
+    sealed interface PickerResult : EditorIntent
+
     data class OpenDocument(val uri: DocumentUri) : EditorIntent
     data class SubmitPassword(val password: String) : EditorIntent
     data object OpenReadOnlyWithoutModifyPassword : EditorIntent
-    data class SaveEditableCopyAndOpen(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
+    data class SaveEditableCopyAndOpen(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
     data class ExecuteUno(val command: UnoCommand, val args: Map<String, UnoArgValue> = emptyMap()) : EditorIntent
     data class SelectPart(val partIndex: Int) : EditorIntent
     data class UpdateZoomMilli(val zoomMilli: Int) : EditorIntent
@@ -115,8 +121,8 @@ sealed interface EditorIntent {
     ) : Canvas
     data object MarkDocumentModified : EditorIntent
     data object SaveToOrigin : EditorIntent
-    data class SaveAsDocument(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
-    data class ExportDocument(val format: ExportFormat, val targetUri: DocumentUri) : EditorIntent
+    data class SaveAsDocument(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
+    data class ExportDocument(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
     data object OnAppBackgrounded : EditorIntent
     data class ToggleInspectorDeck(val deck: InspectorDeckType?) : EditorIntent
     data class SelectInspectorDeck(val deck: InspectorDeckType) : EditorIntent
@@ -133,7 +139,7 @@ sealed interface EditorIntent {
     data class ReplyToComment(val parentId: String, val text: String) : Writer
     data class ResolveComment(val commentId: String) : Writer
     data class DeleteComment(val commentId: String) : Writer
-    data class CompareWithDocument(val compareUri: DocumentUri) : Writer
+    data class CompareWithDocument(val compareUri: DocumentUri) : Writer, PickerResult
     data class UpdateFormulaInput(val text: String) : Calc
     data class CommitFormulaBarText(val formula: String) : Calc
     data object CancelFormulaEdit : Calc
@@ -211,7 +217,7 @@ sealed interface EditorIntent {
         val onSourceReleased: () -> Unit = {},
     ) : DocumentServices
     /** Inserts an image chosen from the Android document/photo picker at the current cursor. */
-    data class InsertImageFromUri(val imageUri: DocumentUri) : DocumentServices
+    data class InsertImageFromUri(val imageUri: DocumentUri) : DocumentServices, PickerResult
     data class HandleDesktopShortcut(val command: UnoCommand) : EditorIntent
     data class DispatchJsDialogEvent(
         val dialogId: String,

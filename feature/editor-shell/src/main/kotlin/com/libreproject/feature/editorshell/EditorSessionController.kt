@@ -33,6 +33,7 @@ internal class EditorSessionController(
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
     private val onCurrentCellReported: () -> Unit,
+    private val onDocumentOpened: () -> Unit,
 ) {
     private val uiState = host.uiState
     private val scope = host.scope
@@ -106,7 +107,7 @@ internal class EditorSessionController(
         // during load or security inspection are buffered instead of lost on the replay=0 flow.
         startCallbackCollection()
 
-        openJob = scope.launch {
+        val opening = scope.launch {
             workingCopyCoordinator.acquireAndOpenSession(uri, password = password, readOnly = readOnly)
                 .onSuccess { acquired ->
                     try {
@@ -141,6 +142,12 @@ internal class EditorSessionController(
                         )
                     }
                 }
+        }
+        openJob = opening
+        scope.launch {
+            // Only once the open is over: what waits for the document may switch to another one (Save As).
+            opening.join()
+            if (openJob === opening && uiState.value.session != null) onDocumentOpened()
         }
     }
 

@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
                     onOpenDocument = { uri, family ->
                         launchDocumentWindow(uri, family)
                     },
+                    isDocumentOpen = { uri -> documentWindowOf(uri.raw) != null },
                 )
             }
         }

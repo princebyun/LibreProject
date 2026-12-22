@@ -233,6 +233,7 @@
     <string name="editor_error_sign">전자서명에 실패했습니다.</string>
     <string name="editor_error_signed_save">서명한 문서를 저장하지 못했습니다.</string>
     <string name="editor_error_export">문서를 내보내지 못했습니다.</string>
+    <string name="editor_error_target_in_use">선택한 파일이 다른 창에서 열려 있어 저장하지 않았습니다. 그 창을 닫거나 다른 이름으로 저장하세요.</string>
     <string name="editor_error_close_save">원본 파일에 저장하지 못했습니다. 뒤로 버튼을 한 번 더 누르면 변경 내용을 복구용으로 보관한 채 닫습니다.</string>
     <string name="editor_error_drop_image">끌어 놓은 이미지를 삽입하지 못했습니다.</string>
     <string name="editor_error_engine">문서 엔진에서 오류가 발생했습니다.</string>

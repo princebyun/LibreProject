@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +40,7 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.launch
 
 @Composable
 fun EditorRoute(
@@ -47,6 +49,7 @@ fun EditorRoute(
     onCloseDocument: () -> Unit,
     heightSizeClass: WindowHeightSizeClass = WindowHeightSizeClass.Medium,
     onActiveDocumentChanged: (DocumentUri, String) -> Unit = { _, _ -> },
+    isOpenInAnotherWindow: (DocumentUri) -> Boolean = { false },
     viewModel: EditorViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -73,7 +76,16 @@ fun EditorRoute(
         if (!chromeOverlayOpen) canvasInput.restoreCanvasFocus()
     }
 
-    val pickers = rememberEditorDocumentPickers(onIntent = viewModel::onIntent)
+    val noticeScope = rememberCoroutineScope()
+    val pickers = rememberEditorDocumentPickers(
+        isOpenInAnotherWindow = isOpenInAnotherWindow,
+        onTargetInUse = {
+            noticeScope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.editor_error_target_in_use))
+            }
+        },
+        onIntent = viewModel::onIntent,
+    )
 
     LaunchedEffect(documentUri) {
         viewModel.onIntent(EditorIntent.OpenDocument(documentUri))

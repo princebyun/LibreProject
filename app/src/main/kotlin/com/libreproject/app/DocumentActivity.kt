@@ -75,6 +75,9 @@ class DocumentActivity : ComponentActivity() {
                         onActiveDocumentChanged = { activeUri, activeDisplayName ->
                             updateClaimedDocument(activeUri.raw, activeDisplayName)
                         },
+                        isOpenInAnotherWindow = { target ->
+                            documentWindowOf(target.raw).let { it != null && it != taskId }
+                        },
                     )
                 }
             }
@@ -84,13 +87,18 @@ class DocumentActivity : ComponentActivity() {
     /**
      * Reached when a launch is routed into this existing document task (`intoExisting`). The same
      * document just comes to the front; a different one gets its own window rather than replacing the
-     * live editing session here.
+     * live editing session here. That happens after Save As: the system still knows this task by the
+     * file it was started with, so a launch of that file always lands here first.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val incoming = intent.data ?: return
         if (!isAuthorizedDocumentIntent(intent)) return
         if (incoming.toString() == claimedUri) return
+        documentWindowOf(incoming.toString())?.let { openWindow ->
+            findAppTask(openWindow)?.moveToFront()
+            return
+        }
         val isInternal = isInternalLaunch(intent)
         val forward = Intent(this, DocumentActivity::class.java).apply {
             action = Intent.ACTION_VIEW
@@ -99,10 +107,12 @@ class DocumentActivity : ComponentActivity() {
                 putExtra(EXTRA_DOCUMENT_FAMILY, inferFamily(intent).name)
                 putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, DocumentIntentValidator.internalLaunchToken(filesDir))
             }
-            // Pass on only the URI grants we actually received.
+            // Pass on only the URI grants we actually received. MULTIPLE_TASK: without it the system would
+            // route this launch straight back into this task, over and over.
             addFlags(
                 (intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) or
-                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT,
+                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
             )
         }
         startActivity(forward)
@@ -146,20 +156,6 @@ class DocumentActivity : ComponentActivity() {
             claimedUri?.let { DocumentWindowRegistry.instance.release(it, taskId) }
         }
         super.onDestroy()
-    }
-
-    private fun findAppTask(id: Int): ActivityManager.AppTask? {
-        val manager = getSystemService(ActivityManager::class.java) ?: return null
-        return manager.appTasks.firstOrNull { task ->
-            val info = runCatching { task.taskInfo }.getOrNull() ?: return@firstOrNull false
-            val taskIdOfInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                info.taskId
-            } else {
-                @Suppress("DEPRECATION")
-                info.persistentId
-            }
-            taskIdOfInfo == id
-        }
     }
 
     private fun inferFamily(source: Intent): DocumentFamily {

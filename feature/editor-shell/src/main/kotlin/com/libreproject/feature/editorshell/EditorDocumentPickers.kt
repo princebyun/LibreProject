@@ -58,15 +58,28 @@ private val COMPARABLE_MIME_TYPES = arrayOf(
     "*/*",
 )
 
+/**
+ * A file that [isOpenInAnotherWindow] is never written to: that window would later save over it, or
+ * lose track of its own origin. [onTargetInUse] tells the user to pick another one.
+ */
 @Composable
-internal fun rememberEditorDocumentPickers(onIntent: (EditorIntent) -> Unit): EditorDocumentPickers {
-    val exportDocument = rememberTargetPicker(persistAccess = false) { format, target ->
+internal fun rememberEditorDocumentPickers(
+    isOpenInAnotherWindow: (DocumentUri) -> Boolean,
+    onTargetInUse: () -> Unit,
+    onIntent: (EditorIntent) -> Unit,
+): EditorDocumentPickers {
+    val acceptsTarget: (DocumentUri) -> Boolean = { target ->
+        val inUse = isOpenInAnotherWindow(target)
+        if (inUse) onTargetInUse()
+        !inUse
+    }
+    val exportDocument = rememberTargetPicker(persistAccess = false, acceptsTarget) { format, target ->
         onIntent(EditorIntent.ExportDocument(format, target))
     }
-    val saveAsDocument = rememberTargetPicker(persistAccess = true) { format, target ->
+    val saveAsDocument = rememberTargetPicker(persistAccess = true, acceptsTarget) { format, target ->
         onIntent(EditorIntent.SaveAsDocument(format, target))
     }
-    val saveEditableCopy = rememberTargetPicker(persistAccess = true) { format, target ->
+    val saveEditableCopy = rememberTargetPicker(persistAccess = true, acceptsTarget) { format, target ->
         onIntent(EditorIntent.SaveEditableCopyAndOpen(format, target))
     }
     val insertImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
@@ -91,6 +104,7 @@ internal fun rememberEditorDocumentPickers(onIntent: (EditorIntent) -> Unit): Ed
 @Composable
 private fun rememberTargetPicker(
     persistAccess: Boolean,
+    acceptsTarget: (DocumentUri) -> Boolean,
     onTargetPicked: (ExportFormat, DocumentUri) -> Unit,
 ): (ExportFormat, String) -> Unit {
     val context = LocalContext.current
@@ -100,7 +114,7 @@ private fun rememberTargetPicker(
     val launcher = rememberLauncherForActivityResult(CreateTypedDocumentContract()) { targetUri ->
         val format = pendingFormat
         pendingFormat = null
-        if (targetUri != null && format != null) {
+        if (targetUri != null && format != null && acceptsTarget(DocumentUri(targetUri.toString()))) {
             if (persistAccess) {
                 val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 runCatching { context.contentResolver.takePersistableUriPermission(targetUri, readWriteFlags) }

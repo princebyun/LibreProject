@@ -46,6 +46,20 @@ class DocumentWindowRegistryTest {
     }
 
     @Test
+    fun ownerIsTheLiveWindowShowingTheDocument() {
+        val registry = DocumentWindowRegistry()
+        assertNull(registry.ownerOf(uri) { true })
+
+        registry.claim(uri, taskId = 11) { true }
+        assertEquals(11, registry.ownerOf(uri) { true })
+        assertNull("A closed window owns nothing", registry.ownerOf(uri) { false })
+
+        // Save As: the window moves on to another file and frees the first one.
+        registry.release(uri, taskId = 11)
+        assertNull(registry.ownerOf(uri) { true })
+    }
+
+    @Test
     fun differentDocumentsAreIndependent() {
         val registry = DocumentWindowRegistry()
         registry.claim(uri, taskId = 11) { true }

@@ -1941,6 +1941,42 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun pickerResultsDeliveredBeforeTheDocumentIsOpen_runOnceItIs() = runTest(testDispatcher) {
+        // The process died while the system picker was up: the result arrives before the document.
+        val sourceFile = tempFolder.newFile("restored.odt").apply { writeText("v1") }
+        val savedDocx = tempFolder.newFile("restored.docx")
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER)
+        val viewModel = newEditor(sourceFile, fakeLok)
+        val docxUri = DocumentUri(savedDocx.toURI().toString())
+
+        viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.DOCX, docxUri))
+        runCurrent()
+        assertEquals(0, fakeLok.saveWorkingCopyCount)
+
+        viewModel.open(sourceFile)
+        runCurrent()
+        assertEquals("docx", fakeLok.lastExportFormat)
+        assertEquals(docxUri, viewModel.uiState.value.session!!.originUri)
+        assertEquals("Only once", 1, fakeLok.saveWorkingCopyCount)
+    }
+
+    @Test
+    fun pickedImageWaitsForThePasswordPrompt() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("locked_picker.odt").apply { writeText("v1") }
+        val imageFile = tempFolder.newFile("picked.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER, requireModifyPassword = true)
+        val viewModel = newEditor(docFile, fakeLok)
+        viewModel.open(docFile)
+        viewModel.onIntent(EditorIntent.InsertImageFromUri(DocumentUri(imageFile.toURI().toString())))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:InsertGraphic") })
+
+        viewModel.onIntent(EditorIntent.SubmitPassword("open-sesame"))
+        runCurrent()
+        assertEquals(1, fakeLok.unoLog.count { it.startsWith(".uno:InsertGraphic") })
+    }
+
+    @Test
     fun saveAs_blocksInputAndExportsAgainWhenAnEditLandsDuringTheExport() = runTest(testDispatcher) {
         val sourceFile = tempFolder.newFile("racing.odt").apply { writeText("v1") }
         val savedDocx = tempFolder.newFile("racing.docx")
