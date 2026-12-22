@@ -3,6 +3,7 @@ package com.libreproject.core.canvas
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -41,7 +42,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -71,6 +74,8 @@ import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -385,10 +390,42 @@ fun DocumentTiledSurface(
                 }
             }
             .pointerInput(session.sessionId) {
+                val wheelConfig = ViewConfiguration.get(context)
+                val wheelZoom = PinchZoomAccumulator()
+                var wheelZoomEnd: Job? = null
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         when (event.type) {
+                            PointerEventType.Scroll -> {
+                                val change = event.changes.firstOrNull { !it.isConsumed } ?: continue
+                                change.consume()
+                                flingState.cancel()
+                                val viewport = latestViewportController
+                                if (!event.keyboardModifiers.isCtrlPressed) {
+                                    val pan = WheelInput.panDelta(
+                                        scroll = change.scrollDelta,
+                                        isShiftPressed = event.keyboardModifiers.isShiftPressed,
+                                        horizontalFactorPx = wheelConfig.scaledHorizontalScrollFactor,
+                                        verticalFactorPx = wheelConfig.scaledVerticalScrollFactor,
+                                    )
+                                    viewport.panBy(pan.x, pan.y)
+                                    continue
+                                }
+                                // Like a pinch: scale the tiles on screen, request sharp ones once it stops.
+                                tileScheduler.beginZoomGesture()
+                                wheelZoom.apply(
+                                    frameFactor = WheelInput.zoomFactor(change.scrollDelta.y),
+                                    currentZoomMilli = viewport.currentSnapshot().zoomMilli,
+                                ) { factor -> viewport.zoomAt(factor, change.position.x, change.position.y).zoomMilli }
+                                wheelZoomEnd?.cancel()
+                                wheelZoomEnd = scope.launch {
+                                    delay(WheelInput.ZOOM_SETTLE_MS)
+                                    wheelZoom.reset()
+                                    tileScheduler.endZoomGesture()
+                                    latestOnZoomChanged(latestViewportController.currentSnapshot().zoomMilli)
+                                }
+                            }
                             PointerEventType.Press -> {
                                 if (event.buttons.isSecondaryPressed) {
                                     val change = event.changes.firstOrNull()
