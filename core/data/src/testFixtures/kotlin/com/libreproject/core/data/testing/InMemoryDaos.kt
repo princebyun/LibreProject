@@ -21,6 +21,9 @@ class InMemoryRecentDocumentDao(
         rows.value = rows.value.filterNot { it.uriRaw == entity.uriRaw } + entity
     }
 
+    override suspend fun findPinned(uriRaw: String): Boolean? =
+        rows.value.firstOrNull { it.uriRaw == uriRaw }?.isPinned
+
     override suspend fun setPinned(uriRaw: String, pinned: Boolean) =
         updateRow(uriRaw) { it.copy(isPinned = pinned) }
 
@@ -65,6 +68,13 @@ class InMemorySessionJournalDao : SessionJournalDao {
 
     override suspend fun delete(sessionId: String) {
         rows.value = rows.value - sessionId
+    }
+
+    override suspend fun deleteFinished(startedBefore: Long, liveSessionIds: Set<String>) {
+        rows.value = rows.value.filterValues { row ->
+            row.sessionId in liveSessionIds || row.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN &&
+                (row.hasUnflushedChanges || row.lastCheckpointMillis >= startedBefore)
+        }
     }
 
     private fun isPendingRecovery(row: SessionJournalEntity): Boolean =

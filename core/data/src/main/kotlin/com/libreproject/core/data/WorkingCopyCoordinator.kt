@@ -6,27 +6,20 @@ import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.db.RecentDocumentDao
-import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CloudSyncConflict
-import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
-import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -81,7 +74,7 @@ data class StagedAuxiliaryFile(
 @Singleton
 class WorkingCopyCoordinator @Inject constructor(
     private val originConnector: DocumentOriginConnector,
-    private val recentDocumentDao: RecentDocumentDao,
+    recentDocumentDao: RecentDocumentDao,
     private val sessionJournalDao: SessionJournalDao,
     private val lokEngineGateway: LokEngineGateway,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -91,10 +84,10 @@ class WorkingCopyCoordinator @Inject constructor(
      * Process-lifetime scope (this class is a @Singleton) for teardown work that must outlive a
      * ViewModel, so `onCleared()` never blocks the main thread on native/Room I/O.
      */
-    private val releaseScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val pendingReleases = OriginTaskQueue(CoroutineScope(SupervisorJob() + ioDispatcher))
 
-    /** Background releases per origin URI; reopening the same document waits for them to finish. */
-    private val pendingReleases = ConcurrentHashMap<String, Job>()
+    /** Journal rows last touched before this belong to an earlier process. */
+    private val startedAtMillis = System.currentTimeMillis()
 
     /** Per-session lock serializing concurrent saves, checkpoints, exports, prints, and close. */
     private val sessionMutexes = ConcurrentHashMap<String, Mutex>()
@@ -109,6 +102,7 @@ class WorkingCopyCoordinator @Inject constructor(
     private val originSync = WorkingCopyOriginSync(originConnector, sessionJournalDao, recentDocumentDao)
     private val auxiliaryExporter = WorkingCopyAuxiliaryExporter(originConnector, lokEngineGateway, sealingStore)
     private val sandboxCleaner = WorkingSandboxCleaner(originConnector, sessionJournalDao)
+    private val recentDocuments = RecentDocumentsStore(recentDocumentDao, sessionJournalDao, originConnector, ioDispatcher)
 
     private suspend inline fun <T> withSessionLock(sessionId: SessionId, action: () -> T): T {
         val mutex = sessionMutexes.computeIfAbsent(sessionId.value) { Mutex() }
@@ -148,32 +142,6 @@ class WorkingCopyCoordinator @Inject constructor(
         }
     }
 
-    fun observeRecentDocuments(): Flow<List<RecentDocument>> {
-        return combine(
-            recentDocumentDao.observeAll(),
-            sessionJournalDao.observePendingRecoveryUris(),
-        ) { recents, pendingRecoveryUris ->
-            val pendingSet = pendingRecoveryUris.toSet()
-            recents.map { entity ->
-                RecentDocument(
-                    uri = DocumentUri(entity.uriRaw),
-                    displayName = entity.displayName,
-                    mimeType = entity.mimeType,
-                    family = runCatching { DocumentFamily.valueOf(entity.familyName) }
-                        .getOrDefault(DocumentFamily.WRITER),
-                    lastOpenedEpochMillis = entity.lastOpenedEpochMillis,
-                    fileSizeBytes = entity.fileSizeBytes,
-                    isPinned = entity.isPinned,
-                    hasPendingRecovery = entity.uriRaw in pendingSet,
-                )
-            }
-        }
-    }
-
-    suspend fun togglePinRecent(uri: DocumentUri, pinned: Boolean) = withContext(ioDispatcher) {
-        recentDocumentDao.setPinned(uri.raw, pinned)
-    }
-
     suspend fun acquireAndOpenSession(
         originUri: DocumentUri,
         password: String? = null,
@@ -181,7 +149,7 @@ class WorkingCopyCoordinator @Inject constructor(
     ): Result<AcquiredDocumentSession> = withContext(ioDispatcher) {
         suspendRunCatching {
             // A previous window may still be checkpointing/closing this document in the background.
-            pendingReleases[originUri.raw]?.join()
+            pendingReleases.awaitIdle(originUri)
             val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
             var recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
             var quarantinedCopy: DocumentUri? = null
@@ -216,6 +184,9 @@ class WorkingCopyCoordinator @Inject constructor(
                 }
                 // Any non-password failure on a recovered copy falls back cleanly to a fresh copy from origin.
                 quarantinedCopy = quarantineBrokenRecovery(recoverable)
+            } else if (recoverable != null && recoverable.sessionId !in liveSessionIds) {
+                // Left by a killed process without unsaved edits (or without the file that held them).
+                suspendRunCatching { sandboxCleaner.forgetSession(recoverable.sessionId, recoverable.workingFilePath) }
             }
 
             val freshSessionId = SessionId(UUID.randomUUID().toString())
@@ -314,15 +285,12 @@ class WorkingCopyCoordinator @Inject constructor(
                 unflushed = recovered,
             )
 
-            recentDocumentDao.upsert(
-                RecentDocumentEntity(
-                    uriRaw = originUri.raw,
-                    displayName = metadata.displayName,
-                    mimeType = metadata.mimeType,
-                    familyName = session.family.name,
-                    lastOpenedEpochMillis = now,
-                    fileSizeBytes = metadata.sizeBytes.takeIf { it > 0L } ?: workingFile.length(),
-                ),
+            recentDocuments.recordOpened(
+                uri = originUri,
+                displayName = metadata.displayName,
+                mimeType = metadata.mimeType,
+                family = session.family,
+                sizeBytes = metadata.sizeBytes.takeIf { it > 0L } ?: workingFile.length(),
             )
 
             return AcquiredDocumentSession(
@@ -366,13 +334,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 unflushed = true,
             )
         } else {
-            sessionJournalDao.updateState(
-                sessionId = sessionId.value,
-                state = STATE_CLOSED_CLEAN,
-                timestamp = System.currentTimeMillis(),
-                unflushed = false,
-            )
-            sandboxCleaner.deleteSessionDirectoryIfOwned(sessionId.value, workingFile.absolutePath)
+            sandboxCleaner.forgetSession(sessionId.value, workingFile.absolutePath)
         }
     }
 
@@ -396,20 +358,16 @@ class WorkingCopyCoordinator @Inject constructor(
             null
         }
         sealingStore.remove(entry.sessionId)
-        sessionJournalDao.updateState(
-            sessionId = entry.sessionId,
-            state = STATE_CLOSED_CLEAN,
-            timestamp = System.currentTimeMillis(),
-            unflushed = false,
-        )
-        sandboxCleaner.deleteSessionDirectoryIfOwned(entry.sessionId, entry.workingFilePath)
+        sandboxCleaner.forgetSession(entry.sessionId, entry.workingFilePath)
         return preserved
     }
 
     suspend fun checkpointWorkingCopy(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
         if (session.isReadOnly) return@withContext Result.success(Unit)
-        withSessionLock(session.sessionId) {
-            sealingStore.saveEngineCopyAndSeal(session).onSuccess {
+        // Also the journal write: this runs on a timer, where a database error would end the app.
+        suspendRunCatching {
+            withSessionLock(session.sessionId) {
+                sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                 sessionJournalDao.updateState(
                     sessionId = session.sessionId.value,
                     state = STATE_ACTIVE,
@@ -532,15 +490,16 @@ class WorkingCopyCoordinator @Inject constructor(
                     liveSessionIds.remove(session.sessionId.value)
                     // Also for read-only sessions: a crash-recovered copy of a now read-only origin must survive.
                     val keepRecoverable = !flushed && hasUnsavedChanges
-                    sessionJournalDao.updateState(
-                        sessionId = session.sessionId.value,
-                        state = if (keepRecoverable) STATE_CLOSED_UNFLUSHED else STATE_CLOSED_CLEAN,
-                        timestamp = System.currentTimeMillis(),
-                        unflushed = keepRecoverable,
-                    )
-                    if (!keepRecoverable) {
-                        sandboxCleaner.deleteSessionDirectoryIfOwned(session.sessionId.value, session.workingFilePath)
-                        releasePermissionIfRemovedFromRecents(session.originUri)
+                    if (keepRecoverable) {
+                        sessionJournalDao.updateState(
+                            sessionId = session.sessionId.value,
+                            state = STATE_CLOSED_UNFLUSHED,
+                            timestamp = System.currentTimeMillis(),
+                            unflushed = true,
+                        )
+                    } else {
+                        sandboxCleaner.forgetSession(session.sessionId.value, session.workingFilePath)
+                        recentDocuments.releasePermissionIfUnlisted(session.originUri)
                     }
                     closed = true
                 }
@@ -553,19 +512,6 @@ class WorkingCopyCoordinator @Inject constructor(
     }
 
     /**
-     * Finishes a recents removal made while this document was open: [RecentDocumentsStore.remove]
-     * keeps the URI permission while a session still needs it, and the last clean close drops it.
-     */
-    private suspend fun releasePermissionIfRemovedFromRecents(origin: DocumentUri) {
-        val stillRecent = runCatching {
-            recentDocumentDao.observeAll().first().any { it.uriRaw == origin.raw }
-        }.getOrDefault(true)
-        if (!stillRecent && sessionJournalDao.findRecoverableByOrigin(origin.raw) == null) {
-            originConnector.releasePersistableUriPermission(origin)
-        }
-    }
-
-    /**
      * Non-blocking teardown for a session whose owner is going away without saving to the origin
      * (e.g. the task was swiped away from Recents).
      */
@@ -573,11 +519,8 @@ class WorkingCopyCoordinator @Inject constructor(
         session: DocumentSession,
         checkpointPendingEdits: Boolean,
         hasUnsavedChanges: Boolean,
-    ): Job {
-        val originKey = session.originUri.raw
-        val previous = pendingReleases[originKey]
-        val job = releaseScope.launch(start = CoroutineStart.LAZY) {
-            previous?.join()
+    ): Job =
+        pendingReleases.enqueue(session.originUri) {
             var unsaved = hasUnsavedChanges
             if (checkpointPendingEdits && !session.isReadOnly) {
                 // Even if the checkpoint fails, the journal must not be marked clean.
@@ -586,12 +529,6 @@ class WorkingCopyCoordinator @Inject constructor(
             }
             flushAndCloseSession(session, flushToOrigin = false, hasUnsavedChanges = unsaved)
         }
-        // Registered before starting so a concurrent reopen can never miss the release.
-        pendingReleases[originKey] = job
-        job.invokeOnCompletion { pendingReleases.remove(originKey, job) }
-        job.start()
-        return job
-    }
 
     suspend fun exportWorkingCopy(
         session: DocumentSession,
@@ -622,6 +559,7 @@ class WorkingCopyCoordinator @Inject constructor(
         sandboxCleaner.cleanupStaleTempArtifacts(
             liveSessionIds = liveSessionIds,
             sealedSessionIds = sealingStore.sealedSessionIds(),
+            startedBefore = startedAtMillis,
         )
     }
 

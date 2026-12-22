@@ -97,7 +97,7 @@ class OdbWorkingCopyStoreTest {
             setLastModified(System.currentTimeMillis() - 120_000L)
         }
         val cleaner = WorkingSandboxCleaner(connector, journalDao)
-        cleaner.cleanupStaleTempArtifacts(liveSessionIds = emptySet(), sealedSessionIds = emptySet())
+        cleaner.cleanupStaleTempArtifacts(liveSessionIds = emptySet(), sealedSessionIds = emptySet(), startedBefore = Long.MAX_VALUE)
         assertTrue("Recoverable Base draft dir must survive startup cleanup", File(draftDir, OdbWorkingCopyStore.DRAFT_FILE_NAME).isFile)
         assertFalse("Old abandoned odb_open temp file must be cleaned", staleTemp.exists())
 

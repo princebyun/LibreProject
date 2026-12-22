@@ -1,6 +1,7 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.AtomicFiles
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.lok.LokEngineGateway
 import kotlin.coroutines.cancellation.CancellationException
@@ -17,7 +18,9 @@ internal class WorkingSandboxCleaner(
     suspend fun cleanupStaleTempArtifacts(
         liveSessionIds: Set<String>,
         sealedSessionIds: Set<String>,
+        startedBefore: Long,
     ): Int {
+        suspendRunCatching { sessionJournalDao.deleteFinished(startedBefore, liveSessionIds.toSet()) }
         val rootDir = originConnector.workingSessionsRootDir()
         if (!rootDir.isDirectory) return 0
         var removed = 0
@@ -76,6 +79,12 @@ internal class WorkingSandboxCleaner(
             if (entry.deleteRecursively()) removed += 1
         }
         return removed
+    }
+
+    /** Forgets a session with nothing left to recover: its journal row and its directory. */
+    suspend fun forgetSession(sessionId: String, workingFilePath: String) {
+        sessionJournalDao.delete(sessionId)
+        deleteSessionDirectoryIfOwned(sessionId, workingFilePath)
     }
 
     fun deleteSessionDirectoryIfOwned(sessionId: String, workingFilePath: String) {

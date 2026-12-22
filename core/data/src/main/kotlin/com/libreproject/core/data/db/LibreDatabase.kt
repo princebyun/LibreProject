@@ -8,6 +8,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "recent_documents")
@@ -42,6 +43,15 @@ interface RecentDocumentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: RecentDocumentEntity)
 
+    /** Whether [uriRaw] is pinned; `null` when it is not listed. */
+    @Query("SELECT isPinned FROM recent_documents WHERE uriRaw = :uriRaw")
+    suspend fun findPinned(uriRaw: String): Boolean?
+
+    /** [upsert] for a document that was just opened: a pin set earlier, or meanwhile, stays. */
+    @Transaction
+    suspend fun upsertKeepingPin(entity: RecentDocumentEntity) =
+        upsert(entity.copy(isPinned = findPinned(entity.uriRaw) ?: entity.isPinned))
+
     @Query("UPDATE recent_documents SET isPinned = :pinned WHERE uriRaw = :uriRaw")
     suspend fun setPinned(uriRaw: String, pinned: Boolean)
 
@@ -75,6 +85,16 @@ interface SessionJournalDao {
 
     @Query("DELETE FROM session_journals WHERE sessionId = :sessionId")
     suspend fun delete(sessionId: String)
+
+    /**
+     * Deletes what no session needs any more: cleanly closed ones, and those without unsaved edits
+     * last touched before [startedBefore] (their process is gone), except [liveSessionIds].
+     */
+    @Query(
+        "DELETE FROM session_journals WHERE sessionId NOT IN (:liveSessionIds) AND " +
+            "(state = 'CLOSED_CLEAN' OR (hasUnflushedChanges = 0 AND lastCheckpointMillis < :startedBefore))",
+    )
+    suspend fun deleteFinished(startedBefore: Long, liveSessionIds: Set<String>)
 }
 
 @Database(

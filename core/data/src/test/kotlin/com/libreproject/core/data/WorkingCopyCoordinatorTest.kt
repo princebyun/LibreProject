@@ -57,7 +57,7 @@ class WorkingCopyCoordinatorTest {
         val acquired = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow()
         assertFalse(acquired.recoveredFromCrash)
         assertTrue(File(acquired.session.workingFilePath).exists())
-        assertEquals(1, coordinator.observeRecentDocuments().first().size)
+        assertEquals(1, recentDao.observeAll().first().size)
         assertEquals(WorkingCopyCoordinator.STATE_ACTIVE, journalDao.entries.values.first().state)
     }
 
@@ -200,7 +200,7 @@ class WorkingCopyCoordinatorTest {
         File(session.workingFilePath).writeText("v2 edited")
         assertTrue(coordinator.checkpointWorkingCopy(session).isSuccess)
         assertTrue(journalDao.entries[session.sessionId.value]!!.hasUnflushedChanges)
-        assertTrue(coordinator.observeRecentDocuments().first().first().hasPendingRecovery)
+        assertEquals(listOf(session.originUri.raw), journalDao.observePendingRecoveryUris().first())
 
         // Save to origin -> writes back to origin file & clears unflushed flag while session remains active
         assertTrue(coordinator.saveToOrigin(session).isSuccess)
@@ -422,7 +422,7 @@ class WorkingCopyCoordinatorTest {
         assertEquals(WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED, journal.state)
         assertTrue(journal.hasUnflushedChanges)
         assertEquals("origin v1", origin.readText())
-        assertTrue(coordinator.observeRecentDocuments().first().first().hasPendingRecovery)
+        assertEquals(listOf(session.originUri.raw), journalDao.observePendingRecoveryUris().first())
 
         // Reopening restores the unsaved working copy instead of the stale origin.
         val reopened = coordinator.acquireAndOpenSession(uri).getOrThrow()
@@ -441,9 +441,80 @@ class WorkingCopyCoordinatorTest {
 
         assertTrue(coordinator.flushAndCloseSession(session, flushToOrigin = false).isSuccess)
 
-        val journal = journalDao.entries[session.sessionId.value]!!
-        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN, journal.state)
-        assertFalse(journal.hasUnflushedChanges)
+        assertTrue("Nothing to recover: the row goes too", journalDao.entries.isEmpty())
+    }
+
+    @Test
+    fun reopening_keepsThePin() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("pinned.odt").apply { writeText("v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_pin"), origin, modifiedMillis = 10L)
+        val recentDao = InMemoryRecentDocumentDao()
+        val coordinator = WorkingCopyCoordinator(connector, recentDao, InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
+        val uri = DocumentUri("content://provider/document/pinned")
+        val first = coordinator.acquireAndOpenSession(uri).getOrThrow().session
+        assertFalse(recentDao.observeAll().first().single().isPinned)
+        recentDao.setPinned(uri.raw, pinned = true)
+        coordinator.flushAndCloseSession(first, flushToOrigin = false).getOrThrow()
+
+        coordinator.acquireAndOpenSession(uri).getOrThrow()
+        assertTrue(recentDao.observeAll().first().single().isPinned)
+    }
+
+    @Test
+    fun sessionsOfAKilledProcessWithoutEdits_areForgottenOnReopenAndAtStartup() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("killed.odt").apply { writeText("v1") }
+        val root = tempFolder.newFolder("sessions_killed")
+        val connector = ClockedOriginConnector(root, origin, modifiedMillis = 10L)
+        val journalDao = InMemorySessionJournalDao()
+        val uri = DocumentUri("content://provider/document/killed")
+        fun row(id: String, origin: String, unflushed: Boolean) = SessionJournalEntity(
+            sessionId = id,
+            originUriRaw = origin,
+            workingFilePath = File(File(root, id).apply { mkdirs() }, "document.odt").apply { writeText("x") }.absolutePath,
+            displayName = "$id.odt",
+            mimeType = "application/vnd.oasis.opendocument.text",
+            state = WorkingCopyCoordinator.STATE_ACTIVE,
+            originLastModifiedMillis = 10L,
+            lastCheckpointMillis = 1_000L,
+            hasUnflushedChanges = unflushed,
+        )
+        journalDao.upsert(row("same-origin", uri.raw, unflushed = false))
+        journalDao.upsert(row("other-clean", "content://other/1", unflushed = false))
+        journalDao.upsert(row("other-edited", "content://other/2", unflushed = true))
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
+
+        val session = coordinator.acquireAndOpenSession(uri).getOrThrow().session
+        assertEquals(setOf("other-clean", "other-edited", session.sessionId.value), journalDao.entries.keys)
+        assertFalse(File(root, "same-origin").exists())
+
+        coordinator.cleanupStaleTempArtifacts()
+        assertEquals(setOf("other-edited", session.sessionId.value), journalDao.entries.keys)
+        assertFalse(File(root, "other-clean").exists())
+        assertTrue(File(root, "other-edited").exists())
+    }
+
+    @Test
+    fun checkpoint_reportsADatabaseErrorInsteadOfThrowing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("db_error.odt").apply { writeText("v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_db_error"), origin, modifiedMillis = 10L)
+        var failing = false
+        val rows = InMemorySessionJournalDao()
+        val journalDao = object : SessionJournalDao by rows {
+            override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
+                check(!failing) { "disk I/O error" }
+                rows.updateState(sessionId, state, timestamp, unflushed)
+            }
+        }
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, FakeLokGateway(), dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/db")).getOrThrow().session
+
+        failing = true
+        assertTrue(coordinator.checkpointWorkingCopy(session).isFailure)
+        // Nobody waits for this one: its failure must not reach the process either.
+        coordinator.releaseSessionInBackground(session, checkpointPendingEdits = true, hasUnsavedChanges = true).join()
     }
 
     @Test
@@ -850,8 +921,7 @@ class WorkingCopyCoordinatorTest {
 
         assertFalse("STATE_OPENING crash loop must not be re-recovered", acquired.recoveredFromCrash)
         assertEquals("clean-origin", File(acquired.session.workingFilePath).readText())
-        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN, journalDao.entries.getValue("poisoned-session").state)
-        assertFalse(journalDao.entries.getValue("poisoned-session").hasUnflushedChanges)
+        assertFalse("poisoned-session" in journalDao.entries)
         assertFalse("Poisoned working directory should be deleted", brokenDir.exists())
         // One crash does not prove the file broken: its unsaved edits are set aside, never deleted.
         val kept = File(java.net.URI(acquired.quarantinedRecoveryCopy!!.raw))
@@ -907,7 +977,7 @@ class WorkingCopyCoordinatorTest {
 
         assertFalse(acquired.recoveredFromCrash)
         assertEquals("healthy-origin", File(acquired.session.workingFilePath).readText())
-        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN, journalDao.entries.getValue("bad-recovered").state)
+        assertFalse("bad-recovered" in journalDao.entries)
         assertFalse(brokenDir.exists())
     }
 
@@ -1254,7 +1324,7 @@ class WorkingCopyCoordinatorTest {
         )
 
         val acquired = coordinator.acquireAndOpenSession(originUri).getOrThrow()
-        coordinator.togglePinRecent(originUri, pinned = true)
+        recentDao.setPinned(originUri.raw, pinned = true)
         assertEquals(600L, recentDao.observeAll().first().single().fileSizeBytes)
 
         val outcome = coordinator.saveToOriginWithConflictCheck(

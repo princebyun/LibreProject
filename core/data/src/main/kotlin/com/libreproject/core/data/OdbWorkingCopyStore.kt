@@ -4,7 +4,6 @@ import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.db.RecentDocumentDao
-import com.libreproject.core.data.db.RecentDocumentEntity
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.model.DocumentFamily
@@ -16,12 +15,9 @@ import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -85,10 +81,7 @@ class OdbWorkingCopyStore @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /** Process-lifetime scope for background `ON_STOP` / `onCleared` checkpoints and cleanups. */
-    private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-
-    /** Pending background checkpoints/releases per origin URI; next open awaits completion. */
-    private val pendingOps = ConcurrentHashMap<String, Job>()
+    private val pendingOps = OriginTaskQueue(CoroutineScope(SupervisorJob() + ioDispatcher))
 
     /** Serializes open, checkpoint, save, and close I/O per origin URI. */
     private val originMutexes = ConcurrentHashMap<String, Mutex>()
@@ -97,6 +90,7 @@ class OdbWorkingCopyStore @Inject constructor(
     private val closedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val sandboxCleaner = WorkingSandboxCleaner(originConnector, sessionJournalDao)
+    private val recentDocuments = RecentDocumentsStore(recentDocumentDao, sessionJournalDao, originConnector, ioDispatcher)
 
     private suspend inline fun <T> withOriginLock(originUri: DocumentUri, action: () -> T): T {
         val mutex = originMutexes.computeIfAbsent(originUri.raw) { Mutex() }
@@ -111,24 +105,17 @@ class OdbWorkingCopyStore @Inject constructor(
         originUri: DocumentUri,
         originDocument: OdbDatabaseDocument,
     ): AcquiredOdbSession = withContext(ioDispatcher) {
-        pendingOps[originUri.raw]?.join()
+        pendingOps.awaitIdle(originUri)
         withOriginLock(originUri) {
             val meta = originConnector.resolveMetadata(originUri).getOrNull()
             val now = System.currentTimeMillis()
-            val existingPin = runCatching {
-                recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == originUri.raw }?.isPinned
-            }.getOrNull() ?: false
-            runCatching {
-                recentDocumentDao.upsert(
-                    RecentDocumentEntity(
-                        uriRaw = originUri.raw,
-                        displayName = meta?.displayName ?: originDocument.summary.displayName,
-                        mimeType = meta?.mimeType?.takeIf { it.isNotBlank() } ?: OdbDatabaseRepository.ODB_MIME_TYPE,
-                        familyName = DocumentFamily.BASE.name,
-                        lastOpenedEpochMillis = now,
-                        fileSizeBytes = meta?.sizeBytes ?: 0L,
-                        isPinned = existingPin,
-                    ),
+            suspendRunCatching {
+                recentDocuments.recordOpened(
+                    uri = originUri,
+                    displayName = meta?.displayName ?: originDocument.summary.displayName,
+                    mimeType = meta?.mimeType?.takeIf { it.isNotBlank() } ?: OdbDatabaseRepository.ODB_MIME_TYPE,
+                    family = DocumentFamily.BASE,
+                    sizeBytes = meta?.sizeBytes ?: 0L,
                 )
             }
 
@@ -170,9 +157,9 @@ class OdbWorkingCopyStore @Inject constructor(
                     quarantineCorruptDraft(existing.sessionId, draftFile)
                     corruptQuarantined = true
                 }
-                markJournalCleanAndDeleteDir(existing)
+                forgetJournaledSession(existing)
             } else if (existing != null) {
-                markJournalCleanAndDeleteDir(existing)
+                forgetJournaledSession(existing)
             }
 
             val freshSessionId = SessionId("$BASE_SESSION_PREFIX${UUID.randomUUID()}")
@@ -215,7 +202,7 @@ class OdbWorkingCopyStore @Inject constructor(
         draft: OdbWorkingDraft,
         journalState: String = WorkingCopyCoordinator.STATE_ACTIVE,
     ): Result<Unit> = withContext(ioDispatcher) {
-        pendingOps[originUri.raw]?.join()
+        pendingOps.awaitIdle(originUri)
         withOriginLock(originUri) {
             suspendRunCatching {
                 if (sessionId.value in closedSessionIds) return@suspendRunCatching
@@ -244,7 +231,7 @@ class OdbWorkingCopyStore @Inject constructor(
         draft: OdbWorkingDraft,
     ): Deferred<Boolean> {
         val stored = CompletableDeferred<Boolean>()
-        val job = enqueueBackgroundOp(originUri) {
+        val job = pendingOps.enqueue(originUri) {
             withOriginLock(originUri) {
                 if (sessionId.value in closedSessionIds) return@withOriginLock
                 val written = suspendRunCatching {
@@ -269,7 +256,7 @@ class OdbWorkingCopyStore @Inject constructor(
         sessionId: SessionId,
         originUri: DocumentUri,
     ) = withContext(ioDispatcher) {
-        pendingOps[originUri.raw]?.join()
+        pendingOps.awaitIdle(originUri)
         withOriginLock(originUri) {
             if (sessionId.value in closedSessionIds) return@withOriginLock
             runCatching {
@@ -297,7 +284,7 @@ class OdbWorkingCopyStore @Inject constructor(
         displayName: String,
         remainingUnsavedDraft: OdbWorkingDraft?,
     ): SavedOrigin = withContext(ioDispatcher) {
-        pendingOps[originUri.raw]?.join()
+        pendingOps.awaitIdle(originUri)
         withOriginLock(originUri) {
             val meta = originConnector.resolveMetadata(originUri).getOrNull()
             val newBaseline = meta?.lastModifiedMillis ?: 0L
@@ -343,7 +330,7 @@ class OdbWorkingCopyStore @Inject constructor(
         originUri: DocumentUri,
     ) = withContext(ioDispatcher) {
         closedSessionIds.add(sessionId.value)
-        pendingOps[originUri.raw]?.join()
+        pendingOps.awaitIdle(originUri)
         withOriginLock(originUri) {
             closeSessionCleanLocked(sessionId, originUri)
         }
@@ -364,7 +351,7 @@ class OdbWorkingCopyStore @Inject constructor(
         if (unsavedDraft == null) {
             closedSessionIds.add(sessionId.value)
         }
-        return enqueueBackgroundOp(originUri) {
+        return pendingOps.enqueue(originUri) {
             withOriginLock(originUri) {
                 if (unsavedDraft != null && sessionId.value !in closedSessionIds) {
                     runCatching {
@@ -382,19 +369,6 @@ class OdbWorkingCopyStore @Inject constructor(
                 }
             }
         }
-    }
-
-    private fun enqueueBackgroundOp(originUri: DocumentUri, block: suspend () -> Unit): Job {
-        val key = originUri.raw
-        val previous = pendingOps[key]
-        val job = backgroundScope.launch(start = CoroutineStart.LAZY) {
-            previous?.join()
-            block()
-        }
-        pendingOps[key] = job
-        job.invokeOnCompletion { pendingOps.remove(key, job) }
-        job.start()
-        return job
     }
 
     private suspend fun writeDraftLocked(
@@ -447,40 +421,14 @@ class OdbWorkingCopyStore @Inject constructor(
     }
 
     private suspend fun closeSessionCleanLocked(sessionId: SessionId, originUri: DocumentUri) {
-        runCatching {
-            sessionJournalDao.updateState(
-                sessionId = sessionId.value,
-                state = WorkingCopyCoordinator.STATE_CLOSED_CLEAN,
-                timestamp = System.currentTimeMillis(),
-                unflushed = false,
-            )
-            sandboxCleaner.deleteSessionDirectoryIfOwned(
-                sessionId.value,
-                draftFileFor(sessionId).absolutePath,
-            )
-            releasePermissionIfRemovedFromRecents(originUri)
+        suspendRunCatching {
+            sandboxCleaner.forgetSession(sessionId.value, draftFileFor(sessionId).absolutePath)
+            recentDocuments.releasePermissionIfUnlisted(originUri)
         }
     }
 
-    private suspend fun markJournalCleanAndDeleteDir(entry: SessionJournalEntity) {
-        runCatching {
-            sessionJournalDao.updateState(
-                sessionId = entry.sessionId,
-                state = WorkingCopyCoordinator.STATE_CLOSED_CLEAN,
-                timestamp = System.currentTimeMillis(),
-                unflushed = false,
-            )
-            sandboxCleaner.deleteSessionDirectoryIfOwned(entry.sessionId, entry.workingFilePath)
-        }
-    }
-
-    private suspend fun releasePermissionIfRemovedFromRecents(origin: DocumentUri) {
-        val stillRecent = runCatching {
-            recentDocumentDao.observeAll().first().any { it.uriRaw == origin.raw }
-        }.getOrDefault(true)
-        if (!stillRecent && sessionJournalDao.findRecoverableByOrigin(origin.raw) == null) {
-            originConnector.releasePersistableUriPermission(origin)
-        }
+    private suspend fun forgetJournaledSession(entry: SessionJournalEntity) {
+        suspendRunCatching { sandboxCleaner.forgetSession(entry.sessionId, entry.workingFilePath) }
     }
 
     private fun quarantineCorruptDraft(sessionId: String, draftFile: File) {

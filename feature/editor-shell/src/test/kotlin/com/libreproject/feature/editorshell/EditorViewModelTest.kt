@@ -532,7 +532,7 @@ class EditorViewModelTest {
         runCurrent()
 
         assertEquals(savesBefore, fakeLok.saveWorkingCopyCount)
-        assertEquals(WorkingCopyCoordinator.STATE_CLOSED_CLEAN to false, journal.last())
+        assertEquals("DELETED" to false, journal.last())
     }
 
     @Test
@@ -1137,6 +1137,7 @@ class EditorViewModelTest {
         val recentDao = object : RecentDocumentDao {
             override fun observeAll(): Flow<List<RecentDocumentEntity>> = MutableStateFlow(emptyList())
             override suspend fun upsert(entity: RecentDocumentEntity) = Unit
+            override suspend fun findPinned(uriRaw: String): Boolean? = null
             override suspend fun setPinned(uriRaw: String, pinned: Boolean) = Unit
             override suspend fun updateFileSize(uriRaw: String, fileSizeBytes: Long) = Unit
             override suspend fun deleteByUri(uriRaw: String) = Unit
@@ -1150,7 +1151,10 @@ class EditorViewModelTest {
                 journalUpdates += state to unflushed
             }
             override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) = Unit
-            override suspend fun delete(sessionId: String) = Unit
+            override suspend fun delete(sessionId: String) {
+                journalUpdates += "DELETED" to false
+            }
+            override suspend fun deleteFinished(startedBefore: Long, liveSessionIds: Set<String>) = Unit
         }
         return WorkingCopyCoordinator(connector, recentDao, journalDao, lok, testDispatcher)
     }

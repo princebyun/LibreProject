@@ -121,10 +121,35 @@ class RecentDocumentsStore @Inject constructor(
     /** Drops a document from the list only. One stored inside the app goes through [deleteAppDocument] instead. */
     suspend fun remove(uri: DocumentUri) = withContext(ioDispatcher) {
         recentDocumentDao.deleteByUri(uri.raw)
-        // An open window or a crash-recovery copy still has to write this origin back: releasing
-        // the permission now would make that save fail. The session's clean close releases it.
-        val stillInUse = runCatching { sessionJournalDao.findRecoverableByOrigin(uri.raw) != null }
-            .getOrDefault(true)
-        if (!stillInUse) originConnector.releasePersistableUriPermission(uri)
+        releasePermissionIfUnlisted(uri)
+    }
+
+    /** Lists [uri] as just opened. */
+    internal suspend fun recordOpened(
+        uri: DocumentUri,
+        displayName: String,
+        mimeType: String,
+        family: DocumentFamily,
+        sizeBytes: Long,
+    ) = recentDocumentDao.upsertKeepingPin(
+        RecentDocumentEntity(
+            uriRaw = uri.raw,
+            displayName = displayName,
+            mimeType = mimeType,
+            familyName = family.name,
+            lastOpenedEpochMillis = System.currentTimeMillis(),
+            fileSizeBytes = sizeBytes,
+        ),
+    )
+
+    /**
+     * Gives up the permission for a document that is no longer listed, unless an open window or a
+     * crash-recovery copy still has to write it back; the clean close of that session comes here again.
+     */
+    internal suspend fun releasePermissionIfUnlisted(uri: DocumentUri) {
+        val stillNeeded = suspendRunCatching {
+            recentDocumentDao.findPinned(uri.raw) != null || sessionJournalDao.findRecoverableByOrigin(uri.raw) != null
+        }.getOrDefault(true)
+        if (!stillNeeded) originConnector.releasePersistableUriPermission(uri)
     }
 }
