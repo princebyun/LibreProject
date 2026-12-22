@@ -168,6 +168,13 @@ internal class EditorPersistence(
         }
     }
 
+    /** The origin now holds every edit up to [snapshot]; callers publish the state and notify the user. */
+    private fun acknowledgeOriginSave(snapshot: Long, originModifiedMillis: Long) {
+        editTracker.markOriginSaved(snapshot)
+        originBaselineModifiedMillis = originModifiedMillis
+        uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+    }
+
     fun saveToOrigin() {
         runExclusiveWrite { activeSession ->
             uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
@@ -180,9 +187,7 @@ internal class EditorPersistence(
                 .onSuccess { outcome ->
                     when (outcome) {
                         is SaveOriginOutcome.Saved -> {
-                            editTracker.markOriginSaved(snapshot)
-                            originBaselineModifiedMillis = outcome.originModifiedMillis
-                            uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                            acknowledgeOriginSave(snapshot, outcome.originModifiedMillis)
                             publishPersistenceState()
                             sideEffects.trySend(EditorSideEffect.ShowSavedToast)
                         }
@@ -207,9 +212,7 @@ internal class EditorPersistence(
             val snapshot = editTracker.snapshot()
             workingCopyCoordinator.saveToOrigin(activeSession)
                 .onSuccess { newOriginModifiedMillis ->
-                    editTracker.markOriginSaved(snapshot)
-                    originBaselineModifiedMillis = newOriginModifiedMillis
-                    uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                    acknowledgeOriginSave(snapshot, newOriginModifiedMillis)
                     publishPersistenceState()
                     sideEffects.trySend(EditorSideEffect.ShowSavedToast)
                 }
@@ -259,9 +262,7 @@ internal class EditorPersistence(
                     uiState.update { current -> current.copy(securityState = refreshedSecurity) }
                     when (outcome) {
                         is SaveOriginOutcome.Saved -> {
-                            originBaselineModifiedMillis = outcome.originModifiedMillis
-                            editTracker.markOriginSaved(snapshot)
-                            uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                            acknowledgeOriginSave(snapshot, outcome.originModifiedMillis)
                             publishPersistenceState()
                             sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
                         }
@@ -307,9 +308,7 @@ internal class EditorPersistence(
                     .onSuccess { outcome ->
                         when (outcome) {
                             is SaveOriginOutcome.Saved -> {
-                                originBaselineModifiedMillis = outcome.originModifiedMillis
-                                editTracker.markOriginSaved(signedSnapshot)
-                                uiState.update { it.copy(activeConflict = null, latestConflict = null) }
+                                acknowledgeOriginSave(signedSnapshot, outcome.originModifiedMillis)
                                 sideEffects.trySend(EditorSideEffect.ShowSignedToast)
                             }
                             is SaveOriginOutcome.ConflictPreserved -> conflict = outcome
@@ -380,27 +379,7 @@ internal class EditorPersistence(
             export(format, targetUri)
             return
         }
-        runExclusiveWrite(cancelCheckpoint = true, requireWritable = false) { activeSession ->
-            uiState.update { it.copy(isExporting = true) }
-            workingCopyCoordinator.exportWorkingCopy(
-                session = activeSession,
-                targetUri = targetUri,
-                formatFilter = format.lokFilterFormat,
-            ).onSuccess {
-                uiState.update { it.copy(isExporting = false) }
-                workingCopyCoordinator.flushAndCloseSession(
-                    session = activeSession,
-                    flushToOrigin = false,
-                    hasUnsavedChanges = false,
-                )
-                sessionReleased = true
-                sideEffects.trySend(EditorSideEffect.ShowSavedAsToast(format))
-                onOpenSaved(targetUri)
-            }.onFailure { err ->
-                uiState.update { it.copy(isExporting = false) }
-                host.emitError(R.string.editor_error_export, err.message)
-            }
-        }
+        exportThenSwitch(format, targetUri, EditorSideEffect.ShowSavedAsToast(format), onOpenSaved)
     }
 
     /**
@@ -411,6 +390,16 @@ internal class EditorPersistence(
         format: ExportFormat,
         targetUri: DocumentUri,
         onOpenCopy: (DocumentUri) -> Unit,
+    ) {
+        exportThenSwitch(format, targetUri, EditorSideEffect.ShowEditableCopyOpenedToast, onOpenCopy)
+    }
+
+    /** Writes the document to [targetUri] in [format], closes this session and opens the new file. */
+    private fun exportThenSwitch(
+        format: ExportFormat,
+        targetUri: DocumentUri,
+        savedNotice: EditorSideEffect,
+        onOpenSaved: (DocumentUri) -> Unit,
     ) {
         runExclusiveWrite(cancelCheckpoint = true, requireWritable = false) { activeSession ->
             uiState.update { it.copy(isExporting = true) }
@@ -426,8 +415,8 @@ internal class EditorPersistence(
                     hasUnsavedChanges = false,
                 )
                 sessionReleased = true
-                sideEffects.trySend(EditorSideEffect.ShowEditableCopyOpenedToast)
-                onOpenCopy(targetUri)
+                sideEffects.trySend(savedNotice)
+                onOpenSaved(targetUri)
             }.onFailure { err ->
                 uiState.update { it.copy(isExporting = false) }
                 host.emitError(R.string.editor_error_export, err.message)

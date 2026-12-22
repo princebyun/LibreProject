@@ -1,0 +1,111 @@
+package com.libreproject.feature.basestudio
+
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
+import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.OdbDatabaseDocument
+import com.libreproject.core.model.OdbSavedQuery
+import com.libreproject.core.model.OdbSqlQueryResult
+import com.libreproject.core.model.OdbTableData
+
+enum class BaseStudioTab {
+    TABLES,
+    SQL_QUERIES,
+    FORMS,
+    REPORTS,
+}
+
+@Immutable
+sealed interface BaseStudioUiState {
+    data object Loading : BaseStudioUiState
+    /** [message] is the technical cause when known; the screen shows a localized fallback otherwise. */
+    data class Error(val message: String?) : BaseStudioUiState
+    data class Loaded(
+        val document: OdbDatabaseDocument,
+        val activeTab: BaseStudioTab = BaseStudioTab.TABLES,
+        val selectedTableName: String = "",
+        val sqlDraft: String = "",
+        val lastQueryResult: OdbSqlQueryResult? = null,
+        val selectedFormId: String? = null,
+        val activeFormRecordIndex: Int = 0,
+        /** Unsubmitted field edits typed into the active form record; included in unsaved-change checks. */
+        val formFieldDraft: List<String>? = null,
+        val selectedReportId: String? = null,
+        val isDirty: Boolean = false,
+        val isSaving: Boolean = false,
+        /** Shown when leaving with unsaved edits: save, discard or keep editing. */
+        val showUnsavedChangesDialog: Boolean = false,
+    ) : BaseStudioUiState {
+        val activeTable: OdbTableData?
+            get() = document.tables.firstOrNull { it.name.equals(selectedTableName, ignoreCase = true) }
+                ?: document.tables.firstOrNull()
+
+        val activeFormBoundTable: OdbTableData?
+            get() {
+                val form = document.forms.firstOrNull { it.id == selectedFormId } ?: document.forms.firstOrNull()
+                return form?.let { f ->
+                    document.tables.firstOrNull { it.name.equals(f.boundTable, ignoreCase = true) }
+                } ?: activeTable
+            }
+
+        val hasUnsavedFormDraft: Boolean
+            get() {
+                val draft = formFieldDraft ?: return false
+                val table = activeFormBoundTable ?: return false
+                val idx = activeFormRecordIndex.coerceIn(0, (table.rows.size - 1).coerceAtLeast(0))
+                val committed = table.rows.getOrNull(idx) ?: List(table.columns.size) { "" }
+                val normalizedCommitted = List(table.columns.size) { c -> committed.getOrElse(c) { "" } }
+                val normalizedDraft = List(table.columns.size) { c -> draft.getOrElse(c) { "" } }
+                return normalizedDraft != normalizedCommitted
+            }
+
+        val hasUnsavedChanges: Boolean
+            get() = isDirty || hasUnsavedFormDraft
+
+        fun displayedFormFieldValues(table: OdbTableData, recordIndex: Int): List<String> {
+            val source = formFieldDraft ?: table.rows.getOrNull(recordIndex)
+            return List(table.columns.size) { c -> source?.getOrElse(c) { "" }.orEmpty() }
+        }
+    }
+}
+
+sealed interface BaseStudioIntent {
+    data class Load(val uri: DocumentUri) : BaseStudioIntent
+    data class SelectTab(val tab: BaseStudioTab) : BaseStudioIntent
+    data class SelectTable(val tableName: String) : BaseStudioIntent
+    data class AddTableRow(val tableName: String, val values: List<String>) : BaseStudioIntent
+    data class UpdateTableRow(val tableName: String, val rowIndex: Int, val values: List<String>) : BaseStudioIntent
+    data class DeleteTableRow(val tableName: String, val rowIndex: Int) : BaseStudioIntent
+    data class CreateTable(val tableName: String, val columnNames: List<String>) : BaseStudioIntent
+    data class UpdateSqlDraft(val sql: String) : BaseStudioIntent
+    data object RunSqlQuery : BaseStudioIntent
+    data class LoadSavedQuery(val query: OdbSavedQuery) : BaseStudioIntent
+    data class SaveCurrentQuery(val queryName: String) : BaseStudioIntent
+    data class SelectForm(val formId: String) : BaseStudioIntent
+    data class NavigateFormRecord(val recordIndex: Int) : BaseStudioIntent
+    data class UpdateFormField(
+        val tableName: String,
+        val recordIndex: Int,
+        val columnIndex: Int,
+        val value: String,
+    ) : BaseStudioIntent
+    data class SaveFormRecord(val tableName: String, val recordIndex: Int, val values: List<String>) : BaseStudioIntent
+    data class AppendFormRecord(val tableName: String, val values: List<String>) : BaseStudioIntent
+    data class SelectReport(val reportId: String) : BaseStudioIntent
+    data object SaveDatabase : BaseStudioIntent
+    /** Triggered on `ON_STOP` so unsaved Base edits are checkpointed before Android can kill the process. */
+    data object OnAppBackgrounded : BaseStudioIntent
+
+    /** Back gesture / toolbar back: closes directly when clean, otherwise asks first. */
+    data object RequestClose : BaseStudioIntent
+    data object SaveAndClose : BaseStudioIntent
+    data object DiscardAndClose : BaseStudioIntent
+    data object DismissUnsavedChangesDialog : BaseStudioIntent
+}
+
+sealed interface BaseStudioSideEffect {
+    data object ShowSavedNotice : BaseStudioSideEffect
+    /** A localized message; [arg] fills its `%1$s` placeholder when the string has one. */
+    data class ShowMessage(@StringRes val messageRes: Int, val arg: String? = null) : BaseStudioSideEffect
+    data object CloseStudio : BaseStudioSideEffect
+}
