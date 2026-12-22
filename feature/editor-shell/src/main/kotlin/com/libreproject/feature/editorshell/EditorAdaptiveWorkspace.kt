@@ -32,14 +32,11 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.InspectorDeckType
-import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.GraphicSelectionContextualBar
 import com.libreproject.feature.suite.InPlaceOleContextualBar
-import com.libreproject.feature.suite.WriterFormattingBar
-import com.libreproject.feature.suite.calc.CalcFormulaBar
+import com.libreproject.feature.suite.InspectorCommonActions
+import com.libreproject.feature.suite.InspectorCommonState
 import com.libreproject.feature.suite.calc.CalcInspectorDecks
-import com.libreproject.feature.suite.calc.CalcToolbarStrip
-import com.libreproject.feature.suite.draw.DrawShapeToolbarStrip
 import com.libreproject.feature.suite.draw.ImpressDrawInspectorDecks
 import com.libreproject.feature.suite.impress.ImpressSlideSorterPanel
 import com.libreproject.feature.suite.writer.WriterFindReplaceBar
@@ -88,53 +85,23 @@ internal fun EditorAdaptiveWorkspace(
             if (isCalc) {
                 // Chart editing swaps the strip for the chart bar, which must stay reachable.
                 if (showRibbon || uiState.calcState.activeChartEditing) {
-                    CalcToolbarStrip(
-                        formattingState = uiState.formattingState,
-                        calcState = uiState.calcState,
-                        isReadOnly = session.isReadOnly,
-                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-                        onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
-                        customFontFamilies = uiState.customFontFamilies,
-                    )
+                    CalcToolbarSlot(uiState, session, onIntent)
                     HorizontalDivider()
                 }
-                CalcFormulaBar(
-                    calcState = uiState.calcState,
+                CalcFormulaBarSlot(
+                    uiState = uiState,
+                    session = session,
                     isCompact = false,
                     isExpanded = isExpanded,
-                    isReadOnly = session.isReadOnly,
-                    onFormulaInputChange = { onIntent(EditorIntent.UpdateFormulaInput(it)) },
-                    onCommitFormula = { onIntent(EditorIntent.CommitFormulaBarText(it)) },
-                    onCancelFormula = { onIntent(EditorIntent.CancelFormulaEdit) },
-                    onNavigateAddress = { onIntent(EditorIntent.NavigateToCellAddress(it)) },
+                    onIntent = onIntent,
                     onOpenFunctionWizard = onOpenFunctionWizard,
-                    onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
                 )
                 HorizontalDivider()
             } else if (isImpressOrDraw && showRibbon) {
-                DrawShapeToolbarStrip(
-                    family = session.family,
-                    formattingState = uiState.formattingState,
-                    impressDrawState = uiState.impressDrawState,
-                    isReadOnly = session.isReadOnly,
-                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                    onToggleBezierMode = { onIntent(EditorIntent.ToggleBezierMode) },
-                    onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
-                    onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
-                    isGraphicRotateMode = uiState.isGraphicRotateMode,
-                    canFormatText = uiState.selectionOverlay.hasTextFormatTarget,
-                    onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
-                )
+                DrawToolbarSlot(uiState, session, onIntent)
                 HorizontalDivider()
             } else if (!isMath && !session.isReadOnly && showRibbon) {
-                WriterFormattingBar(
-                    formattingState = uiState.formattingState,
-                    hasTextSelection = uiState.selectionOverlay.hasTextSelection,
-                    isReadOnly = session.isReadOnly,
-                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                    customFontFamilies = uiState.customFontFamilies,
-                )
+                WriterToolbarSlot(uiState, session, onIntent)
                 HorizontalDivider()
             }
         }
@@ -287,85 +254,53 @@ private fun EditorInspectorDeckContent(
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isCalc = session.family == DocumentFamily.CALC
-    val isImpressOrDraw = session.family == DocumentFamily.IMPRESS || session.family == DocumentFamily.DRAW
-    when {
-        isCalc -> CalcInspectorDecks(
-            activeDeck = activeDeck,
-            session = session,
-            calcState = uiState.calcState,
-            zoomPercent = uiState.zoomPercent,
-            showZoomControls = showZoomControls,
-            activeSidebarJsDialog = uiState.activeSidebarJsDialog,
-            comments = uiState.comments,
-            selectedCommentId = uiState.selectedCommentId,
+    val common = InspectorCommonState(
+        activeDeck = activeDeck,
+        session = session,
+        zoomPercent = uiState.zoomPercent,
+        showZoomControls = showZoomControls,
+        activeSidebarJsDialog = uiState.activeSidebarJsDialog,
+        comments = uiState.comments,
+        selectedCommentId = uiState.selectedCommentId,
+    )
+    val actions = remember(onIntent, onZoomStep, onSelectPart) {
+        InspectorCommonActions(
             onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
             onZoomStep = onZoomStep,
             onSelectPart = onSelectPart,
-            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-            onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
+            onExecuteUno = { command, args -> onIntent(EditorIntent.ExecuteUno(command, args)) },
             onJsDialogAction = { dialogId, widgetId, widgetType, action, data ->
                 onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
             },
             onAddComment = { onIntent(EditorIntent.AddComment(it)) },
-            onReplyComment = { parentId, text ->
-                onIntent(EditorIntent.ReplyToComment(parentId, text))
-            },
+            onReplyComment = { parentId, text -> onIntent(EditorIntent.ReplyToComment(parentId, text)) },
             onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
             onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
+        )
+    }
+    when (session.family) {
+        DocumentFamily.CALC -> CalcInspectorDecks(
+            common = common,
+            actions = actions,
+            calcState = uiState.calcState,
+            onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
             modifier = modifier,
         )
-        isImpressOrDraw -> ImpressDrawInspectorDecks(
-            activeDeck = activeDeck,
-            session = session,
+        DocumentFamily.IMPRESS, DocumentFamily.DRAW -> ImpressDrawInspectorDecks(
+            common = common,
+            actions = actions,
             impressDrawState = uiState.impressDrawState,
-            zoomPercent = uiState.zoomPercent,
-            showZoomControls = showZoomControls,
-            activeSidebarJsDialog = uiState.activeSidebarJsDialog,
-            comments = uiState.comments,
-            selectedCommentId = uiState.selectedCommentId,
-            onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
-            onZoomStep = onZoomStep,
-            onSelectPart = onSelectPart,
-            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
             onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
             onAddDrawLayer = { onIntent(EditorIntent.AddDrawLayer(it)) },
             onSelectDrawLayer = { onIntent(EditorIntent.SelectDrawLayer(it)) },
             onToggleDrawLayerVisibility = { onIntent(EditorIntent.ToggleDrawLayerVisibility(it)) },
             onDeleteDrawLayer = { onIntent(EditorIntent.DeleteDrawLayer(it)) },
-            onJsDialogAction = { dialogId, widgetId, widgetType, action, data ->
-                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
-            },
-            onAddComment = { onIntent(EditorIntent.AddComment(it)) },
-            onReplyComment = { parentId, text ->
-                onIntent(EditorIntent.ReplyToComment(parentId, text))
-            },
-            onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
-            onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
             modifier = modifier,
         )
         else -> WriterInspectorDecks(
-            activeDeck = activeDeck,
-            session = session,
-            zoomPercent = uiState.zoomPercent,
-            showZoomControls = showZoomControls,
-            activeSidebarJsDialog = uiState.activeSidebarJsDialog,
-            comments = uiState.comments,
-            selectedCommentId = uiState.selectedCommentId,
+            common = common,
+            actions = actions,
             trackChangesState = uiState.trackChangesState,
-            onSelectDeck = { onIntent(EditorIntent.SelectInspectorDeck(it)) },
-            onZoomStep = onZoomStep,
-            onSelectPart = onSelectPart,
-            onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-            onJsDialogAction = { dialogId, widgetId, widgetType, action, data ->
-                onIntent(EditorIntent.DispatchJsDialogEvent(dialogId, widgetId, action, data, widgetType))
-            },
-            onAddComment = { onIntent(EditorIntent.AddComment(it)) },
-            onReplyComment = { parentId, text ->
-                onIntent(EditorIntent.ReplyToComment(parentId, text))
-            },
-            onResolveComment = { onIntent(EditorIntent.ResolveComment(it)) },
-            onDeleteComment = { onIntent(EditorIntent.DeleteComment(it)) },
             onRequestCompareDocument = onRequestCompareDocument,
             modifier = modifier,
         )

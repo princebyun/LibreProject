@@ -17,13 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
-import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.SuiteContextualBottomBar
-import com.libreproject.feature.suite.WriterFormattingBar
-import com.libreproject.feature.suite.calc.CalcFormulaBar
 import com.libreproject.feature.suite.calc.CalcSheetTabBar
-import com.libreproject.feature.suite.calc.CalcToolbarStrip
-import com.libreproject.feature.suite.draw.DrawShapeToolbarStrip
 import com.libreproject.feature.suite.impress.ImpressCompactSlidePillBar
 import com.libreproject.feature.suite.math.StarMathEditorPanel
 
@@ -63,55 +58,25 @@ internal fun EditorBottomChrome(
         if (isCompact && readySession != null) {
             if (isCalc) {
                 HorizontalDivider()
-                CalcFormulaBar(
-                    calcState = uiState.calcState,
+                CalcFormulaBarSlot(
+                    uiState = uiState,
+                    session = readySession,
                     isCompact = true,
                     isExpanded = false,
-                    isReadOnly = readySession.isReadOnly,
-                    onFormulaInputChange = { onIntent(EditorIntent.UpdateFormulaInput(it)) },
-                    onCommitFormula = { onIntent(EditorIntent.CommitFormulaBarText(it)) },
-                    onCancelFormula = { onIntent(EditorIntent.CancelFormulaEdit) },
-                    onNavigateAddress = { onIntent(EditorIntent.NavigateToCellAddress(it)) },
+                    onIntent = onIntent,
                     onOpenFunctionWizard = onOpenFunctionWizard,
-                    onAutoSum = { onIntent(EditorIntent.ExecuteUno(UnoCommand.CALC_AUTO_SUM)) },
                 )
                 // Chart editing swaps the strip for the chart bar, which must stay reachable.
                 if (showCalcToolbar || uiState.calcState.activeChartEditing) {
                     HorizontalDivider()
-                    CalcToolbarStrip(
-                        formattingState = uiState.formattingState,
-                        calcState = uiState.calcState,
-                        isReadOnly = readySession.isReadOnly,
-                        onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                        onSelectFreezeMode = { onIntent(EditorIntent.ToggleCalcFreezePanes(it)) },
-                        onExitChartEditing = { onIntent(EditorIntent.ExitInPlaceOle) },
-                        customFontFamilies = uiState.customFontFamilies,
-                    )
+                    CalcToolbarSlot(uiState, readySession, onIntent)
                 }
             } else if (isImpressOrDraw && !readySession.isReadOnly) {
                 HorizontalDivider()
-                DrawShapeToolbarStrip(
-                    family = readySession.family,
-                    formattingState = uiState.formattingState,
-                    impressDrawState = uiState.impressDrawState,
-                    isReadOnly = readySession.isReadOnly,
-                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                    onToggleBezierMode = { onIntent(EditorIntent.ToggleBezierMode) },
-                    onToggleMasterView = { onIntent(EditorIntent.ToggleMasterView) },
-                    onStartSlideshow = { onIntent(EditorIntent.StartSlideshow) },
-                    isGraphicRotateMode = uiState.isGraphicRotateMode,
-                    canFormatText = uiState.selectionOverlay.hasTextFormatTarget,
-                    onToggleRotateMode = { onIntent(EditorIntent.ToggleObjectRotateMode) },
-                )
+                DrawToolbarSlot(uiState, readySession, onIntent)
             } else if (!isMath && !readySession.isReadOnly) {
                 HorizontalDivider()
-                WriterFormattingBar(
-                    formattingState = uiState.formattingState,
-                    hasTextSelection = uiState.selectionOverlay.hasTextSelection,
-                    isReadOnly = readySession.isReadOnly,
-                    onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
-                    customFontFamilies = uiState.customFontFamilies,
-                )
+                WriterToolbarSlot(uiState, readySession, onIntent)
             }
         }
         if (isMath && readySession != null) {

@@ -1,66 +1,41 @@
 package com.libreproject.feature.suite.calc
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
-import androidx.compose.material.icons.automirrored.outlined.FormatAlignRight
-import androidx.compose.material.icons.automirrored.outlined.Redo
-import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.FormatAlignCenter
-import androidx.compose.material.icons.outlined.FormatBold
 import androidx.compose.material.icons.outlined.FormatColorFill
-import androidx.compose.material.icons.outlined.FormatColorText
-import androidx.compose.material.icons.outlined.FormatItalic
-import androidx.compose.material.icons.outlined.FormatStrikethrough
-import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.TableRows
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
-import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.FormattingToolbarState
-import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.ColorPalettes
 import com.libreproject.feature.suite.FontFamilyAndSizeSelectors
 import com.libreproject.feature.suite.FormattingColorButton
-import com.libreproject.feature.suite.FormattingToggleButton
 import com.libreproject.feature.suite.R
+import com.libreproject.feature.suite.AlignmentToggles
+import com.libreproject.feature.suite.CharacterStyleToggles
+import com.libreproject.feature.suite.ChartEditingBar
+import com.libreproject.feature.suite.CommandChip
+import com.libreproject.feature.suite.FontColorButton
+import com.libreproject.feature.suite.ToolbarMenu
+import com.libreproject.feature.suite.ToolbarRibbon
+import com.libreproject.feature.suite.UndoRedoButtons
 import com.libreproject.feature.suite.ToolbarSectionDivider
 
 /**
@@ -79,341 +54,153 @@ fun CalcToolbarStrip(
     customFontFamilies: List<String> = emptyList(),
 ) {
     if (calcState.activeChartEditing) {
-        Chart2InPlaceBar(
-            isReadOnly = isReadOnly,
-            onExecuteUno = onExecuteUno,
-            onExitChartEditing = onExitChartEditing,
-            modifier = modifier,
-        )
+        ChartEditingBar(exitLabelRes = R.string.suite_calc_chart_exit, onExit = onExitChartEditing, modifier = modifier)
         return
     }
 
     val editable = !isReadOnly
-    var rowsColsMenuOpen by remember { mutableStateOf(false) }
-    var sortFilterMenuOpen by remember { mutableStateOf(false) }
-    var freezeMenuOpen by remember { mutableStateOf(false) }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = LibreSpacing.xs, vertical = LibreSpacing.xxs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
+    ToolbarRibbon(modifier = modifier) {
+        UndoRedoButtons(formattingState, editable, onExecuteUno)
+
+        ToolbarSectionDivider()
+
+        FontFamilyAndSizeSelectors(
+            fontName = formattingState.fontName,
+            fontSizePt = formattingState.fontSizePt,
+            editable = editable,
+            customFontFamilies = customFontFamilies,
+            onExecuteUno = onExecuteUno,
+        )
+
+        ToolbarSectionDivider()
+
+        CharacterStyleToggles(formattingState, enabled = editable, onExecuteUno = onExecuteUno)
+        FontColorButton(formattingState.fontColorRgb, enabled = editable, onExecuteUno = onExecuteUno)
+        FormattingColorButton(
+            command = UnoCommand.CALC_BACKGROUND_COLOR,
+            icon = Icons.Outlined.FormatColorFill,
+            contentDescription = stringResource(R.string.suite_calc_cell_background),
+            noColorLabel = stringResource(R.string.suite_fmt_color_none),
+            swatches = ColorPalettes.BACKGROUND,
+            currentRgb = formattingState.cellBackgroundRgb,
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+        )
+
+        ToolbarSectionDivider()
+
+        AlignmentToggles(formattingState.alignment, enabled = editable, onExecuteUno = onExecuteUno)
+
+        ToolbarSectionDivider()
+
+        CommandChip(
+            command = UnoCommand.CALC_NUMBER_FORMAT_CURRENCY,
+            label = "₩",
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+            description = stringResource(R.string.suite_calc_num_currency_desc),
+        )
+        CommandChip(
+            command = UnoCommand.CALC_NUMBER_FORMAT_PERCENT,
+            label = "%",
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+            description = stringResource(R.string.suite_calc_num_percent_desc),
+        )
+        CommandChip(
+            command = UnoCommand.CALC_NUMBER_FORMAT_DATE,
+            label = stringResource(R.string.suite_calc_num_date_short),
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+        )
+        CommandChip(
+            command = UnoCommand.CALC_NUMBER_FORMAT_INC_DECIMALS,
+            label = ".0+",
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+            description = stringResource(R.string.suite_calc_num_more_decimals_desc),
+        )
+        CommandChip(
+            command = UnoCommand.CALC_NUMBER_FORMAT_DEC_DECIMALS,
+            label = ".0-",
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+            description = stringResource(R.string.suite_calc_num_fewer_decimals_desc),
+        )
+
+        IconButton(
+            onClick = { onExecuteUno(UnoCommand.CALC_WRAP_TEXT, emptyMap()) },
+            enabled = editable,
         ) {
-            IconButton(
-                onClick = { onExecuteUno(UnoCommand.UNDO, emptyMap()) },
-                enabled = editable && formattingState.canUndo,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = stringResource(R.string.suite_fmt_undo))
-            }
-            IconButton(
-                onClick = { onExecuteUno(UnoCommand.REDO, emptyMap()) },
-                enabled = editable && formattingState.canRedo,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = stringResource(R.string.suite_fmt_redo))
-            }
+            Icon(Icons.AutoMirrored.Outlined.WrapText, contentDescription = stringResource(R.string.suite_calc_wrap_text))
+        }
+        IconButton(
+            onClick = { onExecuteUno(UnoCommand.CALC_TOGGLE_MERGE_CELLS, emptyMap()) },
+            enabled = editable,
+        ) {
+            Icon(Icons.Outlined.GridOn, contentDescription = stringResource(R.string.suite_calc_merge_cells))
+        }
 
-            ToolbarSectionDivider()
-
-            FontFamilyAndSizeSelectors(
-                fontName = formattingState.fontName,
-                fontSizePt = formattingState.fontSizePt,
-                editable = editable,
-                customFontFamilies = customFontFamilies,
-                onExecuteUno = onExecuteUno,
-            )
-
-            ToolbarSectionDivider()
-
-            FormattingToggleButton(
-                checked = formattingState.isBold,
-                enabled = editable,
-                icon = Icons.Outlined.FormatBold,
-                contentDescription = stringResource(R.string.suite_fmt_bold),
-                onToggle = { onExecuteUno(UnoCommand.BOLD, emptyMap()) },
-            )
-            FormattingToggleButton(
-                checked = formattingState.isItalic,
-                enabled = editable,
-                icon = Icons.Outlined.FormatItalic,
-                contentDescription = stringResource(R.string.suite_fmt_italic),
-                onToggle = { onExecuteUno(UnoCommand.ITALIC, emptyMap()) },
-            )
-            FormattingToggleButton(
-                checked = formattingState.isUnderline,
-                enabled = editable,
-                icon = Icons.Outlined.FormatUnderlined,
-                contentDescription = stringResource(R.string.suite_fmt_underline),
-                onToggle = { onExecuteUno(UnoCommand.UNDERLINE, emptyMap()) },
-            )
-            FormattingToggleButton(
-                checked = formattingState.isStrikeout,
-                enabled = editable,
-                icon = Icons.Outlined.FormatStrikethrough,
-                contentDescription = stringResource(R.string.suite_fmt_strikeout),
-                onToggle = { onExecuteUno(UnoCommand.STRIKEOUT, emptyMap()) },
-            )
-            FormattingColorButton(
-                command = UnoCommand.CHAR_COLOR,
-                icon = Icons.Outlined.FormatColorText,
-                contentDescription = stringResource(R.string.suite_fmt_font_color),
-                noColorLabel = stringResource(R.string.suite_fmt_font_color_auto),
-                swatches = ColorPalettes.TEXT,
-                currentRgb = formattingState.fontColorRgb,
-                enabled = editable,
-                onExecuteUno = onExecuteUno,
-            )
-            FormattingColorButton(
-                command = UnoCommand.CALC_BACKGROUND_COLOR,
-                icon = Icons.Outlined.FormatColorFill,
-                contentDescription = stringResource(R.string.suite_calc_cell_background),
-                noColorLabel = stringResource(R.string.suite_fmt_color_none),
-                swatches = ColorPalettes.BACKGROUND,
-                currentRgb = formattingState.cellBackgroundRgb,
-                enabled = editable,
-                onExecuteUno = onExecuteUno,
-            )
-
-            ToolbarSectionDivider()
-
-            FormattingToggleButton(
-                checked = formattingState.alignment == TextAlignment.LEFT,
-                enabled = editable,
-                icon = Icons.AutoMirrored.Outlined.FormatAlignLeft,
-                contentDescription = stringResource(R.string.suite_fmt_align_left),
-                onToggle = { onExecuteUno(UnoCommand.LEFT_PARA, emptyMap()) },
-            )
-            FormattingToggleButton(
-                checked = formattingState.alignment == TextAlignment.CENTER,
-                enabled = editable,
-                icon = Icons.Outlined.FormatAlignCenter,
-                contentDescription = stringResource(R.string.suite_fmt_align_center),
-                onToggle = { onExecuteUno(UnoCommand.CENTER_PARA, emptyMap()) },
-            )
-            FormattingToggleButton(
-                checked = formattingState.alignment == TextAlignment.RIGHT,
-                enabled = editable,
-                icon = Icons.AutoMirrored.Outlined.FormatAlignRight,
-                contentDescription = stringResource(R.string.suite_fmt_align_right),
-                onToggle = { onExecuteUno(UnoCommand.RIGHT_PARA, emptyMap()) },
-            )
-
-            ToolbarSectionDivider()
-
-            AssistChip(
-                onClick = { onExecuteUno(UnoCommand.CALC_NUMBER_FORMAT_CURRENCY, emptyMap()) },
-                enabled = editable,
-                label = { Text("₩") },
-            )
-            AssistChip(
-                onClick = { onExecuteUno(UnoCommand.CALC_NUMBER_FORMAT_PERCENT, emptyMap()) },
-                enabled = editable,
-                label = { Text("%") },
-            )
-            AssistChip(
-                onClick = { onExecuteUno(UnoCommand.CALC_NUMBER_FORMAT_DATE, emptyMap()) },
-                enabled = editable,
-                label = { Text(stringResource(R.string.suite_calc_num_date_short)) },
-            )
-            AssistChip(
-                onClick = { onExecuteUno(UnoCommand.CALC_NUMBER_FORMAT_INC_DECIMALS, emptyMap()) },
-                enabled = editable,
-                label = { Text(".0+") },
-            )
-            AssistChip(
-                onClick = { onExecuteUno(UnoCommand.CALC_NUMBER_FORMAT_DEC_DECIMALS, emptyMap()) },
-                enabled = editable,
-                label = { Text(".0-") },
-            )
-
-            IconButton(
-                onClick = { onExecuteUno(UnoCommand.CALC_WRAP_TEXT, emptyMap()) },
-                enabled = editable,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.WrapText, contentDescription = stringResource(R.string.suite_calc_wrap_text))
-            }
-            IconButton(
-                onClick = { onExecuteUno(UnoCommand.CALC_TOGGLE_MERGE_CELLS, emptyMap()) },
-                enabled = editable,
-            ) {
-                Icon(Icons.Outlined.GridOn, contentDescription = stringResource(R.string.suite_calc_merge_cells))
-            }
-
-            Box {
+        ToolbarMenu(
+            anchor = { open ->
                 AssistChip(
-                    onClick = { rowsColsMenuOpen = true },
+                    onClick = open,
                     enabled = editable,
                     leadingIcon = { Icon(Icons.Outlined.TableRows, contentDescription = null) },
                     label = { Text(stringResource(R.string.suite_calc_rows_cols_btn)) },
                 )
-                DropdownMenu(
-                    expanded = rowsColsMenuOpen,
-                    onDismissRequest = { rowsColsMenuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_insert_row)) },
-                        onClick = {
-                            rowsColsMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_INSERT_ROWS_BEFORE, emptyMap())
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_delete_row)) },
-                        onClick = {
-                            rowsColsMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_DELETE_ROWS, emptyMap())
-                        },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_insert_col)) },
-                        onClick = {
-                            rowsColsMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_INSERT_COLUMNS_BEFORE, emptyMap())
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_delete_col)) },
-                        onClick = {
-                            rowsColsMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_DELETE_COLUMNS, emptyMap())
-                        },
-                    )
-                }
-            }
-
-            Box {
+            },
+            items = {
+                Item(R.string.suite_calc_insert_row) { onExecuteUno(UnoCommand.CALC_INSERT_ROWS_BEFORE, emptyMap()) }
+                Item(R.string.suite_calc_delete_row) { onExecuteUno(UnoCommand.CALC_DELETE_ROWS, emptyMap()) }
+                HorizontalDivider()
+                Item(R.string.suite_calc_insert_col) { onExecuteUno(UnoCommand.CALC_INSERT_COLUMNS_BEFORE, emptyMap()) }
+                Item(R.string.suite_calc_delete_col) { onExecuteUno(UnoCommand.CALC_DELETE_COLUMNS, emptyMap()) }
+            },
+        )
+        ToolbarMenu(
+            anchor = { open ->
                 FilterChip(
                     selected = calcState.isAutoFilterActive,
-                    onClick = { sortFilterMenuOpen = true },
-                    enabled = !isReadOnly,
+                    onClick = open,
+                    enabled = editable,
                     leadingIcon = { Icon(Icons.Outlined.FilterList, contentDescription = null) },
                     label = { Text(stringResource(R.string.suite_calc_sort_filter_btn)) },
                 )
-                DropdownMenu(
-                    expanded = sortFilterMenuOpen,
-                    onDismissRequest = { sortFilterMenuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_sort_asc)) },
-                        onClick = {
-                            sortFilterMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_SORT_ASCENDING, emptyMap())
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_sort_desc)) },
-                        onClick = {
-                            sortFilterMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_SORT_DESCENDING, emptyMap())
-                        },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_autofilter_toggle)) },
-                        onClick = {
-                            sortFilterMenuOpen = false
-                            onExecuteUno(UnoCommand.CALC_AUTO_FILTER, emptyMap())
-                        },
-                    )
-                }
-            }
-
-            Box {
+            },
+            items = {
+                Item(R.string.suite_calc_sort_asc) { onExecuteUno(UnoCommand.CALC_SORT_ASCENDING, emptyMap()) }
+                Item(R.string.suite_calc_sort_desc) { onExecuteUno(UnoCommand.CALC_SORT_DESCENDING, emptyMap()) }
+                HorizontalDivider()
+                Item(R.string.suite_calc_autofilter_toggle) { onExecuteUno(UnoCommand.CALC_AUTO_FILTER, emptyMap()) }
+            },
+        )
+        ToolbarMenu(
+            anchor = { open ->
                 FilterChip(
                     selected = calcState.isFrozenPanes,
-                    onClick = { freezeMenuOpen = true },
+                    onClick = open,
                     leadingIcon = { Icon(Icons.Outlined.ViewColumn, contentDescription = null) },
                     label = { Text(stringResource(R.string.suite_calc_freeze_btn)) },
                 )
-                DropdownMenu(
-                    expanded = freezeMenuOpen,
-                    onDismissRequest = { freezeMenuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_freeze_cursor)) },
-                        onClick = {
-                            freezeMenuOpen = false
-                            onSelectFreezeMode(CalcFreezeMode.AT_CURSOR)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_freeze_first_row)) },
-                        onClick = {
-                            freezeMenuOpen = false
-                            onSelectFreezeMode(CalcFreezeMode.FIRST_ROW)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_freeze_first_col)) },
-                        onClick = {
-                            freezeMenuOpen = false
-                            onSelectFreezeMode(CalcFreezeMode.FIRST_COLUMN)
-                        },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.suite_calc_freeze_clear)) },
-                        enabled = calcState.isFrozenPanes,
-                        onClick = {
-                            freezeMenuOpen = false
-                            onSelectFreezeMode(CalcFreezeMode.UNFREEZE)
-                        },
-                    )
-                }
-            }
+            },
+            items = {
+                Item(R.string.suite_calc_freeze_cursor) { onSelectFreezeMode(CalcFreezeMode.AT_CURSOR) }
+                Item(R.string.suite_calc_freeze_first_row) { onSelectFreezeMode(CalcFreezeMode.FIRST_ROW) }
+                Item(R.string.suite_calc_freeze_first_col) { onSelectFreezeMode(CalcFreezeMode.FIRST_COLUMN) }
+                HorizontalDivider()
+                Item(R.string.suite_calc_freeze_clear, enabled = calcState.isFrozenPanes) { onSelectFreezeMode(CalcFreezeMode.UNFREEZE) }
+            },
+        )
 
-            AssistChip(
-                onClick = { onExecuteUno(UnoCommand.INSERT_OBJECT_CHART, emptyMap()) },
-                enabled = !isReadOnly,
-                leadingIcon = { Icon(Icons.Outlined.BarChart, contentDescription = null) },
-                label = { Text(stringResource(R.string.suite_calc_chart_insert)) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun Chart2InPlaceBar(
-    isReadOnly: Boolean,
-    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onExitChartEditing: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        tonalElevation = 2.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.BarChart,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
-            )
-            Text(
-                text = stringResource(R.string.suite_calc_chart_mode_badge),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-            )
-            // Chart type / data range / area dialogs have no bundled layout; edit in place, then exit.
-            TextButton(onClick = onExitChartEditing) {
-                Text(stringResource(R.string.suite_calc_chart_exit))
-            }
-        }
+        CommandChip(
+            command = UnoCommand.INSERT_OBJECT_CHART,
+            label = stringResource(R.string.suite_calc_chart_insert),
+            enabled = editable,
+            onExecuteUno = onExecuteUno,
+            leadingIcon = { Icon(Icons.Outlined.BarChart, contentDescription = null) },
+        )
     }
 }
 

@@ -23,7 +23,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.jsdialog.JsDialogSidebarHost
-import com.libreproject.core.model.CommentCommandSet
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
@@ -40,8 +39,10 @@ import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import com.libreproject.feature.suite.InsertTableDialog
 import com.libreproject.feature.suite.QuickStylePreset
+import com.libreproject.feature.suite.InspectorCommentsDeck
+import com.libreproject.feature.suite.InspectorCommonActions
+import com.libreproject.feature.suite.InspectorCommonState
 import com.libreproject.feature.suite.R
-import com.libreproject.feature.suite.SharedCommentsDeck
 import com.libreproject.feature.suite.SharedStylesDeck
 import com.libreproject.feature.suite.SharedTrackChangesDeck
 import com.libreproject.feature.suite.SuiteInspectorScaffold
@@ -66,70 +67,48 @@ private val WRITER_QUICK_STYLES = listOf(
  */
 @Composable
 fun WriterInspectorDecks(
-    activeDeck: InspectorDeckType,
-    session: DocumentSession,
-    zoomPercent: Int,
-    showZoomControls: Boolean,
-    activeSidebarJsDialog: JsDialogPayload?,
-    comments: List<DocumentComment>,
-    selectedCommentId: String?,
+    common: InspectorCommonState,
+    actions: InspectorCommonActions,
     trackChangesState: TrackChangesState,
-    onSelectDeck: (InspectorDeckType) -> Unit,
-    onZoomStep: (Int) -> Unit,
-    onSelectPart: (Int) -> Unit,
-    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
-    onJsDialogAction: (dialogId: String, widgetId: String, widgetType: String, action: String, data: String?) -> Unit,
-    onAddComment: (String) -> Unit,
-    onReplyComment: (parentId: String, text: String) -> Unit,
-    onResolveComment: (String) -> Unit,
-    onDeleteComment: (String) -> Unit,
     onRequestCompareDocument: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val session = common.session
     SuiteInspectorScaffold(
-        activeDeck = activeDeck,
-        onSelectDeck = onSelectDeck,
+        activeDeck = common.activeDeck,
+        onSelectDeck = actions.onSelectDeck,
         availableDecks = inspectorDecksFor(session.family),
         modifier = modifier,
     ) { deck ->
         when (deck) {
             InspectorDeckType.NAVIGATOR -> NavigatorDeck(
                 session = session,
-                zoomPercent = zoomPercent,
-                showZoomControls = showZoomControls,
-                onZoomStep = onZoomStep,
-                onSelectPart = onSelectPart,
-                onExecuteUno = onExecuteUno,
+                zoomPercent = common.zoomPercent,
+                showZoomControls = common.showZoomControls,
+                onZoomStep = actions.onZoomStep,
+                onSelectPart = actions.onSelectPart,
+                onExecuteUno = actions.onExecuteUno,
             )
             InspectorDeckType.PROPERTIES -> PropertiesDeck(
                 isReadOnly = session.isReadOnly,
-                activeSidebarJsDialog = activeSidebarJsDialog,
-                onExecuteUno = onExecuteUno,
-                onJsDialogAction = onJsDialogAction,
+                activeSidebarJsDialog = common.activeSidebarJsDialog,
+                onExecuteUno = actions.onExecuteUno,
+                onJsDialogAction = actions.onJsDialogAction,
             )
             InspectorDeckType.STYLES -> SharedStylesDeck(
                 isReadOnly = session.isReadOnly,
-                activeSidebarJsDialog = activeSidebarJsDialog,
-                onExecuteUno = onExecuteUno,
-                onJsDialogAction = onJsDialogAction,
+                activeSidebarJsDialog = common.activeSidebarJsDialog,
+                onExecuteUno = actions.onExecuteUno,
+                onJsDialogAction = actions.onJsDialogAction,
                 quickStyles = WRITER_QUICK_STYLES,
                 quickStylesHeaderRes = R.string.suite_writer_quick_styles_header,
                 styleFamilyName = "ParagraphStyles",
             )
-            InspectorDeckType.COMMENTS -> SharedCommentsDeck(
-                isReadOnly = session.isReadOnly,
-                commands = CommentCommandSet.forFamily(session.family),
-                comments = comments,
-                selectedCommentId = selectedCommentId,
-                onAddComment = onAddComment,
-                onReplyComment = onReplyComment,
-                onResolveComment = onResolveComment,
-                onDeleteComment = onDeleteComment,
-            )
+            InspectorDeckType.COMMENTS -> InspectorCommentsDeck(common, actions)
             InspectorDeckType.TRACK_CHANGES -> SharedTrackChangesDeck(
                 isReadOnly = session.isReadOnly,
                 state = trackChangesState,
-                onExecuteUno = onExecuteUno,
+                onExecuteUno = actions.onExecuteUno,
                 onRequestCompareDocument = onRequestCompareDocument,
             )
         }
@@ -266,25 +245,15 @@ private fun WriterInspectorDecksPreview() {
     )
     LibreTheme {
         WriterInspectorDecks(
-            activeDeck = InspectorDeckType.TRACK_CHANGES,
-            session = sampleSession,
-            zoomPercent = 100,
-            showZoomControls = false,
-            activeSidebarJsDialog = null,
-            comments = listOf(
-                DocumentComment("c1", "Kim", "2026-12-03", "Review section 2"),
+            common = InspectorCommonState(
+                activeDeck = InspectorDeckType.TRACK_CHANGES,
+                session = sampleSession,
+                comments = listOf(
+                    DocumentComment("c1", "Kim", "2026-12-03", "Review section 2"),
+                ),
             ),
-            selectedCommentId = null,
+            actions = InspectorCommonActions.NONE,
             trackChangesState = TrackChangesState(isRecording = true, isShowingChanges = true),
-            onSelectDeck = {},
-            onZoomStep = {},
-            onSelectPart = {},
-            onExecuteUno = { _, _ -> },
-            onJsDialogAction = { _, _, _, _, _ -> },
-            onAddComment = {},
-            onReplyComment = { _, _ -> },
-            onResolveComment = {},
-            onDeleteComment = {},
             onRequestCompareDocument = {},
         )
     }

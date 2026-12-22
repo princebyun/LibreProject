@@ -1,28 +1,17 @@
 package com.libreproject.feature.suite
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
-import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.StarMathState
@@ -64,78 +53,36 @@ fun InPlaceOleContextualBar(
             )
         }
         EditingContext.EMBEDDED_CHART -> {
-            Surface(
-                modifier = modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                tonalElevation = 2.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BarChart,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    Text(
-                        text = stringResource(R.string.suite_calc_chart_mode_badge),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    // Chart type / data range / area dialogs have no bundled layout: edit the chart in
-                    // place (select, drag, resize) and leave with the exit button.
-                    TextButton(onClick = onExitOleEditing) {
-                        Text(stringResource(R.string.suite_ole_exit_edit))
-                    }
-                }
-            }
+            ChartEditingBar(exitLabelRes = R.string.suite_ole_exit_edit, onExit = onExitOleEditing, modifier = modifier)
         }
         EditingContext.WRITER_TABLE -> {
-            Surface(
-                modifier = modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                tonalElevation = 2.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = LibreSpacing.sm, vertical = LibreSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.TableChart,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    Text(
-                        text = stringResource(R.string.suite_ole_table_badge),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    FilledTonalButton(
-                        onClick = { onExecuteUno(UnoCommand.WRITER_INSERT_ROWS_AFTER, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_ole_table_add_row)) }
-                    FilledTonalButton(
-                        onClick = { onExecuteUno(UnoCommand.WRITER_INSERT_COLUMNS_AFTER, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_ole_table_add_col)) }
-                    OutlinedButton(
-                        onClick = { onExecuteUno(UnoCommand.MERGE_CELLS, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_writer_tool_merge_cells)) }
-                    TextButton(
-                        onClick = { onExecuteUno(UnoCommand.WRITER_DELETE_TABLE, emptyMap()) },
-                        enabled = !isReadOnly,
-                    ) { Text(stringResource(R.string.suite_ole_table_delete)) }
-                }
+            ContextualToolbar(color = MaterialTheme.colorScheme.secondaryContainer, modifier = modifier) {
+                Icon(
+                    imageVector = Icons.Outlined.TableChart,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    text = stringResource(R.string.suite_ole_table_badge),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                FilledTonalButton(
+                    onClick = { onExecuteUno(UnoCommand.WRITER_INSERT_ROWS_AFTER, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_ole_table_add_row)) }
+                FilledTonalButton(
+                    onClick = { onExecuteUno(UnoCommand.WRITER_INSERT_COLUMNS_AFTER, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_ole_table_add_col)) }
+                OutlinedButton(
+                    onClick = { onExecuteUno(UnoCommand.MERGE_CELLS, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_writer_tool_merge_cells)) }
+                TextButton(
+                    onClick = { onExecuteUno(UnoCommand.WRITER_DELETE_TABLE, emptyMap()) },
+                    enabled = !isReadOnly,
+                ) { Text(stringResource(R.string.suite_ole_table_delete)) }
             }
         }
         else -> Unit

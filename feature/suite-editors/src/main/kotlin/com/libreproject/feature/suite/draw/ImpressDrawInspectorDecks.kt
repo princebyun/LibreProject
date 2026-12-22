@@ -33,25 +33,21 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
-import com.libreproject.core.model.CommentCommandSet
-import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
-import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.SlideViewMode
-import com.libreproject.core.model.UnoArgValue
-import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.InspectorCommentsDeck
+import com.libreproject.feature.suite.InspectorCommonActions
+import com.libreproject.feature.suite.InspectorCommonState
 import com.libreproject.feature.suite.R
-import com.libreproject.feature.suite.SharedCommentsDeck
-import com.libreproject.feature.suite.SharedStylesDeck
 import com.libreproject.feature.suite.SuiteInspectorScaffold
 import com.libreproject.feature.suite.inspectorEngineModeItem
 import com.libreproject.feature.suite.inspectorDecksFor
@@ -61,37 +57,24 @@ import com.libreproject.feature.suite.inspectorZoomSection
 
 /**
  * Multi-deck Inspector for Impress & Draw hosting Layers/Master view, Slide Transitions,
- * Custom Animations, Transform/Align/Group, OLE insertion, Styles, and Comments.
+ * Custom Animations, Transform/Align/Group, OLE insertion, and Comments.
  */
 @Composable
 fun ImpressDrawInspectorDecks(
-    activeDeck: InspectorDeckType,
-    session: DocumentSession,
+    common: InspectorCommonState,
+    actions: InspectorCommonActions,
     impressDrawState: ImpressDrawState,
-    zoomPercent: Int,
-    showZoomControls: Boolean,
-    activeSidebarJsDialog: JsDialogPayload?,
-    comments: List<DocumentComment>,
-    selectedCommentId: String?,
-    onSelectDeck: (InspectorDeckType) -> Unit,
-    onZoomStep: (Int) -> Unit,
-    onSelectPart: (Int) -> Unit,
-    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onToggleMasterView: () -> Unit,
     onAddDrawLayer: (String) -> Unit,
     onSelectDrawLayer: (Int) -> Unit,
     onToggleDrawLayerVisibility: (Int) -> Unit,
     onDeleteDrawLayer: (Int) -> Unit,
-    onJsDialogAction: (dialogId: String, widgetId: String, widgetType: String, action: String, data: String?) -> Unit,
-    onAddComment: (String) -> Unit,
-    onReplyComment: (parentId: String, text: String) -> Unit,
-    onResolveComment: (String) -> Unit,
-    onDeleteComment: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val session = common.session
     SuiteInspectorScaffold(
-        activeDeck = activeDeck,
-        onSelectDeck = onSelectDeck,
+        activeDeck = common.activeDeck,
+        onSelectDeck = actions.onSelectDeck,
         availableDecks = inspectorDecksFor(session.family),
         modifier = modifier,
     ) { deck ->
@@ -99,39 +82,28 @@ fun ImpressDrawInspectorDecks(
             InspectorDeckType.NAVIGATOR -> ImpressDrawNavigatorDeck(
                 session = session,
                 state = impressDrawState,
-                zoomPercent = zoomPercent,
-                showZoomControls = showZoomControls,
-                onZoomStep = onZoomStep,
-                onSelectPart = onSelectPart,
+                zoomPercent = common.zoomPercent,
+                showZoomControls = common.showZoomControls,
+                onZoomStep = actions.onZoomStep,
+                onSelectPart = actions.onSelectPart,
                 onToggleMasterView = onToggleMasterView,
                 onAddDrawLayer = onAddDrawLayer,
                 onSelectDrawLayer = onSelectDrawLayer,
                 onToggleDrawLayerVisibility = onToggleDrawLayerVisibility,
                 onDeleteDrawLayer = onDeleteDrawLayer,
             )
-            InspectorDeckType.PROPERTIES, InspectorDeckType.TRACK_CHANGES -> ImpressDrawPropertiesDeck(
+            // Neither the styles nor the changes tab is offered here (inspectorDecksFor).
+            InspectorDeckType.PROPERTIES,
+            InspectorDeckType.STYLES,
+            InspectorDeckType.TRACK_CHANGES,
+            -> ImpressDrawPropertiesDeck(
                 family = session.family,
                 isReadOnly = session.isReadOnly,
-                activeSidebarJsDialog = activeSidebarJsDialog,
-                onExecuteUno = onExecuteUno,
-                onJsDialogAction = onJsDialogAction,
+                activeSidebarJsDialog = common.activeSidebarJsDialog,
+                onExecuteUno = actions.onExecuteUno,
+                onJsDialogAction = actions.onJsDialogAction,
             )
-            InspectorDeckType.STYLES -> SharedStylesDeck(
-                isReadOnly = session.isReadOnly,
-                activeSidebarJsDialog = activeSidebarJsDialog,
-                onExecuteUno = onExecuteUno,
-                onJsDialogAction = onJsDialogAction,
-            )
-            InspectorDeckType.COMMENTS -> SharedCommentsDeck(
-                isReadOnly = session.isReadOnly,
-                commands = CommentCommandSet.forFamily(session.family),
-                comments = comments,
-                selectedCommentId = selectedCommentId,
-                onAddComment = onAddComment,
-                onReplyComment = onReplyComment,
-                onResolveComment = onResolveComment,
-                onDeleteComment = onDeleteComment,
-            )
+            InspectorDeckType.COMMENTS -> InspectorCommentsDeck(common, actions)
         }
     }
 }
@@ -273,28 +245,14 @@ private fun ImpressDrawInspectorPreview() {
     )
     LibreTheme {
         ImpressDrawInspectorDecks(
-            activeDeck = InspectorDeckType.PROPERTIES,
-            session = sampleSession,
+            common = InspectorCommonState(activeDeck = InspectorDeckType.PROPERTIES, session = sampleSession),
+            actions = InspectorCommonActions.NONE,
             impressDrawState = ImpressDrawState(),
-            zoomPercent = 100,
-            showZoomControls = false,
-            activeSidebarJsDialog = null,
-            comments = emptyList(),
-            selectedCommentId = null,
-            onSelectDeck = {},
-            onZoomStep = {},
-            onSelectPart = {},
-            onExecuteUno = { _, _ -> },
             onToggleMasterView = {},
             onAddDrawLayer = {},
             onSelectDrawLayer = {},
             onToggleDrawLayerVisibility = {},
             onDeleteDrawLayer = {},
-            onJsDialogAction = { _, _, _, _, _ -> },
-            onAddComment = {},
-            onReplyComment = { _, _ -> },
-            onResolveComment = {},
-            onDeleteComment = {},
         )
     }
 }

@@ -386,4 +386,8 @@
     <string name="suite_calc_sheet_name_taken">같은 이름의 시트가 있습니다.</string>
     <string name="suite_calc_sheet_name_forbidden">시트 이름에는 [ ] * ? : / \\ 를 쓸 수 없고, 작은따옴표로 시작하거나 끝날 수 없습니다.</string>
     <string name="suite_comments_unknown_author">작성자 정보 없음</string>
+    <string name="suite_calc_num_currency_desc">통화 형식</string>
+    <string name="suite_calc_num_percent_desc">백분율 형식</string>
+    <string name="suite_calc_num_more_decimals_desc">소수 자릿수 늘리기</string>
+    <string name="suite_calc_num_fewer_decimals_desc">소수 자릿수 줄이기</string>
 </resources>
