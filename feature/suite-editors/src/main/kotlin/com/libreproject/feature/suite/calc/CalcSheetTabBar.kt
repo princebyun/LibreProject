@@ -75,6 +75,8 @@ fun CalcSheetTabBar(
     onUnprotectSheet: (Int) -> Unit,
     onDeleteSheet: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Sheet name to `#RRGGBB`. */
+    tabColors: Map<String, String> = emptyMap(),
     /** Sum and average of the selected cells, at the end of the bar. */
     selectionSummary: CalcSelectionSummary? = null,
 ) {
@@ -119,7 +121,7 @@ fun CalcSheetTabBar(
             ) {
                 items(parts, key = { "${it.index}_${it.hash}" }) { part ->
                     val isSelected = part.index == currentPartIndex
-                    val accentColor = part.tabColorHex?.let(::parseSheetHexColor)
+                    val accentColor = tabColors[part.name]?.let(::parseSheetHexColor)
                     val containerColor = if (isSelected) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
@@ -309,7 +311,7 @@ fun CalcSheetTabBar(
 
     colorTargetPart?.let { target ->
         SheetTabColorDialog(
-            currentColorHex = target.tabColorHex,
+            currentColorHex = tabColors[target.name],
             onSelectColor = { hex ->
                 colorTargetPart = null
                 onSetTabColor(target.index, hex)
@@ -437,8 +439,8 @@ private fun CalcSheetTabBarPreview() {
     LibreTheme {
         CalcSheetTabBar(
             parts = listOf(
-                DocumentPart(0, "Summary", "h0", tabColorHex = "#1976D2"),
-                DocumentPart(1, "Q1_Sales", "h1", isProtected = true, tabColorHex = "#388E3C"),
+                DocumentPart(0, "Summary", "h0"),
+                DocumentPart(1, "Q1_Sales", "h1", isProtected = true),
                 DocumentPart(2, "Pivot_Report", "h2"),
             ),
             currentPartIndex = 0,
@@ -451,6 +453,7 @@ private fun CalcSheetTabBarPreview() {
             onSetTabColor = { _, _ -> },
             onUnprotectSheet = {},
             onDeleteSheet = {},
+            tabColors = mapOf("Summary" to "#1976D2", "Q1_Sales" to "#388E3C"),
         )
     }
 }

@@ -140,6 +140,9 @@ fun EditorRoute(
             EditorSideEffect.ShowSignedToast -> {
                 show(context.getString(R.string.editor_signed_notice))
             }
+            EditorSideEffect.ShowSignatureLossNotice -> {
+                show(context.getString(R.string.editor_signature_loss_notice))
+            }
             is EditorSideEffect.ShowSavedAsToast -> {
                 show(context.getString(R.string.editor_saved_as_notice, effect.format.extension.uppercase()))
             }
@@ -173,7 +176,7 @@ fun EditorRoute(
             }
             is EditorSideEffect.ShowError -> {
                 val message = context.getString(effect.messageRes)
-                val detail = effect.detail?.takeIf { it.isNotBlank() }
+                val detail = effect.detailRes?.let(context::getString) ?: effect.detail?.takeIf { it.isNotBlank() }
                 show(
                     if (detail == null) message else context.getString(R.string.editor_error_with_detail, message, detail),
                 )
@@ -247,10 +250,14 @@ fun EditorRoute(
                 session.family.name,
             )
             val canvasA11yState = if (session.family == DocumentFamily.CALC) {
+                val cellText = remember(uiState.calcState.engineFormulaText) {
+                    spokenCellText(uiState.calcState.engineFormulaText)
+                } ?: stringResource(R.string.editor_canvas_a11y_empty_cell)
                 stringResource(
                     R.string.editor_canvas_a11y_state_calc,
                     currentPartName,
                     uiState.calcState.activeAddressLabel,
+                    cellText,
                     uiState.zoomPercent,
                 )
             } else {

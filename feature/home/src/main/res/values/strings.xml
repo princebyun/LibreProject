@@ -52,7 +52,7 @@
     <string name="home_templates_import">템플릿 가져오기</string>
     <string name="home_templates_builtin_badge">기본 제공</string>
     <string name="home_fonts_title">커스텀 폰트 보관함 (.ttf · .otf · .ttc)</string>
-    <string name="home_fonts_subtitle">등록된 폰트는 LibreOffice 네이티브 fontconfig 경로에 자동 마운트됩니다.</string>
+    <string name="home_fonts_subtitle">등록하거나 삭제한 글꼴은 앱을 완전히 종료했다가 다시 열면 문서에 적용됩니다.</string>
     <string name="home_fonts_import">폰트 파일 등록</string>
     <string name="home_fonts_empty">등록된 사용자 폰트가 없습니다.</string>
     <string name="home_cloud_title">WebDAV · Nextcloud 스토리지</string>

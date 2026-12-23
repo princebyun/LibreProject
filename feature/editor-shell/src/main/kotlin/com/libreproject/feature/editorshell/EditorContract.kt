@@ -322,8 +322,15 @@ sealed interface EditorSideEffect {
     data object ShowEditableCopyOpenedToast : EditorSideEffect
     data object ShowDroppedTextToast : EditorSideEffect
     data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
-    /** A localized error; [detail] is the technical cause (e.g. an exception message), if any. */
-    data class ShowError(@StringRes val messageRes: Int, val detail: String? = null) : EditorSideEffect
+    /** The first edit of a signed document: saving it drops the signature. */
+    data object ShowSignatureLossNotice : EditorSideEffect
+
+    /** A localized error; [detailRes] says why, or else [detail] is the technical cause, if any. */
+    data class ShowError(
+        @StringRes val messageRes: Int,
+        val detail: String? = null,
+        @StringRes val detailRes: Int? = null,
+    ) : EditorSideEffect
 
     /** A command that moves the cursor elsewhere was sent: scroll to where it ends up. */
     data object RevealCaret : EditorSideEffect

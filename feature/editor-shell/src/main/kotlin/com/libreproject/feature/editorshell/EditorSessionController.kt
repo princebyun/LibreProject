@@ -190,6 +190,7 @@ internal class EditorSessionController(
             sideEffects.trySend(EditorSideEffect.ShowRecoveryQuarantined(copy))
         }
         bindCallbackCollection(enrichedSession.sessionId)
+        persistence.readSheetTabColors(enrichedSession)
     }
 
     private fun startCallbackCollection() {

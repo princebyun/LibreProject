@@ -131,7 +131,6 @@ data class DocumentPart(
     val hash: String,
     val isVisible: Boolean = true,
     val isProtected: Boolean = false,
-    val tabColorHex: String? = null,
     /** Impress/Draw: the engine's page id, which [DocumentComment.pageId] refers to. */
     val pageId: String? = null,
 )
@@ -443,6 +442,8 @@ data class CalcSpreadsheetState(
     /** Sizes of the sheet on screen; `null` while the engine has not reported them (all default). */
     val sheetGeometry: CalcSheetGeometry? = null,
     val selectionSummary: CalcSelectionSummary? = null,
+    /** Sheet name to `#RRGGBB`, as of the last write of the working copy: the engine does not report them. */
+    val sheetTabColors: Map<String, String> = emptyMap(),
 ) {
     fun withFrozenPanes(columns: Int, rows: Int): CalcSpreadsheetState = copy(
         isFrozenPanes = columns > 0 || rows > 0,

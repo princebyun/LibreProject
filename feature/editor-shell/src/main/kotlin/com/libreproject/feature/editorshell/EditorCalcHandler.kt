@@ -17,6 +17,8 @@ internal class EditorCalcHandler(
     host: EditorHost,
     markModified: () -> Unit,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
+    /** The working copy is where the tab colors are read from. */
+    private val checkpointSoon: () -> Unit,
 ) : EditorDomainHandler(host, markModified) {
 
     private val typingTracker = CellTypingTracker()
@@ -93,7 +95,7 @@ internal class EditorCalcHandler(
                 editUnoOnPart(intent.fromIndex, EngineCommands.moveSheet(from = intent.fromIndex, to = intent.toIndex))
             }
             is EditorIntent.SetCalcSheetTabColor -> {
-                editUnoOnPart(intent.partIndex, EngineCommands.sheetTabColor(intent.colorHex))
+                if (editUnoOnPart(intent.partIndex, EngineCommands.sheetTabColor(intent.colorHex))) checkpointSoon()
             }
             is EditorIntent.UnprotectCalcSheet -> unprotectSheet(intent.partIndex)
             is EditorIntent.DeleteCalcSheet -> {

@@ -290,7 +290,7 @@ internal class EditorWriterHandler(
                     onCompared()
                 }
                 .onFailure { err ->
-                    emitError(R.string.editor_error_compare_stage, err.message)
+                    emitError(R.string.editor_error_compare_stage, err)
                 }
         }
     }

@@ -16,7 +16,7 @@ internal object SheetPasswordReader {
     fun read(file: File): Map<String, Boolean>? = runCatching {
         when (file.extension.lowercase()) {
             "ods", "ots" -> readOds(file)
-            "xlsx", "xlsm", "xltx", "xltm" -> readXlsx(file)
+            in XlsxSheets.EXTENSIONS -> readXlsx(file)
             else -> null
         }
     }.getOrNull()
@@ -32,27 +32,8 @@ internal object SheetPasswordReader {
         return sheets.takeIf { it.isNotEmpty() }
     }
 
-    private fun readXlsx(file: File): Map<String, Boolean>? {
-        val entries = BoundedZipReader.readFilteredEntries(file, ZipReadLimits.METADATA_LIMITS) { name ->
-            name == WORKBOOK || name == WORKBOOK_RELATIONS ||
-                (name.startsWith("xl/") && name.endsWith(".xml") && ("sheets/" in name))
-        }
-        val targets = HashMap<String, String>()
-        XmlText.forEachElement(entries[WORKBOOK_RELATIONS] ?: return null) { element, attributes ->
-            val id = attributes.byLocalName("Id")
-            val target = attributes.byLocalName("Target")
-            if (element == "Relationship" && id != null && target != null) {
-                targets[id] = if (target.startsWith("/")) target.removePrefix("/") else "xl/$target"
-            }
-        }
-        val partOfSheet = LinkedHashMap<String, String?>()
-        XmlText.forEachElement(entries[WORKBOOK] ?: return null) { element, attributes ->
-            val name = if (element == "sheet") attributes.byLocalName("name") else null
-            if (name != null) partOfSheet[name] = targets[attributes.byLocalName("id")]
-        }
-        if (partOfSheet.isEmpty()) return null
-        return partOfSheet.mapValues { (_, part) -> hasXlsxPassword(entries[part] ?: return null) }
-    }
+    private fun readXlsx(file: File): Map<String, Boolean>? =
+        XlsxSheets.read(file)?.mapValues { (_, sheetXml) -> hasXlsxPassword(sheetXml ?: return null) }
 
     private fun hasXlsxPassword(sheetXml: ByteArray): Boolean {
         var found = false
@@ -63,9 +44,6 @@ internal object SheetPasswordReader {
         }
         return found
     }
-
-    private const val WORKBOOK = "xl/workbook.xml"
-    private const val WORKBOOK_RELATIONS = "xl/_rels/workbook.xml.rels"
 
     /** The old 16-bit hash and the one Excel writes since 2013. */
     private val PASSWORD_ATTRIBUTES = listOf("password", "hashValue")

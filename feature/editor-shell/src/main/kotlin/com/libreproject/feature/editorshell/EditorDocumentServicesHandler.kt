@@ -68,7 +68,7 @@ internal class EditorDocumentServicesHandler(
         if (uiState.value.isPrinting) return
         uiState.update { it.copy(isPrinting = true) }
         scope.launchReporting(
-            onFailure = { emitError(R.string.editor_error_print, it.message) },
+            onFailure = { emitError(R.string.editor_error_print, it) },
             onFinally = { uiState.update { it.copy(isPrinting = false) } },
         ) {
             val pdfFile = workingCopyCoordinator.preparePrintablePdf(session).getOrThrow()
@@ -147,7 +147,7 @@ internal class EditorDocumentServicesHandler(
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
                 }
                 .onFailure { err ->
-                    emitError(R.string.editor_error_drop_image, err.message)
+                    emitError(R.string.editor_error_drop_image, err)
                 }
         }.invokeOnCompletion { releaseSource() }
     }
@@ -163,7 +163,7 @@ internal class EditorDocumentServicesHandler(
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))
                 }
                 .onFailure { err ->
-                    emitError(R.string.editor_error_drop_image, err.message)
+                    emitError(R.string.editor_error_drop_image, err)
                 }
         }
     }

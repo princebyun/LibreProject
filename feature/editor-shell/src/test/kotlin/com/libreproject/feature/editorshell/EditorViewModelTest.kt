@@ -796,7 +796,8 @@ class EditorViewModelTest {
             runCurrent()
             val firstError = awaitItem() as EditorSideEffect.ShowError
             assertEquals(R.string.editor_error_close_save, firstError.messageRes)
-            assertTrue(firstError.detail.orEmpty().contains("ENOSPC"))
+            assertEquals(R.string.editor_error_reason_no_space, firstError.detailRes)
+            assertNull(firstError.detail)
             assertNotNull(viewModel.uiState.value.session)
             assertTrue(viewModel.uiState.value.session!!.isModified)
             assertEquals(0, fakeLok.closeSessionCount)
@@ -1283,6 +1284,8 @@ class EditorViewModelTest {
             viewModel.onIntent(EditorIntent.MarkDocumentModified)
             viewModel.onIntent(EditorIntent.SaveToOrigin)
             runCurrent()
+            // This engine saves the document as it was loaded, signature included.
+            assertEquals(EditorSideEffect.ShowSignatureLossNotice, awaitItem())
             val conflictEffect = awaitItem() as EditorSideEffect.OpenConflictComparison
             assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
             assertTrue(conflictEffect.conflictCopyUri.raw.contains("contract_conflict_"))
@@ -2384,6 +2387,111 @@ class EditorViewModelTest {
             assertEquals(listOf(1), fakeLok.selectPartLog)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun signedDocument_keepsItsSignatureUntilAnEditIsSaved() = runTest(testDispatcher) {
+        fun writeOdt(file: File, text: String) = ZipOutputStream(file.outputStream()).use { zip ->
+            for ((name, content) in listOf(
+                "mimetype" to "application/vnd.oasis.opendocument.text",
+                "content.xml" to "<office:document-content><text:p>$text</text:p></office:document-content>",
+            )) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val docFile = tempFolder.newFile("signed.odt").also { writeOdt(it, "v1") }
+        var originModifiedMillis = 1_000L
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "saved by the engine") } }
+        val viewModel = newEditor(createCoordinator(docFile, fakeLok) { originModifiedMillis }, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        fun shownStates() = viewModel.uiState.value.let { listOf(it.securityState.signatureState, it.session?.signatureState) }
+        suspend fun stateInFile() = DocumentSecurityInspector(testDispatcher).inspectSecurity(docFile.absolutePath).signatureState
+        val signed = SignatureState.UNTRUSTED_CERT
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSignedToast, awaitItem())
+
+            // Nothing was edited: the engine, which would drop the signature, stays out of it.
+            val engineSaves = fakeLok.saveWorkingCopyCount
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(engineSaves, fakeLok.saveWorkingCopyCount)
+            assertEquals(signed, stateInFile())
+            assertEquals(listOf(signed, signed), shownStates())
+
+            // The first edit says what saving it costs; afterwards the state shown is the one in the file.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSignatureLossNotice, awaitItem())
+            expectNoEvents()
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(SignatureState.NONE, stateInFile())
+            assertEquals(listOf(SignatureState.NONE, SignatureState.NONE), shownStates())
+
+            // Overwriting someone else's version with the signed one keeps the signature too.
+            originModifiedMillis = 9_000L
+            writeOdt(docFile, "changed elsewhere")
+            viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+            runCurrent()
+            assertTrue(awaitItem() is EditorSideEffect.OpenConflictComparison)
+            viewModel.onIntent(EditorIntent.ResolveConflictKeepMine)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(signed, stateInFile())
+            assertEquals(listOf(signed, signed), shownStates())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun sheetTabColors_comeFromTheWorkingCopyAndOutliveTheEnginesPartList() = runTest(testDispatcher) {
+        fun colored(color: String) = "<style name=\"ta1\"><table-properties tab-color=\"$color\"/></style>" +
+            "<table:table table:name=\"Sales\" table:style-name=\"ta1\"/>"
+        val sheets = listOf(DocumentPart(0, "Sales", "p0"), DocumentPart(1, "Costs", "p1"))
+        val book = tempFolder.newFile("colored.ods").apply { writeOds(colored("#1976d2")) }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC, initialParts = sheets)
+        val viewModel = newEditor(book, fakeLok)
+        viewModel.open(book)
+        runCurrent()
+        fun shown() = viewModel.uiState.value.calcState.sheetTabColors
+        assertEquals(mapOf("Sales" to "#1976D2"), shown())
+
+        fakeLok.onSaveWorkingCopy = { File(it).writeOds(colored("#388e3c")) }
+        viewModel.onIntent(EditorIntent.SetCalcSheetTabColor(0, "#388E3C"))
+        runCurrent()
+        assertEquals("not before the engine did it", mapOf("Sales" to "#1976D2"), shown())
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals("well before the idle checkpoint", mapOf("Sales" to "#388E3C"), shown())
+
+        val session = viewModel.uiState.value.session!!
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.DocumentSizeOrPartsChanged(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                sizeTwips = TwipRect.A4_PAGE,
+                currentPart = 0,
+                parts = sheets.map { it.copy(hash = it.hash + "x") },
+            ),
+        )
+        runCurrent()
+        assertEquals(mapOf("Sales" to "#388E3C"), shown())
+
+        // A file that cannot tell changes nothing.
+        fakeLok.onSaveWorkingCopy = { File(it).writeText("unreadable") }
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        runCurrent()
+        assertEquals(mapOf("Sales" to "#388E3C"), shown())
     }
 
     private fun File.writeOds(tables: String) {

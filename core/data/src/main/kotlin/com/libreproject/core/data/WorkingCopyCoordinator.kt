@@ -394,11 +394,17 @@ class WorkingCopyCoordinator @Inject constructor(
      *
      * @return the origin's modification time after the write, to be used as the next conflict baseline.
      */
-    suspend fun saveToOrigin(session: DocumentSession): Result<Long> = withContext(ioDispatcher) {
+    suspend fun saveToOrigin(session: DocumentSession): Result<Long> = overwriteOrigin(session, letEngineSave = true)
+
+    /** [saveToOrigin] without letting the engine save first, see [writeWorkingCopyToOrigin]. */
+    suspend fun overwriteOriginWithWorkingCopy(session: DocumentSession): Result<Long> =
+        overwriteOrigin(session, letEngineSave = false)
+
+    private suspend fun overwriteOrigin(session: DocumentSession, letEngineSave: Boolean): Result<Long> = withContext(ioDispatcher) {
         suspendRunCatching {
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             withSessionLock(session.sessionId) {
-                sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                if (letEngineSave) sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                 originSync.writeOrigin(session)
                 sessionJournalDao.updateState(
                     sessionId = session.sessionId.value,
@@ -496,6 +502,7 @@ class WorkingCopyCoordinator @Inject constructor(
                     }
                     lokEngineGateway.closeSession(session.sessionId)
                     sealingStore.remove(session.sessionId.value)
+                    originSync.forgetSession(session)
                     auxiliaryExporter.cleanupSessionAuxiliaryFiles(session.sessionId)
                     liveSessionIds.remove(session.sessionId.value)
                     // Also for read-only sessions: a crash-recovered copy of a now read-only origin must survive.
@@ -611,6 +618,12 @@ class WorkingCopyCoordinator @Inject constructor(
     suspend fun readSheetPasswords(workingFilePath: String): Map<String, Boolean>? =
         withContext(ioDispatcher) {
             SheetPasswordReader.read(File(workingFilePath))
+        }
+
+    /** The tab color (`#RRGGBB`) of each sheet of the working copy that has one; `null` when unknown. */
+    suspend fun readSheetTabColors(workingFilePath: String): Map<String, String>? =
+        withContext(ioDispatcher) {
+            SheetTabColorReader.read(File(workingFilePath))
         }
 
     companion object {

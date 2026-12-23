@@ -74,6 +74,10 @@ internal class EditorHost(
     fun emitError(@StringRes messageRes: Int, detail: String? = null) {
         sideEffects.trySend(EditorSideEffect.ShowError(messageRes, detail))
     }
+
+    fun emitError(@StringRes messageRes: Int, failure: Throwable) {
+        sideEffects.trySend(errorFor(messageRes, failure))
+    }
 }
 
 /**
@@ -93,6 +97,10 @@ internal abstract class EditorDomainHandler(
 
     protected fun emitError(@StringRes messageRes: Int, detail: String? = null) {
         host.emitError(messageRes, detail)
+    }
+
+    protected fun emitError(@StringRes messageRes: Int, failure: Throwable) {
+        host.emitError(messageRes, failure)
     }
 
     /** The open session when it may be edited, otherwise `null`. */

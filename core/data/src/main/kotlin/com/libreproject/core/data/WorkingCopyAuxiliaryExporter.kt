@@ -14,7 +14,6 @@ import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Collections
 import java.util.UUID
@@ -51,7 +50,7 @@ internal class WorkingCopyAuxiliaryExporter(
         if (!hasPdfHeader) {
             if (!previewOnly) {
                 pdfFile.delete()
-                throw IOException("The engine did not produce a PDF for printing")
+                error("The engine did not produce a PDF for printing")
             }
             writeMinimalValidPdf(pdfFile, session.displayName, session.parts.map { it.name })
         }
@@ -82,7 +81,7 @@ internal class WorkingCopyAuxiliaryExporter(
             sealingStore.sealExportIfNeeded(session.sessionId, exportTemp, safeExt)
             // Never substitute the working copy: it has another format and may be sealed.
             if (!exportTemp.isFile || exportTemp.length() == 0L) {
-                throw IOException("The engine did not produce the exported file")
+                error("The engine did not produce the exported file")
             }
             originConnector.writeFromWorkingFile(exportTemp, targetUri).getOrThrow()
         } finally {
@@ -101,7 +100,7 @@ internal class WorkingCopyAuxiliaryExporter(
                 targetPath = target.absolutePath,
             ).getOrThrow()
         }
-        if (!target.isFile || target.length() == 0L) throw IOException("The engine did not produce the template")
+        if (!target.isFile || target.length() == 0L) error("The engine did not produce the template")
     }
 
     /** Through a copy the engine writes: it has no command that lists the headings. */
@@ -145,10 +144,10 @@ internal class WorkingCopyAuxiliaryExporter(
 
     private suspend fun exportPdf(session: DocumentSession, target: File, options: PdfExportOptions) {
         lokEngineGateway.exportPdf(session.sessionId, target.absolutePath, options).getOrThrow()
-        if (!target.isFile || target.length() == 0L) throw IOException("The engine did not produce a PDF")
+        if (!target.isFile || target.length() == 0L) error("The engine did not produce a PDF")
         if (options.password.isNotEmpty() && !isEncryptedPdf(target)) {
             target.delete()
-            throw IOException("The engine did not encrypt the PDF")
+            error("The engine did not encrypt the PDF")
         }
     }
 
