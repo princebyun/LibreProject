@@ -93,6 +93,7 @@
   2. `EditorViewModel.executeUno`는 정책에 걸리는 명령을 엔진에 보내지 않고 `ShowError(editor_error_dialog_unavailable)`로 사용자에게 알린다.
   3. `DefaultLokEngineGateway.postUnoCommand`가 최종적으로 무음 차단한다(어떤 호출 경로도 엔진에 도달하지 못함).
 - **회귀 방지**: `UnoCommandPolicyTest`, `UnoContractTest.everyCommandWithARuleExistsInTheEngine`(표의 오타 검사), `LibreMenuCatalogTest.noMenuItemSendsADialogTheBundledEngineCannotBuild`(전 패밀리 메뉴 검사), `NativeInsertCommandsTest.everyBuiltCommandPassesTheDialogPolicy`, `DefaultLokEngineGatewayTest`. 새 UNO 진입점을 추가할 때는 대화상자 여부와 문서 변경 여부를 확인해 `UnoCommandPolicy` 표에 반영해야 한다.
+- **키와 누름 (2026-12-23)**: 엔진 안의 단축키와 셀 단추도 번들에 없는 화면을 열 수 있고, 이때 앱이 종료될 수 있다(추정). UNO 명령이 아니어서 위 표로는 막히지 않으므로 `:core:document-canvas`가 막는다. 키는 `LokKeyMapping.opensUnbundledUi`와 `LokInputController`, 셀 단추는 `CalcCellButtons`가 맡는다.
 - **해제 조건**: 향후 `.ui` 전체(`soffice.cfg/*/ui`)를 포함한 엔진 빌드로 교체하면 JSDialog(`:core:jsdialog-compose`) 경로로 데스크톱 대화상자를 다시 열 수 있다. 그때 `UnoCommandPolicy` 표의 `dialog` 값을 비우고 위 진입점을 복원한다.
 
 ### 3.4 수식 문서(`.odf`)는 앱이 보관하고 엔진은 보여 주기만 한다 (ADR-06, 2026-12-22)

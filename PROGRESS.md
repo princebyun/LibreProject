@@ -7,7 +7,33 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-23 — 고도화 E 항목 전체 완료, Writer 길게 누르기 앱 종료 결함 수정 (Windows PC)**
+- **★ [현재 상태] 2026-12-23 — 남은 작업 전체 완료 (Windows PC)**
+  - **Calc 앱 종료 방지**: 엔진에는 번들에 없는 창을 여는 키와 단추가 있고, 그 창을 열면 앱이 종료될 수 있음(원본 코드로 확인, 실행은 안 함). 이제 앱이 먼저 막음.
+    - 셀을 선택한 채 Backspace를 누르면 내용만 지움(엔진에는 Delete를 보냄). 셀 안을 편집하는 중이면 글자 하나를 지움. **Calc에 Backspace를 그대로 보내지 말 것.**
+    - Shift+Esc, Ctrl+F2 같은 조합키 F2, Writer의 F2, Calc의 Alt+아래 화살표는 엔진에 보내지 않음(`LokKeyMapping.opensUnbundledUi`).
+    - 자동 필터 단추와 유효성 목록 단추 위를 누르면 같은 셀의 단추 옆을 누른 것으로 바꿈(`CalcCellButtons.pressPoint`). 단추만 있는 자리면 누르지 않음. **캔버스에서 Calc에 누름을 보내는 코드는 모두 이 함수를 거칠 것.**
+  - **Calc 키보드 (사용자 결정)**: 셀을 처음 누르면 선택만 하고, 선택된 셀을 다시 누르면 키보드가 열림. 이미 열린 키보드는 그대로 둠(`tapOpensKeyboard`).
+  - **저장 뒤 편집 유실 방지**: 엔진은 첫 편집 뒤로는 문서가 바뀌었다고 다시 알리지 않고, 앱의 저장도 그 상태를 풀지 않음. 그래서 저장한 뒤 마우스로 그림을 옮기는 것 같은 편집은 "저장됨"으로 남아 유실될 수 있었음.
+    - 이제 문서를 누르거나 끈 뒤, 그리고 저장하거나 뒤로 가기 전에 엔진의 실행 취소 목록을 저장할 때의 목록과 비교함(`EditorPersistence.recordUnreportedEdits`). **`.uno:ModifiedStatus`만 믿고 저장 여부를 판단하지 말 것.**
+  - **서명 유지**: 서명한 뒤 편집하지 않았으면 저장하거나 뒤로 가도 서명이 남음. 편집하면 서명이 사라진다고 한 번 알림. 편집이 있었는지 알 수 없으면 서명보다 편집 내용을 지킴.
+    - 서명이나 암호 저장에 실패하면 원본은 그대로 둠. 암호 저장에 실패한 작업 파일은 암호를 걸기 전 상태로 되돌림(`SessionSealingStore.withAppliedPassword`).
+  - **허위 충돌**: 파일 시각이 달라져도 내용이 앱이 마지막으로 쓴 것과 같으면 충돌로 보지 않음(`WorkingCopyOriginSync.holdsOurLastWrite`).
+  - **시트 탭 색**: 파일에 있던 탭 색을 표시함(`SheetTabColorReader`). `.ods`와 `.xlsx`(테마 색 포함)를 읽음. 바꾼 색은 약 1초 뒤 작업 파일에 저장되면 표시됨.
+  - **오류 문구**: 편집 화면의 오류에 내부 영어 문구 대신 알아볼 수 있는 이유를 표시함(`errorFor`).
+  - **접근성·미리보기**: Calc의 화면 설명에 현재 셀의 주소와 내용을 넣음. 그림·도형 크기를 조절하는 동안 바뀔 크기를 점선 테두리로 미리 보여 줌. 글꼴을 등록하거나 삭제하면 앱을 다시 열어야 적용된다고 안내함.
+  - **구조 정리**: D3, D11, D12, F5 완료. F10은 할 필요가 없다고 판단함.
+  - **한계**
+    - 단추 자리에 놓인 작은 도형은 눌러서 선택할 수 없음. 병합한 셀의 마지막 열이 필터 단추보다 좁으면(100%에서 약 21px 이하) 단추를 피하지 못함.
+    - 유효성 목록이 있는 셀을 선택하면 바로 오른쪽의 좁은 셀(100%에서 약 38px 이하)은 눌러도 선택되지 않을 수 있음. 다른 셀을 먼저 선택하면 됨.
+    - Impress·Draw에서 도형 글자를 편집하다 저장하고 도형에서 나가면, 바뀐 것이 없어도 "수정됨"으로 다시 표시되고 한 번 더 저장함(추정).
+    - 채우기 손잡이를 끌거나 피벗 표의 셀을 두 번 누르는 경로는 막지 못함(추정).
+    - 탭 색을 실행 취소하면 다음 자동 저장 때 반영됨. `.xls`, 번호로 지정된 옛 색, 다른 프로그램에서 암호를 건 `.ods`(추정)는 탭 색을 표시하지 않음.
+    - 원본 저장이 오래 멈춘 경우의 오류 이유는 영어로 나옴.
+  - **검증**: 전체 명령(네이티브 빌드, 측정 모듈 컴파일 포함) 성공, **92개 스위트 · 726건 / 실패 0**(+35건). 화면 모양과 조작감은 추정.
+  - **남은 작업**: 없음. TalkBack 문단 탐색만 보류 상태임(번들 엔진에서 되는지 확인되지 않음).
+  - **따로 정할 것**: 선언만 하고 쓰지 않는 의존성 6개를 지울지.
+
+- **[E12·E13 완료] 2026-12-23 — 고도화 E 항목 전체 완료, Writer 길게 누르기 앱 종료 결함 수정 (Windows PC)**
   - **길게 누르기 앱 종료 결함 수정**: Writer에서 필드(페이지 번호·날짜)나 각주를 누른 뒤 본문을 길게 누르면 엔진이 번들에 없는 대화상자를 열려다 앱이 종료될 수 있었음(원본 코드로 확인, 실행은 안 함). 이제 길게 누르면 커서만 옮긴 뒤(`setTextSelection`의 RESET) `.uno:SelectWord`로 단어를 고름.
     - **길게 누르기를 한 번 클릭으로 바꾸지 말 것.** 클릭은 문서 안 링크로 이동하거나 양식의 체크박스를 바꿈. 누른 곳에 단어가 없을 때(그림, 빈 줄)만 탭으로 처리함.
     - 그림이 선택돼 있거나 도형 글자를 편집 중이면 먼저 클릭해 빠져나온 뒤 단어를 고름. 선택된 그림·도형 위와 Impress·Draw는 전처럼 두 번 클릭을 보냄.
@@ -24,8 +50,6 @@
   - **작은 정리 (E13)**: 화면 밖의 검색·선택 강조를 그리지 않음. 앱이 읽지 않는 엔진 상태 알림은 도착하자마자 버림. Base의 `ORDER BY`는 값마다 숫자 변환을 한 번만 함(정렬 결과는 같음). 홈의 파일 크기를 알맞은 단위로 표시하고, 크기를 모르면 숨김.
     - **새로운 `.uno:` 상태를 읽으려면 `UnoCommand.REPORTED_STATES`에 추가할 것.** 빠지면 값이 도착하지 않음. `EditorLokEventReducerTest`가 양쪽이 같은지 확인함.
   - **검증**: 전체 명령(네이티브 빌드, 측정 모듈 컴파일 포함) 성공, **88개 스위트 · 691건 / 실패 0**. 화면 모양, 마우스 조작감, 속도 개선은 추정.
-  - **남은 작업**: 고도화 E 항목과 N3~N18은 모두 끝남. 발표 중 외부 화면 유지와 Calc 키보드는 사용자 결정 대기.
-  - **발견했지만 고치지 않은 기존 결함(추정)**: Calc에서 셀을 선택한 채 Backspace를 누르면 번들에 없는 대화상자를 열려고 함.
 
 - **[E11 완료] 2026-12-23 — 엔진 실패 원인 표시 (Windows PC)**
   - **엔진 실패 안내 (E11)**: 편집 엔진이 들어 있는데 시작하지 못하면 문서 위 안내에 그 사실과 앱을 다시 열어 보라는 말이 나옴. "이유 보기"를 누르면 실제 오류가 펼쳐지고, 길게 눌러 복사할 수 있음. 전에는 이 경우에도 "엔진이 포함되어 있지 않음"으로 잘못 나왔음.
@@ -173,7 +197,7 @@
   - **문구·접근성**: 홈 오류를 "문서 생성 실패"와 일반 오류로 나눔. 삭제 아이콘, 숫자 서식 기호, 슬라이드 체크박스에 설명을 붙이고 코드에 있던 문구를 `strings.xml`로 옮김.
   - **구조 정리**: F9(슬라이드쇼·슬라이드 목록 파일 분리), D8(`ToolbarParts.kt`, `SuiteToolbarSlots.kt`), D9(`InspectorCommon.kt`). 폰과 태블릿은 도구막대를 보여 주는 조건이 일부러 다르므로 조건은 각 화면(`EditorBottomChrome`, `EditorAdaptiveWorkspace`)에 남김. D12 중 `onUpdateLaser`·`laserPoint` 연쇄는 지우고, 폰 슬라이드 막대의 콜백 4개는 연결함.
   - **한계**
-    - 발표 중 홈으로 나가면 외부 화면은 지금처럼 켜진 채로 남음. 따로 결정된 내용이 없어 기존 동작을 유지함.
+    - 발표 중 홈으로 나가면 외부 화면은 켜진 채로 남음(2026-12-23 결정).
     - 함수 마법사는 여는 괄호까지만 넣고, 뒤에 있던 수식은 그대로 둠.
     - Impress·Draw·Calc에서는 선택한 글자의 서식을 유지한 채 링크를 걸 수 없음(엔진이 링크 필드로 바꿈).
   - **검증**: 전체 명령(네이티브 빌드 포함) 성공, **72개 스위트 · 551건 / 실패 0**(+16건). 화면 배치와 외부 화면 출력 결과는 추정.
@@ -202,7 +226,7 @@
   - **R11-1 숨김·보호 표시**: `getPartInfo`를 연결해 숨긴 슬라이드와 보호된 시트를 실제대로 보여 줌. 숨긴 슬라이드는 다시 표시할 수 있고 슬라이드쇼에서 빠짐.
     - **시트 보호는 "해제"만 됨.** 설정은 엔진이 번들에 없는 암호 대화상자를 항상 열어서 명령 표에서 막고(`UnoDialogUse.UNLESS_OFF`) 메뉴에서 뺌.
     - 암호가 걸린 시트도 해제할 수 없음. 해제 전에 작업 파일에서 암호 여부를 확인하고(`SheetPasswordReader`), 확인할 수 없으면(`.xls`, 비밀번호로 보호한 문서 등) 안내만 함.
-    - 엔진이 시트 탭 색은 알려 주지 않아 파일에 있던 탭 색은 여전히 표시되지 않음.
+    - 엔진이 시트 탭 색은 알려 주지 않아 파일에 있던 탭 색은 파일에서 직접 읽음(2026-12-23 추가, `SheetTabColorReader`).
   - **R11-2·3 댓글**: Writer 댓글 본문(HTML)을 글자로 바꿔 보여 줌. Calc는 셀 옆, Impress·Draw는 해당 슬라이드에만 핀을 표시함.
   - **R11-4 머리글 위치**: 실제 열 너비·행 높이를 구간 목록(`CalcSheetGeometry`)으로 받아 씀. 엔진이 열·행마다 픽셀 아래를 버리고 더하므로 앱도 같은 식으로 계산함(`CalcAxisLayoutIndex`). **twip을 그대로 더하는 방식으로 되돌리지 말 것.** 숨긴 열·행의 머리글은 건너뜀.
   - **R11-5 틀 고정**: 고정한 행·열이 실제로 제자리에 남음. 화면을 최대 4구획으로 나누고 화면↔문서 좌표 변환을 모두 `ViewportPanes.kt`에서 함. **캔버스에서 `scrollXPx`·`scrollYPx`로 좌표를 직접 계산하지 말고 `ViewportController`의 변환 함수를 쓸 것.**
@@ -241,7 +265,7 @@
   - **R10-11 창이 반복 호출되던 문제**: 시스템은 창을 처음 연 파일로 기억함. A를 B로 다른 이름 저장한 창이 있을 때 A를 열면 같은 창으로 되돌아오므로 `FLAG_ACTIVITY_MULTIPLE_TASK`로 새 창을 엶. A가 이미 다른 창에 있으면 그 창을 앞으로 가져옴. **이 플래그를 빼지 말 것.**
   - **R10-12 다른 창에서 열린 파일에 저장**: 다른 이름으로 저장, 내보내기, 편집용 사본, 홈의 "기기 폴더에 저장"에서 대상이 다른 창에 열려 있으면 쓰지 않고 안내함.
   - **R10-13 파일 선택 중 앱이 종료된 경우**: 파일 선택기 결과(`EditorIntent.PickerResult`)는 문서가 다시 열릴 때까지 기다렸다가 실행함. 비밀번호 입력도 기다림. 선택기를 새로 추가하면 결과 인텐트에 `PickerResult`를 붙일 것.
-  - **코드 이동 (F5 일부)**: `EditorRoute`의 파일 선택기를 `EditorDocumentPickers.kt`로 분리함. `EditorCanvasHost` 분리는 남음.
+  - **코드 이동 (F5 일부)**: `EditorRoute`의 파일 선택기를 `EditorDocumentPickers.kt`로 분리함. `EditorCanvasHost`는 2026-12-23에 분리함.
   - **한계**
     - 앱이 종료됐다가 다시 열린 뒤 넣는 그림은 원래 커서 위치가 아닌 문서 처음에 들어갈 수 있음(추정).
     - 같은 파일이라도 저장소 앱이 다른 주소로 알려 주면 "다른 창에 열려 있음"을 알아채지 못함. 이때는 기존 저장 충돌 검사가 막음(수정 시각을 알려 주는 저장소에서만).
@@ -888,10 +912,10 @@
   - ⑮ 관련: `ImpressSlideshowOverlay.kt`만 518줄(본체 Composable 하나가 389줄)로 목표(≤500)를 약간 초과.
   - ⑮ 범위 밖 500줄 초과 파일: `DocumentModels.kt`(714), ~~`LokInputConnection.kt`(630)~~ **✅ R4 3분할**, `ImpressSlideSorter.kt`(621), ~~`CalcHeadersOverlay.kt`(610)~~ **✅ R4 3분할**, ~~`WorkingCopyCoordinator.kt`(532)~~ **✅ R4 4협력자 분할** — 잔여 2개는 필요 시 후속 분할.
   - 메뉴 열림 상태(`showExportMenu`/`showMoreMenu`)는 `EditorTopBar` 내부로 옮겨져 슬라이드쇼 종료 후 닫힌 상태로 돌아옴(그 외 다이얼로그 상태는 기존처럼 유지).
-  - **⑭ 잔여 과제 유지**: WebDAV 백그라운드 업로드 ETag 미전달, `ShowError.detail` 영문 원문, 다크 모드 페이지 색, `values-en` 부재, 범위 밖 하드코딩 색·문자열.
+  - **⑭ 잔여 과제 유지**: WebDAV 백그라운드 업로드 ETag 미전달, ~~`ShowError.detail` 영문 원문~~(2026-12-23, 편집 화면만), 다크 모드 페이지 색, `values-en` 부재, 범위 밖 하드코딩 색·문자열.
   - **⑭ 관련 실기기 미검증**: `HiltWorkerFactory`로 `WebDavSyncWorker` 생성(on-demand WorkManager 초기화), 다크 모드에서 캔버스 데스크/플레이스홀더 색 전환.
   - **실기기 미검증 (묶음 1~3)**: Full LOK 전 경로(교정된 함수 테이블, 암호 콜백, stride/BGRA, 슬라이드쇼 `paintPartTile` 이미지, `user/fonts` 적재), 키보드 표시 시 캐럿 스크롤, 가로 폰 레이아웃, 외부 디스플레이 출력, Keystore 키 생성, SAF `ContentResolverWriteTarget`·스와이프 복구·`configChanges`·`intoExisting`, `setTextSelection`/`setGraphicSelection`·`restartInput` 후 조합.
-  - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, (b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, (e) 도형 핸들 드래그 중 리사이즈 미리보기 없음, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
+  - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, ~~(b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성~~ **✅ 2026-12-23**, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, ~~(e) 도형 핸들 드래그 중 리사이즈 미리보기 없음~~ **✅ 2026-12-23**, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
 - **다음 PC 첫 작업 지시서**
   - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **55개 스위트 · 393건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
@@ -1051,7 +1075,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 |---|---|---|---|---|---|
 | D1 ✅ | 높음 | **(완료 2026-12-22)** 테스트 fake: connector 12, RecentDocumentDao 5, SessionJournalDao 5, DataStore 4. DER 인증서 빌더 2. `EditorViewModelTest`의 준비 코드 50곳 이상 | `core:data` 테스트 공용 패키지 → `testFixtures`, `EditorFixture`. 테스트 약 -450줄 | 모든 수정의 준비 작업 | 시각 조작·고의 실패·호출 기록용 fake는 유지 |
 | D2 ✅ | 높음 | 다른 이름 저장 2종, 저장 완료 처리 **4곳**(`EditorPersistence.kt:182, 209, 261, 309`) | `exportThenSwitch`, `applyOriginSaved(snapshot, millis)` | R10-7, 닫기 실패를 무시하는 `:391, 423` | 서명 경로의 알림·상태 순서 |
-| D3 | 중간 | 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
+| D3 ✅ | 중간 | **(완료 2026-12-23)** 핸들러의 `postUnoCommand` 직접 호출 12곳, 슬라이드별 반복 3곳, 터치 클릭 2곳 | `EditorHandlerSupport`의 `suspend` 헬퍼, `postOnSelectedParts` | R10-3·6 | 삭제는 뒤에서부터, 한 장은 남김 |
 | D4 ✅ | 중간 | **(완료 2026-12-22)** 게이트웨이의 문서 크기 조회 5곳, 크기·파트 이벤트 생성 7곳 | `readDocumentSize`, 이벤트를 **돌려주는** `sizeOrPartsEvent` | R11-1·4 | `emitPartsChanged`로 모두 모으면 확대·스크롤 때마다 타일 전체를 다시 그림 |
 | D5 ✅ | 중간 | **(완료 2026-12-22)** ODF ZIP 쓰기 **5곳**, 항목 열거 6곳, 제한 읽기 2곳 | `OdfPackage.writeOdf`, `BoundedZipReader.listEntries` | F1 직후 | OOXML은 `mimetype` 항목이 없어야 함. `.odb`의 스트리밍 복사 유지 |
 | D6 ✅ | 중간 | **(완료 2026-12-22)** `.odb` 표 변환 2쌍, 속성 정규식 10곳, 폼·보고서 읽기 2벌 | `OdbSerialization.kt`, `OdbContentXml` | R12-15 | 전체 검색·태그 안 검색, 빈 값 허용 여부가 다름 |
@@ -1059,8 +1083,8 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | D8 ✅ | 중간 | **(완료 2026-12-22)** 도구막대: 실행 취소 3벌, 글자·정렬 토글 2벌, 띠 틀 7곳, 차트 바 2벌, 메뉴 항목. 폰·태블릿 연결 코드 2벌 | `ToolbarParts.kt`, `SuiteToolbarSlots.kt` | R13 접근성 앞 | 간격과 읽기 전용 표시 조건이 다름 |
 | D9 ✅ | 중간 | **(완료 2026-12-22)** Writer·Calc·Impress 인스펙터 덱의 같은 매개변수 16개, 댓글 분기 3벌 | `InspectorCommonState`/`InspectorCommonActions` 약 -100줄 | R13 | 묶음은 `remember`로 한 번만 생성 |
 | D10 ✅ | 중간 | **(완료 2026-12-22)** `AlertDialog` 17곳의 틀, Base 표 3벌 | `designsystem`의 `LibreFormDialog`(세로 스크롤 기본), `OdbGrid` | R13 대화상자 잘림·많은 행 그리기 | 암호·충돌 창은 유지. 스크롤 본문 안에 높이 제한 없는 `LazyColumn` 금지 |
-| D11 | 낮음 | `SafeOriginWriter`의 원자적 쓰기, `parseXml`·열 이름 변환, 색 파싱 4곳 | `AtomicFiles`, `XmlText`, `columnIndexToLabel`, `HexColor` | 해당 파일을 고칠 때 | 빈 원본 거부 유지. 서명 정규화 이스케이프와 "색 없음"(-1) 처리는 제외 |
-| D12 | 낮음 | 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, ~~`onUpdateLaser`와 `laserPoint` 연쇄~~(2026-12-22 삭제), `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, ~~`observeRecentDocuments`·`togglePinRecent`~~(2026-12-22 삭제) | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13에서 연결함(2026-12-22) |
+| D11 ✅ | 낮음 | **(완료 2026-12-23)** `SafeOriginWriter`의 원자적 쓰기, `parseXml`·열 이름 변환, 색 파싱 4곳 | `AtomicFiles`, `XmlText`, `columnIndexToLabel`, `HexColor` | 해당 파일을 고칠 때 | 빈 원본 거부 유지. 서명 정규화 이스케이프와 "색 없음"(-1) 처리는 제외 |
+| D12 ✅ | 낮음 | **(완료 2026-12-23, 의존성 6개는 따로 정함)** 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, ~~`onUpdateLaser`와 `laserPoint` 연쇄~~(2026-12-22 삭제), `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, ~~`observeRecentDocuments`·`togglePinRecent`~~(2026-12-22 삭제) | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13에서 연결함(2026-12-22) |
 
 #### 파일 분리
 
@@ -1072,12 +1096,12 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | F2 ✅ | 높음 | **(완료 2026-12-22)** `DocumentTiledSurface.kt`(926줄, 함수 하나가 618줄·매개변수 25개) | `DocumentTileCompositor`, `DocumentPointerGestures`, `TapHistory`. 포인터 처리 순서를 바꾸지 말 것 | R11-5·6 앞 |
 | F3 ✅ | 중간 | **(1차 완료 2026-12-22, `UnoCommand`·`ExportFormat`만)** `DocumentModels.kt`(892줄, 타입 52개) | 같은 패키지에서 `UnoCommand.kt`·`ExportFormat.kt` 먼저, 이후 Calc·발표·Base·보안 모델 | A1 앞 |
 | F4 ✅ | 중간 | `BaseStudioViewModel.kt`(724줄) | 계약, 순수 편집 함수, `BaseDraftCheckpointer`. `update` 람다 안에서 안내를 보내는 `:188`도 수정 | R10-8, R12-16과 함께 |
-| F5 | 중간 | `EditorRoute.kt`(468줄 함수) | ~~`EditorDocumentPickers`~~ ✅(2026-12-22), `EditorCanvasHost` | 캔버스 연결 코드를 고칠 때 |
+| F5 ✅ | 중간 | **(완료 2026-12-23)** `EditorRoute.kt`(468줄 함수) | ~~`EditorDocumentPickers`~~ ✅(2026-12-22), `EditorCanvasHost` | 캔버스 연결 코드를 고칠 때 |
 | F6 ✅ | 중간 | **(완료 2026-12-22)** `EditorPresentationHandler.kt`(421줄) | `EditorSlideshowHandler`, `EditorMathHandler` | R10-4, R11-8 앞 |
 | F7 ✅ | 중간 | **(완료 2026-12-22)** `DefaultLokEngineGateway.kt`(883줄) | 파일은 유지. `loadDocument`(142줄)를 둘로 나누고 이벤트 순번 처리만 `LokEventStream`으로 이동 | R11-1·4 앞 |
 | F8 ✅ | 중간 | **(완료 2026-12-22)** `OdbSqlEngine.kt`(775줄) | 따옴표 스캐너 5개를 토크나이저 하나로 통합. 전체 재작성은 하지 않음 | R12-11과 함께 |
 | F9 ✅ | 중간 | **(완료 2026-12-22)** `ImpressSlideshowOverlay.kt`(504줄 함수), `ImpressSlideSorter.kt`(820줄) | 창 효과·외부 화면·조작부 / 폰 막대·썸네일 카드 | R13 슬라이드 항목과 함께 |
-| F10 | 낮음 | `HomeScreen.kt`, `SelectionOverlayCanvas.kt`, Calc 도구막대·시트 탭 | 해당 화면을 고칠 때만 | N3, R13 |
+| F10 | 낮음 | **(2026-12-23 판단: 할 필요 없음)** `HomeScreen.kt`, `SelectionOverlayCanvas.kt`, Calc 도구막대·시트 탭 | 해당 화면을 고칠 때만 | N3, R13 |
 
 **그대로 둘 파일**: `lok_bridge_jni.cpp`(공통 틀이 있고 네이티브 테스트가 없음), `NativeLokBridge`, `EditorViewModel`과 나머지 핸들러, `WorkingCopyCoordinator`(A5만 적용), `ViewportController`, `TileRenderScheduler`, `LokInputController`, `SelectionHandleGeometry`, `CalcHeaderGeometry`, `LokSelectionCallbackParser`, `EditorScreen`, `EditorAdaptiveWorkspace`, JSDialog 관련 파일(현재 도달하지 않음).
 
@@ -1132,7 +1156,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | N16 ✅ | **(완료 2026-12-23)** **템플릿으로 저장, Markdown 내보내기** | 작음 | 지원: `ott`·`ots`·`otp`, `md`(Writer만) | 비밀번호가 걸린 문서는 템플릿으로 저장하지 않음 | R12-12 |
 | N17 ✅ | **(완료 2026-12-23)** **WebDAV 폴더 열기·내려받기, 양방향 동기화** | 큼 | 불필요 | 둘 다 바뀌면 충돌 사본. 서버의 새 내용은 열거나 동기화를 누를 때 받음 | R12-5~9 |
 | N18 ✅ | **(완료 2026-12-23)** **DOCX 콘텐츠 컨트롤 입력** | 중간 | Writer만 지원: 콜백 55, `sendContentControlEvent` | 드롭다운·콤보 상자·날짜. 그림 입력란은 제외 | N5 |
-| 보류 | TalkBack 문단 탐색 | 큼 | API는 있으나 번들에서 켜져 있는지 미확인 | R13 접근성 항목을 먼저 처리 | R13 |
+| 보류 | TalkBack 문단 탐색 | 큼 | API는 있으나 번들에서 켜져 있는지 미확인 | 2026-12-23에도 보류 유지. 대신 Calc 현재 셀의 내용을 화면 설명에 넣음 | R13 |
 
 **현재 구조로는 어려운 기능**
 
@@ -1170,8 +1194,9 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 ### 사용자 결정이 필요한 항목
 
-- Calc 셀을 한 번 눌렀을 때 키보드를 계속 띄울지. 현재는 과거 기록에 따른 의도된 동작임.
-- 발표 중 홈으로 나갔을 때 외부 화면을 유지할지. 정해질 때까지 현재처럼 유지함.
+- ~~Calc 셀을 한 번 눌렀을 때 키보드를 계속 띄울지~~ → 2026-12-23 결정: **첫 탭은 선택만 함**. 완료함.
+- ~~발표 중 홈으로 나갔을 때 외부 화면을 유지할지~~ → 2026-12-23 결정: **지금처럼 유지함**.
+- 선언만 하고 쓰지 않는 의존성 6개를 지울지.
 - ~~GitHub Actions로 main push마다 자동 검증을 돌릴지(E1)~~ → 2026-12-23 결정: **사용함**. E1로 추가함.
 - ~~매크로 화면을 어떻게 할지~~ → 2026-12-22 결정: **메뉴에서 제거(B안)**. R10-19로 완료함.
 - ~~성능 측정용 `androidx.benchmark`·`profileinstaller` 의존성을 추가할지(E5)~~ → 2026-12-23 결정: **추가함**. E5로 완료함.
