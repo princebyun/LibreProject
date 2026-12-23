@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.android.test) apply false
     alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.compose) apply false
@@ -51,6 +52,8 @@ tasks.register("verifyModuleDependencies") {
             ":core:data",
             ":core:lok-engine",
         ),
+        // Measures the installed app from outside; nothing may depend on it.
+        ":benchmark" to setOf(":core:common"),
     )
 
     doLast {
@@ -73,7 +76,7 @@ tasks.register("verifyModuleDependencies") {
                 "Architecture module boundary violations detected:\n" + violations.joinToString("\n"),
             )
         }
-        logger.lifecycle("All 12 module boundaries verified cleanly against ARCHITECTURE.md Section 4.3.")
+        logger.lifecycle("All 13 module boundaries verified cleanly against ARCHITECTURE.md Section 4.3.")
     }
 }
 

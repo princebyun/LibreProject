@@ -69,6 +69,28 @@ android {
                 "proguard-rules.pro",
             )
         }
+        // What :benchmark measures: the release build, installed next to the user's own app.
+        create("benchmark") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".benchmark"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            // A baseline profile is recorded with the names the source uses.
+            if (providers.gradleProperty("baselineProfile").orNull.toBoolean()) {
+                isMinifyEnabled = false
+                isShrinkResources = false
+            }
+        }
+    }
+
+    // The release scripts copy the engine into the source tree; measuring takes it from its cache.
+    val enginePrebuilt = providers.environmentVariable("LIBRE_LOK_PREBUILT_DIR").map(::File)
+        .getOrElse(File(System.getProperty("user.home"), ".libre-lok-prebuilt/26.2.7.3"))
+    if (enginePrebuilt.isDirectory) {
+        sourceSets.getByName("benchmark") {
+            jniLibs.srcDir(enginePrebuilt.resolve("jniLibs"))
+            assets.srcDir(enginePrebuilt.resolve("assets"))
+        }
     }
 }
 
@@ -92,6 +114,7 @@ dependencies {
     implementation(libs.androidx.window)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)
+    implementation(libs.androidx.profileinstaller)
 
     testImplementation(libs.junit)
 }

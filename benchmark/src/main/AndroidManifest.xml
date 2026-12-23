@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- Exported without a permission: the app is started by a shell command, which cannot grant
+             access to a single document. It only serves the generated test document. -->
+        <provider
+            android:name=".BenchmarkDocumentProvider"
+            android:authorities="com.libreproject.benchmark.documents"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+    </application>
+
+</manifest>

@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import android.content.Context
+import com.libreproject.core.common.LibreTrace
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -51,7 +52,9 @@ internal object LokRuntimeAssetUnpacker {
         if (unpackedInThisProcess) return true
         return synchronized(unpackLock) {
             // A package update restarts the process, so a success here stays valid for its lifetime.
-            unpackedInThisProcess || ensureUnpackedLocked(context).also { unpackedInThisProcess = it }
+            unpackedInThisProcess ||
+                LibreTrace.section(LibreTrace.ENGINE_UNPACK) { ensureUnpackedLocked(context) }
+                    .also { unpackedInThisProcess = it }
         }
     }
 

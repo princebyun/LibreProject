@@ -30,7 +30,7 @@ jobs:
           cache: gradle
 
       # LibreOffice 엔진 바이너리는 저장소에 없으며 이 검증에는 필요 없다.
-      - name: 모듈 경계, 단위 테스트, Hilt, 네이티브 빌드
+      - name: 모듈 경계, 단위 테스트, Hilt, 네이티브 빌드, 측정 모듈
         run: >
           ./gradlew
           verifyModuleDependencies
@@ -38,6 +38,7 @@ jobs:
           testDebugUnitTest
           :app:hiltJavaCompileDebug
           :core:lok-engine:externalNativeBuildDebug
+          :benchmark:compileBenchmarkKotlin
           --parallel --continue --console=plain
 
       - name: 실패한 테스트 보고서 보관

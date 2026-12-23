@@ -108,11 +108,12 @@
 
 ### 4.1 모듈 디렉토리 트리
 
-기능 응집도, C++/NDK 빌드 캐시 격리, 인플레이스 OLE 복합 편집 지원, 동적 에셋 분리 기준을 모두 만족하는 **12개 모듈(+ `build-logic`)** 구조입니다.
+기능 응집도, C++/NDK 빌드 캐시 격리, 인플레이스 OLE 복합 편집 지원, 동적 에셋 분리 기준을 모두 만족하는 **12개 모듈(+ `build-logic`, 성능 측정 전용 `benchmark`)** 구조입니다.
 
 ```text
 LibreProject/
 ├── build-logic/                  # Gradle Convention Plugins (Android Library, Compose, Hilt, NDK 16KB 정렬 공통화)
+├── benchmark/                    # Macrobenchmark 성능 측정 (배포되는 앱에 포함되지 않음)
 ├── app/                          # 앱 진입점, Hilt 루트 그래프, MainActivity & DocumentActivity 호스트, 글로벌 인텐트 라우팅
 ├── core/
 │   ├── model/                    # [Pure Kotlin] 도메인 값 객체(Twip, UnoCommand), 문서 메타데이터, 선택 영역·JSDialog 모델
@@ -148,6 +149,7 @@ LibreProject/
 | `:feature:suite-editors` | `com.android.library` | Writer/Calc/Impress/Draw/Math/Chart 전용 툴바, 수식 입력줄, 시트 탭, 슬라이드쇼·발표자 콘솔 | `:core:model`, `:core:common`, `:core:designsystem`, `:core:jsdialog-compose`, `:core:document-canvas`, `:core:data` |
 | `:feature:editor-shell` | `com.android.library` | 통합 문서 편집기 호스트, 상태 동기화 `EditorViewModel`, 공통 패널(주석/변경추적/탐색기), 뒤로가기 제어 | `:feature:suite-editors`, `:core:model`, `:core:common`, `:core:designsystem`, `:core:jsdialog-compose`, `:core:document-canvas`, `:core:data`, `:core:lok-engine` |
 | `:feature:base-studio` | `com.android.library` *(또는 Dynamic Feature)* | `.odb` 데이터베이스 대시보드, 테이블/쿼리 디자이너, 폼/리포트 런타임 호스트 | `:feature:editor-shell`, `:core:model`, `:core:common`, `:core:designsystem`, `:core:jsdialog-compose`, `:core:data`, `:core:lok-engine` |
+| `:benchmark` | `com.android.test` | 앱 시작·문서 열기·스크롤 측정. 설치된 앱을 밖에서 재며, 어떤 모듈도 이 모듈을 참조하지 않음 | `:core:common`(구간 이름만) |
 
 ### 4.3 의존성 방향 그래프 및 참조 금지 규칙
 

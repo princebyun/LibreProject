@@ -66,6 +66,7 @@ LibreOffice는 OpenOffice.org 코드베이스에서 분기하여 The Document Fo
 ```text
 LibreProject/
 ├── build-logic/              # 6종 Gradle Convention Plugin (App, Library, Compose, Hilt, NDK, JVM)
+├── benchmark/                # 성능 측정 전용 (배포되는 앱에 포함되지 않음)
 ├── app/                      # 진입점, Hilt 루트, MainActivity(허브) & 멀티윈도우 DocumentActivity
 ├── core/
 │   ├── model/                # 순수 Kotlin JVM 도메인 모델 (Twip, DocumentSession, UnoCommand, JsDialog 등)

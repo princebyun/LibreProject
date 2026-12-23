@@ -3,6 +3,7 @@ package com.libreproject.core.lok
 import android.graphics.Bitmap
 import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.TwipConverter
+import com.libreproject.core.common.LibreTrace
 import com.libreproject.core.common.engineFileUrl
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.ContentControl
@@ -128,9 +129,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val author = userName.engineUserName()
         if (formula != null) formulaSessions.add(sessionId)
         return dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-            val runtimeMode = initializedMode ?: nativeBackend.initialize("", "").also {
-                initializedMode = it
-            }
+            val runtimeMode = initializedMode
+                ?: LibreTrace.section(LibreTrace.ENGINE_INIT) { nativeBackend.initialize("", "") }.also {
+                    initializedMode = it
+                }
 
             // In FULL_LIBREOFFICE_KIT mode, LibreOffice parses any supported format natively
             // (including encrypted files and legacy binary .doc/.xls/.ppt/.rtf that EmbeddedDocumentParser
@@ -149,23 +151,25 @@ internal class DefaultLokEngineGateway @Inject constructor(
             val delimitedText = detectedText.takeIf { runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT }
 
             val showsFormula = formula != null && runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT
-            val handle = if (formula != null && showsFormula) {
-                openFormulaView(sessionId, workingFilePath, formula)
-            } else {
-                nativeBackend.openDocument(
-                    sessionId = sessionId.value,
-                    filePath = workingFilePath,
-                    title = parsed?.title ?: displayName,
-                    familyOrdinal = inferredFamily.ordinal,
-                    widthTwips = fallbackSize.width.value,
-                    heightTwips = fallbackSize.height.value,
-                    partNames = partNames,
-                    partLineBlocks = partLineBlocks,
-                    password = password,
-                    readOnly = readOnly,
-                    loadOptions = delimitedText?.loadOptions(),
-                    renderOptions = LokJson.unoArgs(mapOf(".uno:Author" to UnoArgValue.Str(author))),
-                )
+            val handle = LibreTrace.section(LibreTrace.DOCUMENT_OPEN) {
+                if (formula != null && showsFormula) {
+                    openFormulaView(sessionId, workingFilePath, formula)
+                } else {
+                    nativeBackend.openDocument(
+                        sessionId = sessionId.value,
+                        filePath = workingFilePath,
+                        title = parsed?.title ?: displayName,
+                        familyOrdinal = inferredFamily.ordinal,
+                        widthTwips = fallbackSize.width.value,
+                        heightTwips = fallbackSize.height.value,
+                        partNames = partNames,
+                        partLineBlocks = partLineBlocks,
+                        password = password,
+                        readOnly = readOnly,
+                        loadOptions = delimitedText?.loadOptions(),
+                        renderOptions = LokJson.unoArgs(mapOf(".uno:Author" to UnoArgValue.Str(author))),
+                    )
+                }
             }
             when (handle) {
                 LokOpenResult.PASSWORD_REQUIRED, LokOpenResult.PASSWORD_TO_MODIFY_REQUIRED ->
@@ -183,24 +187,26 @@ internal class DefaultLokEngineGateway @Inject constructor(
             // From here on the document is loaded: any failure must close it, or it stays open
             // in the engine with nobody holding its handle.
             try {
-                registerLoadedDocument(
-                    LoadedDocument(
-                        sessionId = sessionId,
-                        handle = handle,
-                        runtimeMode = runtimeMode,
-                        inferredFamily = inferredFamily,
-                        fallbackSize = fallbackSize,
-                        previewParts = parsed?.parts?.map { it.part },
-                        delimitedText = delimitedText,
-                        formula = formula,
-                        showsFormula = showsFormula,
-                    ),
-                    workingFilePath = workingFilePath,
-                    displayName = displayName,
-                    mimeType = mimeType,
-                    originUriRaw = originUriRaw,
-                    readOnly = readOnly,
-                )
+                LibreTrace.section(LibreTrace.DOCUMENT_READ) {
+                    registerLoadedDocument(
+                        LoadedDocument(
+                            sessionId = sessionId,
+                            handle = handle,
+                            runtimeMode = runtimeMode,
+                            inferredFamily = inferredFamily,
+                            fallbackSize = fallbackSize,
+                            previewParts = parsed?.parts?.map { it.part },
+                            delimitedText = delimitedText,
+                            formula = formula,
+                            showsFormula = showsFormula,
+                        ),
+                        workingFilePath = workingFilePath,
+                        displayName = displayName,
+                        mimeType = mimeType,
+                        originUriRaw = originUriRaw,
+                        readOnly = readOnly,
+                    )
+                }
             } catch (failure: Throwable) {
                 sessions.remove(sessionId)
                 formulaSessions.remove(sessionId)
@@ -616,20 +622,25 @@ internal class DefaultLokEngineGateway @Inject constructor(
         } else {
             LokCommandPriority.P1_UI_COMMAND
         }
-        val rendered = dispatcher.execute(
-            priority = priority,
-            tileTag = LokCommandDispatcher.TileTaskTag(sessionId, key),
-        ) {
-            nativeBackend.paintTileToBitmap(
-                docHandle = record.docHandle,
-                partIndex = key.partIndex,
-                editMode = record.slideViewMode.engineMode,
-                tilePosXTwips = key.tileTwipRect.x.value,
-                tilePosYTwips = key.tileTwipRect.y.value,
-                tileWidthTwips = key.tileTwipRect.width.value,
-                tileHeightTwips = key.tileTwipRect.height.value,
-                bitmap = bitmap,
-            )
+        val waiting = if (isSpeculativePrefetch) LibreTrace.TILE_WAIT_PREFETCH else LibreTrace.TILE_WAIT_VISIBLE
+        val rendered = LibreTrace.asyncSection(waiting) {
+            dispatcher.execute(
+                priority = priority,
+                tileTag = LokCommandDispatcher.TileTaskTag(sessionId, key),
+            ) {
+                LibreTrace.section(LibreTrace.TILE_PAINT) {
+                    nativeBackend.paintTileToBitmap(
+                        docHandle = record.docHandle,
+                        partIndex = key.partIndex,
+                        editMode = record.slideViewMode.engineMode,
+                        tilePosXTwips = key.tileTwipRect.x.value,
+                        tilePosYTwips = key.tileTwipRect.y.value,
+                        tileWidthTwips = key.tileTwipRect.width.value,
+                        tileHeightTwips = key.tileTwipRect.height.value,
+                        bitmap = bitmap,
+                    )
+                }
+            }
         }
         check(rendered) { "Native bitmap tile rendering returned false for part=${key.partIndex}" }
     }
@@ -1144,7 +1155,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val ownText = record.delimitedText.takeIf { format.isBlank() }
         val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             // Named explicitly: the engine derives the format from the extension and does not know "tsv".
-            nativeBackend.saveAs(record.docHandle, target.path, if (ownText != null) "csv" else format, filterOptions)
+            LibreTrace.section(LibreTrace.DOCUMENT_SAVE) {
+                nativeBackend.saveAs(record.docHandle, target.path, if (ownText != null) "csv" else format, filterOptions)
+            }
         }
         if (saved && ownText != null && target.isFile) ownText.applyTo(target)
         return saved
