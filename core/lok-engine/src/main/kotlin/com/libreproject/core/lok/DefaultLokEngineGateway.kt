@@ -649,6 +649,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
         dispatcher.cancelPendingTiles(sessionId, keepZoomMilli, visibleBounds)
     }
 
+    override fun promoteTile(sessionId: SessionId, key: TileKey) {
+        dispatcher.promoteTile(LokCommandDispatcher.TileTaskTag(sessionId, key))
+    }
+
     override suspend fun postUnoCommand(
         sessionId: SessionId,
         viewId: ViewId,

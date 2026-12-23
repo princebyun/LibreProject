@@ -131,6 +131,48 @@ class LokCommandDispatcherTest {
     }
 
     @Test
+    fun promotedPrefetchTile_runsBeforeOtherTilesButAfterCommandsAndCanStillBeCancelled() = runBlocking {
+        val blockerStarted = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        fun tag(y: Long) = LokCommandDispatcher.TileTaskTag(
+            SessionId("s1"),
+            TileKey(ViewId(0), 0, zoomMilli = 1000, tileTwipRect = TwipRect(Twip(0), Twip(y), Twip(1000), Twip(1000))),
+        )
+        fun queue(name: String, priority: LokCommandPriority, tag: LokCommandDispatcher.TileTaskTag? = null) =
+            async(start = CoroutineStart.UNDISPATCHED) { dispatcher.execute(priority, tag) { order += name } }
+
+        val blocker = async(start = CoroutineStart.UNDISPATCHED) {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+                blockerStarted.countDown()
+                gate.await(2, TimeUnit.SECONDS)
+            }
+        }
+        assertTrue(blockerStarted.await(2, TimeUnit.SECONDS))
+        val jobs = listOf(
+            queue("prefetch 1", LokCommandPriority.P2_BACKGROUND, tag(1000)),
+            queue("prefetch 2", LokCommandPriority.P2_BACKGROUND, tag(2000)),
+            queue("visible", LokCommandPriority.P1_UI_COMMAND, tag(0)),
+            queue("command", LokCommandPriority.P0_REALTIME),
+        )
+        val abandoned = queue("abandoned", LokCommandPriority.P2_BACKGROUND, tag(3000))
+
+        assertTrue(dispatcher.promoteTile(tag(2000)))
+        assertFalse("Already promoted", dispatcher.promoteTile(tag(2000)))
+        assertFalse("Was never a prefetch", dispatcher.promoteTile(tag(0)))
+        assertFalse("Not requested", dispatcher.promoteTile(tag(9000)))
+        assertTrue(dispatcher.promoteTile(tag(3000)))
+        abandoned.cancel()
+        abandoned.join()
+        gate.countDown()
+        blocker.await()
+        jobs.awaitAll()
+
+        assertEquals(listOf("command", "prefetch 2", "visible", "prefetch 1"), order)
+        assertFalse("Nothing waits any more", dispatcher.promoteTile(tag(1000)))
+    }
+
+    @Test
     fun exceptionInCommand_doesNotBreakSubsequentExecutions() = runBlocking {
         val failed = runCatching {
             dispatcher.execute<Unit>(LokCommandPriority.P1_UI_COMMAND) {

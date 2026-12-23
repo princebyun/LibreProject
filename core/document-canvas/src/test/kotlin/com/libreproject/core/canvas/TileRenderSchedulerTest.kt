@@ -56,6 +56,7 @@ class TileRenderSchedulerTest {
     ) : TileRenderExecutor {
         val cache = LinkedHashSet<TileKey>()
         val requestedKeys = mutableListOf<TileKey>()
+        val promotedKeys = mutableListOf<TileKey>()
         var invalidatedCount = 0
 
         override fun hasCached(key: TileKey): Boolean = key in cache
@@ -81,6 +82,10 @@ class TileRenderSchedulerTest {
                 cache += key
             }
             return outcome
+        }
+
+        override fun promote(sessionId: SessionId, key: TileKey) {
+            promotedKeys += key
         }
     }
 
@@ -361,6 +366,60 @@ class TileRenderSchedulerTest {
             "Prefetch tile that entered viewport before completing must trigger redraw",
             visualChanges > afterVisibleCommits,
         )
+        scheduler.close()
+    }
+
+    @Test
+    fun waitingPrefetchTiles_arePromotedOnceWhenTheyComeOnScreen() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(30_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val gate = CompletableDeferred<Unit>()
+        val prefetched = mutableSetOf<TileKey>()
+        val executor = FakeTileRenderExecutor { key, isPrefetch, _ ->
+            if (isPrefetch) prefetched += key
+            gate.await()
+            TileRenderOutcome.COMMITTED
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+        )
+        fun dispatchFrame() {
+            scheduler.onViewportTransformed()
+            frames.runFrameIfScheduled()
+            runCurrent()
+        }
+        fun visibleKeys() = controller.computeTileGrid(session.primaryViewId, includePrefetchRing = false).map { it.key }.toSet()
+
+        scheduler.markDocumentConfigured(session)
+        dispatchFrame()
+        val visibleAtFirst = visibleKeys()
+        assertTrue(prefetched.isNotEmpty())
+        assertTrue("Nothing moved yet", executor.promotedKeys.isEmpty())
+
+        controller.panBy(deltaXPx = 0f, deltaYPx = -256f)
+        val cameOnScreen = visibleKeys().intersect(prefetched)
+        assertTrue(cameOnScreen.isNotEmpty())
+        val requestedBefore = executor.requestedKeys.toList()
+        dispatchFrame()
+        dispatchFrame()
+
+        assertEquals("Once each, and only what was prefetched", cameOnScreen, executor.promotedKeys.toSet())
+        assertEquals(cameOnScreen.size, executor.promotedKeys.size)
+        assertTrue(executor.promotedKeys.none { it in visibleAtFirst })
+        assertTrue("Not requested twice", executor.requestedKeys.drop(requestedBefore.size).none { it in requestedBefore })
+
+        gate.complete(Unit)
+        runCurrent()
         scheduler.close()
     }
 

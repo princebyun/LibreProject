@@ -232,6 +232,9 @@ interface LokEngineGateway {
     /** Drops queued tiles of another zoom and those outside every one of [visibleBounds]. */
     fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>)
 
+    /** The prefetch tile [key] came on screen: if it still waits, it is painted before other prefetch tiles. */
+    fun promoteTile(sessionId: SessionId, key: TileKey) {}
+
     suspend fun postUnoCommand(
         sessionId: SessionId,
         viewId: ViewId,

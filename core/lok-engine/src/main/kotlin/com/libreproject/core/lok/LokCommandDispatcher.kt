@@ -132,6 +132,19 @@ class LokCommandDispatcher @Inject constructor() {
         return cancelledCount
     }
 
+    /**
+     * Moves a prefetch tile that still waits up to the tiles on screen, ahead of those requested after
+     * it. `false` when it is not waiting any more, or not as a prefetch.
+     */
+    fun promoteTile(tag: TileTaskTag): Boolean {
+        val task = queue.firstOrNull { it.tileTag == tag && it.priority == LokCommandPriority.P2_BACKGROUND } ?: return false
+        // The queue sorts on insertion only: the priority may change just while the task is out of it.
+        if (!queue.remove(task)) return false
+        task.priority = LokCommandPriority.P1_UI_COMMAND
+        queue.offer(task)
+        return true
+    }
+
     fun pendingCount(): Int = queue.size
 
     fun shutdown() {
@@ -145,7 +158,7 @@ class LokCommandDispatcher @Inject constructor() {
     )
 
     private class QueuedTask<T>(
-        val priority: LokCommandPriority,
+        @Volatile var priority: LokCommandPriority,
         val sequence: Long,
         val tileTag: TileTaskTag?,
         val deferred: CompletableDeferred<T>,

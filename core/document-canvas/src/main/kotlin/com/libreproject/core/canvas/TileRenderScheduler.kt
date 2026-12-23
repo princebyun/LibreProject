@@ -41,6 +41,9 @@ internal interface TileRenderExecutor {
         isPrefetch: Boolean,
         canCommit: () -> Boolean,
     ): TileRenderOutcome
+
+    /** The tile [key], requested as a prefetch, is on screen now. */
+    fun promote(sessionId: SessionId, key: TileKey)
 }
 
 internal interface FrameDispatchScheduler {
@@ -105,6 +108,8 @@ internal class AndroidTileRenderExecutor(
         tileCache.putBitmap(key, bitmap)
         return TileRenderOutcome.COMMITTED
     }
+
+    override fun promote(sessionId: SessionId, key: TileKey) = lokEngineGateway.promoteTile(sessionId, key)
 }
 
 /**
@@ -127,7 +132,8 @@ internal class TileRenderScheduler(
     private val zoomSettleDelayMs: Long = DEFAULT_ZOOM_SETTLE_DELAY_MS,
     private val visibleAreaSyncDelayMs: Long = DEFAULT_VISIBLE_AREA_SYNC_DELAY_MS,
 ) {
-    private val inFlightKeys = ConcurrentHashMap.newKeySet<TileKey>()
+    /** The requested tiles, and whether each still waits as a prefetch. */
+    private val inFlightTiles = ConcurrentHashMap<TileKey, Boolean>()
     private val retryPendingKeys = ConcurrentHashMap.newKeySet<TileKey>()
     private val failedAttempts = ConcurrentHashMap<TileKey, Int>()
 
@@ -310,7 +316,7 @@ internal class TileRenderScheduler(
     /** Draw-phase query checking whether a missing visible tile should trigger a coalesced dispatch. */
     fun shouldRequestTile(key: TileKey): Boolean {
         if (!active || !documentConfigured) return false
-        if (key in inFlightKeys || key in retryPendingKeys) return false
+        if (inFlightTiles.containsKey(key) || key in retryPendingKeys) return false
         val attempts = failedAttempts[key] ?: 0
         return attempts <= maxRetries
     }
@@ -340,7 +346,7 @@ internal class TileRenderScheduler(
         visibleAreaSyncJob?.cancel()
         visibleAreaSyncJob = null
         frameScheduler.cancel()
-        inFlightKeys.clear()
+        inFlightTiles.clear()
         retryPendingKeys.clear()
         failedAttempts.clear()
     }
@@ -356,8 +362,12 @@ internal class TileRenderScheduler(
         for (placement in placements) {
             val key = placement.key
             if (executor.hasCached(key)) continue
+            if (!placement.isPrefetch && inFlightTiles.replace(key, true, false)) {
+                executor.promote(activeSession.sessionId, key)
+                continue
+            }
             if (!shouldRequestTile(key)) continue
-            if (!inFlightKeys.add(key)) continue
+            if (inFlightTiles.putIfAbsent(key, placement.isPrefetch) != null) continue
 
             val requestedAt = synchronized(invalidationLock) { invalidationSequence }
             scope.launch {
@@ -368,7 +378,7 @@ internal class TileRenderScheduler(
                         isPrefetch = placement.isPrefetch,
                         canCommit = { active && !invalidatedSince(requestedAt, key) },
                     )
-                    inFlightKeys.remove(key)
+                    inFlightTiles.remove(key)
                     when (outcome) {
                         TileRenderOutcome.COMMITTED -> {
                             failedAttempts.remove(key)
@@ -387,7 +397,7 @@ internal class TileRenderScheduler(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } finally {
-                    inFlightKeys.remove(key)
+                    inFlightTiles.remove(key)
                 }
             }
         }
