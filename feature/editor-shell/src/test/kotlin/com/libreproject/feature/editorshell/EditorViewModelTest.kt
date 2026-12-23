@@ -621,6 +621,65 @@ class EditorViewModelTest {
         assertEquals(DocumentOutlineState(status = DocumentOutlineState.Status.READY), viewModel.uiState.value.outline)
     }
 
+    @Test
+    fun readingView_showsTheTextUntilItIsClosed() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("reading.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway(forceReadOnly = true, runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT).apply {
+            odtBody = "<text:h text:outline-level=\"1\">개요</text:h><text:p>본문</text:p>"
+        }
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        assertNull(fakeLok.lastExportFormat)
+
+        viewModel.onIntent(EditorIntent.OpenReadingView)
+        assertEquals(ReadingViewState.Loading, viewModel.uiState.value.readingView)
+        runCurrent()
+        val shown = viewModel.uiState.value.readingView as ReadingViewState.Ready
+        assertEquals(listOf("개요", "본문"), shown.text.paragraphs.map { it.text })
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        viewModel.onIntent(EditorIntent.CloseReadingView)
+        assertNull(viewModel.uiState.value.readingView)
+
+        // Closed before the text is there: it does not open again by itself.
+        viewModel.onIntent(EditorIntent.OpenReadingView)
+        viewModel.onIntent(EditorIntent.CloseReadingView)
+        runCurrent()
+        assertNull(viewModel.uiState.value.readingView)
+
+        fakeLok.odtBody = null
+        viewModel.onIntent(EditorIntent.OpenReadingView)
+        runCurrent()
+        assertEquals(ReadingViewState.Failed, viewModel.uiState.value.readingView)
+        fakeLok.odtBody = "<text:p>다시</text:p>"
+        viewModel.onIntent(EditorIntent.OpenReadingView)
+        runCurrent()
+        assertEquals("다시", (viewModel.uiState.value.readingView as ReadingViewState.Ready).text.paragraphs.single().text)
+
+        // A document that opens anew starts without it.
+        viewModel.onIntent(EditorIntent.RetryOpen)
+        runCurrent()
+        assertNull(viewModel.uiState.value.readingView)
+    }
+
+    @Test
+    fun readingView_needsWriterAndTheFullEngine() = runTest(testDispatcher) {
+        listOf(
+            TestLokGateway() to ReadingViewState.Failed,
+            TestLokGateway(family = DocumentFamily.CALC, runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT) to null,
+        ).forEachIndexed { index, (fakeLok, expected) ->
+            val sampleFile = tempFolder.newFile("no_reading_$index.odt").apply { writeText("content") }
+            val viewModel = newEditor(sampleFile, fakeLok)
+            viewModel.open(sampleFile)
+            runCurrent()
+            viewModel.onIntent(EditorIntent.OpenReadingView)
+            runCurrent()
+            assertEquals(expected, viewModel.uiState.value.readingView)
+            assertNull(fakeLok.lastExportFormat)
+        }
+    }
+
     private fun searchResult(session: DocumentSession, success: Boolean) = LokCallbackEvent.UnoCommandResult(
         sessionId = session.sessionId,
         viewId = ViewId(0),

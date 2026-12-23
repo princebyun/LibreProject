@@ -19,7 +19,7 @@ internal object OdtOutlineParser {
 
     fun read(file: File): List<DocumentHeading> = ZipFile(file).use { zip ->
         val collector = HeadingCollector()
-        if (!zip.parsePart(CONTENT, collector)) throw IOException("The document has no $CONTENT")
+        if (!zip.parsePart(OdfContent.PATH, collector)) throw IOException("The document has no ${OdfContent.PATH}")
         reachableHeadings(collector.headings)
     }
 
@@ -93,13 +93,13 @@ internal object OdtOutlineParser {
                 return
             }
             when (uri) {
-                TEXT_NS -> startTextElement(localName, attributes)
-                DRAW_NS -> {
+                OdfContent.TEXT_NS -> startTextElement(localName, attributes)
+                OdfContent.DRAW_NS -> {
                     // Any other frame hangs on the paragraph without a character in it.
                     if (attributes.byLocalName("anchor-type") == "as-char") current()?.isPlain = false
                     drawDepth++
                 }
-                OFFICE_NS -> if (localName == "annotation") skipDepth = 1
+                OdfContent.OFFICE_NS -> if (localName == "annotation") skipDepth = 1
                 else -> current()?.isPlain = false
             }
         }
@@ -111,9 +111,7 @@ internal object OdtOutlineParser {
                     current()?.isPlain = false
                     skipDepth = 1
                 }
-                "section" -> hiddenSections.addLast(
-                    attributes.byLocalName("display") == "none" || attributes.byLocalName("is-hidden") == "true",
-                )
+                "section" -> hiddenSections.addLast(attributes.isHiddenSection())
                 "p" -> startParagraph(level = null)
                 "h" -> startParagraph(attributes.byLocalName("outline-level")?.toIntOrNull()?.coerceAtLeast(1) ?: 1)
                 "s" -> current()?.let {
@@ -156,8 +154,8 @@ internal object OdtOutlineParser {
                 return
             }
             when {
-                uri == DRAW_NS -> drawDepth--
-                uri != TEXT_NS -> Unit
+                uri == OdfContent.DRAW_NS -> drawDepth--
+                uri != OdfContent.TEXT_NS -> Unit
                 localName == "section" -> hiddenSections.removeLastOrNull()
                 localName == "p" || localName == "h" -> paragraphs.removeLastOrNull()?.let(::finish)
             }
@@ -176,11 +174,6 @@ internal object OdtOutlineParser {
             }
         }
     }
-
-    private const val CONTENT = "content.xml"
-    private const val TEXT_NS = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
-    private const val DRAW_NS = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
-    private const val OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 
     /** The engine's search leaves it out of the text it compares. */
     private const val SOFT_HYPHEN = '\u00AD'

@@ -62,6 +62,7 @@ internal sealed interface LibreMenuAction {
     data object OpenCalcSortDialog : LibreMenuAction
     data object OpenPageSetupDialog : LibreMenuAction
     data object OpenShortcutHelp : LibreMenuAction
+    data object OpenReadingView : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -157,6 +158,7 @@ internal object LibreMenuCatalog {
                 DocumentFamily.WRITER -> {
                     add(LibreMenuItem(R.string.editor_menu_item_control_codes, LibreMenuAction.Uno(UnoCommand.CONTROL_CODES), dividerBefore = true))
                     add(LibreMenuItem(R.string.editor_menu_item_ruler, LibreMenuAction.Uno(UnoCommand.RULER)))
+                    add(LibreMenuItem(R.string.editor_menu_item_reading_view, LibreMenuAction.OpenReadingView, dividerBefore = true))
                 }
                 DocumentFamily.CALC -> {
                     add(LibreMenuItem(R.string.editor_menu_item_sheet_grid, LibreMenuAction.Uno(UnoCommand.CALC_TOGGLE_SHEET_GRID), dividerBefore = true))

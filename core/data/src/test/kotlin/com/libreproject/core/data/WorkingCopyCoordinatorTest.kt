@@ -884,7 +884,7 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
-    fun readHeadings_leavesNoPlaintextCopyBehindEvenWhenItFails() = runTest {
+    fun readingHeadingsOrText_leavesNoPlaintextCopyBehindEvenWhenItFails() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sourceFile = tempFolder.newFile("outline.odt").apply { writeText("document") }
         val fakeLok = FakeLokGateway(writeExportBytes = "not an archive")
@@ -895,11 +895,14 @@ class WorkingCopyCoordinatorTest {
         val workingFile = File(session.workingFilePath)
         val before = workingFile.readText()
 
-        assertTrue(coordinator.readHeadings(session).isFailure)
-        assertEquals("odt", fakeLok.lastExportFilter)
-        val copy = File(fakeLok.lastTargetPath!!)
-        assertEquals(workingFile.parentFile, copy.parentFile)
-        assertFalse(copy.exists())
+        for (read in listOf(coordinator::readHeadings, coordinator::readText)) {
+            fakeLok.lastTargetPath = null
+            assertTrue(read(session).isFailure)
+            assertEquals("odt", fakeLok.lastExportFilter)
+            val copy = File(fakeLok.lastTargetPath!!)
+            assertEquals(workingFile.parentFile, copy.parentFile)
+            assertFalse(copy.exists())
+        }
         assertEquals("the working copy is untouched", before, workingFile.readText())
     }
 

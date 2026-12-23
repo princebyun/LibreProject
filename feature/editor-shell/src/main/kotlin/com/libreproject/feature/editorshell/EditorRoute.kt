@@ -58,6 +58,7 @@ fun EditorRoute(
     val chromeOverlayOpen = uiState.activeInspectorSheet != null ||
         uiState.activeModalJsDialog != null ||
         uiState.searchBarState != null ||
+        uiState.readingView != null ||
         uiState.calcState.isFormulaEditing
     LaunchedEffect(chromeOverlayOpen) {
         if (!chromeOverlayOpen) canvasInput.restoreCanvasFocus()

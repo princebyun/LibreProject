@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.canvas.CanvasInputBridge
@@ -27,6 +28,7 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.UnoCommand
@@ -76,6 +78,20 @@ internal fun EditorCanvasHost(
             R.string.editor_canvas_a11y_state,
             currentPartName,
             uiState.zoomPercent,
+        )
+    }
+
+    // A screen reader cannot read the page itself: this leads straight to its text.
+    val readingViewLabel = stringResource(R.string.editor_reading_view_open)
+    val canReadText = session.family == DocumentFamily.WRITER &&
+        session.runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+    val canvasA11yActions = remember(canReadText, readingViewLabel, onChromeIntent) {
+        if (!canReadText) return@remember emptyList()
+        listOf(
+            CustomAccessibilityAction(readingViewLabel) {
+                onChromeIntent(EditorIntent.OpenReadingView)
+                true
+            },
         )
     }
 
@@ -179,6 +195,7 @@ internal fun EditorCanvasHost(
             },
             canvasAccessibilityDescription = canvasA11yDesc,
             canvasAccessibilityStateDescription = canvasA11yState,
+            canvasAccessibilityActions = canvasA11yActions,
             canvasInputBridge = canvasInput,
             modifier = Modifier.fillMaxSize(),
         )

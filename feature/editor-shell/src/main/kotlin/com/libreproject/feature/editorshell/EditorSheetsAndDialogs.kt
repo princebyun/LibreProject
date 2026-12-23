@@ -240,6 +240,14 @@ internal fun EditorSheetsAndDialogs(
         )
     }
 
+    uiState.readingView?.let { readingView ->
+        ReadingViewDialog(
+            state = readingView,
+            onRetry = { onIntent(EditorIntent.OpenReadingView) },
+            onDismiss = { onIntent(EditorIntent.CloseReadingView) },
+        )
+    }
+
     if (dialogs.showLibreMenuSheet && activeSession != null) {
         LibreMenuBottomSheet(
             family = activeSession.family,

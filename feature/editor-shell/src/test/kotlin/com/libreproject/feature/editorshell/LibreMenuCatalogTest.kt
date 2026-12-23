@@ -23,6 +23,16 @@ class LibreMenuCatalogTest {
     }
 
     @Test
+    fun readingView_isOfferedInWriterAlsoReadOnly() {
+        for (family in DocumentFamily.entries) {
+            val items = LibreMenuCatalog.sectionsFor(family).flatMap { it.items }
+                .filter { it.action == LibreMenuAction.OpenReadingView }
+            assertEquals("$family", if (family == DocumentFamily.WRITER) 1 else 0, items.size)
+            assertFalse("$family", items.any { it.requiresWritable })
+        }
+    }
+
+    @Test
     fun sectionsFor_exposesCoreLibreOfficeMenusAndDomainSpecificSectionPerFamily() {
         val writerSections = LibreMenuCatalog.sectionsFor(DocumentFamily.WRITER)
         assertEquals(

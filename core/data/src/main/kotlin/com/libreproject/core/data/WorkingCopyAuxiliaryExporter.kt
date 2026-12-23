@@ -10,6 +10,7 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.PdfExportOptions
+import com.libreproject.core.model.ReadingText
 import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -20,7 +21,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Handles print PDF spooling, format export (preserving ODF password sealing), reading the headings,
+ * Handles print PDF spooling, format export (preserving ODF password sealing), reading the text and headings,
  * and comparison-file staging + cleanup for [WorkingCopyCoordinator].
  */
 internal class WorkingCopyAuxiliaryExporter(
@@ -103,8 +104,14 @@ internal class WorkingCopyAuxiliaryExporter(
         if (!target.isFile || target.length() == 0L) error("The engine did not produce the template")
     }
 
-    /** Through a copy the engine writes: it has no command that lists the headings. */
-    suspend fun readHeadings(session: DocumentSession): Result<List<DocumentHeading>> = suspendRunCatching {
+    suspend fun readHeadings(session: DocumentSession): Result<List<DocumentHeading>> =
+        readThroughCopy(session, OdtOutlineParser::read)
+
+    suspend fun readText(session: DocumentSession): Result<ReadingText> =
+        readThroughCopy(session) { OdtReadingParser.read(it) }
+
+    /** Through a copy the engine writes: it has no command that lists the headings or paragraphs. */
+    private suspend fun <T> readThroughCopy(session: DocumentSession, read: (File) -> T): Result<T> = suspendRunCatching {
         val copy = File(
             File(session.workingFilePath).parentFile,
             "${WorkingCopyCoordinator.OUTLINE_PREFIX}${System.nanoTime()}.odt",
@@ -117,7 +124,7 @@ internal class WorkingCopyAuxiliaryExporter(
                     exportFormatFilter = "odt",
                     targetPath = copy.absolutePath,
                 ).getOrThrow()
-                OdtOutlineParser.read(copy)
+                read(copy)
             } finally {
                 copy.delete()
             }

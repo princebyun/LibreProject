@@ -16,6 +16,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.KeptCopyKind
 import com.libreproject.core.model.PdfExportOptions
+import com.libreproject.core.model.ReadingText
 import com.libreproject.core.model.SessionId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -616,6 +617,11 @@ class WorkingCopyCoordinator @Inject constructor(
     /** The headings of the open Writer document as it is now, unsaved edits included. */
     suspend fun readHeadings(session: DocumentSession): Result<List<DocumentHeading>> = withContext(ioDispatcher) {
         withSessionLock(session.sessionId) { auxiliaryExporter.readHeadings(session) }
+    }
+
+    /** The text of the open Writer document as it is now, unsaved edits included. */
+    suspend fun readText(session: DocumentSession): Result<ReadingText> = withContext(ioDispatcher) {
+        withSessionLock(session.sessionId) { auxiliaryExporter.readText(session) }
     }
 
     /** Each sheet of the working copy and whether it is protected with a password; `null` when unknown. */

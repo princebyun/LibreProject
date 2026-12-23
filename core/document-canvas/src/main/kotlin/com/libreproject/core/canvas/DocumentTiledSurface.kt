@@ -24,7 +24,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -93,6 +95,7 @@ fun DocumentTiledSurface(
         { _, _, _, onSourceReleased -> onSourceReleased() },
     canvasAccessibilityDescription: String = "",
     canvasAccessibilityStateDescription: String = "",
+    canvasAccessibilityActions: List<CustomAccessibilityAction> = emptyList(),
     /** Lets the surrounding screen order its commands after typed input and refocus the canvas. */
     canvasInputBridge: CanvasInputBridge? = null,
     /** Zoom of a newly shown document; `null` fits it to the screen, a sheet starts at 100 %. */
@@ -437,6 +440,7 @@ fun DocumentTiledSurface(
                 if (canvasAccessibilityStateDescription.isNotBlank()) {
                     stateDescription = canvasAccessibilityStateDescription
                 }
+                if (canvasAccessibilityActions.isNotEmpty()) customActions = canvasAccessibilityActions
             }
             .pointerHoverIcon(gestures.hoverIcon)
             .documentPointerGestures(session.sessionId, gestures),

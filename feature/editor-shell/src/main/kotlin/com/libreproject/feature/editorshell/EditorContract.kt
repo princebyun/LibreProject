@@ -26,6 +26,7 @@ import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogPayload
 import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.PresentationInkStroke
+import com.libreproject.core.model.ReadingText
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SlideViewMode
@@ -38,6 +39,13 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.WordCount
+
+@Immutable
+sealed interface ReadingViewState {
+    data object Loading : ReadingViewState
+    data object Failed : ReadingViewState
+    data class Ready(val text: ReadingText) : ReadingViewState
+}
 
 @Immutable
 data class EditorUiState(
@@ -59,6 +67,8 @@ data class EditorUiState(
     val styleNames: Map<StyleFamily, List<String>> = emptyMap(),
     /** Writer only: the headings, read when the navigator opens. */
     val outline: DocumentOutlineState = DocumentOutlineState(),
+    /** Writer only: the document as plain paragraphs; `null` while that screen is closed. */
+    val readingView: ReadingViewState? = null,
     val calcState: CalcSpreadsheetState = CalcSpreadsheetState(),
     val impressDrawState: ImpressDrawState = ImpressDrawState(),
     val starMathState: StarMathState = StarMathState(),
@@ -204,6 +214,9 @@ sealed interface EditorIntent {
     data class GoToTrackedChange(val changeId: Long) : Writer
     data class GoToHeading(val heading: DocumentHeading) : Writer
     data object RefreshOutline : Writer
+    /** Also reads it again after a failure. */
+    data object OpenReadingView : Writer
+    data object CloseReadingView : Writer
     data class FillContentControl(val control: ContentControl, val input: ContentControlInput) : Writer
     data class CompareWithDocument(val compareUri: DocumentUri) : Writer, PickerResult
     data class UpdateFormulaInput(val text: String) : Calc

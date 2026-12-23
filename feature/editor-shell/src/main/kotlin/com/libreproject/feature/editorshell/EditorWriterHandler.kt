@@ -13,6 +13,7 @@ import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.writer.LokSearchCommand
 import com.libreproject.feature.suite.writer.buildExecuteSearchUnoArgs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -21,7 +22,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
-/** Writer search & replace bar, headings, comment threads and document comparison (track changes). */
+/** Writer search & replace bar, headings, reading view, comment threads and document comparison (track changes). */
 internal class EditorWriterHandler(
     host: EditorHost,
     markModified: () -> Unit,
@@ -29,6 +30,7 @@ internal class EditorWriterHandler(
 ) : EditorDomainHandler(host, markModified) {
 
     private val outlineRefreshes = MutableStateFlow(0)
+    private var readingJob: Job? = null
 
     /** Whether the search sent last goes to a match; replacing all of them leaves the cursor alone. */
     private var searchGoesToMatch = false
@@ -89,6 +91,11 @@ internal class EditorWriterHandler(
                 goTo(session, EngineCommands.goToHeading(intent.heading))
             }
             EditorIntent.RefreshOutline -> outlineRefreshes.update { it + 1 }
+            EditorIntent.OpenReadingView -> openReadingView()
+            EditorIntent.CloseReadingView -> {
+                readingJob?.cancel()
+                uiState.update { it.copy(readingView = null) }
+            }
             is EditorIntent.FillContentControl -> {
                 val session = editableSession() ?: return
                 launchEngine {
@@ -154,6 +161,24 @@ internal class EditorWriterHandler(
     private inline fun updateOutline(session: DocumentSession, change: (DocumentOutlineState) -> DocumentOutlineState) {
         uiState.update { current ->
             if (current.session?.sessionId != session.sessionId) current else current.copy(outline = change(current.outline))
+        }
+    }
+
+    private fun openReadingView() {
+        val session = uiState.value.session?.takeIf { it.family == DocumentFamily.WRITER } ?: return
+        readingJob?.cancel()
+        if (session.runtimeMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            uiState.update { it.copy(readingView = ReadingViewState.Failed) }
+            return
+        }
+        uiState.update { it.copy(readingView = ReadingViewState.Loading) }
+        readingJob = launchEngine {
+            val read = workingCopyCoordinator.readText(session)
+                .fold(onSuccess = ReadingViewState::Ready, onFailure = { ReadingViewState.Failed })
+            uiState.update { current ->
+                val isAwaited = current.session?.sessionId == session.sessionId && current.readingView != null
+                if (isAwaited) current.copy(readingView = read) else current
+            }
         }
     }
 
