@@ -57,6 +57,7 @@ internal class EditorDialogState {
     var showBookmarkDialog by mutableStateOf(false)
     var showCalcSortDialog by mutableStateOf(false)
     var showPageSetupDialog by mutableStateOf(false)
+    var showShortcutHelp by mutableStateOf(false)
 
     fun openFunctionWizard(formulaCursor: Int? = null) {
         functionWizardCursor = formulaCursor
@@ -228,6 +229,14 @@ internal fun EditorSheetsAndDialogs(
                 onIntent(EditorIntent.SaveAsTemplate(name))
             },
             onDismiss = { dialogs.showSaveAsTemplateDialog = false },
+        )
+    }
+
+    if (dialogs.showShortcutHelp && activeSession != null) {
+        ShortcutHelpDialog(
+            family = activeSession.family,
+            isReadOnly = activeSession.isReadOnly,
+            onDismiss = { dialogs.showShortcutHelp = false },
         )
     }
 

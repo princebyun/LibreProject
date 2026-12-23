@@ -111,6 +111,7 @@ object UnoCommandPolicy {
             ".uno:RunMacro",
             ".uno:SetDocumentProperties",
             ".uno:SaveAs",
+            ".uno:HelpIndex",
         )
 
         // Run directly when given their arguments but open a dialog when sent bare, e.g.
@@ -161,6 +162,7 @@ object UnoCommandPolicy {
             UnoCommandRule(UnoEffect.NONE, allowedReadOnly = true),
             ".uno:Copy",
             ".uno:SelectAll",
+            ".uno:SelectWord",
             ".uno:PageUp",
             ".uno:PageDown",
             ".uno:ExecuteSearch",

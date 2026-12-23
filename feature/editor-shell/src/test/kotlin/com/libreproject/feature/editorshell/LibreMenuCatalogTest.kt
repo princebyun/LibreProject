@@ -14,6 +14,15 @@ import org.junit.Test
 class LibreMenuCatalogTest {
 
     @Test
+    fun shortcutHelp_isOfferedInEveryDocumentAlsoReadOnly() {
+        for (family in DocumentFamily.entries) {
+            val item = LibreMenuCatalog.sectionsFor(family).flatMap { it.items }
+                .single { it.action == LibreMenuAction.OpenShortcutHelp }
+            assertFalse("$family", item.requiresWritable)
+        }
+    }
+
+    @Test
     fun sectionsFor_exposesCoreLibreOfficeMenusAndDomainSpecificSectionPerFamily() {
         val writerSections = LibreMenuCatalog.sectionsFor(DocumentFamily.WRITER)
         assertEquals(

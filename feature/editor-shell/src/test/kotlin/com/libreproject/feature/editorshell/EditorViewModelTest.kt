@@ -33,6 +33,7 @@ import com.libreproject.core.model.DocumentTemplateItem
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ExportFormat
+import com.libreproject.core.model.GraphicSelectionState
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.JsDialogActionType
@@ -67,6 +68,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -1549,6 +1551,160 @@ class EditorViewModelTest {
                 "TOUCH:MOVE:3000,900:count=1:mod=0",
                 "TOUCH:UP:3000,900:count=1:mod=0",
             ),
+            fakeLok.touchLog,
+        )
+    }
+
+    private fun mouse(
+        action: LokEngineGateway.TouchAction,
+        x: Long,
+        y: Long,
+        clickCount: Int = 1,
+        modifiers: Int = 0,
+    ) = EditorIntent.SendDocumentMouse(action, Twip(x), Twip(y), clickCount, modifiers)
+
+    @Test
+    fun mouseDrag_isPressMovesAndReleaseWithOnlyTheNewestMoveWaiting() = runTest {
+        val sampleFile = tempFolder.newFile("mouse.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.DOWN, 100, 200, modifiers = 0x1000))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.MOVE, 300, 200))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.MOVE, 500, 200))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.MOVE, 700, 200))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 700, 200))
+        // The next press must not change the point the first one still had waiting.
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.DOWN, 10, 20))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.MOVE, 30, 20))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 30, 20))
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "TOUCH:DOWN:100,200:count=1:mod=4096",
+                "TOUCH:MOVE:100,200:count=1:mod=4096",
+                "TOUCH:MOVE:700,200:count=1:mod=4096",
+                "TOUCH:UP:700,200:count=1:mod=4096",
+                "TOUCH:DOWN:10,20:count=1:mod=0",
+                "TOUCH:MOVE:10,20:count=1:mod=0",
+                "TOUCH:MOVE:30,20:count=1:mod=0",
+                "TOUCH:UP:30,20:count=1:mod=0",
+            ),
+            fakeLok.touchLog,
+        )
+        assertFalse("selecting is not an edit", viewModel.uiState.value.session!!.isModified)
+    }
+
+    @Test
+    fun mouseDoubleClickInAText_selectsTheWordWithoutADoubleClickInTheEngine() = runTest {
+        val sampleFile = tempFolder.newFile("word.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+        fakeLok.unoLog.clear()
+
+        for (clickCount in 1..3) {
+            viewModel.onIntent(mouse(LokEngineGateway.TouchAction.DOWN, 50, 60, clickCount))
+            viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 50, 60, clickCount))
+        }
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "TOUCH:DOWN:50,60:count=1:mod=0",
+                "TOUCH:UP:50,60:count=1:mod=0",
+                "TOUCH:DOWN:50,60:count=3:mod=0",
+                "TOUCH:UP:50,60:count=3:mod=0",
+            ),
+            fakeLok.touchLog,
+        )
+        assertEquals(listOf(".uno:SelectWord:{}"), fakeLok.unoLog)
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+    }
+
+    /** Double-clicks at (3000, 2000), with the cursor at the end of a line there, and reports [word] as selected. */
+    private suspend fun TestScope.touchesAfterSelectingWord(fileName: String, word: TwipRect): List<String> {
+        val sampleFile = tempFolder.newFile(fileName).apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+        val session = viewModel.uiState.value.session!!
+        suspend fun report(overlay: SelectionOverlayState) {
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), overlay))
+            runCurrent()
+        }
+        val caret = TwipRect(Twip(1000), Twip(1900), Twip(1), Twip(280))
+        report(SelectionOverlayState(caretRect = caret, isCaretVisible = true))
+
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.DOWN, 3000, 2000, clickCount = 2))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 3000, 2000, clickCount = 2))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.contains(".uno:SelectWord:{}"))
+        report(SelectionOverlayState(textSelectionRects = listOf(word)))
+        advanceUntilIdle()
+        return fakeLok.touchLog
+    }
+
+    @Test
+    fun mouseDoubleClick_keepsTheWordAtTheCursorButNotOneOfAnEarlierLine() = runTest {
+        val atCursor = TwipRect(Twip(400), Twip(1900), Twip(590), Twip(280))
+        assertEquals(emptyList<String>(), touchesAfterSelectingWord("line.odt", atCursor))
+
+        assertEquals(
+            "clicked again to put the cursor back",
+            listOf("TOUCH:DOWN:3000,2000:count=1:mod=0", "TOUCH:UP:3000,2000:count=1:mod=0"),
+            touchesAfterSelectingWord("empty-line.odt", atCursor.copy(y = Twip(1600))),
+        )
+    }
+
+    @Test
+    fun mouseDoubleClickOnASelectedPicture_neverCarriesAModifier() = runTest {
+        val sampleFile = tempFolder.newFile("picture.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+        val session = viewModel.uiState.value.session!!
+        val picture = GraphicSelectionState(bounds = TwipRect(Twip(0), Twip(0), Twip(900), Twip(900)))
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), SelectionOverlayState(graphicSelection = picture)),
+        )
+        advanceUntilIdle()
+
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.DOWN, 50, 60, clickCount = 2, modifiers = 0x1000))
+        assertTrue(viewModel.uiState.value.isMousePressed)
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 50, 60, clickCount = 2, modifiers = 0x1000))
+        assertFalse(viewModel.uiState.value.isMousePressed)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("TOUCH:DOWN:50,60:count=2:mod=0", "TOUCH:UP:50,60:count=2:mod=0"),
+            fakeLok.touchLog,
+        )
+    }
+
+    @Test
+    fun mouseMoveAndReleaseWithoutAPress_areIgnoredAndADoubleClickInASheetKeepsItsCount() = runTest {
+        val sampleFile = tempFolder.newFile("click.ods").apply { writeText("content") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.MOVE, 1, 1))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 1, 1))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.DOWN, 50, 60, clickCount = 2))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.UP, 50, 60, clickCount = 2))
+        viewModel.onIntent(mouse(LokEngineGateway.TouchAction.MOVE, 1, 1))
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("TOUCH:DOWN:50,60:count=2:mod=0", "TOUCH:UP:50,60:count=2:mod=0"),
             fakeLok.touchLog,
         )
     }

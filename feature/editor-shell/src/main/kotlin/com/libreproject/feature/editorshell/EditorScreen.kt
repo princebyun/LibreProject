@@ -78,6 +78,8 @@ fun EditorScreen(
     saveAsTrigger: Int = 0,
     /** Bumped by Ctrl+K and the canvas context menu to open the native hyperlink dialog. */
     hyperlinkTrigger: Int = 0,
+    /** Bumped by Ctrl+/ to open the list of keyboard shortcuts. */
+    shortcutHelpTrigger: Int = 0,
     onRequestEditAsCopy: () -> Unit = {},
     /** Slide thumbnails (sorter, navigator): rendered at background priority. */
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
@@ -98,6 +100,11 @@ fun EditorScreen(
     LaunchedEffect(hyperlinkTrigger) {
         if (hyperlinkTrigger > 0 && uiState.session?.isReadOnly == false) {
             dialogs.showHyperlinkDialog = true
+        }
+    }
+    LaunchedEffect(shortcutHelpTrigger) {
+        if (shortcutHelpTrigger > 0) {
+            dialogs.showShortcutHelp = true
         }
     }
 
@@ -145,6 +152,7 @@ fun EditorScreen(
             LibreMenuAction.OpenSpecialCharacterDialog -> dialogs.showSpecialCharacterDialog = true
             LibreMenuAction.OpenBookmarkDialog -> dialogs.showBookmarkDialog = true
             LibreMenuAction.OpenPageSetupDialog -> dialogs.showPageSetupDialog = true
+            LibreMenuAction.OpenShortcutHelp -> dialogs.showShortcutHelp = true
             LibreMenuAction.OpenCalcSortDialog -> dialogs.showCalcSortDialog = true
             LibreMenuAction.UnprotectCurrentSheet ->
                 session?.let { onIntent(EditorIntent.UnprotectCalcSheet(it.currentPartIndex)) }

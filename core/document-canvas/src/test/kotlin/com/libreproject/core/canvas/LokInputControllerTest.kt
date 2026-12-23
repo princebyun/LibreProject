@@ -15,6 +15,7 @@ import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -338,7 +339,6 @@ class LokInputControllerTest {
                 "UNO:.uno:CenterPara",
                 "UNO:.uno:RightPara",
                 "UNO:.uno:JustifyPara",
-                "UNO:.uno:InsertAnnotation",
             ),
             fakeLok.recordedEvents,
         )
@@ -613,6 +613,73 @@ class LokInputControllerTest {
         /** `KeyCharacterMap`'s ACCENT_CIRCUMFLEX: ˆ MODIFIER LETTER CIRCUMFLEX ACCENT. */
         const val ANDROID_CIRCUMFLEX = 0x02C6
     }
+
+    @Test
+    fun saveShortcutHelpAndComment_areLeftToTheAppAndDoNotMarkAnEdit() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val shortcuts = mutableListOf<UnoCommand>()
+        var editCount = 0
+        val controller = shortcutController(fakeLok, shortcuts, onEdited = { editCount++ })
+
+        assertTrue(controller.press(KeyEvent.KEYCODE_S, ctrl = true))
+        assertTrue(controller.press(KeyEvent.KEYCODE_SLASH, ctrl = true))
+        assertTrue(controller.press(KeyEvent.KEYCODE_M, ctrl = true, alt = true))
+        runCurrent()
+
+        assertEquals(listOf(UnoCommand.SAVE, UnoCommand.HELP_INDEX, UnoCommand.INSERT_ANNOTATION), shortcuts)
+        assertEquals(emptyList<String>(), fakeLok.recordedEvents)
+        assertEquals(0, editCount)
+    }
+
+    @Test
+    fun everyListedShortcut_isHandledAndTellsTheTruthAboutReadOnlyDocuments() = runTest {
+        var readOnly = false
+        val controller = shortcutController(RecordingLokGateway(), mutableListOf(), isReadOnly = { readOnly })
+        fun CanvasShortcut.isHandled() = controller.press(keyCode, ctrl, shift, alt)
+
+        assertEquals(emptyList<CanvasShortcut>(), CanvasShortcut.entries.filterNot { it.isHandled() })
+        readOnly = true
+        assertEquals(
+            // Ctrl+H is accepted there, but only finds.
+            CanvasShortcut.entries.filter { it.worksReadOnly } + CanvasShortcut.REPLACE,
+            CanvasShortcut.entries.filter { it.isHandled() }.sortedBy { it == CanvasShortcut.REPLACE },
+        )
+    }
+
+    @Test
+    fun everyMappedCtrlShortcut_isListed() {
+        val listed = CanvasShortcut.entries.filter { it.ctrl && !it.alt }
+            .mapNotNullTo(HashSet()) { LokKeyMapping.mapCtrlShortcut(it.keyCode, it.shift) }
+        val mapped = (0..400).flatMap { keyCode ->
+            listOfNotNull(
+                LokKeyMapping.mapCtrlShortcut(keyCode, isShiftPressed = false),
+                LokKeyMapping.mapCtrlShortcut(keyCode, isShiftPressed = true),
+            )
+        }.toSet()
+        assertEquals(mapped, listed)
+    }
+
+    private fun TestScope.shortcutController(
+        gateway: LokEngineGateway,
+        shortcuts: MutableList<UnoCommand>,
+        isReadOnly: () -> Boolean = { false },
+        onEdited: () -> Unit = {},
+    ) = LokInputController(
+        sessionIdProvider = { SessionId("doc-1") },
+        viewIdProvider = { ViewId(0) },
+        isReadOnlyProvider = isReadOnly,
+        lokEngineGateway = gateway,
+        scope = backgroundScope,
+        onHardwareShortcut = { shortcuts += it },
+        onDocumentEdited = onEdited,
+    )
+
+    private fun LokInputController.press(
+        keyCode: Int,
+        ctrl: Boolean = false,
+        shift: Boolean = false,
+        alt: Boolean = false,
+    ) = onKeyEvent(keyCode, KeyEvent.ACTION_DOWN, 0, ctrl, shift, alt)
 
     private class RecordingLokGateway : LokEngineGateway {
         val recordedEvents = mutableListOf<String>()

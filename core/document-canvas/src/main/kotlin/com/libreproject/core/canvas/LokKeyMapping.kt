@@ -82,6 +82,7 @@ internal object LokKeyMapping {
         KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> UnoCommand.ZOOM_OUT
         KeyEvent.KEYCODE_0,
         KeyEvent.KEYCODE_NUMPAD_0 -> UnoCommand.ZOOM_RESET
+        KeyEvent.KEYCODE_SLASH -> UnoCommand.HELP_INDEX
         else -> null
     }
 
@@ -109,6 +110,8 @@ internal object LokKeyMapping {
         UnoCommand.SEARCH_DIALOG,
         UnoCommand.EXECUTE_SEARCH,
         UnoCommand.PRINT_DEFAULT,
+        UnoCommand.SAVE_AS,
+        UnoCommand.HELP_INDEX,
         UnoCommand.ZOOM_IN,
         UnoCommand.ZOOM_OUT,
         UnoCommand.ZOOM_RESET,
@@ -120,7 +123,6 @@ internal object LokKeyMapping {
     fun isNonMutatingShortcut(command: UnoCommand): Boolean =
         isReadOnlyAllowedShortcut(command) ||
             command == UnoCommand.SAVE ||
-            command == UnoCommand.SAVE_AS ||
             command == UnoCommand.HYPERLINK_DIALOG
 
     fun isShellOrchestratedOnly(command: UnoCommand): Boolean = when (command) {
@@ -129,7 +131,10 @@ internal object LokKeyMapping {
         UnoCommand.SEARCH_DIALOG,
         UnoCommand.EXECUTE_SEARCH,
         UnoCommand.PRINT_DEFAULT,
+        // The app writes the file: a save of the engine's own would run beside it.
+        UnoCommand.SAVE,
         UnoCommand.SAVE_AS,
+        UnoCommand.HELP_INDEX,
         UnoCommand.ZOOM_IN,
         UnoCommand.ZOOM_OUT,
         UnoCommand.ZOOM_RESET,

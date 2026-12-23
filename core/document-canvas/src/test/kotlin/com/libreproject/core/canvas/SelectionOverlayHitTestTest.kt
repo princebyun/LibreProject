@@ -286,6 +286,25 @@ class SelectionOverlayHitTestTest {
     }
 
     @Test
+    fun calcKnobUnderAMouse_isTakenOnlyWhereItIsDrawnButAfterAnyHold() {
+        val down = Offset(100f, 100f)
+        fun decision(x: Float, heldMs: Long) = evaluateCalcHandleTouchDecision(
+            downPosition = down,
+            currentPosition = Offset(x, 100f),
+            touchSlopPx = MouseSelection.DRAG_SLOP_DP,
+            elapsedMillis = heldMs,
+            longPressTimeoutMillis = 1_000_000_000L,
+            pointerPressed = true,
+            activePointerCount = 1,
+            eventConsumed = false,
+        )
+        // The selection drag underneath starts past the same slop: both must agree on the exact edge.
+        assertEquals(CalcHandleTouchDecision.PENDING, decision(103f, 50L))
+        assertEquals(CalcHandleTouchDecision.CLAIM_DRAG, decision(103.1f, 5_000L))
+        assertTrue(MouseSelection.HANDLE_HIT_RADIUS_DP < CALC_HANDLE_HIT_RADIUS_DP)
+    }
+
+    @Test
     fun evaluateCalcHandleTouchDecision_passesThroughTapsLongPressAndMultiTouchAndClaimsQuickDrag() {
         val down = Offset(100f, 100f)
         val slop = 16f

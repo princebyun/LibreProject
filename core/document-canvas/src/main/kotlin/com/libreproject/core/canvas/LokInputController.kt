@@ -323,9 +323,8 @@ class LokInputController(
         if (isCtrlPressed && isAltPressed && androidKeyCode == KeyEvent.KEYCODE_M) {
             if (isReadOnlyProvider()) return false
             onFinishComposingText()
-            enqueueUno(UnoCommand.INSERT_ANNOTATION)
+            // Only opens the comments panel: the engine would insert an empty comment right away.
             onHardwareShortcut(UnoCommand.INSERT_ANNOTATION)
-            onDocumentEdited()
             return true
         }
 

@@ -6,11 +6,17 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
-/** Taps, long-press selection drags and selection-handle drags on the document canvas. */
+/** Taps, mouse input, long-press selection drags and selection-handle drags on the document canvas. */
 internal class EditorCanvasInputHandler(
     host: EditorHost,
     markModified: () -> Unit,
@@ -24,6 +30,8 @@ internal class EditorCanvasInputHandler(
 
     /** Last point of the long-press selection drag in progress, `null` when none is. */
     private var longPressDragPoint: Pair<Twip, Twip>? = null
+
+    private var mousePress: MousePress? = null
 
     init {
         scope.launch {
@@ -50,6 +58,7 @@ internal class EditorCanvasInputHandler(
                 enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
             }
             is EditorIntent.SendDocumentLongPressDrag -> handleLongPressDrag(intent)
+            is EditorIntent.SendDocumentMouse -> handleMouse(intent)
             is EditorIntent.DragSelectionHandle -> dragSelectionHandle(intent)
         }
     }
@@ -76,6 +85,8 @@ internal class EditorCanvasInputHandler(
         action: LokEngineGateway.TouchAction,
         xTwip: Twip,
         yTwip: Twip,
+        clickCount: Int = 1,
+        modifiers: Int = 0,
     ) {
         gateway.postTouchEvent(
             sessionId = session.sessionId,
@@ -83,7 +94,121 @@ internal class EditorCanvasInputHandler(
             action = action,
             xTwip = xTwip,
             yTwip = yTwip,
+            clickCount = clickCount,
+            modifiers = modifiers,
         )
+    }
+
+    /**
+     * Passes the primary mouse button on as it is: the engine selects text, cells and shapes from it,
+     * and reports by itself when it changed the document. Moves come faster than the engine takes
+     * them and run ahead of painting, so at most one waits, always with the newest point.
+     */
+    private fun handleMouse(intent: EditorIntent.SendDocumentMouse) {
+        val x = intent.xTwip
+        val y = intent.yTwip
+        when (intent.action) {
+            LokEngineGateway.TouchAction.DOWN -> {
+                val session = uiState.value.session ?: return
+                if (intent.clickCount == 2 && session.family == DocumentFamily.WRITER && !opensGraphic(session, x, y)) {
+                    // Not as a double click: on a field or a footnote that makes the engine open a
+                    // dialog it has no layout for, and it does not survive the attempt. The first click
+                    // has put the cursor here; the engine runs the command after it.
+                    enqueuePointer { selectWord(session, x, y) }
+                    return
+                }
+                // With Shift, a double click on a picture opens such a dialog too.
+                val opensInWriter = intent.clickCount == 2 && session.family == DocumentFamily.WRITER
+                val modifiers = if (opensInWriter) 0 else intent.modifiers
+                val press = MousePress(session, intent.clickCount, modifiers, x, y)
+                mousePress = press
+                uiState.update { it.copy(isMousePressed = true) }
+                enqueuePointer { postMouse(press, LokEngineGateway.TouchAction.DOWN, x, y) }
+            }
+            LokEngineGateway.TouchAction.MOVE -> {
+                val press = mousePress ?: return
+                press.x = x
+                press.y = y
+                if (!press.hasMoved) {
+                    // Impress drops a drag that stays still for 400 ms after its first move. From here
+                    // that one is always behind it, however long the pointer rests now.
+                    press.hasMoved = true
+                    val (downX, downY) = press.downPoint
+                    enqueuePointer { postMouse(press, LokEngineGateway.TouchAction.MOVE, downX, downY) }
+                }
+                if (press.isMoveQueued) return
+                press.isMoveQueued = true
+                enqueuePointer {
+                    press.isMoveQueued = false
+                    postMouse(press, LokEngineGateway.TouchAction.MOVE, press.x, press.y)
+                }
+            }
+            LokEngineGateway.TouchAction.UP -> {
+                val press = mousePress ?: return
+                mousePress = null
+                uiState.update { it.copy(isMousePressed = false) }
+                enqueuePointer { postMouse(press, LokEngineGateway.TouchAction.UP, x, y) }
+            }
+        }
+    }
+
+    /**
+     * Selects the word at the cursor. Where there is none, as on an empty line, the engine goes back
+     * to the word before it, which may be a page away; that one is let go again.
+     */
+    private suspend fun selectWord(session: DocumentSession, xTwip: Twip, yTwip: Twip) {
+        val before = uiState.value.selectionOverlay
+        gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.SELECT_WORD)
+        val word = withTimeoutOrNull(WORD_SELECTION_TIMEOUT_MS) {
+            uiState.map { it.selectionOverlay.textSelectionRects }
+                .first { it.isNotEmpty() && it != before.textSelectionRects }
+        } ?: return
+        // The pointer may be past the end of the line whose last word the cursor is at.
+        val caret = before.caretRect
+        val isHere = word.any { rect ->
+            rect.isAt(xTwip.value, yTwip.value) ||
+                (caret != null && rect.isAt(caret.x.value, (caret.y.value + caret.bottom.value) / 2))
+        }
+        if (!isHere) postClick(session, xTwip, yTwip, clickCount = 1)
+    }
+
+    private fun TwipRect.isAt(xTwip: Long, yTwip: Long): Boolean =
+        xTwip in (x.value - CARET_TOLERANCE_TWIPS)..(right.value + CARET_TOLERANCE_TWIPS) &&
+            yTwip in y.value..bottom.value
+
+    /** A double click there opens the selected shape or object for editing. */
+    private fun opensGraphic(session: DocumentSession, xTwip: Twip, yTwip: Twip): Boolean {
+        val bounds = uiState.value.selectionOverlay.graphicSelection?.bounds
+        return !session.isReadOnly && bounds != null && !bounds.isEmpty &&
+            xTwip.value in bounds.x.value..bounds.right.value &&
+            yTwip.value in bounds.y.value..bounds.bottom.value
+    }
+
+    private suspend fun postMouse(press: MousePress, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip) =
+        postPointer(press.session, action, xTwip, yTwip, press.clickCount, press.modifiers)
+
+    /**
+     * The mouse button from its press to its release. It keeps its document, as the release must reach
+     * the one that got the press, and its own waiting move, which the next press must not change.
+     */
+    private class MousePress(
+        val session: DocumentSession,
+        val clickCount: Int,
+        val modifiers: Int,
+        var x: Twip,
+        var y: Twip,
+    ) {
+        val downPoint: Pair<Twip, Twip> = x to y
+        var hasMoved = false
+        var isMoveQueued = false
+    }
+
+    private companion object {
+        /** How long the engine gets to report the word it selected; the pointer input after it waits. */
+        const val WORD_SELECTION_TIMEOUT_MS = 500L
+
+        /** The cursor stands at the edge of a word, give or take a rounded pixel; less than a cell's padding. */
+        const val CARET_TOLERANCE_TWIPS = 30L
     }
 
     /**

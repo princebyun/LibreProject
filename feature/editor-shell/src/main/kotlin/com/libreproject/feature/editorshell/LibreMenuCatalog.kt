@@ -61,6 +61,7 @@ internal sealed interface LibreMenuAction {
     data object UnprotectCurrentSheet : LibreMenuAction
     data object OpenCalcSortDialog : LibreMenuAction
     data object OpenPageSetupDialog : LibreMenuAction
+    data object OpenShortcutHelp : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -176,6 +177,7 @@ internal object LibreMenuCatalog {
                 }
                 else -> Unit
             }
+            add(LibreMenuItem(R.string.editor_menu_item_shortcut_help, LibreMenuAction.OpenShortcutHelp, dividerBefore = true))
         },
     )
 

@@ -72,6 +72,14 @@ fun DocumentTiledSurface(
     onCalcSelectAll: () -> Unit = {},
     onDocumentDoubleTap: (Twip, Twip) -> Unit = { _, _ -> },
     onDocumentLongPressDrag: (LongPressDragPhase, Twip, Twip) -> Unit = { _, _, _ -> },
+    /** The primary button of a mouse or trackpad: press, moves of a drag, release. */
+    onDocumentMouse: (
+        action: LokEngineGateway.TouchAction,
+        xTwip: Twip,
+        yTwip: Twip,
+        clickCount: Int,
+        modifiers: Int,
+    ) -> Unit = { _, _, _, _, _ -> },
     onSelectionHandleDrag: (SelectionHandleKind, LokEngineGateway.TouchAction, Twip, Twip) -> Unit = { _, _, _, _ -> },
     onHardwareShortcut: (UnoCommand) -> Unit = {},
     onDocumentEdited: () -> Unit = {},
@@ -106,6 +114,7 @@ fun DocumentTiledSurface(
     val latestOnDocumentTap by rememberUpdatedState(onDocumentTap)
     val latestOnDocumentDoubleTap by rememberUpdatedState(onDocumentDoubleTap)
     val latestOnDocumentLongPressDrag by rememberUpdatedState(onDocumentLongPressDrag)
+    val latestOnDocumentMouse by rememberUpdatedState(onDocumentMouse)
     val latestOnSelectionHandleDrag by rememberUpdatedState(onSelectionHandleDrag)
     val latestOnCalcHeaderResize by rememberUpdatedState(onCalcHeaderResize)
     val latestOnCalcHeaderTap by rememberUpdatedState(onCalcHeaderTap)
@@ -345,6 +354,13 @@ fun DocumentTiledSurface(
                 override fun onDoubleTap(xTwip: Twip, yTwip: Twip) = latestOnDocumentDoubleTap(xTwip, yTwip)
                 override fun onLongPressDrag(phase: LongPressDragPhase, xTwip: Twip, yTwip: Twip) =
                     latestOnDocumentLongPressDrag(phase, xTwip, yTwip)
+                override fun onMouse(
+                    action: LokEngineGateway.TouchAction,
+                    xTwip: Twip,
+                    yTwip: Twip,
+                    clickCount: Int,
+                    modifiers: Int,
+                ) = latestOnDocumentMouse(action, xTwip, yTwip, clickCount, modifiers)
                 override fun onSecondaryContextClick(screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip) =
                     latestOnSecondaryContextClick(screenXPx, screenYPx, xTwip, yTwip)
             },

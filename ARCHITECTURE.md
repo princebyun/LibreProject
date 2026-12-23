@@ -725,7 +725,7 @@ sealed interface EditorSideEffect {
 - **해결 아키텍처**:
   - 문서 캔버스 뷰에 전용 `LokInputConnection`(`BaseInputConnection` 상속)을 구현합니다.
   - IME의 `setComposingText(text, ...)` 호출 시 `lok::Document::postWindowExtTextInputEvent(0, LOK_EXT_TEXTINPUT, text)`를 전송하여 LibreOffice 코어(`sw`/`sc`/`editeng`)의 조합 밑줄 상태를 직접 구동하고, `commitText` 및 `finishComposingText` 시 `LOK_EXT_TEXTINPUT_END`로 확정합니다.
-  - 물리 키보드 연결 시에는 `KeyEvent` 단축키 인터셉터가 우선 동작하여 `Ctrl+C/V/Z`, `F2`(셀 편집), `Alt+Enter`(셀 내 줄바꿈)를 네이티브로 처리합니다.
+  - 물리 키보드 연결 시에는 `KeyEvent` 단축키 인터셉터가 우선 동작하여 `Ctrl+C/V/Z`, `F2`(셀 편집), `Ctrl+Enter`(셀 내 줄바꿈)를 네이티브로 처리합니다.
 
 ### 7.4 데스크톱 문서 폰트 부재로 인한 레이아웃 깨짐 방지
 - **병목 원인**: Windows/macOS에서 작성된 문서의 기본 폰트(맑은 고딕, 함초롬바탕, Calibri, Cambria, Arial, Times New Roman)가 안드로이드에 없으면 대체 폰트 자간 차이로 표가 넘치거나 페이지 수가 달라집니다.

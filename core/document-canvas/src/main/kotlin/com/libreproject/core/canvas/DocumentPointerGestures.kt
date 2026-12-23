@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -24,6 +25,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,6 +33,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SelectionOverlayState
@@ -47,6 +50,9 @@ internal interface DocumentGestureCallbacks {
     fun onTap(xTwip: Twip, yTwip: Twip)
     fun onDoubleTap(xTwip: Twip, yTwip: Twip)
     fun onLongPressDrag(phase: LongPressDragPhase, xTwip: Twip, yTwip: Twip)
+
+    /** The primary mouse button; [modifiers] are the VCL bits of the keys held at the press. */
+    fun onMouse(action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int)
     fun onSecondaryContextClick(screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip)
 }
 
@@ -68,6 +74,9 @@ internal class DocumentPointerGestures(
     private val callbacks: DocumentGestureCallbacks,
 ) {
     private val tapHistory = TapHistoryTracker()
+    private val mouseClicks = MouseClickCounter()
+    private var mouseDrag: MouseDrag? = null
+    private var edgeScroll: Job? = null
 
     var hoverIcon by mutableStateOf(PointerIcon.Default)
         private set
@@ -103,6 +112,7 @@ internal class DocumentPointerGestures(
                                 verticalFactorPx = wheelConfig.scaledVerticalScrollFactor,
                             )
                             controller.panBy(pan.x, pan.y)
+                            extendMouseDrag()
                             continue
                         }
                         // Like a pinch: scale the tiles on screen, request sharp ones once it stops.
@@ -111,6 +121,7 @@ internal class DocumentPointerGestures(
                             frameFactor = WheelInput.zoomFactor(change.scrollDelta.y),
                             currentZoomMilli = controller.currentSnapshot().zoomMilli,
                         ) { factor -> controller.zoomAt(factor, change.position.x, change.position.y).zoomMilli }
+                        extendMouseDrag()
                         wheelZoomEnd?.cancel()
                         wheelZoomEnd = scope.launch {
                             delay(WheelInput.ZOOM_SETTLE_MS)
@@ -322,14 +333,17 @@ internal class DocumentPointerGestures(
             } else {
                 tapHistory.record(upTimeMs, upEventPos.x, upEventPos.y)
                 inputSequencer.submit { callbacks.onTap(tx, ty) }
-                if (!session().isReadOnly) {
+                if (session().isReadOnly) {
+                    // Nothing to type, but its shortcuts need the keyboard focus too.
+                    inputHostView.restoreFocusWithoutIme()
+                } else {
                     inputHostView.requestFocusAndShowIme()
                 }
             }
         }
     }
 
-    // Innermost, so it sees moves before pan/zoom and the tap detector: once the long press
+    // Inside pan/zoom and the tap detector, so it sees moves before them: once the long press
     // fired, it consumes the drag and both of those give the gesture up.
     // This is detectDragGesturesAfterLongPress, except that it leaves alone a touch whose down
     // a selection, cell or shape handle (or a Calc header) already consumed. Its timeout fires
@@ -370,6 +384,164 @@ internal class DocumentPointerGestures(
             }
         }
     }
+
+    /**
+     * The primary button of a mouse or trackpad: clicks and selection drags. Innermost, and it
+     * consumes the press and everything after it but the wheel, so the touch detectors above never
+     * take a mouse press for a tap, a pan or a long press.
+     */
+    suspend fun PointerInputScope.handleMouseSelection() {
+        val slopPx = MouseSelection.DRAG_SLOP_DP.dp.toPx()
+        val multiClickSlopPx = viewConfiguration.touchSlop
+        val edgePx = MouseSelection.SCROLL_EDGE_DP.dp.toPx()
+        val scrollPxPerS = MouseSelection.SCROLL_DP_PER_S.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val buttons = currentEvent.buttons
+            if (down.isConsumed ||
+                !MouseSelection.isSupported(session()) ||
+                !MouseSelection.isPrimaryPress(down.type, buttons.isPrimaryPressed, buttons.isSecondaryPressed)
+            ) {
+                return@awaitEachGesture
+            }
+            down.consume()
+            tapHistory.reset()
+            val keys = currentEvent.keyboardModifiers
+            // Kept until the release: the engine stays in its add or extend mode when they change midway.
+            val modifiers = LokKeyMapping.computeVclModifiers(keys.isShiftPressed, keys.isCtrlPressed, alt = false)
+            val clicks = mouseClicks.press(
+                timeMs = down.uptimeMillis,
+                position = down.position,
+                timeoutMs = viewConfiguration.doubleTapTimeoutMillis,
+                slopPx = multiClickSlopPx,
+            )
+            val press = viewport().screenPointToDocumentTwips(down.position.x, down.position.y)
+            var clicked = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.type == PointerEventType.Scroll) continue
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    // A Calc knob on top took the drag, or the system cancelled the gesture.
+                    if (change.isConsumed) break
+                    change.consume()
+                    val released = !change.pressed || !event.buttons.isPrimaryPressed
+                    if (mouseDrag == null) {
+                        if (released) {
+                            clicked = true
+                            break
+                        }
+                        if ((change.position - down.position).getDistance() <= slopPx) continue
+                        startMouseDrag(down.position, press, clicks, modifiers)
+                    }
+                    mouseDrag?.point = change.position
+                    extendMouseDrag()
+                    if (released) break
+                    updateEdgeScroll(edgePx, slopPx, scrollPxPerS)
+                }
+            } finally {
+                // Also when cancelled midway: the engine must see the release, or it loses the next click.
+                edgeScroll?.cancel()
+                edgeScroll = null
+                mouseDrag?.let { sendMouse(LokEngineGateway.TouchAction.UP, it.lastSent, it.clickCount, modifiers) }
+                mouseDrag = null
+            }
+            // A press that only stopped an inertial glide is not a click either.
+            if (clicked && !flingState.isFlingStoppingDown(down.uptimeMillis)) {
+                val clickCount = MouseSelection.clickCount(clicks, session())
+                sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
+                sendMouse(LokEngineGateway.TouchAction.UP, press, clickCount, modifiers)
+                if (session().isReadOnly) {
+                    inputHostView.restoreFocusWithoutIme()
+                } else {
+                    inputHostView.requestFocusAndShowIme()
+                }
+            }
+        }
+    }
+
+    private fun startMouseDrag(pressPoint: Offset, press: Pair<Twip, Twip>, clicks: Int, modifiers: Int) {
+        mouseClicks.reset()
+        val clickCount = MouseSelection.dragClickCount(clicks, session())
+        if (clickCount == 1 && modifiers == 0 &&
+            MouseSelection.startsInsideSelection(selectionOverlay(), press.first, press.second)
+        ) {
+            sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
+            sendMouse(LokEngineGateway.TouchAction.UP, press, clickCount, modifiers)
+        }
+        mouseDrag = MouseDrag(pressPoint, clickCount, modifiers, lastSent = press)
+        sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
+        // The keyboard would take half the page away under the drag.
+        inputHostView.restoreFocusWithoutIme()
+    }
+
+    /** Moves the end of a running mouse drag to what is under the pointer now, also after a scroll. */
+    private fun extendMouseDrag() {
+        val drag = mouseDrag ?: return
+        val viewport = viewport()
+        val point = MouseSelection.clamp(
+            drag.point,
+            MouseSelection.contentBounds(viewport.currentSnapshot(), drag.pressPoint),
+        )
+        val target = viewport.screenPointToDocumentTwips(point.x, point.y)
+        if (target == drag.lastSent) return
+        drag.lastSent = target
+        sendMouse(LokEngineGateway.TouchAction.MOVE, target, drag.clickCount, drag.modifiers)
+    }
+
+    /** The engine does not scroll at the edge by itself: it only knows the point it is given. */
+    private fun updateEdgeScroll(edgePx: Float, slopPx: Float, pxPerS: Float) {
+        fun velocity(): Offset {
+            val drag = mouseDrag ?: return Offset.Zero
+            return MouseSelection.scrollVelocity(
+                viewport = viewport().currentSnapshot(),
+                press = drag.pressPoint,
+                point = drag.point,
+                edgePx = edgePx,
+                slopPx = slopPx,
+                pxPerS = pxPerS,
+            )
+        }
+        if (velocity() == Offset.Zero || edgeScroll?.isActive == true) return
+        edgeScroll = scope.launch {
+            var lastFrameNanos = withFrameNanos { it }
+            while (true) {
+                val frameNanos = withFrameNanos { it }
+                val seconds = ((frameNanos - lastFrameNanos) / 1e9f).coerceAtMost(MAX_SCROLL_STEP_S)
+                lastFrameNanos = frameNanos
+                val step = velocity() * seconds
+                if (step == Offset.Zero) break
+                val viewport = viewport()
+                val before = viewport.currentSnapshot()
+                if (viewport.panBy(step.x, step.y) == before) break
+                extendMouseDrag()
+            }
+        }
+    }
+
+    private fun sendMouse(
+        action: LokEngineGateway.TouchAction,
+        point: Pair<Twip, Twip>,
+        clickCount: Int,
+        modifiers: Int,
+    ) {
+        inputSequencer.submit { callbacks.onMouse(action, point.first, point.second, clickCount, modifiers) }
+    }
+
+    /** A mouse drag in progress: [point] is where the pointer is, [lastSent] the last point the engine got. */
+    private class MouseDrag(
+        val pressPoint: Offset,
+        val clickCount: Int,
+        val modifiers: Int,
+        var lastSent: Pair<Twip, Twip>,
+    ) {
+        var point: Offset = pressPoint
+    }
+
+    private companion object {
+        /** A frame that comes late must not make the page jump. */
+        const val MAX_SCROLL_STEP_S = 0.05f
+    }
 }
 
 /**
@@ -382,3 +554,4 @@ internal fun Modifier.documentPointerGestures(key: Any, gestures: DocumentPointe
     .pointerInput(key) { with(gestures) { handlePanAndZoom() } }
     .pointerInput(key) { with(gestures) { handleTaps() } }
     .pointerInput(key) { with(gestures) { handleLongPressDrag() } }
+    .pointerInput(key) { with(gestures) { handleMouseSelection() } }

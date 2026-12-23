@@ -26,6 +26,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
@@ -67,6 +69,8 @@ fun SelectionOverlayCanvas(
     val handleRadiusPx = with(density) { 10.dp.toPx() }
     val handleHitPaddingPx = with(density) { 18.dp.toPx() }
     val calcHandleHitRadiusPx = with(density) { CALC_HANDLE_HIT_RADIUS_DP.dp.toPx() }
+    val calcHandleMouseRadiusPx = with(density) { MouseSelection.HANDLE_HIT_RADIUS_DP.dp.toPx() }
+    val mouseSlopPx = with(density) { MouseSelection.DRAG_SLOP_DP.dp.toPx() }
     val caretStrokePx = with(density) { 2.dp.toPx() }
     val minCaretHeightPx = with(density) { 16.dp.toPx() }
 
@@ -106,6 +110,7 @@ fun SelectionOverlayCanvas(
                     action: LokEngineGateway.TouchAction,
                     pos: Offset,
                     verticalLiftPx: Float,
+                    showMagnifier: Boolean,
                 ) {
                     val targetX = pos.x.coerceAtLeast(0f)
                     val targetY = (pos.y - verticalLiftPx).coerceAtLeast(0f)
@@ -116,13 +121,21 @@ fun SelectionOverlayCanvas(
                         latestOnMagnifierDismiss()
                     } else {
                         activeDragAnchorState.value = Offset(targetX, targetY)
-                        latestOnMagnifierUpdate(targetX, targetY)
+                        if (showMagnifier) latestOnMagnifierUpdate(targetX, targetY)
                     }
                 }
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (down.isConsumed) return@awaitEachGesture
+                    // A pointer is exact: it takes a handle only where that is drawn, and hides nothing
+                    // a magnifier would have to show.
+                    val isMouse = MouseSelection.isPrimaryPress(
+                        down.type,
+                        currentEvent.buttons.isPrimaryPressed,
+                        currentEvent.buttons.isSecondaryPressed,
+                    )
+                    val hitPaddingPx = if (isMouse) 0f else handleHitPaddingPx
 
                     val graphicHit = if (!latestIsReadOnly) {
                         hitTestGraphicHandleTarget(
@@ -130,7 +143,7 @@ fun SelectionOverlayCanvas(
                             touchYPx = down.position.y,
                             overlay = latestOverlay,
                             viewportController = viewportController,
-                            hitRadiusPx = handleRadiusPx + handleHitPaddingPx,
+                            hitRadiusPx = handleRadiusPx + hitPaddingPx,
                         )
                     } else {
                         null
@@ -141,7 +154,7 @@ fun SelectionOverlayCanvas(
                             touchYPx = down.position.y,
                             overlay = latestOverlay,
                             viewportController = viewportController,
-                            hitRadiusPx = calcHandleHitRadiusPx,
+                            hitRadiusPx = if (isMouse) calcHandleMouseRadiusPx else calcHandleHitRadiusPx,
                             allowAutoFill = !latestIsReadOnly,
                         )
                     } else {
@@ -154,7 +167,7 @@ fun SelectionOverlayCanvas(
                             overlay = latestOverlay,
                             viewportController = viewportController,
                             handleRadiusPx = handleRadiusPx,
-                            hitPaddingPx = handleHitPaddingPx,
+                            hitPaddingPx = hitPaddingPx,
                         )
                     } else {
                         null
@@ -165,10 +178,12 @@ fun SelectionOverlayCanvas(
                         // Calc cell handles (Plan B): leave down unconsumed so taps, double-taps,
                         // long presses, and pinch zooms on nearby cells pass straight through to
                         // DocumentTiledSurface. Claim only when one finger crosses touchSlop before
-                        // longPressTimeoutMillis, and anchor DOWN on the exact knob center.
+                        // longPressTimeoutMillis, and anchor DOWN on the exact knob center. A mouse
+                        // has no long press, and its slop is the one of the selection drag underneath.
                         val startUptime = down.uptimeMillis
-                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
-                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeout =
+                            if (isMouse) NO_LONG_PRESS_TIMEOUT_MS else viewConfiguration.longPressTimeoutMillis
+                        val touchSlop = if (isMouse) mouseSlopPx else viewConfiguration.touchSlop
                         val claimingChange = withTimeoutOrNull(longPressTimeout) {
                             var claimed: PointerInputChange? = null
                             while (claimed == null) {
@@ -205,13 +220,20 @@ fun SelectionOverlayCanvas(
                             downPosition = down.position,
                             currentPosition = claimingChange.position,
                         )
-                        dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.DOWN, knobAnchor, verticalLiftPx = 0f)
+                        dispatchDragPoint(
+                            hitKind,
+                            LokEngineGateway.TouchAction.DOWN,
+                            knobAnchor,
+                            verticalLiftPx = 0f,
+                            showMagnifier = !isMouse,
+                        )
                         try {
                             dispatchDragPoint(
                                 hitKind,
                                 LokEngineGateway.TouchAction.MOVE,
                                 lastEnginePos,
                                 verticalLiftPx = 0f,
+                                showMagnifier = !isMouse,
                             )
                             drag(down.id) { change ->
                                 change.consume()
@@ -225,6 +247,7 @@ fun SelectionOverlayCanvas(
                                     LokEngineGateway.TouchAction.MOVE,
                                     lastEnginePos,
                                     verticalLiftPx = 0f,
+                                    showMagnifier = !isMouse,
                                 )
                             }
                         } finally {
@@ -233,6 +256,7 @@ fun SelectionOverlayCanvas(
                                 LokEngineGateway.TouchAction.UP,
                                 lastEnginePos,
                                 verticalLiftPx = 0f,
+                                showMagnifier = !isMouse,
                             )
                         }
                         return@awaitEachGesture
@@ -248,7 +272,13 @@ fun SelectionOverlayCanvas(
                         y = rawAnchor.y.coerceAtLeast(0f),
                     )
                     var lastEnginePos = dragAnchor
-                    dispatchDragPoint(hitKind, LokEngineGateway.TouchAction.DOWN, dragAnchor, verticalLiftPx = 0f)
+                    dispatchDragPoint(
+                        hitKind,
+                        LokEngineGateway.TouchAction.DOWN,
+                        dragAnchor,
+                        verticalLiftPx = 0f,
+                        showMagnifier = !isMouse,
+                    )
                     try {
                         drag(down.id) { change ->
                             change.consume()
@@ -262,6 +292,7 @@ fun SelectionOverlayCanvas(
                                 LokEngineGateway.TouchAction.MOVE,
                                 lastEnginePos,
                                 verticalLiftPx = 0f,
+                                showMagnifier = !isMouse,
                             )
                         }
                     } finally {
@@ -273,6 +304,7 @@ fun SelectionOverlayCanvas(
                             LokEngineGateway.TouchAction.UP,
                             lastEnginePos,
                             verticalLiftPx = 0f,
+                            showMagnifier = !isMouse,
                         )
                     }
                 }
@@ -537,6 +569,9 @@ private fun isGraphicCornerHandle(kind: SelectionHandleKind): Boolean = when (ki
 }
 
 private const val CARET_BLINK_INTERVAL_MS = 530L
+
+/** Long enough for any press of a mouse button (12 days), short enough not to overflow a clock. */
+private const val NO_LONG_PRESS_TIMEOUT_MS = 1_000_000_000L
 
 @Preview(showBackground = true, widthDp = 360, heightDp = 240)
 @Composable

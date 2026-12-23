@@ -45,6 +45,8 @@ data class EditorUiState(
     val session: DocumentSession? = null,
     val activeContext: EditingContext = EditingContext.DEFAULT,
     val selectionOverlay: SelectionOverlayState = SelectionOverlayState(),
+    /** The primary mouse button is held on the page: nothing around it may move the page meanwhile. */
+    val isMousePressed: Boolean = false,
     val formattingState: FormattingToolbarState = FormattingToolbarState(),
     /** Family names of the fonts the user imported (Font vault), offered next to the standard ones. */
     val customFontFamilies: List<String> = emptyList(),
@@ -153,6 +155,15 @@ sealed interface EditorIntent {
 
     /** A long press that may keep moving to extend the selection; see [LongPressDragPhase]. */
     data class SendDocumentLongPressDrag(val phase: LongPressDragPhase, val xTwip: Twip, val yTwip: Twip) : Canvas
+
+    /** The primary mouse button; [modifiers] are the VCL bits of the keys held at the press. */
+    data class SendDocumentMouse(
+        val action: LokEngineGateway.TouchAction,
+        val xTwip: Twip,
+        val yTwip: Twip,
+        val clickCount: Int,
+        val modifiers: Int,
+    ) : Canvas
     data class DragSelectionHandle(
         val handle: SelectionHandleKind,
         val action: LokEngineGateway.TouchAction,

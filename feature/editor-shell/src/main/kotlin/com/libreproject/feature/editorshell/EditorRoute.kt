@@ -36,6 +36,7 @@ import com.libreproject.core.canvas.rememberCanvasInputBridge
 import com.libreproject.core.canvas.rememberViewportController
 import com.libreproject.core.data.showShareSheet
 import com.libreproject.core.designsystem.CollectSideEffects
+import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.DocumentUri
@@ -61,6 +62,7 @@ fun EditorRoute(
     val context = LocalContext.current
     var saveAsTrigger by remember { mutableIntStateOf(0) }
     var hyperlinkTrigger by remember { mutableIntStateOf(0) }
+    var shortcutHelpTrigger by remember { mutableIntStateOf(0) }
     val canvasInput = rememberCanvasInputBridge()
 
     // Screen commands (toolbars, sheets, menus, Back) run after any text still composing in the canvas
@@ -212,6 +214,7 @@ fun EditorRoute(
         },
         saveAsTrigger = saveAsTrigger,
         hyperlinkTrigger = hyperlinkTrigger,
+        shortcutHelpTrigger = shortcutHelpTrigger,
         onRequestCompareDocument = pickers.compareDocument,
         onZoomStep = { deltaMilli ->
             val current = viewportController.currentSnapshot().zoomMilli
@@ -301,6 +304,13 @@ fun EditorRoute(
                         if (phase == LongPressDragPhase.START) contextMenuAnchor = null
                         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(phase, tx, ty))
                     },
+                    onDocumentMouse = { action, tx, ty, clickCount, modifiers ->
+                        if (action == LokEngineGateway.TouchAction.DOWN) {
+                            contextMenuAnchor = null
+                            caretRevealer.cancel()
+                        }
+                        viewModel.onIntent(EditorIntent.SendDocumentMouse(action, tx, ty, clickCount, modifiers))
+                    },
                     onSelectionHandleDrag = { handle, action, tx, ty ->
                         viewModel.onIntent(EditorIntent.DragSelectionHandle(handle, action, tx, ty))
                     },
@@ -325,6 +335,9 @@ fun EditorRoute(
                             }
                             UnoCommand.HYPERLINK_DIALOG -> {
                                 hyperlinkTrigger += 1
+                            }
+                            UnoCommand.HELP_INDEX -> {
+                                shortcutHelpTrigger += 1
                             }
                             else -> viewModel.onIntent(EditorIntent.HandleDesktopShortcut(command))
                         }

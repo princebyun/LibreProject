@@ -116,7 +116,12 @@ internal fun EditorAdaptiveWorkspace(
             }
         }
 
-        val fillableControl = uiState.contentControl?.takeUnless { session.isReadOnly }
+        // These bars come and go with the selection. During a mouse press they stay as they were: one
+        // appearing would push the page down under the pointer, which the drag takes for a movement.
+        val barsAtPress = remember { arrayOf(uiState) }
+        if (!uiState.isMousePressed) barsAtPress[0] = uiState
+        val bars = barsAtPress[0]
+        val fillableControl = bars.contentControl?.takeUnless { session.isReadOnly }
         if (fillableControl != null) {
             ContentControlBar(
                 control = fillableControl,
@@ -125,13 +130,13 @@ internal fun EditorAdaptiveWorkspace(
             HorizontalDivider()
         }
 
-        val showInPlaceOleBar = (!isMath && uiState.activeContext == EditingContext.EMBEDDED_MATH) ||
-            (!isCalc && uiState.activeContext == EditingContext.EMBEDDED_CHART) ||
+        val showInPlaceOleBar = (!isMath && bars.activeContext == EditingContext.EMBEDDED_MATH) ||
+            (!isCalc && bars.activeContext == EditingContext.EMBEDDED_CHART) ||
             // Forms are often laid out in a table: one bar at a time leaves a phone room for the page.
-            (fillableControl == null && uiState.activeContext == EditingContext.WRITER_TABLE)
+            (fillableControl == null && bars.activeContext == EditingContext.WRITER_TABLE)
         if (showInPlaceOleBar) {
             InPlaceOleContextualBar(
-                editingContext = uiState.activeContext,
+                editingContext = bars.activeContext,
                 starMathState = uiState.starMathState,
                 isReadOnly = session.isReadOnly,
                 onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
@@ -148,8 +153,8 @@ internal fun EditorAdaptiveWorkspace(
             !isMath &&
             !session.isReadOnly &&
             !showInPlaceOleBar &&
-            !uiState.isInPlaceOleActive &&
-            uiState.selectionOverlay.graphicSelection != null
+            !bars.isInPlaceOleActive &&
+            bars.selectionOverlay.graphicSelection != null
         if (showGraphicRotateBar) {
             GraphicSelectionContextualBar(
                 isRotateMode = uiState.isGraphicRotateMode,

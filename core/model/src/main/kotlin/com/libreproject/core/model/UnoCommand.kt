@@ -73,6 +73,8 @@ value class UnoCommand(val command: String) {
         val PAGE_UP = UnoCommand(".uno:PageUp")
         val PAGE_DOWN = UnoCommand(".uno:PageDown")
         val SELECT_ALL = UnoCommand(".uno:SelectAll")
+        /** Writer: selects the word at the cursor. */
+        val SELECT_WORD = UnoCommand(".uno:SelectWord")
         val CANCEL = UnoCommand(".uno:Cancel")
         /** Goes to the bookmark `Bookmark`, or to a heading when that is `text|outline`. */
         val JUMP_TO_MARK = UnoCommand(".uno:JumpToMark")
@@ -214,6 +216,8 @@ value class UnoCommand(val command: String) {
         val ZOOM_IN = UnoCommand(".uno:ZoomPlus")
         val ZOOM_OUT = UnoCommand(".uno:ZoomMinus")
         val ZOOM_RESET = UnoCommand(".uno:Zoom100Percent")
+        /** The app's own list of keyboard shortcuts; never sent to the engine. */
+        val HELP_INDEX = UnoCommand(".uno:HelpIndex")
 
         // Desktop LibreOffice Menu Bar & JSDialog commands
         val CONTROL_CODES = UnoCommand(".uno:ControlCodes")
