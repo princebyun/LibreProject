@@ -30,6 +30,10 @@ data class ScreenRectPx(
     val centerY: Float get() = (top + bottom) / 2f
 }
 
+/** Whether filling this rect leaves a mark on a canvas of the given size; an outline reaches further out. */
+internal fun ScreenRectPx.isOnCanvas(canvasWidthPx: Float, canvasHeightPx: Float): Boolean =
+    width > 0f && height > 0f && right > 0f && bottom > 0f && left < canvasWidthPx && top < canvasHeightPx
+
 data class ViewportSnapshot(
     val scrollXPx: Float,
     val scrollYPx: Float,

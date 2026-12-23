@@ -248,8 +248,9 @@ private fun ConfirmDialog(
 private fun savedAtAndSize(epochMillis: Long, sizeBytes: Long): String =
     stringResource(R.string.home_kept_details, formatDateTime(epochMillis), fileSize(sizeBytes))
 
+/** A file size in the unit that suits it, as Android's own screens write it. */
 @Composable
-private fun fileSize(sizeBytes: Long): String = Formatter.formatShortFileSize(LocalContext.current, sizeBytes)
+internal fun fileSize(sizeBytes: Long): String = Formatter.formatShortFileSize(LocalContext.current, sizeBytes)
 
 private fun formatDateTime(epochMillis: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMillis))

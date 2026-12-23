@@ -249,6 +249,23 @@ value class UnoCommand(val command: String) {
         val IMPRESS_INSERT_PAGE_NUMBER = UnoCommand(".uno:InsertPageNumber")
         /** Inserts a page/slide number field at the text cursor (no header/footer dialog). */
         val INSERT_PAGE_FIELD = UnoCommand(".uno:InsertPageField")
+
+        /**
+         * The states the app reads. The engine reports some 250; the others are dropped on arrival, so
+         * they do not push tile and selection events out of the event buffer. A state read anywhere new
+         * has to be added here, or it never arrives. (Last in the list: it needs every constant above.)
+         */
+        val REPORTED_STATES: Set<UnoCommand> = setOf(
+            MODIFIED_STATUS, UNDO, REDO,
+            BOLD, ITALIC, UNDERLINE, STRIKEOUT, CHAR_FONT_NAME, FONT_HEIGHT,
+            CHAR_COLOR, CHAR_BACK_COLOR, CALC_BACKGROUND_COLOR,
+            LEFT_PARA, CENTER_PARA, RIGHT_PARA, JUSTIFY_PARA,
+            SPACE_PARA_1, SPACE_PARA_15, SPACE_PARA_2, DEFAULT_BULLET, DEFAULT_NUMBERING,
+            TRACK_CHANGES, SHOW_TRACKED_CHANGES, PAGE_ORIENTATION, STATE_WORD_COUNT,
+            STATE_TABLE_CELL, CALC_AUTO_FILTER,
+            CALC_FREEZE_PANES, CALC_FREEZE_PANES_COLUMN, CALC_FREEZE_PANES_ROW,
+            TOGGLE_OBJECT_ROTATE_MODE,
+        )
     }
 }
 

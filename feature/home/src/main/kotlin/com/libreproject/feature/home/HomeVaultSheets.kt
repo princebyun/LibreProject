@@ -186,7 +186,7 @@ fun CustomFontVaultSheet(
                         ListItem(
                             headlineContent = { Text(font.familyName) },
                             supportingContent = {
-                                Text("${font.fileName} · ${(font.sizeBytes / 1024L).coerceAtLeast(1L)} KB")
+                                Text("${font.fileName} · ${fileSize(font.sizeBytes)}")
                             },
                             trailingContent = {
                                 IconButton(onClick = { onRemoveFont(font.id) }) {

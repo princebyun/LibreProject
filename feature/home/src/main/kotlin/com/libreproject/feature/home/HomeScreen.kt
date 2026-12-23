@@ -900,11 +900,14 @@ private fun RecentDocumentCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${(document.fileSizeBytes / 1024L).coerceAtLeast(1L)} KB",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // 0 when the provider did not tell.
+                if (document.fileSizeBytes > 0L) {
+                    Text(
+                        text = fileSize(document.fileSizeBytes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             IconButton(onClick = onTogglePin) {
                 Icon(

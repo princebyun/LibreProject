@@ -6,22 +6,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.lang.reflect.Modifier
 
 class UnoContractTest {
 
-    /** Every `UnoCommand` constant: the value class compiles each one to a static string field. */
-    private val constants: Map<String, UnoCommand> = UnoCommand::class.java.declaredFields
-        .filter { Modifier.isStatic(it.modifiers) && it.type == String::class.java }
-        .associate { field ->
-            field.isAccessible = true
-            field.name to UnoCommand(field.get(null) as String)
-        }
-
     @Test
     fun everyCommandConstantExistsInTheEngine() {
-        assertTrue("constants not found by reflection", constants.size > 100)
-        val unknown = constants.filterValues { it !in NOT_IN_THE_TABLE && !UnoContract.runsSomewhere(it) }
+        assertTrue("constants not found by reflection", UnoContract.commandConstants.size > 100)
+        val unknown = UnoContract.commandConstants.filterValues { it !in NOT_IN_THE_TABLE && !UnoContract.runsSomewhere(it) }
         assertEquals(emptyMap<String, UnoCommand>(), unknown)
     }
 

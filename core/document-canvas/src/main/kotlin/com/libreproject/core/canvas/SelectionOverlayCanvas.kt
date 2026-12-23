@@ -317,7 +317,7 @@ fun SelectionOverlayCanvas(
         val highlightCorner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
         for (twipRect in overlay.searchHighlightRects) {
             val rect = viewportController.documentTwipRectToScreenRect(twipRect)
-            if (rect.width > 0f && rect.height > 0f) {
+            if (rect.isOnCanvas(size.width, size.height)) {
                 drawRoundRect(
                     color = searchHighlightColor,
                     topLeft = Offset(rect.left, rect.top),
@@ -330,7 +330,7 @@ fun SelectionOverlayCanvas(
         // 2. Text selection highlight bands
         for (twipRect in overlay.textSelectionRects) {
             val rect = viewportController.documentTwipRectToScreenRect(twipRect)
-            if (rect.width > 0f && rect.height > 0f) {
+            if (rect.isOnCanvas(size.width, size.height)) {
                 drawRect(
                     color = selectionFillColor,
                     topLeft = Offset(rect.left, rect.top),

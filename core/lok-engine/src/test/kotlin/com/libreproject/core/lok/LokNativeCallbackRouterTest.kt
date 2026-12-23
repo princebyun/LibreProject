@@ -4,6 +4,7 @@ import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -35,6 +36,32 @@ class LokNativeCallbackRouterTest {
         assertEquals(1, highlightsOf(DocumentFamily.WRITER, currentPartIndex = 2))
         assertEquals(1, highlightsOf(DocumentFamily.CALC, currentPartIndex = 0))
         assertEquals(0, highlightsOf(DocumentFamily.CALC, currentPartIndex = 2))
+    }
+
+    @Test
+    fun statesNobodyReads_areDroppedOnArrival() {
+        val events = mutableListOf<LokCallbackEvent>()
+        val router = LokNativeCallbackRouter(events::add, nextInvalidation = { 1L })
+        listOf(
+            ".uno:Bold=true",
+            ".uno:StatePageNumber=Page 1 of 3",
+            ".uno:Cut=enabled",
+            ".uno:Undo=Typing: 'a=b'",
+            ".uno:ModifiedStatus=true",
+            ".uno:Orientation=IsLandscape",
+            """{"commandName":".uno:X","state":"a=b"}""",
+            "=x",
+        ).forEach { router.route(SessionId("s"), ViewId(0), record = null, LokCallbackType.STATE_CHANGED, it) }
+
+        assertEquals(
+            listOf(
+                UnoCommand.BOLD to "true",
+                UnoCommand.UNDO to "Typing: 'a=b'",
+                UnoCommand.MODIFIED_STATUS to "true",
+                UnoCommand.PAGE_ORIENTATION to "IsLandscape",
+            ),
+            events.map { it as LokCallbackEvent.UnoStateChanged }.map { it.command to it.rawStateValue },
+        )
     }
 
     @Test

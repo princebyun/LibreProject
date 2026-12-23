@@ -57,11 +57,11 @@ internal class LokNativeCallbackRouter(
             }
             LokCallbackType.STATE_CHANGED -> {
                 val splitIdx = payload.indexOf('=')
-                if (splitIdx > 0) {
-                    val cmd = UnoCommand(payload.substring(0, splitIdx).trim())
-                    val stateVal = payload.substring(splitIdx + 1).trim()
-                    emit(LokCallbackEvent.UnoStateChanged(sessionId, viewId, cmd, stateVal))
-                }
+                if (splitIdx <= 0) return
+                val cmd = UnoCommand(payload.substring(0, splitIdx).trim())
+                if (cmd !in UnoCommand.REPORTED_STATES) return
+                val stateVal = payload.substring(splitIdx + 1).trim()
+                emit(LokCallbackEvent.UnoStateChanged(sessionId, viewId, cmd, stateVal))
             }
             LokCallbackType.DOCUMENT_SIZE_CHANGED -> {
                 val parts = payload.split(',').mapNotNull { it.trim().toLongOrNull() }

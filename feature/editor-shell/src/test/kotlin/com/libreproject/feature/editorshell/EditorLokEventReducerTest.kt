@@ -19,6 +19,7 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
+import com.libreproject.core.model.testing.UnoContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -50,6 +51,21 @@ class EditorLokEventReducerTest {
         assertEquals(EditingContext.DRAW_SHAPE, EditorLokEventReducer.reduce(inText, event).activeContext)
         // Another sheet without sizes: not those of the sheet before.
         assertNull(EditorLokEventReducer.reduce(reduced, event.copy(sheetGeometry = null)).calcState.sheetGeometry)
+    }
+
+    /** The engine module drops every other state, so one read here without being listed would never arrive. */
+    @Test
+    fun `the states read here are the ones the engine module lets through`() {
+        val samples = listOf("true", "false", "14", "IsLandscape", "3 words, 15 characters", "Average: 2; Sum: 6")
+        val base = EditorUiState()
+        // Left is the default alignment, so reporting it changes nothing there.
+        val starts = listOf(base, base.copy(formattingState = base.formattingState.copy(alignment = TextAlignment.RIGHT)))
+        val read = UnoContract.commandConstants.values.filterTo(HashSet()) { command ->
+            starts.any { start -> samples.any { EditorLokEventReducer.applyUnoState(start, command, it) != start } }
+        }
+
+        // The save state is read by the session controller.
+        assertEquals(UnoCommand.REPORTED_STATES, read + UnoCommand.MODIFIED_STATUS)
     }
 
     @Test

@@ -42,6 +42,7 @@ sealed interface LokCallbackEvent {
         }
     }
 
+    /** Only for [UnoCommand.REPORTED_STATES]. */
     data class UnoStateChanged(
         override val sessionId: SessionId,
         override val viewId: ViewId,

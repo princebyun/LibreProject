@@ -437,7 +437,7 @@ sealed interface LokCallbackEvent {
     data class UnoStateChanged(
         override val sessionId: SessionId,
         override val viewId: ViewId,
-        val command: UnoCommand,
+        val command: UnoCommand, // UnoCommand.REPORTED_STATES에 있는 것만 전달
         val rawStateValue: String, // 예: "true", "disabled", JSON 프로퍼티
     ) : LokCallbackEvent
 

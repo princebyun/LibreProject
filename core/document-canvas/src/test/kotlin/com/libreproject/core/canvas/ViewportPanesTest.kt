@@ -41,6 +41,29 @@ class ViewportPanesTest {
     }
 
     @Test
+    fun highlights_areSkippedOnlyWhenNothingOfThemIsOnTheCanvas() {
+        fun ViewportController.draws(x: Int, y: Int, width: Int, height: Int) =
+            documentTwipRectToScreenRect(rect(x, y, width, height)).isOnCanvas(800f, 600f)
+
+        val plain = controller(frozenWidthPx = 0, frozenHeightPx = 0)
+        plain.panBy(deltaXPx = -500f, deltaYPx = -1000f)
+        assertTrue("its end is still in view", plain.draws(450, 1000, 60, 20))
+        assertFalse("ends at the left edge", plain.draws(440, 1000, 60, 20))
+        assertTrue(plain.draws(1299, 1000, 10, 10))
+        assertFalse(plain.draws(1300, 1000, 10, 10))
+        assertFalse("above", plain.draws(600, 970, 50, 20))
+        assertFalse("below", plain.draws(600, 1600, 50, 20))
+        assertTrue("larger than the canvas", plain.draws(400, 900, 2000, 2000))
+        assertFalse("empty", plain.draws(600, 1100, 0, 20))
+
+        val frozen = controller()
+        frozen.panBy(deltaXPx = -500f, deltaYPx = -1000f)
+        assertTrue("frozen cells stay in view", frozen.draws(10, 10, 50, 20))
+        assertTrue(frozen.draws(800, 10, 50, 20))
+        assertFalse("scrolled under the frozen columns", frozen.draws(300, 10, 100, 20))
+    }
+
+    @Test
     fun hiddenColumns_areMarkedWhereTheyWereAndCanBeTouched() {
         val controller = controller(frozenWidthPx = 0, frozenHeightPx = 0)
         val layout = CalcAxisLayoutIndex(

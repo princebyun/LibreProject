@@ -186,6 +186,33 @@ class OdbSqlEngineTest {
         assertEquals("-3.5", descRes.rows.last().single())
     }
 
+    private fun idsOrderedByValue(direction: String, vararg values: String?): List<Int> {
+        val table = OdbTableData(
+            name = "T",
+            columns = listOf(OdbColumnSpec("ID", "INTEGER", isPrimaryKey = true), OdbColumnSpec("VAL", "TEXT")),
+            rows = values.mapIndexed { index, value -> listOfNotNull("${index + 1}", value) },
+        )
+        val (_, result) = OdbSqlEngine.execute(listOf(table), "SELECT ID FROM T ORDER BY VAL $direction")
+        assertFalse(result.message, result.isError)
+        return result.rows.map { it.single().toInt() }
+    }
+
+    @Test
+    fun `ORDER BY keeps table order for equal values in both directions`() {
+        // The last row has no value at all, which counts as empty text.
+        val values = arrayOf("2", "2.0", "b", "B", "10", null)
+        assertEquals(listOf(1, 2, 5, 6, 3, 4), idsOrderedByValue("ASC", *values))
+        assertEquals(listOf(3, 4, 6, 5, 1, 2), idsOrderedByValue("DESC", *values))
+    }
+
+    @Test
+    fun `ORDER BY takes every number format for a number`() {
+        assertEquals(
+            listOf(3, 2, 6, 5, 4, 1),
+            idsOrderedByValue("ASC", "NaN", "0", "-0", "Infinity", "1e3", " 7 "),
+        )
+    }
+
     @Test
     fun `deeply nested WHERE clauses fail cleanly instead of overflowing the stack`() {
         val deepParens = "(".repeat(80) + "ID = 1" + ")".repeat(80)

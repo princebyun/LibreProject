@@ -47,20 +47,23 @@ object OdbSqlEngine {
         }
     }
 
+    /** A cell value as ORDER BY compares it, read as a number once and not at every comparison. */
+    private class SqlSortKey(val text: String) {
+        val number: Double? = text.toDoubleOrNull()
+    }
+
     /**
      * ORDER BY order of cell values: numbers (numerically) before text (case-insensitively).
      * A total order, which mixed numeric/text columns need: comparing numbers numerically but
      * mixed pairs as text is not transitive ("9" < "10" < "5a" < "9"), and the JDK sort throws
      * `IllegalArgumentException` ("Comparison method violates its general contract") on that.
      */
-    internal val SQL_VALUE_ORDER: Comparator<String> = Comparator { va, vb ->
-        val na = va.toDoubleOrNull()
-        val nb = vb.toDoubleOrNull()
+    private val SQL_VALUE_ORDER: Comparator<SqlSortKey> = Comparator { a, b ->
         when {
-            na != null && nb != null -> na.compareTo(nb)
-            na != null -> -1
-            nb != null -> 1
-            else -> va.compareTo(vb, ignoreCase = true)
+            a.number != null && b.number != null -> a.number.compareTo(b.number)
+            a.number != null -> -1
+            b.number != null -> 1
+            else -> a.text.compareTo(b.text, ignoreCase = true)
         }
     }
 
@@ -98,14 +101,12 @@ object OdbSqlEngine {
             if (sortIdx < 0) {
                 return tables to OdbSqlQueryResult(sql = sql, message = "Unknown ORDER BY column: $orderColName", isError = true)
             }
-            val comparator = Comparator<List<String>> { a, b ->
-                SQL_VALUE_ORDER.compare(a.getOrElse(sortIdx) { "" }, b.getOrElse(sortIdx) { "" })
-            }
-            workingRows = if (orderDir == "DESC") {
-                workingRows.sortedWith(comparator.reversed())
-            } else {
-                workingRows.sortedWith(comparator)
-            }
+            // The order is reversed, not the sorted list: equal rows keep their table order either way.
+            val order = if (orderDir == "DESC") SQL_VALUE_ORDER.reversed() else SQL_VALUE_ORDER
+            workingRows = workingRows
+                .map { row -> row to SqlSortKey(row.getOrElse(sortIdx) { "" }) }
+                .sortedWith { a, b -> order.compare(a.second, b.second) }
+                .map { it.first }
         }
 
         if (limit != null) {

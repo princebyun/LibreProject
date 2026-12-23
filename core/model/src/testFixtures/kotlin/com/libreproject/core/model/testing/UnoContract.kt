@@ -3,6 +3,7 @@ package com.libreproject.core.model.testing
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import java.lang.reflect.Modifier
 
 /**
  * What the bundled engine accepts, from LibreOffice's own command definitions
@@ -18,6 +19,16 @@ object UnoContract {
         "string", "boolean", "float", "long", "short", "unsigned short",
         "int64", "int32", "int16", "uint64", "uint32", "uint16",
     )
+
+    /** Every `UnoCommand` constant: the value class compiles each one to a static string field. */
+    val commandConstants: Map<String, UnoCommand> by lazy {
+        UnoCommand::class.java.declaredFields
+            .filter { Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+            .associate { field ->
+                field.isAccessible = true
+                field.name to UnoCommand(field.get(null) as String)
+            }
+    }
 
     /** Whole-item arguments the engine also accepts as a plain integer. */
     private val STRUCT_SENT_AS_INT = setOf("TabBgColor")
