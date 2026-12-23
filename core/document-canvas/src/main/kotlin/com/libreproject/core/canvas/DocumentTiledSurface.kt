@@ -173,6 +173,22 @@ fun DocumentTiledSurface(
 
     val inputSequencer = remember(session.sessionId) { CanvasInputSequencer(scope, inputController) }
 
+    val calcSheetGeometry = calcState?.sheetGeometry
+    val calcSheetLayout = remember(session.sessionId, calcSheetGeometry) { CalcSheetLayout(calcSheetGeometry) }
+    val latestCalcSheetLayout by rememberUpdatedState(calcSheetLayout)
+    val editedCellArea = remember(session.sessionId) { EditedCellArea() }
+    SideEffect { editedCellArea.update(selectionOverlay) }
+    val pressPoint = remember(session.sessionId) {
+        { x: Twip, y: Twip ->
+            if (latestSession.family == DocumentFamily.CALC) {
+                val layout = latestCalcSheetLayout.at(latestViewportController)
+                CalcCellButtons.pressPoint(layout, latestSelectionOverlay, editedCellArea.bounds, x, y)
+            } else {
+                x to y
+            }
+        }
+    }
+
     val canvasColors = DocumentCanvasColors.current()
     val inputHostView = remember(session.sessionId) {
         LibreInputHostView(
@@ -180,9 +196,19 @@ fun DocumentTiledSurface(
             session = session,
             viewportController = viewportController,
             inputController = inputController,
-            onDroppedText = { text, tx, ty -> inputSequencer.submit { latestOnDroppedText(text, tx, ty) } },
+            // The receiver presses where it was dropped.
+            onDroppedText = { text, tx, ty ->
+                pressPoint(tx, ty)?.let { (x, y) ->
+                    inputSequencer.submitPress { latestOnDroppedText(text, x, y) }
+                }
+            },
             onDroppedImageUri = { uriRaw, tx, ty, onSourceReleased ->
-                inputSequencer.submit { latestOnDroppedImageUri(uriRaw, tx, ty, onSourceReleased) }
+                val point = pressPoint(tx, ty)
+                if (point == null) {
+                    onSourceReleased()
+                } else {
+                    inputSequencer.submitPress { latestOnDroppedImageUri(uriRaw, point.first, point.second, onSourceReleased) }
+                }
             },
             onWindowVisible = { tileScheduler.onWindowVisible() },
             onWindowHidden = { tileScheduler.onWindowHidden() },
@@ -214,9 +240,6 @@ fun DocumentTiledSurface(
         viewportController.setContentInsets(contentInsetLeftPx, contentInsetTopPx)
     }
 
-    val calcSheetGeometry = calcState?.sheetGeometry
-    val calcSheetLayout = remember(session.sessionId, calcSheetGeometry) { CalcSheetLayout(calcSheetGeometry) }
-    val latestCalcSheetLayout by rememberUpdatedState(calcSheetLayout)
     val applyFrozenPanes by rememberUpdatedState {
         if (calcState != null) {
             calcSheetLayout.applyFrozenPanes(calcState, viewportController)
@@ -354,14 +377,7 @@ fun DocumentTiledSurface(
             viewport = { latestViewportController },
             session = { latestSession },
             selectionOverlay = { latestSelectionOverlay },
-            pressPoint = { x, y ->
-                if (latestSession.family == DocumentFamily.CALC) {
-                    val layout = latestCalcSheetLayout.at(latestViewportController)
-                    CalcCellButtons.pressPoint(layout, latestSelectionOverlay, x, y)
-                } else {
-                    x to y
-                }
-            },
+            pressPoint = pressPoint,
             callbacks = object : DocumentGestureCallbacks {
                 override fun onZoomChanged(zoomMilli: Int) = latestOnZoomChanged(zoomMilli)
                 override fun onTap(xTwip: Twip, yTwip: Twip) = latestOnDocumentTap(xTwip, yTwip)
@@ -473,9 +489,9 @@ fun DocumentTiledSurface(
                 onHeaderResize = { axis, index, size ->
                     inputSequencer.submit { latestOnCalcHeaderResize(axis, index, size) }
                 },
-                onHeaderTap = { axis, index -> inputSequencer.submit { latestOnCalcHeaderTap(axis, index) } },
+                onHeaderTap = { axis, index -> inputSequencer.submitPress { latestOnCalcHeaderTap(axis, index) } },
                 onRevealHidden = { axis, hidden -> inputSequencer.submit { latestOnCalcRevealHidden(axis, hidden) } },
-                onSelectAll = { inputSequencer.submit { latestOnCalcSelectAll() } },
+                onSelectAll = { inputSequencer.submitPress { latestOnCalcSelectAll() } },
                 modifier = Modifier.fillMaxSize(),
             )
         }

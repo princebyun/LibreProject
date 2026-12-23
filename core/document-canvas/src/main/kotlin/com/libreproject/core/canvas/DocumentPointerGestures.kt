@@ -71,8 +71,8 @@ internal class DocumentPointerGestures(
     private val viewport: () -> ViewportController,
     private val session: () -> DocumentSession,
     private val selectionOverlay: () -> SelectionOverlayState,
-    /** Where to press for a press at a point of the document, see [CalcCellButtons]. */
-    private val pressPoint: (Twip, Twip) -> Pair<Twip, Twip>,
+    /** Where to press for a press at a point of the document, `null` for nowhere; see [CalcCellButtons]. */
+    private val pressPoint: (Twip, Twip) -> Pair<Twip, Twip>?,
     private val callbacks: DocumentGestureCallbacks,
 ) {
     private val tapHistory = TapHistoryTracker()
@@ -137,9 +137,9 @@ internal class DocumentPointerGestures(
                             val change = event.changes.firstOrNull()
                             if (change != null) {
                                 val pos = change.position
-                                val (tx, ty) = pressPointAt(pos)
                                 change.consume()
-                                inputSequencer.submit { callbacks.onSecondaryContextClick(pos.x, pos.y, tx, ty) }
+                                val (tx, ty) = pressPointAt(pos) ?: continue
+                                inputSequencer.submitPress { callbacks.onSecondaryContextClick(pos.x, pos.y, tx, ty) }
                             }
                         }
                     }
@@ -324,7 +324,7 @@ internal class DocumentPointerGestures(
                 // In Calc a double tap edits the cell, as a double click does on a desktop.
                 val opensForEditing = hitGraphicOrOle || session().family == DocumentFamily.CALC
                 if (opensForEditing && !session().isReadOnly) {
-                    inputSequencer.submit { callbacks.onDoubleTap(tx, ty) }
+                    inputSequencer.submitPress { callbacks.onDoubleTap(tx, ty) }
                     inputHostView.requestFocusAndShowIme()
                 } else {
                     val currentZoom = viewport().currentSnapshot().zoomMilli
@@ -336,8 +336,9 @@ internal class DocumentPointerGestures(
                 tapHistory.record(upTimeMs, upEventPos.x, upEventPos.y)
                 // Before the tap moves the cell cursor.
                 val opensKeyboard = opensKeyboard(tx, ty)
-                val (pressX, pressY) = pressPoint(tx, ty)
-                inputSequencer.submit { callbacks.onTap(pressX, pressY) }
+                pressPoint(tx, ty)?.let { (pressX, pressY) ->
+                    inputSequencer.submitPress { callbacks.onTap(pressX, pressY) }
+                }
                 focusDocument(opensKeyboard)
             }
         }
@@ -353,12 +354,14 @@ internal class DocumentPointerGestures(
     suspend fun PointerInputScope.handleLongPressDrag() {
         var lastPoint = Offset.Zero
         fun sendLongPress(phase: LongPressDragPhase, point: Offset) {
-            val (tx, ty) = if (phase == LongPressDragPhase.START) {
-                pressPointAt(point)
+            if (phase == LongPressDragPhase.START) {
+                // Without a start, what follows is ignored.
+                val (tx, ty) = pressPointAt(point) ?: return
+                inputSequencer.submitPress { callbacks.onLongPressDrag(phase, tx, ty) }
             } else {
-                viewport().screenPointToDocumentTwips(point.x, point.y)
+                val (tx, ty) = viewport().screenPointToDocumentTwips(point.x, point.y)
+                inputSequencer.submit { callbacks.onLongPressDrag(phase, tx, ty) }
             }
-            inputSequencer.submit { callbacks.onLongPressDrag(phase, tx, ty) }
         }
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -419,7 +422,10 @@ internal class DocumentPointerGestures(
                 timeoutMs = viewConfiguration.doubleTapTimeoutMillis,
                 slopPx = multiClickSlopPx,
             )
-            val press = pressPointAt(down.position)
+            val pointed = viewport().screenPointToDocumentTwips(down.position.x, down.position.y)
+            val press = pressPoint(pointed.first, pointed.second) ?: return@awaitEachGesture
+            // Now, as the wheel may scroll the page before the drag begins.
+            val movedBy = press.first.value - pointed.first.value to press.second.value - pointed.second.value
             var clicked = false
             try {
                 while (true) {
@@ -436,7 +442,7 @@ internal class DocumentPointerGestures(
                             break
                         }
                         if ((change.position - down.position).getDistance() <= slopPx) continue
-                        startMouseDrag(down.position, press, clicks, modifiers)
+                        startMouseDrag(down.position, press, movedBy, clicks, modifiers)
                     }
                     mouseDrag?.point = change.position
                     extendMouseDrag()
@@ -461,7 +467,7 @@ internal class DocumentPointerGestures(
         }
     }
 
-    private fun pressPointAt(position: Offset): Pair<Twip, Twip> {
+    private fun pressPointAt(position: Offset): Pair<Twip, Twip>? {
         val (tx, ty) = viewport().screenPointToDocumentTwips(position.x, position.y)
         return pressPoint(tx, ty)
     }
@@ -478,7 +484,13 @@ internal class DocumentPointerGestures(
         }
     }
 
-    private fun startMouseDrag(pressPoint: Offset, press: Pair<Twip, Twip>, clicks: Int, modifiers: Int) {
+    private fun startMouseDrag(
+        pressPoint: Offset,
+        press: Pair<Twip, Twip>,
+        pressMovedBy: Pair<Long, Long>,
+        clicks: Int,
+        modifiers: Int,
+    ) {
         mouseClicks.reset()
         val clickCount = MouseSelection.dragClickCount(clicks, session())
         if (clickCount == 1 && modifiers == 0 &&
@@ -487,7 +499,7 @@ internal class DocumentPointerGestures(
             sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
             sendMouse(LokEngineGateway.TouchAction.UP, press, clickCount, modifiers)
         }
-        mouseDrag = MouseDrag(pressPoint, clickCount, modifiers, lastSent = press)
+        mouseDrag = MouseDrag(pressPoint, clickCount, modifiers, pressMovedBy, lastSent = press)
         sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
         // The keyboard would take half the page away under the drag.
         inputHostView.restoreFocusWithoutIme()
@@ -501,7 +513,13 @@ internal class DocumentPointerGestures(
             drag.point,
             MouseSelection.contentBounds(viewport.currentSnapshot(), drag.pressPoint),
         )
-        val target = viewport.screenPointToDocumentTwips(point.x, point.y)
+        val pointed = viewport.screenPointToDocumentTwips(point.x, point.y)
+        // A shape goes as far as the engine sees the pointer go; a range of cells ends at the pointer.
+        val target = if (selectionOverlay().graphicSelection == null) {
+            pointed
+        } else {
+            Twip(pointed.first.value + drag.pressMovedBy.first) to Twip(pointed.second.value + drag.pressMovedBy.second)
+        }
         if (target == drag.lastSent) return
         drag.lastSent = target
         sendMouse(LokEngineGateway.TouchAction.MOVE, target, drag.clickCount, drag.modifiers)
@@ -543,14 +561,19 @@ internal class DocumentPointerGestures(
         clickCount: Int,
         modifiers: Int,
     ) {
-        inputSequencer.submit { callbacks.onMouse(action, point.first, point.second, clickCount, modifiers) }
+        val send = { callbacks.onMouse(action, point.first, point.second, clickCount, modifiers) }
+        if (action == LokEngineGateway.TouchAction.DOWN) inputSequencer.submitPress(send) else inputSequencer.submit(send)
     }
 
-    /** A mouse drag in progress: [point] is where the pointer is, [lastSent] the last point the engine got. */
+    /**
+     * A mouse drag in progress: [point] is where the pointer is, [lastSent] the last point the engine
+     * got, [pressMovedBy] how far (twips) the engine got the press from where it was made.
+     */
     private class MouseDrag(
         val pressPoint: Offset,
         val clickCount: Int,
         val modifiers: Int,
+        val pressMovedBy: Pair<Long, Long>,
         var lastSent: Pair<Twip, Twip>,
     ) {
         var point: Offset = pressPoint

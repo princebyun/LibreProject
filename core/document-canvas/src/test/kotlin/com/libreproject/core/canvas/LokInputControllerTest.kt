@@ -705,6 +705,35 @@ class LokInputControllerTest {
         controller.onCommitText("가")
         controller.press(KeyEvent.KEYCODE_ENTER)
         assertEquals("after Enter", clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+        controller.onTextCursorVisibilityChanged(false)
+
+        // A protected cell takes the letter without an edit, so no report ever comes.
+        controller.onCommitText("가")
+        controller.onCanvasPress()
+        assertEquals("on the cell pressed next", clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+
+        // The end of one edit is reported after the next cell was typed into.
+        controller.onCommitText("가")
+        controller.onTextCursorVisibilityChanged(true)
+        controller.press(KeyEvent.KEYCODE_ENTER)
+        controller.onCommitText("나")
+        controller.onTextCursorVisibilityChanged(false)
+        assertEquals("the late report", deletesCharacter, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+        controller.onTextCursorVisibilityChanged(true)
+        controller.onTextCursorVisibilityChanged(false)
+        assertEquals("the edit is over", clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+
+        // An arrow that only moved within the text, before another sheet was chosen.
+        controller.onTextCursorVisibilityChanged(true)
+        controller.press(KeyEvent.KEYCODE_DPAD_LEFT)
+        controller.onCommitText("다")
+        val bridge = CanvasInputBridge().apply { attach(CanvasInputSequencer(backgroundScope, controller)) {} }
+        bridge.runAfterComposition { }
+        runCurrent()
+        assertEquals("still in the text", deletesCharacter, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+        controller.onTextCursorVisibilityChanged(false)
+        assertEquals("on the other sheet", clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+
         assertEquals(
             "with Ctrl it goes to the current cell",
             listOf("${LokVclKeyCodes.KEY_BACKSPACE or LokVclKeyCodes.MOD_CTRL}"),

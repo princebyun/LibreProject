@@ -146,6 +146,23 @@ class LokSelectionCallbackParserTest {
     }
 
     @Test
+    fun viewSelectionStateReducer_knowsWhetherTheCurrentCellHasAListButton() {
+        val reducer = ViewSelectionStateReducer()
+        val button = LokSelectionCallbackParser.CALLBACK_VALIDITY_LIST_BUTTON
+        val cursor = LokSelectionCallbackParser.CALLBACK_CELL_CURSOR
+        assertTrue(LokSelectionCallbackParser.isSelectionCallback(button))
+
+        assertFalse(reducer.reduce(cursor, "1280, 256, 1280, 256, 1, 1", 0)!!.isListButtonShown)
+        assertTrue(reducer.reduce(button, "1, 1, 1", 0)!!.isListButtonShown)
+        // The engine reports the button of the next cell before the end of the old one.
+        assertFalse(reducer.reduce(button, "1, 2, 1", 0)!!.isListButtonShown)
+        assertNull(reducer.reduce(button, "1, 1, 0", 0))
+        assertTrue(reducer.reduce(cursor, "1280, 512, 1280, 256, 1, 2", 0)!!.isListButtonShown)
+        assertFalse(reducer.reduce(button, "1, 2, 0", 0)!!.isListButtonShown)
+        assertNull(reducer.reduce(button, "EMPTY", 0))
+    }
+
+    @Test
     fun viewSelectionStateReducer_handlesCalcAddressRangeSelectionAndAutoFillArea() {
         val reducer = ViewSelectionStateReducer()
 

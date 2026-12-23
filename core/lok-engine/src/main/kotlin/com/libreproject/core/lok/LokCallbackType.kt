@@ -28,6 +28,7 @@ internal object LokCallbackType {
     const val COMMENT = 32
     const val INVALIDATE_HEADER = 33
     const val CELL_ADDRESS = 34
+    const val VALIDITY_LIST_BUTTON = 37
     const val CONTEXT_CHANGED = 39
     const val CELL_SELECTION_AREA = 42
     const val CELL_AUTO_FILL_AREA = 43

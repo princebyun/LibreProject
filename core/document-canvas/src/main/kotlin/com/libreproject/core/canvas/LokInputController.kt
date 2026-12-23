@@ -112,10 +112,21 @@ class LokInputController(
     /** Typed since the text cursor was last reported: the engine's report of a cell being edited comes later. */
     private var hasTypedSinceReport: Boolean = false
 
+    /** The key that ends the edit of a cell was sent; the report that hides its text cursor is still to come. */
+    private var isEndOfEditPending: Boolean = false
+
     /** The engine shows (or hides) its text cursor; in Calc that tells whether a cell is being edited. */
     fun onTextCursorVisibilityChanged(isVisible: Boolean) {
         isTextCursorVisible = isVisible
+        // About the cell left before, not about the one that was typed into since.
+        if (!isEndOfEditPending) hasTypedSinceReport = false
+        if (!isVisible) isEndOfEditPending = false
+    }
+
+    /** The cursor may go elsewhere now: typing that started no edit, as in a protected cell, is over. */
+    fun onCanvasPress() {
         hasTypedSinceReport = false
+        isEndOfEditPending = false
     }
 
     val activeComposingText: String
@@ -449,7 +460,10 @@ class LokInputController(
         when {
             charCode >= ' '.code || key == LokVclKeyCodes.KEY_F2 -> hasTypedSinceReport = true
             // Enter, Tab, Escape and the arrows end the edit of a cell that was just typed into.
-            key in LokVclKeyCodes.KEY_DOWN..LokVclKeyCodes.KEY_TAB -> hasTypedSinceReport = false
+            key in LokVclKeyCodes.KEY_DOWN..LokVclKeyCodes.KEY_TAB -> {
+                isEndOfEditPending = isTextCursorVisible || hasTypedSinceReport
+                hasTypedSinceReport = false
+            }
         }
         val sid = sessionIdProvider()
         val vid = viewIdProvider()

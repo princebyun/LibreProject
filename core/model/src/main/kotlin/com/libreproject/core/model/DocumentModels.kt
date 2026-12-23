@@ -210,7 +210,12 @@ data class SelectionOverlayState(
     val cellAutoFillArea: TwipRect? = null,
     val graphicSelection: GraphicSelectionState? = null,
     val searchHighlightRects: List<TwipRect> = emptyList(),
+    /** The cell the engine shows the button of a validity list for. */
+    val listButtonCell: CalcCell? = null,
 ) {
+    val isListButtonShown: Boolean
+        get() = cellCursor != null && listButtonCell == CalcCell(cellCursor.column, cellCursor.row)
+
     val hasTextSelection: Boolean get() = textSelectionRects.isNotEmpty()
 
     /**

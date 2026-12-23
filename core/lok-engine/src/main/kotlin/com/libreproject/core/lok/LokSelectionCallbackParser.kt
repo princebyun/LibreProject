@@ -1,5 +1,6 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.GraphicHandleRole
@@ -35,6 +36,7 @@ internal object LokSelectionCallbackParser {
     const val CALLBACK_CELL_ADDRESS = LokCallbackType.CELL_ADDRESS
     const val CALLBACK_CELL_SELECTION_AREA = LokCallbackType.CELL_SELECTION_AREA
     const val CALLBACK_CELL_AUTO_FILL_AREA = LokCallbackType.CELL_AUTO_FILL_AREA
+    const val CALLBACK_VALIDITY_LIST_BUTTON = LokCallbackType.VALIDITY_LIST_BUTTON
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -68,7 +70,8 @@ internal object LokSelectionCallbackParser {
         CALLBACK_CELL_FORMULA,
         CALLBACK_CELL_ADDRESS,
         CALLBACK_CELL_SELECTION_AREA,
-        CALLBACK_CELL_AUTO_FILL_AREA -> true
+        CALLBACK_CELL_AUTO_FILL_AREA,
+        CALLBACK_VALIDITY_LIST_BUTTON -> true
         else -> false
     }
 
@@ -299,6 +302,13 @@ internal object LokSelectionCallbackParser {
         )
     }
 
+    /** Parses `LOK_CALLBACK_VALIDITY_LIST_BUTTON` (`"column, row, visible"`): the cell and whether it has the button. */
+    fun parseListButton(payload: String): Pair<CalcCell, Boolean>? {
+        val nums = parseLongs(payload)
+        if (nums.size < 3) return null
+        return CalcCell(column = nums[0].toInt(), row = nums[1].toInt()) to (nums[2] != 0L)
+    }
+
     /** Parses `LOK_CALLBACK_CELL_ADDRESS` (e.g. `"B4"`, `"A1:C5"`, or `"EMPTY"`). */
     fun parseCellAddress(payload: String): String? {
         val trimmed = payload.trim()
@@ -492,6 +502,16 @@ internal class ViewSelectionStateReducer {
                         LokSelectionCallbackParser.RectParseResult.Clear -> state.copy(cellAutoFillArea = null)
                         is LokSelectionCallbackParser.RectParseResult.Rect -> state.copy(cellAutoFillArea = parsed.rect)
                         LokSelectionCallbackParser.RectParseResult.Ignored -> return null
+                    }
+                }
+
+                LokSelectionCallbackParser.CALLBACK_VALIDITY_LIST_BUTTON -> {
+                    val (cell, isShown) = LokSelectionCallbackParser.parseListButton(payload) ?: return null
+                    when {
+                        isShown -> state.copy(listButtonCell = cell)
+                        // The button of the new cell is reported before the old one's end.
+                        state.listButtonCell == cell -> state.copy(listButtonCell = null)
+                        else -> return null
                     }
                 }
 

@@ -66,6 +66,13 @@ class CanvasInputSequencer(
         }
     }
 
+    /** [submit] for an [action] that may move the cursor elsewhere, such as a press on the document. */
+    fun submitPress(action: () -> Unit) {
+        submit(action)
+        // Not once the action runs: what is typed until then belongs to the new place.
+        inputController.onCanvasPress()
+    }
+
     fun close() {
         actions.close()
     }
@@ -90,7 +97,8 @@ class CanvasInputBridge {
     /** Commits any open IME composition and runs [action] once all typed input reached the engine. */
     fun runAfterComposition(action: () -> Unit) {
         val active = sequencer
-        if (active == null) action() else active.submit(action)
+        // A command such as another sheet or the name box moves the cursor as well.
+        if (active == null) action() else active.submitPress(action)
     }
 
     /** Moves keyboard focus back to the document canvas, without opening the soft keyboard. */
