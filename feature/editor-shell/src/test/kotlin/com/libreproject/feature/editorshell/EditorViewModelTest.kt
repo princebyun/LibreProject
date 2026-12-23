@@ -205,7 +205,7 @@ class EditorViewModelTest {
         advanceUntilIdle()
         assertEquals(activeOverlay, viewModel.uiState.value.selectionOverlay)
 
-        // Long press selects word (clickCount=2), handle drag extends selection, edit marks modified
+        // Long press selects the word, handle drag extends selection, edit marks modified
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(1500), Twip(1500)))
         viewModel.onIntent(
             EditorIntent.DragSelectionHandle(
@@ -222,8 +222,7 @@ class EditorViewModelTest {
         assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
         assertEquals(
             listOf(
-                "TOUCH:DOWN:1500,1500:count=2:mod=0",
-                "TOUCH:UP:1500,1500:count=2:mod=0",
+                "SELECT_TEXT:RESET:1500,1500",
                 "SELECT_TEXT:END:4200,1500",
             ),
             fakeLok.touchLog,
@@ -1514,6 +1513,11 @@ class EditorViewModelTest {
         advanceUntilIdle()
 
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(100), Twip(200)))
+        runCurrent()
+        val word = SelectionOverlayState(textSelectionRects = listOf(TwipRect(Twip(50), Twip(100), Twip(300), Twip(280))))
+        val sessionId = viewModel.uiState.value.session!!.sessionId
+        fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(sessionId, ViewId(0), word))
+        runCurrent()
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(900), Twip(200)))
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(1500), Twip(600)))
         viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.END, Twip(1500), Twip(600)))
@@ -1523,13 +1527,120 @@ class EditorViewModelTest {
 
         assertEquals(
             listOf(
-                "TOUCH:DOWN:100,200:count=2:mod=0",
-                "TOUCH:UP:100,200:count=2:mod=0",
+                // Never a double click: on a field it makes the engine open a dialog it does not have.
+                "SELECT_TEXT:RESET:100,200",
                 "SELECT_TEXT:END:900,200",
                 "SELECT_TEXT:END:1500,600",
             ),
             fakeLok.touchLog,
         )
+        assertEquals(listOf(".uno:SelectWord:{}"), fakeLok.unoLog.filter { "Select" in it })
+    }
+
+    @Test
+    fun longPressInAText_waitsForTheClickToLeaveThePictureBeforeSelectingTheWord() = runTest {
+        val sampleFile = tempFolder.newFile("beside.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+        val session = viewModel.uiState.value.session!!
+        suspend fun report(overlay: SelectionOverlayState) {
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), overlay))
+            runCurrent()
+        }
+        val picture = GraphicSelectionState(bounds = TwipRect(Twip(0), Twip(0), Twip(900), Twip(900)))
+        report(SelectionOverlayState(graphicSelection = picture))
+        fakeLok.unoLog.clear()
+
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(3000), Twip(2000)))
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.MOVE, Twip(4000), Twip(2000)))
+        runCurrent()
+        assertEquals("the picture is still selected", emptyList<String>(), fakeLok.unoLog)
+
+        report(SelectionOverlayState(caretRect = TwipRect(Twip(3000), Twip(1900), Twip(1), Twip(280)), isCaretVisible = true))
+        assertEquals(listOf(".uno:SelectWord:{}"), fakeLok.unoLog)
+        assertFalse("the drag waits for the word", fakeLok.touchLog.any { it.startsWith("SELECT_TEXT") })
+
+        report(SelectionOverlayState(textSelectionRects = listOf(TwipRect(Twip(2800), Twip(1900), Twip(500), Twip(280)))))
+        assertEquals(
+            listOf(
+                "TOUCH:DOWN:3000,2000:count=1:mod=0",
+                "TOUCH:UP:3000,2000:count=1:mod=0",
+                "SELECT_TEXT:END:4000,2000",
+            ),
+            fakeLok.touchLog,
+        )
+    }
+
+    @Test
+    fun longPressInAReadOnlyText_clicksOnlyWhereTheFingerIsOnNoWord() = runTest {
+        val sampleFile = tempFolder.newFile("links.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway(forceReadOnly = true)
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        advanceUntilIdle()
+        val session = viewModel.uiState.value.session!!
+        val word = SelectionOverlayState(
+            textSelectionRects = listOf(TwipRect(Twip(2800), Twip(1900), Twip(500), Twip(280))),
+        )
+        suspend fun longPress(xTwip: Long, yTwip: Long) {
+            fakeLok.eventsFlow.emit(
+                LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), SelectionOverlayState()),
+            )
+            runCurrent()
+            fakeLok.touchLog.clear()
+            viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(xTwip), Twip(yTwip)))
+            runCurrent()
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), word))
+            runCurrent()
+        }
+
+        // A picture at the top of the document: there is no word the engine could go back to.
+        viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(10), Twip(20)))
+        advanceUntilIdle()
+        assertEquals(
+            listOf("SELECT_TEXT:RESET:10,20", "TOUCH:DOWN:10,20:count=1:mod=0", "TOUCH:UP:10,20:count=1:mod=0"),
+            fakeLok.touchLog,
+        )
+
+        longPress(3000, 2000)
+        assertEquals("a click would follow a link", listOf("SELECT_TEXT:RESET:3000,2000"), fakeLok.touchLog)
+        longPress(3000, 1800)
+        assertEquals("a little above the word", listOf("SELECT_TEXT:RESET:3000,1800"), fakeLok.touchLog)
+        longPress(3000, 5000)
+        assertEquals(
+            listOf(
+                "SELECT_TEXT:RESET:3000,5000",
+                "TOUCH:DOWN:3000,5000:count=1:mod=0",
+                "TOUCH:UP:3000,5000:count=1:mod=0",
+            ),
+            fakeLok.touchLog,
+        )
+    }
+
+    @Test
+    fun longPressOnASelectedPictureOrASlide_isStillADoubleClick() = runTest {
+        val touches = listOf("TOUCH:DOWN:50,60:count=2:mod=0", "TOUCH:UP:50,60:count=2:mod=0")
+        for (family in listOf(DocumentFamily.WRITER, DocumentFamily.IMPRESS)) {
+            val sampleFile = tempFolder.newFile("press.$family").apply { writeText("content") }
+            val fakeLok = TestLokGateway(family = family)
+            val viewModel = newEditor(sampleFile, fakeLok)
+            viewModel.open(sampleFile)
+            advanceUntilIdle()
+            if (family == DocumentFamily.WRITER) {
+                val picture = GraphicSelectionState(bounds = TwipRect(Twip(0), Twip(0), Twip(900), Twip(900)))
+                val overlay = SelectionOverlayState(graphicSelection = picture)
+                val sessionId = viewModel.uiState.value.session!!.sessionId
+                fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(sessionId, ViewId(0), overlay))
+                advanceUntilIdle()
+            }
+
+            viewModel.onIntent(EditorIntent.SendDocumentLongPressDrag(LongPressDragPhase.START, Twip(50), Twip(60)))
+            advanceUntilIdle()
+
+            assertEquals("$family", touches, fakeLok.touchLog)
+        }
     }
 
     @Test

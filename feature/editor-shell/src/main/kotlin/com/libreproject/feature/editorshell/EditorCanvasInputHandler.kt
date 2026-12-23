@@ -5,6 +5,7 @@ import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
@@ -153,18 +154,52 @@ internal class EditorCanvasInputHandler(
     }
 
     /**
+     * Unlike a mouse's double click, no click has put the cursor here yet. A click would also follow a
+     * link or tick a check box, so the cursor alone is moved. Where the finger is on no word, as on a
+     * picture, the long press is a tap.
+     */
+    private suspend fun selectWordUnderFinger(session: DocumentSession, xTwip: Twip, yTwip: Twip) {
+        val state = uiState.value
+        if (state.selectionOverlay.graphicSelection != null || state.activeContext in CONTEXTS_LEFT_BY_CLICK) {
+            // Only a click leaves the picture, or the text inside a shape, for the text of the document.
+            postClick(session, xTwip, yTwip, clickCount = 1)
+            withTimeoutOrNull(CLICK_SETTLE_TIMEOUT_MS) {
+                uiState.first {
+                    it.selectionOverlay.graphicSelection == null && it.activeContext !in CONTEXTS_LEFT_BY_CLICK
+                }
+            }
+        } else {
+            gateway.setTextSelection(
+                session.sessionId,
+                session.primaryViewId,
+                LokEngineGateway.TextSelectionType.RESET,
+                xTwip,
+                yTwip,
+            )
+        }
+        // Nothing new is reported when the word was selected already, or when no word comes before the finger.
+        val word = selectWordAtCursor(session) ?: uiState.value.selectionOverlay.textSelectionRects
+        val isUnderFinger = word.any { it.isAt(xTwip.value, yTwip.value, FINGER_TOLERANCE_TWIPS) }
+        if (!isUnderFinger) postClick(session, xTwip, yTwip, clickCount = 1)
+    }
+
+    /** The rectangles of the word the engine selected, `null` when it did not report a new one in time. */
+    private suspend fun selectWordAtCursor(session: DocumentSession): List<TwipRect>? {
+        val before = uiState.value.selectionOverlay.textSelectionRects
+        gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.SELECT_WORD)
+        return withTimeoutOrNull(WORD_SELECTION_TIMEOUT_MS) {
+            uiState.map { it.selectionOverlay.textSelectionRects }.first { it.isNotEmpty() && it != before }
+        }
+    }
+
+    /**
      * Selects the word at the cursor. Where there is none, as on an empty line, the engine goes back
      * to the word before it, which may be a page away; that one is let go again.
      */
     private suspend fun selectWord(session: DocumentSession, xTwip: Twip, yTwip: Twip) {
-        val before = uiState.value.selectionOverlay
-        gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.SELECT_WORD)
-        val word = withTimeoutOrNull(WORD_SELECTION_TIMEOUT_MS) {
-            uiState.map { it.selectionOverlay.textSelectionRects }
-                .first { it.isNotEmpty() && it != before.textSelectionRects }
-        } ?: return
         // The pointer may be past the end of the line whose last word the cursor is at.
-        val caret = before.caretRect
+        val caret = uiState.value.selectionOverlay.caretRect
+        val word = selectWordAtCursor(session) ?: return
         val isHere = word.any { rect ->
             rect.isAt(xTwip.value, yTwip.value) ||
                 (caret != null && rect.isAt(caret.x.value, (caret.y.value + caret.bottom.value) / 2))
@@ -172,9 +207,11 @@ internal class EditorCanvasInputHandler(
         if (!isHere) postClick(session, xTwip, yTwip, clickCount = 1)
     }
 
-    private fun TwipRect.isAt(xTwip: Long, yTwip: Long): Boolean =
-        xTwip in (x.value - CARET_TOLERANCE_TWIPS)..(right.value + CARET_TOLERANCE_TWIPS) &&
-            yTwip in y.value..bottom.value
+    private fun TwipRect.isAt(xTwip: Long, yTwip: Long, fingerTwips: Long = 0L): Boolean {
+        val sideTwips = maxOf(fingerTwips, CARET_TOLERANCE_TWIPS)
+        return xTwip in (x.value - sideTwips)..(right.value + sideTwips) &&
+            yTwip in (y.value - fingerTwips)..(bottom.value + fingerTwips)
+    }
 
     /** A double click there opens the selected shape or object for editing. */
     private fun opensGraphic(session: DocumentSession, xTwip: Twip, yTwip: Twip): Boolean {
@@ -204,6 +241,21 @@ internal class EditorCanvasInputHandler(
     }
 
     private companion object {
+        /** How long the engine gets to report that a click left the selected object. */
+        const val CLICK_SETTLE_TIMEOUT_MS = 200L
+
+        /** A finger on a word is often a little beside it: about 2 mm. */
+        const val FINGER_TOLERANCE_TWIPS = 120L
+
+        /** Where the engine keeps the cursor inside an object, wherever [LokEngineGateway.setTextSelection] points. */
+        val CONTEXTS_LEFT_BY_CLICK = setOf(
+            EditingContext.DRAW_SHAPE,
+            EditingContext.GRAPHIC_IMAGE,
+            EditingContext.EMBEDDED_CHART,
+            EditingContext.EMBEDDED_MATH,
+            EditingContext.ANNOTATION_COMMENT,
+        )
+
         /** How long the engine gets to report the word it selected; the pointer input after it waits. */
         const val WORD_SELECTION_TIMEOUT_MS = 500L
 
@@ -213,7 +265,7 @@ internal class EditorCanvasInputHandler(
 
     /**
      * Calc: the long press puts the cell cursor down and the drag extends a cell range, exactly like a
-     * mouse drag. Text documents: the long press selects the word under the finger and the drag moves
+     * mouse drag. Other documents: the long press selects the word under the finger and the drag moves
      * the selection's end while its start stays anchored.
      */
     private fun handleLongPressDrag(intent: EditorIntent.SendDocumentLongPressDrag) {
@@ -226,6 +278,9 @@ internal class EditorCanvasInputHandler(
                 longPressDragPoint = x to y
                 if (isCalc) {
                     enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.DOWN, x, y) }
+                } else if (session.family == DocumentFamily.WRITER && !opensGraphic(session, x, y)) {
+                    // No double click here either, see handleMouse.
+                    enqueuePointer { selectWordUnderFinger(session, x, y) }
                 } else {
                     enqueuePointer { postClick(session, x, y, clickCount = 2) }
                 }
