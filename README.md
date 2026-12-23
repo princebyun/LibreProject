@@ -100,7 +100,7 @@ LibreProject/
 - [x] **Milestone 5**: Impress·Draw·Math 전체 기능(마스터 슬라이드, 애니메이션, 듀얼 화면 발표자 콘솔, 벡터 레이어, StarMath 수식, 인플레이스 OLE 편집)
 - [x] **Milestone 6**: Base 스튜디오(Embedded Firebird), 암호화·X.509 전자서명, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
 - [x] **Milestone 7**: 태블릿/폴더블/DeX 멀티윈도우 고도화, 1,000페이지/10만 행 스트레스 튜닝, Play Asset Delivery 패키징 및 최종 릴리즈 검증
-- [ ] **감사(Audit) 후속 수정**: 묶음 1~3(데이터 무결성·입력·엔진 ABI·UX·기능 연결) 완료, 묶음 4(아키텍처 준수·대형 파일 분할) 진행 중 — 세부 현황은 PROGRESS.md 참고
+- [x] **감사(Audit) 후속 수정**: 묶음 1~4(데이터 무결성·입력·엔진 ABI·UX·기능 연결·아키텍처 준수·대형 파일 분할) 완료 — 이후 작업과 세부 현황은 PROGRESS.md 참고
 
 ---
 

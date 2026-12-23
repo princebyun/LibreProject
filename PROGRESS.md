@@ -8,10 +8,14 @@
 ## [최근 인계 메모 (Current Handoff)]
 
 - **★ [현재 상태] 2026-12-23 — 읽기 화면 추가 (Windows PC)**
+  - **시작 지점**: 앱 코드의 최신 커밋은 `2378104`이고 GitHub 자동 검증까지 통과함. 미완성 코드와 보류한 패치 없음.
+    - 기준 명령: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug :benchmark:compileBenchmarkKotlin`. **93개 스위트 · 740건 / 실패 0**이면 정상.
+    - 이 아래에 적힌 "다음 작업", "잔여", "미검증"은 그 항목을 쓴 날짜의 기록임. 지금 남은 작업은 이 항목의 "남은 작업"만 볼 것.
   - **읽기 화면**: Writer 문서의 글을 문단 목록으로 보여 주는 전체 화면. TalkBack이 문단을 하나씩 읽고 제목끼리 건너뛸 수 있게 하려는 것임(추정). 읽기 전용 문서에서도 열림.
     - 보기 메뉴의 "읽기 화면"이나, TalkBack으로 문서 화면을 선택했을 때 나오는 동작 "읽기 화면 열기"로 엶.
     - 제목, 본문, 목록, 표, 각주·미주, 글상자, 그림 설명을 읽는 순서대로 표시함. 각주·글상자·그림은 그것이 달린 문단 바로 뒤에 나옴. 목록·표의 칸(행·열)·각주·그림은 종류를 글자로 알림.
     - 메모, 변경 추적에서 지운 글, 숨긴 구역, 머리글·바닥글은 나오지 않음.
+    - 실제 엔진이 필요함. 미리보기 엔진에서는 메뉴로 열면 읽지 못했다고 안내하고, TalkBack 동작은 나오지 않음.
   - **구조**: 제목 목록과 같은 방식으로, 엔진이 저장한 임시 `.odt`의 `content.xml`을 읽음(`OdtReadingParser`, `WorkingCopyCoordinator.readText`). 저장하지 않은 편집도 포함되고 임시 파일은 바로 지움. 엔진의 접근성 기능은 쓰지 않음.
     - 화면이 열릴 때 한 번만 읽음. 열려 있는 동안에는 문서를 편집할 수 없으므로 새로 고침 단추는 없고, 실패했을 때만 "다시 시도"가 나옴.
   - **한계**
@@ -19,7 +23,7 @@
     - 문단을 눌러 문서의 그 위치로 가는 기능은 없음(같은 글의 문단이 여럿이면 어느 것인지 알 수 없음).
     - 숨긴 글자와 숨긴 문단은 구별하지 못해 나올 수 있음. 수식과 차트의 내용은 나오지 않음.
     - 문단 2만 개나 글자 200만 자를 넘으면 거기까지만 표시하고 끝에 알림. 4,000자가 넘는 문단은 나누어 표시함.
-  - **검증**: 전체 명령(네이티브 빌드, 측정 모듈 컴파일 포함) 성공, **93개 스위트 · 740건 / 실패 0**(+14건). 화면 모양과 TalkBack이 실제로 읽는 방식은 추정.
+  - **검증**: 기준 명령 성공(+14건). 화면 모양과 TalkBack이 실제로 읽는 방식은 추정.
   - **남은 작업**: 없음. 엔진의 접근성 기능을 쓰는 TalkBack 문단 탐색은 계속 보류임. 이유는 N 항목 표의 "보류" 줄에 있음.
 
 - **[남은 작업 전체 완료] 2026-12-23 — Calc 앱 종료 방지, 저장 뒤 편집 유실 방지 등 (Windows PC)**
@@ -917,23 +921,23 @@
   - **`EditorScreen` (1,535 → 248줄)**: `EditorRoute.kt`, `EditorTopBar.kt`, `EditorBottomChrome.kt`, `EditorAdaptiveWorkspace.kt`, `EditorSheetsAndDialogs.kt`(+`EditorDialogState`). 고정 패널/모달 시트에 중복되던 인스펙터 덱 호출 3종을 `EditorInspectorDeckContent` 하나로 통합.
   - **기타 11개**: `CalcToolsAndInspector` → `CalcToolbarStrip`/`CalcInspectorDecks`/`CalcDataAndStylesDecks`/`CalcReviewDecks`; `DrawShapeToolsAndInspector` → `DrawShapeToolbarStrip`/`ImpressDrawInspectorDecks`/`ImpressDrawDeckPanels`; `JsDialogRenderer` → +`JsDialogHosts`/`JsDialogCollectionWidgets`; `BaseStudioScreen` → +`BaseTablesTab`/`BaseSqlQueriesTab`/`BaseFormsAndReportsTabs`; `WriterInspectorDecks` → +`WriterReviewDecks`; `ImpressSlideshowOverlay` → +`SlideshowStage`/`ExternalSlideDisplay`; `OdbDatabaseRepository` → +`OdbSqlEngine`; `SelectionOverlayCanvas` → +`SelectionHandleGeometry`; `DocumentTiledSurface` → +`LibreTiledSurfaceView`; `DefaultLokEngineGateway`(768 → 433) → +`LokSessionRecord`/`LokNativeCallbackRouter`/`EmbeddedPartEditor`(Embedded 시트·슬라이드 목록 편집을 순수 함수로).
   - 선언 이동은 무손실 검증(원본 대비 줄 단위 비교, `private`→`internal` 승격만 차이). 신규 테스트: `EditorLokEventReducerTest`(6), `EmbeddedPartEditorTest`(7).
-- **중단 지점 및 주의사항**
+- **중단 지점 및 주의사항** (2026-12-14까지의 기록. 최신 상태는 맨 위 [현재 상태] 참조)
   - **보류 패치 없음.** 아래는 2026-12-06 전체 재점검(모듈 6개 묶음 병렬 검토 + High 이상 직접 재확인)에서 나온 **잔여 미수정 항목**입니다. ✔=코드로 직접 재확인, ○=검토 근거 있음, △=실기기·엔진 버전 의존.
   - **캔버스 High**: ~~전 항목 완료~~ — ~~✔ Calc 헤더 터치 막힘~~ **✅ 2026-12-14**, ~~✔ 문서 크기 변경 시 스크롤 초기화~~ **✅ 2026-12-07**, ~~✔ 하드웨어 키보드 데드키/AltGr~~ **✅ 2026-12-07**, ~~✔ 툴바·단축키 줌 타일 미갱신~~ **✅ 2026-12-07**, ~~✔ API 26~28 `wrapHardwareBuffer` 미지원~~ **✅ 2026-12-14**, ~~○ Calc 헤더 1행·A열 겹침(뷰포트 인셋)~~ **✅ 2026-12-14**, ~~○ 타일 twip 폭 반올림 누적 드리프트~~ **✅ 2026-12-14**, ~~○ 타일 캐시 96칸 < QHD 그리드~~ **✅ 2026-12-14**.
   - **보안 High**: ~~전 항목 완료~~ — ~~✔ 문서 내부 `trusted="true"` 위조·X.509 체인 미검증~~ **✅ 2026-12-14**, ~~✔ `content.xml`만 암호화·PBKDF2 10,000회~~ **✅ 2026-12-14**, ~~✔ `allowBackup` 백업 규칙 부재·임시파일 미삭제~~ **✅ 2026-12-14**, ~~✔ `file://`+`BROWSABLE` 노출~~ **✅ 2026-12-14**, ~~○ `MacroExecutionPolicy.TRUSTED_ONLY` 미적용~~ **✅ 2026-12-14**, ~~○ ZIP 3회 무제한 메모리 해제~~ **✅ 2026-12-14**.
   - **기타 High**: ~~전 항목 완료~~ — ~~○ 스낵바 닫기·인쇄 이벤트 차단(`EditorRoute`/Base/홈)~~ **✅ 2026-12-14**, ~~○ Base 폼 dirty 누락·저장 쿼리 DML 즉시 실행~~ **✅ 2026-12-14**, ~~○ 뒤로가기 저장 진행 표시·입력 차단 부재~~ **✅ 2026-12-14**, ~~✔ 외부 디스플레이 레이저·판서 레터박스 무시~~ **✅ 2026-12-14**, ~~✔ 발표 중 HDMI 연결 시 빈 화면~~ **✅ 2026-12-14**, ~~✔ 전환 시간 슬라이더 프레임마다 UNO 전송~~ **✅ 2026-12-14**, ~~○ `AHardwareBuffer` 참조 획득 누락~~ **✅ 2026-12-14**, ~~○ Full LOK 문서 구조 Embedded 파서 의존~~ **✅ 2026-12-14**.
   - **Full LOK 번들 ABI 정합성**: ~~✔ `paintPartTile`에 `nMode` 누락~~ **✅ 2026-12-14 수정(`libreoffice-26.2.7.3` 고정, `paintPartTile` `nMode=0`, `LOK_EXT_TEXTINPUT_END=2`, `26.2.7.3` `sendDialogEvent` 슬롯·`CALLBACK_JSDIALOG=46` 정렬 및 `static_assert` 가드 추가)**. *(참고: `libreoffice-26.2.7.3`은 `master`와 달리 Office/Document vtable에 `sendDialogEvent`와 `LOK_CALLBACK_JSDIALOG=46`이 존재하므로, 향후 `26.8+`/`master`로 엔진을 올릴 때는 반드시 해당 태그의 `LibreOfficeKit.h`와 재대조할 것.)*
-  - **Medium 요약**: ~~비 ODF 암호화 세션 저장 실패~~ **✅ 2026-12-14**, ~~복구 크래시 루프 원본 복귀 불가~~ **✅ 2026-12-14**, ~~WebDAV URL 미인코딩·영구 오류 무한 재시도·API 26–30 expedited 실패~~ **✅ 2026-12-14**, ~~SAF 영구 권한 미반환/읽기 폴백 없음~~ **✅ 2026-12-14**, ~~한글 테이블·열 이름 `__` 변환~~ **✅ 2026-12-14**, ~~대형 테이블 SQL 메인 스레드 실행~~ **✅ 2026-12-14**, ~~WebDAV Keystore 저장 실패 크래시~~ **✅ 2026-12-14**, ~~엔진 호출 취소 미전파·이벤트 버퍼 128~~ **✅ 2026-12-14**, ~~함수 마법사 `=A1SUM(`~~ **✅ 2026-12-14**, ~~StarMath 커서 위치 미추적~~ **✅ 2026-12-14**, ~~발표 중 화면 꺼짐·리모컨 키 미처리~~ **✅ 2026-12-14**. **잔여(엔진 버전·실기기 확인 의존 △)**: Calc·Impress 주석 덱 Writer 전용 UNO 호환 확인(△), `.uno:MovePage` 업스트림 지원 여부 확인(△).
+  - **Medium 요약**: ~~비 ODF 암호화 세션 저장 실패~~ **✅ 2026-12-14**, ~~복구 크래시 루프 원본 복귀 불가~~ **✅ 2026-12-14**, ~~WebDAV URL 미인코딩·영구 오류 무한 재시도·API 26–30 expedited 실패~~ **✅ 2026-12-14**, ~~SAF 영구 권한 미반환/읽기 폴백 없음~~ **✅ 2026-12-14**, ~~한글 테이블·열 이름 `__` 변환~~ **✅ 2026-12-14**, ~~대형 테이블 SQL 메인 스레드 실행~~ **✅ 2026-12-14**, ~~WebDAV Keystore 저장 실패 크래시~~ **✅ 2026-12-14**, ~~엔진 호출 취소 미전파·이벤트 버퍼 128~~ **✅ 2026-12-14**, ~~함수 마법사 `=A1SUM(`~~ **✅ 2026-12-14**, ~~StarMath 커서 위치 미추적~~ **✅ 2026-12-14**, ~~발표 중 화면 꺼짐·리모컨 키 미처리~~ **✅ 2026-12-14**. ~~Calc·Impress 주석 덱 Writer 전용 UNO 호환 확인~~ **✅ R6 `CommentCommandSet`**, ~~`.uno:MovePage` 업스트림 지원 여부 확인~~ **✅ R8 `movePart`로 대체**.
   - **리팩터링**: ~~인스펙터 덱(주석·변경 추적·스타일·탭 틀) 3중 복제~~ **✅ 2026-12-14 `SharedInspectorDecks.kt` 공통화(-532줄, `WriterReviewDecks.kt`·`CalcReviewDecks.kt` 삭제)**, ~~Room `fallbackToDestructiveMigration`~~ **✅ 2026-12-14 `fallbackToDestructiveMigrationOnDowngrade` 전환**, ~~미사용 코드(`EmbeddedPartEditor`, `JsDialogParser`, `OdbArchiveInspector`, 미연결 `syncWorkingCopy`, `SendDocumentLongPress`)~~ **✅ 2026-12-14 전량 정리 완료**.
   - ⑮ 관련: `ImpressSlideshowOverlay.kt`만 518줄(본체 Composable 하나가 389줄)로 목표(≤500)를 약간 초과.
   - ⑮ 범위 밖 500줄 초과 파일: `DocumentModels.kt`(714), ~~`LokInputConnection.kt`(630)~~ **✅ R4 3분할**, `ImpressSlideSorter.kt`(621), ~~`CalcHeadersOverlay.kt`(610)~~ **✅ R4 3분할**, ~~`WorkingCopyCoordinator.kt`(532)~~ **✅ R4 4협력자 분할** — 잔여 2개는 필요 시 후속 분할.
   - 메뉴 열림 상태(`showExportMenu`/`showMoreMenu`)는 `EditorTopBar` 내부로 옮겨져 슬라이드쇼 종료 후 닫힌 상태로 돌아옴(그 외 다이얼로그 상태는 기존처럼 유지).
-  - **⑭ 잔여 과제 유지**: WebDAV 백그라운드 업로드 ETag 미전달, ~~`ShowError.detail` 영문 원문~~(2026-12-23, 편집 화면만), 다크 모드 페이지 색, `values-en` 부재, 범위 밖 하드코딩 색·문자열.
+  - **⑭ 잔여 과제 유지**: ~~WebDAV 백그라운드 업로드 ETag 미전달~~ **✅ R6·N17**, ~~`ShowError.detail` 영문 원문~~(2026-12-23, 편집 화면만), 다크 모드 페이지 색, `values-en` 부재, 범위 밖 하드코딩 색·문자열.
   - **⑭ 관련 실기기 미검증**: `HiltWorkerFactory`로 `WebDavSyncWorker` 생성(on-demand WorkManager 초기화), 다크 모드에서 캔버스 데스크/플레이스홀더 색 전환.
   - **실기기 미검증 (묶음 1~3)**: Full LOK 전 경로(교정된 함수 테이블, 암호 콜백, stride/BGRA, 슬라이드쇼 `paintPartTile` 이미지, `user/fonts` 적재), 키보드 표시 시 캐럿 스크롤, 가로 폰 레이아웃, 외부 디스플레이 출력, Keystore 키 생성, SAF `ContentResolverWriteTarget`·스와이프 복구·`configChanges`·`intoExisting`, `setTextSelection`/`setGraphicSelection`·`restartInput` 후 조합.
-  - **알려진 잔여 위험(후속 과제)**: (a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀, ~~(b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성~~ **✅ 2026-12-23**, (c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, ~~(e) 도형 핸들 드래그 중 리사이즈 미리보기 없음~~ **✅ 2026-12-23**, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 이후 편집·재저장 시 사라짐, (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
+  - **알려진 잔여 위험(후속 과제)**: ~~(a) 뒤로가기 저장(`flushAndCloseSession`)은 충돌 검사 없이 원본을 덮어씀~~ **✅ 2026-12-18 R5**, ~~(b) Drive류 프로바이더의 비동기 타임스탬프 갱신 시 허위 충돌 가능성~~ **✅ 2026-12-23**, ~~(c) `onCleared()` 시점 진행 중 네이티브 저장과 백그라운드 해제의 동시 실행 가능성~~ **✅ 같은 세션 잠금으로 차례로 실행됨**, ~~(d) `working_sessions/.origin_write_backups/` 잔존 정리 로직 없음~~ **✅ 2026-12-14 정리 완료**, ~~(e) 도형 핸들 드래그 중 리사이즈 미리보기 없음~~ **✅ 2026-12-23**, (f) 조합 확정 대기 중 크롬 인텐트 최대 한 프레임 지연, ~~(g) 미사용 `EditorIntent.SendDocumentLongPress` 호환 유지~~ **✅ 2026-12-14 제거**, (h) **JSDialog**: 고정 버전 `libreoffice-26.2.7.3`에서 `LOK_CALLBACK_JSDIALOG = 46`과 `sendDialogEvent` 슬롯이 연결됨(단, `26.8+`/`master`에서는 슬롯이 제거돼 업그레이드 시 재대조 필요, 실기기 JSDialog 미검증), (i) 앱 자체 암호화 형식(AES-256-GCM, 전 엔트리 `*.enc`)은 LibreOffice 데스크톱과 비호환 — 앱 안에서만 열림, (j) 서명은 편집하면 사라짐(2026-12-23부터 편집하지 않고 저장하면 남음), (k) 새로 가져온 글꼴은 앱 재실행 후 적용, (l) WebDAV 동기화는 기기 내 `file://` 문서만(SAF 미지원), Keystore 초기화 시 암호 재입력 필요, (m) Embedded 미리보기는 편집 불가(의도된 동작).
   - **로컬 빌드 기본 정책 (`GEMINI.md` 5절)**: 디버그 APK 생략, Release APK만 스크립트로 생성 후 데몬·캐시 정리.
-- **다음 PC 첫 작업 지시서**
+- **다음 PC 첫 작업 지시서** (2026-12-21까지의 기록. 지금은 맨 위 [현재 상태]의 "시작 지점"을 따를 것)
   - `git pull --ff-only origin main` 후 `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug --no-daemon`으로 **55개 스위트 · 393건** 통과를 확인하세요. (Windows에서 저장소 경로에 한글이 있으면 ASCII 경로의 정션에서 빌드)
   - **프로젝트 현황**: 마일스톤 1~7, Full LibreOfficeKit `26.2.7.3` 통합 및 에뮬레이터 스모크 테스트, 전체 코드 재점검 묶음 R1~R4, 실기기 검은 화면 깨짐 수정(ADR-04), MS Office/LibreOffice 전 형식 생성·다른 이름으로 저장, 데스크톱 LibreOffice 메뉴바/JSDialog 확장(45개 스위트 · 337건) 및 빌드 스크립트 고유 파일명·`virtiofs` 안전 게시(`dd bs=4M`) 개선까지 완료되었습니다.
   - **선택적 후속 과제**:
