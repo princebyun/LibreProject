@@ -76,6 +76,8 @@ class TileRenderSchedulerTest {
 
         override fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int) = Unit
 
+        override fun releaseTiles() = cache.clear()
+
         override suspend fun renderTile(
             sessionId: SessionId,
             key: TileKey,
@@ -516,6 +518,117 @@ class TileRenderSchedulerTest {
         gate.complete(Unit)
         runCurrent()
         scheduler.close()
+    }
+
+    @Test
+    fun hiddenWindow_requestsNothingAndDropsItsTilesOnlyWhenItStaysHidden() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+            hiddenReleaseDelayMs = 1_000L,
+        )
+        fun runFrame() {
+            frames.runFrameIfScheduled()
+            runCurrent()
+        }
+        scheduler.markDocumentConfigured(session)
+        runFrame()
+        assertEquals(1, executor.requestedKeys.size)
+
+        // Back in time: the tiles are still there and nothing is painted again.
+        scheduler.onWindowHidden()
+        advanceTimeBy(900L)
+        scheduler.onWindowVisible()
+        advanceTimeBy(5_000L)
+        runFrame()
+        assertEquals(1, executor.cache.size)
+        assertEquals(1, executor.requestedKeys.size)
+
+        // A change while hidden waits until somebody can see it.
+        scheduler.onWindowHidden()
+        scheduler.invalidateTiles(partIndex = 0, dirtyRect = null, sequence = ++executor.engineSequence)
+        runFrame()
+        assertEquals(1, executor.requestedKeys.size)
+        scheduler.onWindowVisible()
+        runFrame()
+        assertEquals(2, executor.requestedKeys.size)
+        assertEquals(1, executor.cache.size)
+
+        // Hidden for long, reported twice: dropped on time, and painted again on return.
+        scheduler.onWindowHidden()
+        advanceTimeBy(600L)
+        scheduler.onWindowHidden()
+        advanceTimeBy(401L)
+        assertTrue(executor.cache.isEmpty())
+        runFrame()
+        assertEquals(2, executor.requestedKeys.size)
+        scheduler.onWindowVisible()
+        runFrame()
+        assertEquals(3, executor.requestedKeys.size)
+        assertEquals(1, executor.cache.size)
+        scheduler.close()
+    }
+
+    @Test
+    fun tilePaintedAfterAHiddenWindowDroppedItsTiles_doesNotFillTheCacheAgain() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val queueGate = CompletableDeferred<Unit>().also { executor.queueGate = it }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+            hiddenReleaseDelayMs = 1_000L,
+        )
+        scheduler.markDocumentConfigured(session)
+        frames.runFrameIfScheduled()
+        runCurrent()
+
+        // The engine is busy with another document until after the release.
+        scheduler.onWindowHidden()
+        advanceTimeBy(1_001L)
+        queueGate.complete(Unit)
+        runCurrent()
+        frames.runFrameIfScheduled()
+        runCurrent()
+        assertTrue(executor.cache.isEmpty())
+        assertEquals(1, executor.requestedKeys.size)
+
+        scheduler.onWindowVisible()
+        frames.runFrameIfScheduled()
+        runCurrent()
+        assertEquals(1, executor.cache.size)
+
+        // Closing while hidden leaves no timer behind.
+        scheduler.onWindowHidden()
+        scheduler.close()
+        advanceTimeBy(5_000L)
+        assertEquals(1, executor.cache.size)
     }
 
     @Test

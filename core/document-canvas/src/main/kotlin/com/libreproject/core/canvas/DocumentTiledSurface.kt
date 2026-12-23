@@ -175,6 +175,7 @@ fun DocumentTiledSurface(
                 inputSequencer.submit { latestOnDroppedImageUri(uriRaw, tx, ty, onSourceReleased) }
             },
             onWindowVisible = { tileScheduler.onWindowVisible() },
+            onWindowHidden = { tileScheduler.onWindowHidden() },
         ).also { view ->
             inputHostViewHolder[0] = view
             inputSequencer.onCompositionCommitted = view::restartImeInput

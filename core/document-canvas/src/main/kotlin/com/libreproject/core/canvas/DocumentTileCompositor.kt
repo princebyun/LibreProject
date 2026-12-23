@@ -178,6 +178,9 @@ private fun DrawScope.drawThreePassDocumentTiles(
             filterQuality = FilterQuality.None,
         )
     }
+    // Kept until the next draw, they would hold tiles the cache dropped (memory trim, hidden window).
+    exactPlacements.clear()
+    exactTiles.clear()
 
     return needsTileDispatch
 }

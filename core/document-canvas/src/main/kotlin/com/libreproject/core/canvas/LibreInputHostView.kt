@@ -39,6 +39,7 @@ internal class LibreInputHostView(
     private val onDroppedText: (String, Twip, Twip) -> Unit,
     private val onDroppedImageUri: (String, Twip, Twip, () -> Unit) -> Unit,
     private val onWindowVisible: () -> Unit,
+    private val onWindowHidden: () -> Unit,
 ) : View(context), View.OnDragListener {
 
     private val anchorMatrix = Matrix()
@@ -326,9 +327,8 @@ internal class LibreInputHostView(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility == View.VISIBLE && viewAttached) {
-            onWindowVisible()
-        }
+        if (!viewAttached) return
+        if (visibility == View.VISIBLE) onWindowVisible() else onWindowHidden()
     }
 
     override fun onDetachedFromWindow() {

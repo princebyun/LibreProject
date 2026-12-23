@@ -36,6 +36,9 @@ internal interface TileRenderExecutor {
     fun invalidate(partIndex: Int, dirtyRect: TwipRect?, sequence: Long)
     fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int)
 
+    /** Drops every cached tile. */
+    fun releaseTiles()
+
     /** [canCommit] takes the invalidation sequence the engine had reached when it painted the tile. */
     suspend fun renderTile(
         sessionId: SessionId,
@@ -89,6 +92,10 @@ internal class AndroidTileRenderExecutor(
         tileCache.adaptCapacityForViewport(viewportWidthPx, viewportHeightPx)
     }
 
+    override fun releaseTiles() {
+        tileCache.clearAll()
+    }
+
     override suspend fun renderTile(
         sessionId: SessionId,
         key: TileKey,
@@ -133,6 +140,7 @@ internal class TileRenderScheduler(
     private val retryDelayBaseMs: Long = DEFAULT_RETRY_DELAY_BASE_MS,
     private val zoomSettleDelayMs: Long = DEFAULT_ZOOM_SETTLE_DELAY_MS,
     private val visibleAreaSyncDelayMs: Long = DEFAULT_VISIBLE_AREA_SYNC_DELAY_MS,
+    private val hiddenReleaseDelayMs: Long = DEFAULT_HIDDEN_RELEASE_DELAY_MS,
 ) {
     /** The requested tiles, and whether each still waits as a prefetch. */
     private val inFlightTiles = ConcurrentHashMap<TileKey, Boolean>()
@@ -150,6 +158,15 @@ internal class TileRenderScheduler(
 
     @Volatile
     private var active = true
+
+    /** Nobody sees this window (other task, home screen, screen off): no tile is requested meanwhile. */
+    @Volatile
+    private var windowHidden = false
+
+    /** Hidden so long that the tiles were dropped: late renders must not fill the cache again. */
+    @Volatile
+    private var tilesReleased = false
+    private var hiddenReleaseJob: Job? = null
 
     private var lastCancelledZoomMilli: Int = -1
     private var lastCancelledPrefetchBounds: List<TwipRect> = emptyList()
@@ -299,9 +316,27 @@ internal class TileRenderScheduler(
         }
     }
 
-    /** Called when the host window returns to VISIBLE (recovers tiles evicted under TRIM_MEMORY_BACKGROUND). */
+    /**
+     * The host window is no longer visible. Its tiles stay for [hiddenReleaseDelayMs], so a quick look at
+     * another window costs nothing, and are then dropped: each open document window holds 24-64 MiB.
+     */
+    fun onWindowHidden() {
+        if (!active || windowHidden) return
+        windowHidden = true
+        hiddenReleaseJob = scope.launch {
+            delay(hiddenReleaseDelayMs)
+            tilesReleased = true
+            executor.releaseTiles()
+        }
+    }
+
+    /** The host window is visible (again): requests what was dropped or changed while it was hidden. */
     fun onWindowVisible() {
         if (!active) return
+        hiddenReleaseJob?.cancel()
+        hiddenReleaseJob = null
+        windowHidden = false
+        tilesReleased = false
         failedAttempts.clear()
         onTilesVisualChanged()
         if (documentConfigured) {
@@ -351,6 +386,8 @@ internal class TileRenderScheduler(
         zoomSettleJob = null
         visibleAreaSyncJob?.cancel()
         visibleAreaSyncJob = null
+        hiddenReleaseJob?.cancel()
+        hiddenReleaseJob = null
         frameScheduler.cancel()
         inFlightTiles.clear()
         retryPendingKeys.clear()
@@ -358,7 +395,7 @@ internal class TileRenderScheduler(
     }
 
     internal fun dispatchMissingTiles() {
-        if (!active || !documentConfigured) return
+        if (!active || !documentConfigured || windowHidden) return
         val snap = viewportController.currentSnapshot()
         if (snap.viewportWidthPx <= 0 || snap.viewportHeightPx <= 0) return
         executor.adaptCapacity(snap.viewportWidthPx, snap.viewportHeightPx)
@@ -381,7 +418,7 @@ internal class TileRenderScheduler(
                         sessionId = activeSession.sessionId,
                         key = key,
                         isPrefetch = placement.isPrefetch,
-                        canCommit = { paintedAt -> active && !invalidatedSince(paintedAt, key) },
+                        canCommit = { paintedAt -> active && !tilesReleased && !invalidatedSince(paintedAt, key) },
                     )
                     inFlightTiles.remove(key)
                     when (outcome) {
@@ -452,5 +489,8 @@ internal class TileRenderScheduler(
 
         /** Coalesces rapid pan/fling frames before reporting the client visible area to LOK. */
         const val DEFAULT_VISIBLE_AREA_SYNC_DELAY_MS = 100L
+
+        /** How long a hidden window keeps its tiles for a return without re-rendering. */
+        const val DEFAULT_HIDDEN_RELEASE_DELAY_MS = 60_000L
     }
 }
