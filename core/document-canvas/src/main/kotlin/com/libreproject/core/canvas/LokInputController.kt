@@ -4,6 +4,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
@@ -24,6 +25,7 @@ class LokInputController(
     private val sessionIdProvider: () -> SessionId,
     private val viewIdProvider: () -> ViewId,
     private val isReadOnlyProvider: () -> Boolean,
+    private val familyProvider: () -> DocumentFamily,
     private val lokEngineGateway: LokEngineGateway,
     scope: CoroutineScope,
     private val onHardwareShortcut: (UnoCommand) -> Unit = {},
@@ -104,6 +106,17 @@ class LokInputController(
 
     private var composingText: String = ""
     private var isComposing: Boolean = false
+
+    private var isTextCursorVisible: Boolean = false
+
+    /** Typed since the text cursor was last reported: the engine's report of a cell being edited comes later. */
+    private var hasTypedSinceReport: Boolean = false
+
+    /** The engine shows (or hides) its text cursor; in Calc that tells whether a cell is being edited. */
+    fun onTextCursorVisibilityChanged(isVisible: Boolean) {
+        isTextCursorVisible = isVisible
+        hasTypedSinceReport = false
+    }
 
     val activeComposingText: String
         get() = if (isComposing) composingText else ""
@@ -221,9 +234,7 @@ class LokInputController(
         if (isComposing) {
             onFinishComposingText()
         }
-        repeat(safeBefore) {
-            enqueueKeyPressAndRelease(charCode = 0, keyCode = LokVclKeyCodes.KEY_BACKSPACE)
-        }
+        repeat(safeBefore) { enqueueBackspace(vclModifiers = 0) }
         repeat(safeAfter) {
             enqueueKeyPressAndRelease(charCode = 0, keyCode = LokVclKeyCodes.KEY_DELETE)
         }
@@ -352,7 +363,7 @@ class LokInputController(
             if (isComposing && composingText.isNotEmpty()) {
                 onSetComposingText(composingText.dropLast(1))
             } else {
-                enqueueKeyPressAndRelease(charCode = 0, keyCode = LokVclKeyCodes.KEY_BACKSPACE or vclMod)
+                enqueueBackspace(vclMod)
                 onDocumentEdited()
             }
             return true
@@ -360,6 +371,7 @@ class LokInputController(
 
         LokKeyMapping.mapSpecialKey(androidKeyCode)?.let { spec ->
             if (spec.requiresWritable && isReadOnlyProvider()) return false
+            if (LokKeyMapping.opensUnbundledUi(spec.vclKeyCode, vclMod, familyProvider())) return true
             onFinishComposingText()
             enqueueKeyPressAndRelease(charCode = spec.charCode, keyCode = spec.vclKeyCode or vclMod)
             if (spec.marksEdited) onDocumentEdited()
@@ -405,7 +417,23 @@ class LokInputController(
         return sent
     }
 
+    /**
+     * On a selected cell the engine answers Backspace with its "Delete Contents" dialog, which it has
+     * no layout for and does not survive. Delete clears the cell without asking. While a cell is being
+     * edited, Backspace with Shift deletes a character just the same, and should the edit have ended
+     * meanwhile it only undoes the selection of a range.
+     */
+    private fun enqueueBackspace(vclModifiers: Int) {
+        val keyCode = when {
+            vclModifiers != 0 || familyProvider() != DocumentFamily.CALC -> LokVclKeyCodes.KEY_BACKSPACE or vclModifiers
+            isTextCursorVisible || hasTypedSinceReport -> LokVclKeyCodes.KEY_BACKSPACE or LokVclKeyCodes.MOD_SHIFT
+            else -> LokVclKeyCodes.KEY_DELETE
+        }
+        enqueueKeyPressAndRelease(charCode = 0, keyCode = keyCode)
+    }
+
     private fun enqueueExtText(phase: LokEngineGateway.ImeCompositionPhase, text: String) {
+        hasTypedSinceReport = true
         send(
             InputOperation.ExtText(
                 sessionId = sessionIdProvider(),
@@ -417,6 +445,12 @@ class LokInputController(
     }
 
     private fun enqueueKeyPressAndRelease(charCode: Int, keyCode: Int) {
+        val key = keyCode and LokVclKeyCodes.MODIFIER_MASK.inv()
+        when {
+            charCode >= ' '.code || key == LokVclKeyCodes.KEY_F2 -> hasTypedSinceReport = true
+            // Enter, Tab, Escape and the arrows end the edit of a cell that was just typed into.
+            key in LokVclKeyCodes.KEY_DOWN..LokVclKeyCodes.KEY_TAB -> hasTypedSinceReport = false
+        }
         val sid = sessionIdProvider()
         val vid = viewIdProvider()
         send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.PRESS, charCode, keyCode))

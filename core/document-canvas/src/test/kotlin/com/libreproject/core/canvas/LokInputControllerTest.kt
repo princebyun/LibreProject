@@ -4,6 +4,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.TileKey
@@ -34,6 +35,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
             onDocumentEdited = { editCount++ },
@@ -75,6 +77,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
         )
@@ -110,6 +113,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
         )
@@ -138,6 +142,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
         )
@@ -164,6 +169,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
         )
@@ -192,6 +198,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.CALC },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
             onHardwareShortcut = { shortcuts += it },
@@ -230,6 +237,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { true },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
         )
@@ -259,6 +267,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
         )
@@ -286,6 +295,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { readOnly },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = backgroundScope,
             onHardwareShortcut = { shortcuts += it },
@@ -359,6 +369,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = scope,
         )
@@ -431,6 +442,7 @@ class LokInputControllerTest {
             sessionIdProvider = { SessionId("doc-1") },
             viewIdProvider = { ViewId(0) },
             isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
             lokEngineGateway = fakeLok,
             scope = scope,
             deadCharCombiner = circumflexCombiner,
@@ -659,15 +671,80 @@ class LokInputControllerTest {
         assertEquals(mapped, listed)
     }
 
+    @Test
+    fun backspaceInCalc_clearsTheSelectedCellAndDeletesACharacterInAnEditedOne() = runTest {
+        val fakeLok = RecordingLokGateway()
+        val controller = shortcutController(fakeLok, mutableListOf(), family = DocumentFamily.CALC)
+        fun keysOf(input: () -> Unit): List<String> {
+            fakeLok.recordedEvents.clear()
+            input()
+            runCurrent()
+            return fakeLok.recordedEvents.filter { it.startsWith("KEY:PRESS:0:") }.map { it.substringAfterLast(':') }
+        }
+        val clears = listOf("${LokVclKeyCodes.KEY_DELETE}")
+        val deletesCharacter = listOf("${LokVclKeyCodes.KEY_BACKSPACE or LokVclKeyCodes.MOD_SHIFT}")
+
+        // Never the plain key: on a cell the engine opens a dialog it has no layout for.
+        assertEquals(clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+        assertEquals("soft keyboard", clears, keysOf { controller.onDeleteSurroundingText(1, 0) })
+
+        // The engine has not reported the edit yet.
+        assertEquals(
+            deletesCharacter,
+            keysOf {
+                controller.onKeyEvent(KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, 'a'.code, false, false, false)
+                controller.press(KeyEvent.KEYCODE_DEL)
+            },
+        )
+        controller.onTextCursorVisibilityChanged(true)
+        assertEquals(deletesCharacter, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+        assertEquals("soft keyboard", deletesCharacter, keysOf { controller.onDeleteSurroundingText(1, 0) })
+        controller.onTextCursorVisibilityChanged(false)
+        assertEquals(clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+
+        controller.onCommitText("가")
+        controller.press(KeyEvent.KEYCODE_ENTER)
+        assertEquals("after Enter", clears, keysOf { controller.press(KeyEvent.KEYCODE_DEL) })
+        assertEquals(
+            "with Ctrl it goes to the current cell",
+            listOf("${LokVclKeyCodes.KEY_BACKSPACE or LokVclKeyCodes.MOD_CTRL}"),
+            keysOf { controller.press(KeyEvent.KEYCODE_DEL, ctrl = true) },
+        )
+    }
+
+    @Test
+    fun keysTheEngineAnswersWithADialog_areNotPassedOn() = runTest {
+        fun TestScope.sent(family: DocumentFamily, keyCode: Int, ctrl: Boolean = false, shift: Boolean = false, alt: Boolean = false): Boolean {
+            val fakeLok = RecordingLokGateway()
+            assertTrue(shortcutController(fakeLok, mutableListOf(), family = family).press(keyCode, ctrl, shift, alt))
+            runCurrent()
+            return fakeLok.recordedEvents.isNotEmpty()
+        }
+
+        assertFalse(sent(DocumentFamily.WRITER, KeyEvent.KEYCODE_F2))
+        assertFalse(sent(DocumentFamily.WRITER, KeyEvent.KEYCODE_F2, ctrl = true))
+        assertFalse(sent(DocumentFamily.CALC, KeyEvent.KEYCODE_F2, ctrl = true))
+        assertFalse(sent(DocumentFamily.CALC, KeyEvent.KEYCODE_DPAD_DOWN, alt = true))
+        assertFalse(sent(DocumentFamily.IMPRESS, KeyEvent.KEYCODE_ESCAPE, shift = true))
+
+        assertTrue(sent(DocumentFamily.CALC, KeyEvent.KEYCODE_F2))
+        assertTrue(sent(DocumentFamily.IMPRESS, KeyEvent.KEYCODE_F2))
+        assertTrue(sent(DocumentFamily.CALC, KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(sent(DocumentFamily.CALC, KeyEvent.KEYCODE_DPAD_DOWN, ctrl = true))
+        assertTrue(sent(DocumentFamily.WRITER, KeyEvent.KEYCODE_ESCAPE))
+    }
+
     private fun TestScope.shortcutController(
         gateway: LokEngineGateway,
         shortcuts: MutableList<UnoCommand>,
         isReadOnly: () -> Boolean = { false },
+        family: DocumentFamily = DocumentFamily.WRITER,
         onEdited: () -> Unit = {},
     ) = LokInputController(
         sessionIdProvider = { SessionId("doc-1") },
         viewIdProvider = { ViewId(0) },
         isReadOnlyProvider = isReadOnly,
+        familyProvider = { family },
         lokEngineGateway = gateway,
         scope = backgroundScope,
         onHardwareShortcut = { shortcuts += it },

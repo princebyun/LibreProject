@@ -16,6 +16,8 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Magnifier
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
@@ -259,6 +261,9 @@ internal class LibreInputHostView(
         if (inputController.onKeyEvent(event)) return true
         return super.onKeyUp(keyCode, event)
     }
+
+    val isKeyboardOpen: Boolean
+        get() = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
     fun requestFocusAndShowIme() {
         if (session.isReadOnly) return

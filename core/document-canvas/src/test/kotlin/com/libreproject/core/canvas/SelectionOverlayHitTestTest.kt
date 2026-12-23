@@ -490,4 +490,19 @@ class SelectionOverlayHitTestTest {
         assertEquals(startAnchorRect.left + 18f, moved.x, 0.5f)
         assertEquals(startAnchorRect.centerY, moved.y, 0.5f)
     }
+
+    @Test
+    fun resizePreview_movesOnlyTheSidesOfTheDraggedHandle() {
+        val frame = ScreenRectPx(100f, 100f, 300f, 200f)
+        fun preview(handle: SelectionHandleKind, x: Float, y: Float) = previewResizedBounds(frame, handle, Offset(x, y))
+
+        assertEquals(ScreenRectPx(100f, 100f, 350f, 260f), preview(SelectionHandleKind.GRAPHIC_SE, 350f, 260f))
+        assertEquals(ScreenRectPx(80f, 70f, 300f, 200f), preview(SelectionHandleKind.GRAPHIC_NW, 80f, 70f))
+        assertEquals(ScreenRectPx(100f, 60f, 300f, 200f), preview(SelectionHandleKind.GRAPHIC_N, 999f, 60f))
+        assertEquals(ScreenRectPx(120f, 100f, 300f, 200f), preview(SelectionHandleKind.GRAPHIC_W, 120f, 999f))
+        assertEquals("past the other side", ScreenRectPx(300f, 200f, 400f, 250f), preview(SelectionHandleKind.GRAPHIC_NW, 400f, 250f))
+        for (handle in SelectionHandleKind.entries.filterNot { it.name.startsWith("GRAPHIC_") }) {
+            assertNull("$handle", preview(handle, 350f, 260f))
+        }
+    }
 }

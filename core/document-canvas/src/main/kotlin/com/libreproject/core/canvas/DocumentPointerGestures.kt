@@ -71,6 +71,8 @@ internal class DocumentPointerGestures(
     private val viewport: () -> ViewportController,
     private val session: () -> DocumentSession,
     private val selectionOverlay: () -> SelectionOverlayState,
+    /** Where to press for a press at a point of the document, see [CalcCellButtons]. */
+    private val pressPoint: (Twip, Twip) -> Pair<Twip, Twip>,
     private val callbacks: DocumentGestureCallbacks,
 ) {
     private val tapHistory = TapHistoryTracker()
@@ -135,7 +137,7 @@ internal class DocumentPointerGestures(
                             val change = event.changes.firstOrNull()
                             if (change != null) {
                                 val pos = change.position
-                                val (tx, ty) = viewport().screenPointToDocumentTwips(pos.x, pos.y)
+                                val (tx, ty) = pressPointAt(pos)
                                 change.consume()
                                 inputSequencer.submit { callbacks.onSecondaryContextClick(pos.x, pos.y, tx, ty) }
                             }
@@ -332,13 +334,11 @@ internal class DocumentPointerGestures(
                 }
             } else {
                 tapHistory.record(upTimeMs, upEventPos.x, upEventPos.y)
-                inputSequencer.submit { callbacks.onTap(tx, ty) }
-                if (session().isReadOnly) {
-                    // Nothing to type, but its shortcuts need the keyboard focus too.
-                    inputHostView.restoreFocusWithoutIme()
-                } else {
-                    inputHostView.requestFocusAndShowIme()
-                }
+                // Before the tap moves the cell cursor.
+                val opensKeyboard = opensKeyboard(tx, ty)
+                val (pressX, pressY) = pressPoint(tx, ty)
+                inputSequencer.submit { callbacks.onTap(pressX, pressY) }
+                focusDocument(opensKeyboard)
             }
         }
     }
@@ -353,7 +353,11 @@ internal class DocumentPointerGestures(
     suspend fun PointerInputScope.handleLongPressDrag() {
         var lastPoint = Offset.Zero
         fun sendLongPress(phase: LongPressDragPhase, point: Offset) {
-            val (tx, ty) = viewport().screenPointToDocumentTwips(point.x, point.y)
+            val (tx, ty) = if (phase == LongPressDragPhase.START) {
+                pressPointAt(point)
+            } else {
+                viewport().screenPointToDocumentTwips(point.x, point.y)
+            }
             inputSequencer.submit { callbacks.onLongPressDrag(phase, tx, ty) }
         }
         awaitEachGesture {
@@ -415,7 +419,7 @@ internal class DocumentPointerGestures(
                 timeoutMs = viewConfiguration.doubleTapTimeoutMillis,
                 slopPx = multiClickSlopPx,
             )
-            val press = viewport().screenPointToDocumentTwips(down.position.x, down.position.y)
+            val press = pressPointAt(down.position)
             var clicked = false
             try {
                 while (true) {
@@ -449,14 +453,28 @@ internal class DocumentPointerGestures(
             // A press that only stopped an inertial glide is not a click either.
             if (clicked && !flingState.isFlingStoppingDown(down.uptimeMillis)) {
                 val clickCount = MouseSelection.clickCount(clicks, session())
+                val opensKeyboard = clickCount > 1 || opensKeyboard(press.first, press.second)
                 sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
                 sendMouse(LokEngineGateway.TouchAction.UP, press, clickCount, modifiers)
-                if (session().isReadOnly) {
-                    inputHostView.restoreFocusWithoutIme()
-                } else {
-                    inputHostView.requestFocusAndShowIme()
-                }
+                focusDocument(opensKeyboard)
             }
+        }
+    }
+
+    private fun pressPointAt(position: Offset): Pair<Twip, Twip> {
+        val (tx, ty) = viewport().screenPointToDocumentTwips(position.x, position.y)
+        return pressPoint(tx, ty)
+    }
+
+    private fun opensKeyboard(xTwip: Twip, yTwip: Twip): Boolean =
+        tapOpensKeyboard(session().family, selectionOverlay(), inputHostView.isKeyboardOpen, xTwip, yTwip)
+
+    /** A document that takes no typing needs the focus too, for its shortcuts. */
+    private fun focusDocument(opensKeyboard: Boolean) {
+        if (opensKeyboard && !session().isReadOnly) {
+            inputHostView.requestFocusAndShowIme()
+        } else {
+            inputHostView.restoreFocusWithoutIme()
         }
     }
 

@@ -82,6 +82,7 @@ fun SelectionOverlayCanvas(
 
     val caretAlphaState = remember { mutableFloatStateOf(1f) }
     val activeDragAnchorState = remember { mutableStateOf<Offset?>(null) }
+    val activeDragHandleState = remember { mutableStateOf<SelectionHandleKind?>(null) }
 
     val shouldBlinkCaret = overlay.isCaretVisible &&
         overlay.caretRect != null &&
@@ -118,9 +119,11 @@ fun SelectionOverlayCanvas(
                     latestOnHandleDrag(kind, action, tx, ty)
                     if (action == LokEngineGateway.TouchAction.UP) {
                         activeDragAnchorState.value = null
+                        activeDragHandleState.value = null
                         latestOnMagnifierDismiss()
                     } else {
                         activeDragAnchorState.value = Offset(targetX, targetY)
+                        activeDragHandleState.value = kind
                         if (showMagnifier) latestOnMagnifierUpdate(targetX, targetY)
                     }
                 }
@@ -440,6 +443,25 @@ fun SelectionOverlayCanvas(
                     },
                 ),
             )
+            // The engine only learns of the drag once it ends, so the size to come is drawn here. A rotated
+            // shape would not end up as this rectangle.
+            val draggedTo = activeDragAnchorState.value
+            val draggedHandle = activeDragHandleState.value
+            if (draggedTo != null && draggedHandle != null &&
+                !resolvedGraphic.isRotateMode && resolvedGraphic.rotationAngleDegrees == 0f
+            ) {
+                previewResizedBounds(rect, draggedHandle, draggedTo)?.let { resized ->
+                    drawRect(
+                        color = frameColor,
+                        topLeft = Offset(resized.left, resized.top),
+                        size = Size(resized.width, resized.height),
+                        style = Stroke(
+                            width = 1.5.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f), 0f),
+                        ),
+                    )
+                }
+            }
             // In native rotate mode, show the engine's Ref1 rotation pivot crosshair.
             resolvedGraphic.rotationPivot?.let { pivot ->
                 val pivotRadius = 6.dp.toPx()

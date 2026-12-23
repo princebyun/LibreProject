@@ -233,23 +233,23 @@ internal class CalcAxisLayoutIndex(
 
 /** Where the columns and rows of one sheet lie at the current zoom. Main thread only. */
 internal class CalcSheetLayout(private val geometry: CalcSheetGeometry?) {
-    class Scaled(val columns: CalcAxisLayoutIndex, val rows: CalcAxisLayoutIndex) {
+    /** [pixelsPerTwip] is the scale the engine lays cells out with. */
+    class Scaled(val columns: CalcAxisLayoutIndex, val rows: CalcAxisLayoutIndex, val pixelsPerTwip: Double) {
         fun of(axis: CalcHeaderAxis): CalcAxisLayoutIndex = if (axis == CalcHeaderAxis.COLUMN) columns else rows
     }
 
-    private var pixelsPerTwip = 0.0
     private var scaled: Scaled? = null
 
     fun at(viewportController: ViewportController): Scaled {
+        val pixelsPerTwip = enginePixelsPerTwip(viewportController)
+        scaled?.takeIf { it.pixelsPerTwip == pixelsPerTwip }?.let { return it }
         // Without reported sizes the default grid is an estimate anyway: no point in rounding it.
-        val scale = if (geometry == null) 1.0 else enginePixelsPerTwip(viewportController)
-        return scaled?.takeIf { pixelsPerTwip == scale } ?: Scaled(
+        val scale = if (geometry == null) 1.0 else pixelsPerTwip
+        return Scaled(
             columns = CalcAxisLayoutIndex(CalcHeaderAxis.COLUMN, geometry?.columns ?: DEFAULT_COLUMNS, scale),
             rows = CalcAxisLayoutIndex(CalcHeaderAxis.ROW, geometry?.rows ?: DEFAULT_ROWS, scale),
-        ).also {
-            pixelsPerTwip = scale
-            scaled = it
-        }
+            pixelsPerTwip = pixelsPerTwip,
+        ).also { scaled = it }
     }
 
     fun cellRect(cell: CalcCell, viewportController: ViewportController): TwipRect {

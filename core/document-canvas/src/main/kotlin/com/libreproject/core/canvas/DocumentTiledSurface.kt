@@ -162,6 +162,7 @@ fun DocumentTiledSurface(
             sessionIdProvider = { target.sessionId },
             viewIdProvider = { target.viewId },
             isReadOnlyProvider = { target.isReadOnly },
+            familyProvider = { target.family },
             lokEngineGateway = lokEngineGateway,
             scope = scope,
             onHardwareShortcut = { cmd -> if (target.isCurrent) latestOnHardwareShortcut(cmd) },
@@ -191,6 +192,10 @@ fun DocumentTiledSurface(
         }
     }
 
+    LaunchedEffect(inputController, selectionOverlay.isCaretVisible) {
+        inputController.onTextCursorVisibilityChanged(selectionOverlay.isCaretVisible)
+    }
+
     LaunchedEffect(inputHostView, selectionOverlay) {
         inputHostView.updateSelectionOverlay(selectionOverlay)
     }
@@ -211,6 +216,7 @@ fun DocumentTiledSurface(
 
     val calcSheetGeometry = calcState?.sheetGeometry
     val calcSheetLayout = remember(session.sessionId, calcSheetGeometry) { CalcSheetLayout(calcSheetGeometry) }
+    val latestCalcSheetLayout by rememberUpdatedState(calcSheetLayout)
     val applyFrozenPanes by rememberUpdatedState {
         if (calcState != null) {
             calcSheetLayout.applyFrozenPanes(calcState, viewportController)
@@ -348,6 +354,14 @@ fun DocumentTiledSurface(
             viewport = { latestViewportController },
             session = { latestSession },
             selectionOverlay = { latestSelectionOverlay },
+            pressPoint = { x, y ->
+                if (latestSession.family == DocumentFamily.CALC) {
+                    val layout = latestCalcSheetLayout.at(latestViewportController)
+                    CalcCellButtons.pressPoint(layout, latestSelectionOverlay, x, y)
+                } else {
+                    x to y
+                }
+            },
             callbacks = object : DocumentGestureCallbacks {
                 override fun onZoomChanged(zoomMilli: Int) = latestOnZoomChanged(zoomMilli)
                 override fun onTap(xTwip: Twip, yTwip: Twip) = latestOnDocumentTap(xTwip, yTwip)

@@ -1,5 +1,6 @@
 package com.libreproject.core.canvas
 
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.ViewId
@@ -17,6 +18,8 @@ internal class SessionInputTarget(
     private val latest: () -> DocumentSession,
 ) {
     val sessionId: SessionId get() = bound.sessionId
+
+    val family: DocumentFamily get() = bound.family
 
     /** `true` while the canvas still shows the bound document. */
     val isCurrent: Boolean get() = latest().sessionId == bound.sessionId

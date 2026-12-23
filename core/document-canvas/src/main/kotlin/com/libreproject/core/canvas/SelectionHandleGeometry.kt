@@ -396,6 +396,27 @@ fun resolveGraphicHandles(
     )
 }
 
+/**
+ * The frame [bounds] gets when [handle] is dropped at [point]: the sides the handle is on follow it, also
+ * past the opposite side. `null` for handles that do not resize. The engine may still keep the
+ * proportions of a picture.
+ */
+fun previewResizedBounds(bounds: ScreenRectPx, handle: SelectionHandleKind, point: Offset): ScreenRectPx? {
+    var (left, top, right, bottom) = bounds
+    when (handle) {
+        SelectionHandleKind.GRAPHIC_NW, SelectionHandleKind.GRAPHIC_W, SelectionHandleKind.GRAPHIC_SW -> left = point.x
+        SelectionHandleKind.GRAPHIC_NE, SelectionHandleKind.GRAPHIC_E, SelectionHandleKind.GRAPHIC_SE -> right = point.x
+        SelectionHandleKind.GRAPHIC_N, SelectionHandleKind.GRAPHIC_S -> Unit
+        else -> return null
+    }
+    when (handle) {
+        SelectionHandleKind.GRAPHIC_NW, SelectionHandleKind.GRAPHIC_N, SelectionHandleKind.GRAPHIC_NE -> top = point.y
+        SelectionHandleKind.GRAPHIC_SW, SelectionHandleKind.GRAPHIC_S, SelectionHandleKind.GRAPHIC_SE -> bottom = point.y
+        else -> Unit
+    }
+    return ScreenRectPx(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom))
+}
+
 private fun GraphicHandleRole.toSelectionHandleKind(): SelectionHandleKind = when (this) {
     GraphicHandleRole.NW -> SelectionHandleKind.GRAPHIC_NW
     GraphicHandleRole.N -> SelectionHandleKind.GRAPHIC_N

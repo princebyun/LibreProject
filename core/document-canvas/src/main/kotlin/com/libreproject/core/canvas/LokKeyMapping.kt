@@ -2,6 +2,7 @@ package com.libreproject.core.canvas
 
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.UnoCommand
 
 /**
@@ -31,6 +32,7 @@ object LokVclKeyCodes {
     const val MOD_SHIFT = 0x1000
     const val MOD_CTRL = 0x2000
     const val MOD_ALT = 0x4000
+    const val MODIFIER_MASK = 0xF000
 }
 
 /**
@@ -149,6 +151,19 @@ internal object LokKeyMapping {
         if (ctrl) mod = mod or LokVclKeyCodes.MOD_CTRL
         if (alt) mod = mod or LokVclKeyCodes.MOD_ALT
         return mod
+    }
+
+    /**
+     * Whether the engine's own shortcut table answers this key with a dialog or list that it has no
+     * layout for, which it does not survive: the command search (Shift+Esc), the formula bar and the
+     * field dialog of Writer (F2), the function wizard of Calc (Ctrl+F2) and its list of the values
+     * already in the column (Alt+Down).
+     */
+    fun opensUnbundledUi(vclKeyCode: Int, vclModifiers: Int, family: DocumentFamily): Boolean = when (vclKeyCode) {
+        LokVclKeyCodes.KEY_ESCAPE -> vclModifiers != 0
+        LokVclKeyCodes.KEY_F2 -> vclModifiers != 0 || family == DocumentFamily.WRITER
+        LokVclKeyCodes.KEY_DOWN -> vclModifiers == LokVclKeyCodes.MOD_ALT && family == DocumentFamily.CALC
+        else -> false
     }
 
     fun isModifierKey(keyCode: Int): Boolean = when (keyCode) {
