@@ -10,7 +10,6 @@ enum class SelectionHandleKind {
     START,
     END,
     CELL_RANGE_TOP_LEFT,
-    CELL_RANGE_BOTTOM_RIGHT,
     CELL_AUTO_FILL,
     GRAPHIC_NW,
     GRAPHIC_N,

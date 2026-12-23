@@ -2,6 +2,7 @@ package com.libreproject.core.lok
 
 import android.content.Context
 import com.libreproject.core.common.LibreTrace
+import com.libreproject.core.common.XmlText
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -200,9 +201,9 @@ internal object LokRuntimeAssetUnpacker {
         bundledFontsDir: File,
         userFontsDir: File,
     ): String {
-        val escapedCacheDir = escapeXml(fontCacheDir.absolutePath)
-        val escapedBundledDir = escapeXml(bundledFontsDir.absolutePath)
-        val escapedUserDir = escapeXml(userFontsDir.absolutePath)
+        val escapedCacheDir = XmlText.escapeText(fontCacheDir.absolutePath)
+        val escapedBundledDir = XmlText.escapeText(bundledFontsDir.absolutePath)
+        val escapedUserDir = XmlText.escapeText(userFontsDir.absolutePath)
 
         var xml = rawFontsConf.replace("@@APPLICATION_ID@@", "libreproject")
 
@@ -288,11 +289,4 @@ internal object LokRuntimeAssetUnpacker {
         }.getOrDefault(0L)
         return "$digest|${context.packageName}|$lastUpdate|${context.applicationInfo.sourceDir}"
     }
-
-    private fun escapeXml(raw: String): String = raw
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
 }

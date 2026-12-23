@@ -333,7 +333,6 @@ private fun EditorInspectorDeckContent(
             onAddDrawLayer = { onIntent(EditorIntent.AddDrawLayer(it)) },
             onSelectDrawLayer = { onIntent(EditorIntent.SelectDrawLayer(it)) },
             onToggleDrawLayerVisibility = { onIntent(EditorIntent.ToggleDrawLayerVisibility(it)) },
-            onDeleteDrawLayer = { onIntent(EditorIntent.DeleteDrawLayer(it)) },
             modifier = modifier,
         )
         else -> WriterInspectorDecks(

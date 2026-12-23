@@ -234,7 +234,6 @@ enum class EditingContext {
     EMBEDDED_CHART,
     EMBEDDED_MATH,
     ANNOTATION_COMMENT,
-    FORM_CONTROL,
 }
 
 /** 문서 내 시트(Calc) 또는 슬라이드/페이지(Impress/Draw/Writer) 단위 정보 */

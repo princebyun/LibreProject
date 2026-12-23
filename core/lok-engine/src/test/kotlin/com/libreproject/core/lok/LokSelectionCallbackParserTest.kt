@@ -64,14 +64,7 @@ class LokSelectionCallbackParserTest {
     }
 
     @Test
-    fun parseCellCursor_andColumnLabelConversion_handlesMultiLetterColumns() {
-        assertEquals("A", LokSelectionCallbackParser.columnIndexToSpreadsheetLabel(0))
-        assertEquals("Z", LokSelectionCallbackParser.columnIndexToSpreadsheetLabel(25))
-        assertEquals("AA", LokSelectionCallbackParser.columnIndexToSpreadsheetLabel(26))
-        assertEquals("AB", LokSelectionCallbackParser.columnIndexToSpreadsheetLabel(27))
-        assertEquals("ZZ", LokSelectionCallbackParser.columnIndexToSpreadsheetLabel(701))
-        assertEquals("AAA", LokSelectionCallbackParser.columnIndexToSpreadsheetLabel(702))
-
+    fun parseCellCursor_readsPositionAndFormula() {
         val parsed = LokSelectionCallbackParser.parseCellCursor("1200, 250, 1280, 256, 1, 13", "=SUM(A1:A10)")
         assertTrue(parsed is LokSelectionCallbackParser.CellCursorParseResult.Cursor)
         val cell = (parsed as LokSelectionCallbackParser.CellCursorParseResult.Cursor).cursor

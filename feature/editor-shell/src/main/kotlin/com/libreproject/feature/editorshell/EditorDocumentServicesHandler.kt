@@ -86,15 +86,7 @@ internal class EditorDocumentServicesHandler(
         val normalized = text.trim()
         if (session.isReadOnly || normalized.isEmpty()) return
         launchEngine {
-            for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
-                gateway.postTouchEvent(
-                    sessionId = session.sessionId,
-                    viewId = session.primaryViewId,
-                    action = action,
-                    xTwip = xTwip,
-                    yTwip = yTwip,
-                )
-            }
+            gateway.postClick(session, xTwip, yTwip)
             for (phase in listOf(LokEngineGateway.ImeCompositionPhase.COMPOSING, LokEngineGateway.ImeCompositionPhase.COMMITTED)) {
                 gateway.postImeExtTextInput(
                     sessionId = session.sessionId,
@@ -133,15 +125,7 @@ internal class EditorDocumentServicesHandler(
             }
             stagedResult
                 .onSuccess { staged ->
-                    for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
-                        gateway.postTouchEvent(
-                            sessionId = session.sessionId,
-                            viewId = session.primaryViewId,
-                            action = action,
-                            xTwip = xTwip,
-                            yTwip = yTwip,
-                        )
-                    }
+                    gateway.postClick(session, xTwip, yTwip)
                     gateway.postUnoCall(session, EngineCommands.insertGraphic(staged.localFilePath))
                     markModified()
                     sideEffects.trySend(EditorSideEffect.ShowDroppedImageToast(staged.displayName))

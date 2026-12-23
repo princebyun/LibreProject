@@ -215,12 +215,7 @@ class EditorViewModel @Inject constructor(
             return
         }
         host.launchEngine {
-            lokEngineGateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = intent.command,
-                args = intent.args,
-            )
+            lokEngineGateway.postUnoCall(session, intent.command, intent.args)
         }
         if (!session.isReadOnly && rule.effect != UnoEffect.NONE) {
             persistence.markModifiedAndScheduleCheckpoint()
@@ -390,11 +385,7 @@ class EditorViewModel @Inject constructor(
         if (session.isReadOnly) return
         val nextRotate = !_uiState.value.isGraphicRotateMode
         host.launchEngine {
-            lokEngineGateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = UnoCommand.TOGGLE_OBJECT_ROTATE_MODE,
-            )
+            lokEngineGateway.postUnoCall(session, UnoCommand.TOGGLE_OBJECT_ROTATE_MODE)
         }
         _uiState.update { current ->
             val graphic = current.selectionOverlay.graphicSelection

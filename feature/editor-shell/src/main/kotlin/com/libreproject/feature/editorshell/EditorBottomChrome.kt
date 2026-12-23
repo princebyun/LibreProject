@@ -88,7 +88,6 @@ internal fun EditorBottomChrome(
                 onMarkupChange = { onIntent(EditorIntent.UpdateStarMathMarkup(it)) },
                 onInsertSymbol = { onIntent(EditorIntent.InsertStarMathSymbol(it)) },
                 onApplyMarkup = { onIntent(EditorIntent.CommitStarMathMarkup(it)) },
-                onExecuteUno = { cmd, args -> onIntent(EditorIntent.ExecuteUno(cmd, args)) },
                 onCursorChange = { onIntent(EditorIntent.UpdateStarMathCursor(it)) },
             )
         }

@@ -81,6 +81,9 @@ class CommonUtilitiesR4Test {
         assertEquals(0x112233L, HexColor.parseRgbLong("not-hex", defaultRgb = 0x112233L))
         assertEquals(0xFF1976D2.toInt(), HexColor.toOpaqueArgbInt("#1976D2"))
         assertEquals("#00AB12", HexColor.formatRgbHex(0x00AB12L))
+        assertEquals("#000000", HexColor.formatRgbHex(0L))
+        assertEquals(0x112233L, HexColor.parseRgbLong("", defaultRgb = 0x112233L))
+        assertEquals(0x1565C0L, HexColor.parseRgbLong("0x1565c0"))
     }
 
     @Test

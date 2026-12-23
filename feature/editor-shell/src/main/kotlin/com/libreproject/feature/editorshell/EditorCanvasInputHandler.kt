@@ -52,11 +52,11 @@ internal class EditorCanvasInputHandler(
         when (intent) {
             is EditorIntent.SendDocumentTap -> {
                 val session = uiState.value.session ?: return
-                enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 1) }
+                enqueuePointer { gateway.postClick(session, intent.xTwip, intent.yTwip, clickCount = 1) }
             }
             is EditorIntent.SendDocumentDoubleTap -> {
                 val session = uiState.value.session ?: return
-                enqueuePointer { postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
+                enqueuePointer { gateway.postClick(session, intent.xTwip, intent.yTwip, clickCount = 2) }
             }
             is EditorIntent.SendDocumentLongPressDrag -> handleLongPressDrag(intent)
             is EditorIntent.SendDocumentMouse -> handleMouse(intent)
@@ -66,19 +66,6 @@ internal class EditorCanvasInputHandler(
 
     private fun enqueuePointer(step: suspend () -> Unit) {
         pointerQueue.trySend(step)
-    }
-
-    private suspend fun postClick(session: DocumentSession, xTwip: Twip, yTwip: Twip, clickCount: Int) {
-        for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
-            gateway.postTouchEvent(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                action = action,
-                xTwip = xTwip,
-                yTwip = yTwip,
-                clickCount = clickCount,
-            )
-        }
     }
 
     private suspend fun postPointer(
@@ -162,7 +149,7 @@ internal class EditorCanvasInputHandler(
         val state = uiState.value
         if (state.selectionOverlay.graphicSelection != null || state.activeContext in CONTEXTS_LEFT_BY_CLICK) {
             // Only a click leaves the picture, or the text inside a shape, for the text of the document.
-            postClick(session, xTwip, yTwip, clickCount = 1)
+            gateway.postClick(session, xTwip, yTwip, clickCount = 1)
             withTimeoutOrNull(CLICK_SETTLE_TIMEOUT_MS) {
                 uiState.first {
                     it.selectionOverlay.graphicSelection == null && it.activeContext !in CONTEXTS_LEFT_BY_CLICK
@@ -180,13 +167,13 @@ internal class EditorCanvasInputHandler(
         // Nothing new is reported when the word was selected already, or when no word comes before the finger.
         val word = selectWordAtCursor(session) ?: uiState.value.selectionOverlay.textSelectionRects
         val isUnderFinger = word.any { it.isAt(xTwip.value, yTwip.value, FINGER_TOLERANCE_TWIPS) }
-        if (!isUnderFinger) postClick(session, xTwip, yTwip, clickCount = 1)
+        if (!isUnderFinger) gateway.postClick(session, xTwip, yTwip, clickCount = 1)
     }
 
     /** The rectangles of the word the engine selected, `null` when it did not report a new one in time. */
     private suspend fun selectWordAtCursor(session: DocumentSession): List<TwipRect>? {
         val before = uiState.value.selectionOverlay.textSelectionRects
-        gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.SELECT_WORD)
+        gateway.postUnoCall(session, UnoCommand.SELECT_WORD)
         return withTimeoutOrNull(WORD_SELECTION_TIMEOUT_MS) {
             uiState.map { it.selectionOverlay.textSelectionRects }.first { it.isNotEmpty() && it != before }
         }
@@ -204,7 +191,7 @@ internal class EditorCanvasInputHandler(
             rect.isAt(xTwip.value, yTwip.value) ||
                 (caret != null && rect.isAt(caret.x.value, (caret.y.value + caret.bottom.value) / 2))
         }
-        if (!isHere) postClick(session, xTwip, yTwip, clickCount = 1)
+        if (!isHere) gateway.postClick(session, xTwip, yTwip, clickCount = 1)
     }
 
     private fun TwipRect.isAt(xTwip: Long, yTwip: Long, fingerTwips: Long = 0L): Boolean {
@@ -282,7 +269,7 @@ internal class EditorCanvasInputHandler(
                     // No double click here either, see handleMouse.
                     enqueuePointer { selectWordUnderFinger(session, x, y) }
                 } else {
-                    enqueuePointer { postClick(session, x, y, clickCount = 2) }
+                    enqueuePointer { gateway.postClick(session, x, y, clickCount = 2) }
                 }
             }
             LongPressDragPhase.MOVE -> {

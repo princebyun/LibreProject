@@ -1147,12 +1147,6 @@ class EditorViewModelTest {
         assertEquals(modifyCountBefore, fakeLok.unoLog.count { it.startsWith(".uno:ModifyLayer:") })
         assertTrue(viewModel.uiState.value.impressDrawState.layers.first { it.index == 1 }.isVisible)
 
-        // DeleteLayer opens an unbundled confirmation dialog (ADR-05): never sent, layer remains.
-        viewModel.onIntent(EditorIntent.DeleteDrawLayer(addedLayer.index))
-        runCurrent()
-        assertFalse(fakeLok.unoLog.any { it.startsWith(".uno:DeleteLayer:") })
-        assertEquals(4, viewModel.uiState.value.impressDrawState.layers.size)
-
         // 3. Fullscreen Slideshow & External Display Presenter Console (timer, laser/ink mutual exclusion, notes, Back exits)
         //    The masters are still shown: the show starts once the engine is back at the slides.
         viewModel.onIntent(EditorIntent.StartSlideshow)
@@ -1364,6 +1358,13 @@ class EditorViewModelTest {
                 listOf("COMPOSING:Dragged from split window", "COMMITTED:Dragged from split window"),
                 fakeLok.imeLog,
             )
+            assertEquals(
+                listOf("TOUCH:DOWN:1440,2880:count=1:mod=0", "TOUCH:UP:1440,2880:count=1:mod=0"),
+                fakeLok.touchLog,
+            )
+            assertEquals(listOf("TOUCH:DOWN", "TOUCH:UP", "IME:COMPOSING", "IME:COMMITTED"), fakeLok.engineLog)
+            fakeLok.touchLog.clear()
+            fakeLok.engineLog.clear()
 
             // 2. Cross-window image drop stages image into sandbox and dispatches .uno:InsertGraphic
             viewModel.onIntent(
@@ -1376,6 +1377,11 @@ class EditorViewModelTest {
             runCurrent()
             assertEquals(EditorSideEffect.ShowDroppedImageToast("diagram.png"), awaitItem())
             assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:InsertGraphic:") && "file://" in it })
+            assertEquals(
+                listOf("TOUCH:DOWN:2000,3200:count=1:mod=0", "TOUCH:UP:2000,3200:count=1:mod=0"),
+                fakeLok.touchLog,
+            )
+            assertEquals(listOf("TOUCH:DOWN", "TOUCH:UP", ".uno:InsertGraphic"), fakeLok.engineLog)
 
             // 3. Desktop shortcut routing: Ctrl+F -> Search, Ctrl+H -> Replace, F11 -> nothing (slides have no styles panel), Ctrl+P -> Print, F5 -> Slideshow
             viewModel.onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
@@ -2716,6 +2722,52 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun selectedSlides_getTheCommandOneByOneAndAFailureStopsTheRest() = runTest(testDispatcher) {
+        val deck = tempFolder.newFile("batch.odp").apply { writeText("slides") }
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.IMPRESS,
+            initialParts = listOf(
+                DocumentPart(0, "A", "s0"),
+                DocumentPart(1, "B", "s1", isVisible = false),
+                DocumentPart(2, "C", "s2"),
+            ),
+        )
+        val viewModel = newEditor(deck, fakeLok)
+        viewModel.open(deck)
+        runCurrent()
+        fun TestScope.sentFor(intent: EditorIntent, vararg slides: Int): List<String> {
+            fakeLok.engineLog.clear()
+            slides.forEach { viewModel.onIntent(EditorIntent.ToggleSlideSelection(it)) }
+            viewModel.onIntent(intent)
+            runCurrent()
+            assertTrue(viewModel.uiState.value.impressDrawState.selectedSlideHashes.isEmpty())
+            assertTrue(viewModel.uiState.value.session!!.isModified)
+            return fakeLok.engineLog.toList()
+        }
+
+        viewModel.sideEffects.test {
+            fakeLok.throwOnNextUno = true
+            assertEquals(listOf("PART:2"), sentFor(EditorIntent.DuplicateSelectedSlides, 0, 2))
+            assertEquals(R.string.editor_error_engine, (awaitItem() as EditorSideEffect.ShowError).messageRes)
+
+            // The current slide is selected again too: the command before may have moved the engine elsewhere.
+            assertEquals(
+                listOf("PART:2", ".uno:DuplicatePage", "PART:0", ".uno:DuplicatePage"),
+                sentFor(EditorIntent.DuplicateSelectedSlides, 0, 2),
+            )
+            assertEquals(
+                listOf("PART:0", ".uno:HideSlide", "PART:2", ".uno:HideSlide"),
+                sentFor(EditorIntent.ToggleHideSelectedSlides, 0, 1, 2),
+            )
+            assertEquals(
+                listOf("PART:2", ".uno:DeletePage", "PART:1", ".uno:DeletePage"),
+                sentFor(EditorIntent.DeleteSelectedSlides, 0, 1, 2),
+            )
+            expectNoEvents()
+        }
+    }
+
+    @Test
     fun slideshowInkAndNotes_followTheirSlideWhenItIsMoved() = runTest(testDispatcher) {
         val odpFile = tempFolder.newFile("moved_deck.odp")
         writeOdpWithNotes(odpFile, listOf("Opening", null, "Closing"))
@@ -3404,6 +3456,9 @@ class EditorViewModelTest {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
         val touchLog = mutableListOf<String>()
         val unoLog = mutableListOf<String>()
+
+        /** Part switches, commands, touches and typed text in the order they arrived. */
+        val engineLog = mutableListOf<String>()
         val notifiedCommands = mutableListOf<UnoCommand>()
         val imeLog = mutableListOf<String>()
         val jsDialogLog = mutableListOf<String>()
@@ -3485,6 +3540,7 @@ class EditorViewModelTest {
         var selectPartGate: CompletableDeferred<Unit>? = null
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> {
             selectPartLog += partIndex
+            engineLog += "PART:$partIndex"
             selectPartGate?.await()
             return Result.success(Unit)
         }
@@ -3544,6 +3600,7 @@ class EditorViewModelTest {
             val target = if (embeddedFormulaOpen) DocumentFamily.MATH else family
             UnoContract.violation(target, command, args)?.let { contractViolations += it }
             unoLog += "${command.command}:$args"
+            engineLog += command.command
             if (notifyWhenFinished) notifiedCommands += command
         }
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {
@@ -3552,6 +3609,7 @@ class EditorViewModelTest {
                 throw IllegalStateException("Simulated touch crash")
             }
             touchLog += "TOUCH:${action.name}:${xTwip.value},${yTwip.value}:count=$clickCount:mod=$modifiers"
+            engineLog += "TOUCH:${action.name}"
         }
         override suspend fun setTextSelection(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.TextSelectionType, xTwip: Twip, yTwip: Twip) {
             touchLog += "SELECT_TEXT:${type.name}:${xTwip.value},${yTwip.value}"
@@ -3561,6 +3619,7 @@ class EditorViewModelTest {
         }
         override suspend fun postImeExtTextInput(sessionId: SessionId, viewId: ViewId, phase: LokEngineGateway.ImeCompositionPhase, text: String) {
             imeLog += "${phase.name}:$text"
+            engineLog += "IME:${phase.name}"
         }
         override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
         override suspend fun sendJsDialogAction(

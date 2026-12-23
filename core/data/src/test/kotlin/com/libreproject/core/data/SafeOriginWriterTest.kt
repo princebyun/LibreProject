@@ -136,6 +136,20 @@ class SafeOriginWriterTest {
     }
 
     @Test
+    fun writeLocalFileAtomically_leavesTheDocumentAloneWithoutAWorkingCopy() {
+        val folder = tempFolder.newFolder("local")
+        val document = File(folder, "report.odt").apply { writeText("keep me") }
+        try {
+            SafeOriginWriter.writeLocalFileAtomically(File(folder, "missing.odt"), document)
+            fail("missing working copy must be rejected")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertEquals("keep me", document.readText())
+        assertEquals(listOf("report.odt"), folder.list().orEmpty().toList())
+    }
+
+    @Test
     fun write_rejectsMissingWorkingCopyBeforeOpeningOrigin() {
         val origin = tempFolder.newFile("origin.odt").apply { writeText("keep me") }
         val target = FileBackedTarget(origin)

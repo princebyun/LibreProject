@@ -201,9 +201,7 @@ private class ExternalSlideStageView(
 
         for (stroke in f.strokes) {
             if (stroke.points.size < 2) continue
-            val cleanHex = stroke.colorHex.trim().removePrefix("#")
-            val rgb = cleanHex.toLongOrNull(16) ?: 0xD32F2FL
-            inkPaint.color = (0xFF000000L or (rgb and 0xFFFFFFL)).toInt()
+            inkPaint.color = parseSlideshowColor(stroke.colorHex).toArgb()
             inkPaint.strokeWidth = stroke.strokeWidthDp * pxPerDp
             val path = AndroidPath().apply {
                 val (sx, sy) = mapNormalizedPointToSlideBounds(stroke.points[0].normX, stroke.points[0].normY, bounds)

@@ -2,12 +2,6 @@
 <resources>
     <string name="base_loading">데이터베이스 아카이브 분석 중…</string>
     <string name="base_error_title">.odb 파일을 열 수 없습니다</string>
-    <string name="base_section_engine">데이터베이스 엔진</string>
-    <string name="base_section_tables">테이블 스토리지</string>
-    <string name="base_section_queries">SQL 쿼리</string>
-    <string name="base_section_forms">내장 폼</string>
-    <string name="base_section_reports">리포트</string>
-    <string name="base_empty_items">항목 없음</string>
     <string name="base_action_back">뒤로</string>
     <string name="base_action_save">데이터베이스 저장</string>
     <string name="base_saved_notice">.odb 데이터베이스 변경사항이 저장되었습니다.</string>
@@ -32,7 +26,6 @@
     <string name="base_sql_query_name_hint">쿼리 이름 (예: HighValueItems)</string>
     <string name="base_sql_saved_queries">저장된 쿼리</string>
     <string name="base_sql_dml_loaded_notice">변경 쿼리를 편집기에 불러왔습니다. 내용을 확인한 뒤 \'SQL 실행\'을 눌러 실행하세요.</string>
-    <string name="base_sql_result_header">실행 결과</string>
     <string name="base_form_record_indicator">레코드 %1$d / %2$d</string>
     <string name="base_form_prev">이전 레코드</string>
     <string name="base_form_next">다음 레코드</string>

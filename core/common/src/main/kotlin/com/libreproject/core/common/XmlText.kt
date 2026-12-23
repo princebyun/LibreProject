@@ -57,7 +57,8 @@ object XmlText {
      *
      * A document declaring a DTD is refused before parsing: Android's DocumentBuilderFactory rejects
      * the feature switches below (so they only take effect on the JVM), and its parser would still
-     * expand internal entities ("billion laughs"). ODF/OOXML parts never carry a DOCTYPE.
+     * expand internal entities ("billion laughs"). Of all documents only formulas saved by
+     * OpenOffice.org carry one.
      */
     fun parseDocument(bytes: ByteArray, namespaceAware: Boolean = true): Document {
         if (declaresDoctype(bytes)) throw SAXException("XML with a DOCTYPE declaration is not accepted")

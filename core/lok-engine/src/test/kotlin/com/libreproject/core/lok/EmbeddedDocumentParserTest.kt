@@ -104,6 +104,23 @@ class EmbeddedDocumentParserTest {
     }
 
     @Test
+    fun parseOldFormula_ignoresItsExternalDoctypeButNeverOwnEntities() {
+        fun formula(name: String, doctype: String) = tempFolder.newFile(name).also { file ->
+            val math = """<math:math xmlns:math="http://www.w3.org/1998/Math/MathML"><math:semantics>""" +
+                """<math:annotation math:encoding="StarMath 5.0">a + b 가</math:annotation></math:semantics></math:math>"""
+            writeZip(file, mapOf("content.xml" to """<?xml version="1.0" encoding="UTF-8"?>$doctype$math"""))
+        }
+        val old = formula("old.odf", """<!DOCTYPE math:math PUBLIC "-//OpenOffice.org//DTD Modified W3C MathML 1.01//EN" "math.dtd">""")
+        assertEquals(listOf("a + b 가"), parser.parse(old, old.name, null).getOrThrow().parts.single().lines)
+
+        val entities = """<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]>"""
+        for (name in listOf("bomb.odf", "bomb.odt")) {
+            val file = formula(name, entities)
+            assertTrue(name, parser.parse(file, file.name, null).isFailure)
+        }
+    }
+
+    @Test
     fun parseCorruptedOdt_returnsFailureGracefully() {
         val broken = tempFolder.newFile("broken.odt").apply { writeText("not a zip archive") }
         val result = parser.parse(broken, "broken.odt", null)

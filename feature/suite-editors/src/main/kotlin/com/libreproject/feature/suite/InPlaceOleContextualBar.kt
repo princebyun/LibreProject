@@ -46,7 +46,6 @@ fun InPlaceOleContextualBar(
                 onMarkupChange = onMathMarkupChange,
                 onInsertSymbol = onInsertMathSymbol,
                 onApplyMarkup = onApplyMathMarkup,
-                onExecuteUno = onExecuteUno,
                 onExitInlineOle = onExitOleEditing,
                 onCursorChange = onMathCursorChange,
                 modifier = modifier,

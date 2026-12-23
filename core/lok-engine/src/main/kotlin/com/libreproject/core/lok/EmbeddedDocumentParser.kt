@@ -2,6 +2,7 @@ package com.libreproject.core.lok
 
 import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.TwipConverter
+import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.ZipReadLimits
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
@@ -9,11 +10,9 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
 import org.w3c.dom.Element
 import org.w3c.dom.Node
-import java.io.ByteArrayInputStream
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
-import javax.xml.parsers.DocumentBuilderFactory
 
 data class ParsedEmbeddedPart(
     val part: DocumentPart,
@@ -57,7 +56,7 @@ class EmbeddedDocumentParser @Inject constructor() {
     private fun parseOdt(file: File, displayName: String): ParsedEmbeddedDocument {
         val entries = readZipEntries(file, setOf("content.xml"))
         val xmlBytes = entries["content.xml"] ?: error("Invalid ODT archive: missing content.xml")
-        val doc = parseXml(xmlBytes)
+        val doc = XmlText.parseDocument(xmlBytes)
         val lines = mutableListOf<String>()
         collectElementText(doc.documentElement, setOf("p", "h"), lines)
         val pages = paginateLines(lines.ifEmpty { listOf("(Empty Writer Document)") }, linesPerPage = 36, prefix = "Page")
@@ -72,7 +71,7 @@ class EmbeddedDocumentParser @Inject constructor() {
     private fun parseOds(file: File, displayName: String): ParsedEmbeddedDocument {
         val entries = readZipEntries(file, setOf("content.xml"))
         val xmlBytes = entries["content.xml"] ?: error("Invalid ODS archive: missing content.xml")
-        val doc = parseXml(xmlBytes)
+        val doc = XmlText.parseDocument(xmlBytes)
         val tables = doc.getElementsByTagNameNS("*", "table")
         val parsedParts = mutableListOf<ParsedEmbeddedPart>()
 
@@ -123,7 +122,7 @@ class EmbeddedDocumentParser @Inject constructor() {
     private fun parseOdpOrOdg(file: File, displayName: String, family: DocumentFamily): ParsedEmbeddedDocument {
         val entries = readZipEntries(file, setOf("content.xml"))
         val xmlBytes = entries["content.xml"] ?: error("Invalid ODP/ODG archive: missing content.xml")
-        val doc = parseXml(xmlBytes)
+        val doc = XmlText.parseDocument(xmlBytes)
         val pages = doc.getElementsByTagNameNS("*", "page")
         val parsedParts = mutableListOf<ParsedEmbeddedPart>()
 
@@ -157,7 +156,7 @@ class EmbeddedDocumentParser @Inject constructor() {
         val entries = readZipEntries(file, setOf("content.xml"))
         val xmlBytes = entries["content.xml"]
         val lines = if (xmlBytes != null) {
-            val doc = parseXml(xmlBytes)
+            val doc = XmlText.parseDocument(withoutExternalDoctype(xmlBytes))
             val collected = mutableListOf<String>()
             collectElementText(doc.documentElement, setOf("annotation", "mi", "mo", "mn"), collected)
             collected.ifEmpty { listOf("E = mc^2") }
@@ -200,7 +199,7 @@ class EmbeddedDocumentParser @Inject constructor() {
     private fun parseDocx(file: File, displayName: String): ParsedEmbeddedDocument {
         val entries = readZipEntries(file, setOf("word/document.xml"))
         val xmlBytes = entries["word/document.xml"] ?: error("Invalid DOCX archive: missing word/document.xml")
-        val doc = parseXml(xmlBytes)
+        val doc = XmlText.parseDocument(xmlBytes)
         val paragraphs = doc.getElementsByTagNameNS("*", "p")
         val lines = mutableListOf<String>()
         for (i in 0 until paragraphs.length) {
@@ -219,7 +218,7 @@ class EmbeddedDocumentParser @Inject constructor() {
         val entries = readZipEntriesByPrefix(file, setOf("xl/sharedStrings.xml", "xl/workbook.xml", "xl/worksheets/sheet"))
         val sharedStrings = mutableListOf<String>()
         entries["xl/sharedStrings.xml"]?.let { bytes ->
-            val ssDoc = parseXml(bytes)
+            val ssDoc = XmlText.parseDocument(bytes)
             val sis = ssDoc.getElementsByTagNameNS("*", "si")
             for (i in 0 until sis.length) {
                 sharedStrings += sis.item(i).textContent?.trim().orEmpty()
@@ -228,7 +227,7 @@ class EmbeddedDocumentParser @Inject constructor() {
 
         val sheetNames = mutableListOf<String>()
         entries["xl/workbook.xml"]?.let { bytes ->
-            val wbDoc = parseXml(bytes)
+            val wbDoc = XmlText.parseDocument(bytes)
             val sheets = wbDoc.getElementsByTagNameNS("*", "sheet")
             for (i in 0 until sheets.length) {
                 val el = sheets.item(i) as? Element ?: continue
@@ -238,7 +237,7 @@ class EmbeddedDocumentParser @Inject constructor() {
 
         val sheetKeys = entries.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }.sorted()
         val parsedParts = sheetKeys.mapIndexed { idx, key ->
-            val sDoc = parseXml(entries.getValue(key))
+            val sDoc = XmlText.parseDocument(entries.getValue(key))
             val rowNodes = sDoc.getElementsByTagNameNS("*", "row")
             val rows = mutableListOf<String>()
             for (r in 0 until minOf(rowNodes.length, 200)) {
@@ -284,7 +283,7 @@ class EmbeddedDocumentParser @Inject constructor() {
             .sortedBy { it.substringAfter("slide").substringBefore(".xml").toIntOrNull() ?: Int.MAX_VALUE }
 
         val parsedParts = slideKeys.mapIndexed { idx, key ->
-            val doc = parseXml(entries.getValue(key))
+            val doc = XmlText.parseDocument(entries.getValue(key))
             val lines = mutableListOf<String>()
             collectElementText(doc.documentElement, setOf("t"), lines)
             ParsedEmbeddedPart(
@@ -380,17 +379,12 @@ class EmbeddedDocumentParser @Inject constructor() {
         }
     }
 
-    private fun parseXml(bytes: ByteArray): org.w3c.dom.Document {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            try {
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            } catch (_: Throwable) {
-                // Ignored on Android Dalvik/ART parser implementations that don't support Apache Xerces flags.
-            }
-        }
-        return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
-    }
+    /**
+     * Formulas saved by OpenOffice.org name an external DTD, which the shared parser refuses.
+     * A DOCTYPE declaring entities of its own is left in place, and so still refused.
+     */
+    private fun withoutExternalDoctype(xml: ByteArray): ByteArray =
+        EXTERNAL_DOCTYPE.replaceFirst(String(xml, Charsets.ISO_8859_1), "").toByteArray(Charsets.ISO_8859_1)
 
     private fun readZipEntries(file: File, wanted: Set<String>): Map<String, ByteArray> =
         BoundedZipReader.readFilteredEntries(file, ZipReadLimits.METADATA_LIMITS) { it in wanted }
@@ -402,4 +396,8 @@ class EmbeddedDocumentParser @Inject constructor() {
 
     private fun listZipEntryNames(file: File): List<String> =
         BoundedZipReader.listEntryNames(file, ZipReadLimits.METADATA_LIMITS.maxEntries)
+
+    private companion object {
+        val EXTERNAL_DOCTYPE = Regex("""<!DOCTYPE[^>\[]*>""")
+    }
 }

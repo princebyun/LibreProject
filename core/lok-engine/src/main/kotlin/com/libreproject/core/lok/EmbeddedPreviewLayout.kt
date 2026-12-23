@@ -67,7 +67,6 @@ internal object EmbeddedPreviewLayout {
     const val PAPER_COLOR = 0xFFFFFFFF.toInt()
     const val PAPER_BORDER_COLOR = 0xFFC6CCD2.toInt()
     const val TEXT_COLOR = 0xFF1C2228.toInt()
-    const val MUTED_TEXT_COLOR = 0xFF66707C.toInt()
     const val GRID_COLOR = 0xFFD6DDE4.toInt()
 
     const val PAGE_MARGIN_TWIPS = 1134L

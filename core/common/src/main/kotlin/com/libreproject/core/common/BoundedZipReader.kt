@@ -7,7 +7,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 
 /** Raised when a ZIP archive exceeds entry-count or decompressed-byte safety caps (Zip Bomb guard). */
 class ZipLimitExceededException(message: String) : IOException(message)
@@ -182,37 +181,5 @@ object BoundedZipReader {
             val reader = EntryReader(zip, limits)
             listEntries(zip, limits.maxEntries).map { BoundedZipEntry(it.name, reader.read(it), writableMethod(it)) }
         }
-    }
-
-    /**
-     * Streaming fallback for callers that need sequential ZipInputStream traversal (e.g. non-seekable streams).
-     */
-    fun readFilteredStream(
-        input: InputStream,
-        limits: ZipReadLimits = ZipReadLimits.METADATA_LIMITS,
-        predicate: (String) -> Boolean,
-    ): Map<String, ByteArray> {
-        val result = linkedMapOf<String, ByteArray>()
-        ZipInputStream(input.buffered()).use { zip ->
-            var entryCount = 0
-            var totalBytes = 0L
-            var entry = zip.nextEntry
-            while (entry != null) {
-                entryCount += 1
-                if (entryCount > limits.maxEntries) {
-                    throw ZipLimitExceededException("ZIP archive exceeded maximum entry count (${limits.maxEntries})")
-                }
-                if (!entry.isDirectory && predicate(entry.name)) {
-                    val remaining = (limits.maxTotalBytes - totalBytes).coerceAtLeast(0L)
-                    val cap = minOf(limits.maxEntryBytes, remaining)
-                    val bytes = readBoundedStream(zip, cap, entry.name)
-                    totalBytes += bytes.size.toLong()
-                    result[entry.name] = bytes
-                }
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
-        }
-        return result
     }
 }

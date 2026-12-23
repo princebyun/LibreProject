@@ -131,29 +131,15 @@ internal class EditorCalcHandler(
                 val otherSheet = target.partIndex != (host.currentPartIndex() ?: session.currentPartIndex)
                 if (otherSheet) host.selectPart(session.sessionId, target.partIndex)
                 if (otherSheet || target.addressLabel != calc.activeAddressLabel) {
-                    gateway.postUnoCommand(
-                        sessionId = session.sessionId,
-                        viewId = session.primaryViewId,
-                        command = UnoCommand.CALC_GO_TO_CELL,
-                        args = mapOf("ToPoint" to UnoArgValue.Str(target.addressLabel)),
-                    )
+                    val cell = mapOf("ToPoint" to UnoArgValue.Str(target.addressLabel))
+                    gateway.postUnoCall(session, UnoCommand.CALC_GO_TO_CELL, cell)
                 }
             }
             val address = target?.addressLabel ?: calc.activeAddressLabel
             if (CellTextEntry.isTextWhenComplete(formula) && CellTextEntry.isSingleCell(address)) {
-                gateway.postUnoCommand(
-                    sessionId = session.sessionId,
-                    viewId = session.primaryViewId,
-                    command = UnoCommand.CALC_NUMBER_FORMAT_VALUE,
-                    args = CellTextEntry.TEXT_FORMAT_ARGS,
-                )
+                gateway.postUnoCall(session, UnoCommand.CALC_NUMBER_FORMAT_VALUE, CellTextEntry.TEXT_FORMAT_ARGS)
             }
-            gateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = UnoCommand.CALC_ENTER_STRING,
-                args = mapOf("StringName" to UnoArgValue.Str(formula)),
-            )
+            gateway.postUnoCall(session, UnoCommand.CALC_ENTER_STRING, mapOf("StringName" to UnoArgValue.Str(formula)))
         }
         markModified()
         updateCalc {

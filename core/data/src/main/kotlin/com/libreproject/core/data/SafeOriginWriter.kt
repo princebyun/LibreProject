@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.model.KeptCopyKind
 import java.io.File
 import java.io.FileInputStream
@@ -8,9 +9,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.FileChannel
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -129,36 +127,13 @@ internal object SafeOriginWriter {
         }
     }
 
-    /** Local `file://` origins: write a sibling temp file, fsync it, then atomically replace the target. */
+    /** Local `file://` origins: replaces [target] atomically, but never a non-empty document with an empty one. */
     fun writeLocalFileAtomically(source: File, target: File) {
         requireValidSource(source)
         if (source.length() == 0L && target.isFile && target.length() > 0L) {
             throw IOException("Refusing to replace a non-empty document with an empty working copy")
         }
-        val parent = target.absoluteFile.parentFile ?: throw IOException("No parent directory: ${target.absolutePath}")
-        parent.mkdirs()
-        val temp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
-        try {
-            FileInputStream(source).use { input ->
-                FileOutputStream(temp).use { output ->
-                    input.copyTo(output)
-                    output.flush()
-                    output.fd.sync()
-                }
-            }
-            try {
-                Files.move(
-                    temp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            temp.delete()
-        }
+        AtomicFiles.copyFileAtomically(source, target)
     }
 
     private fun requireValidSource(source: File) {
@@ -175,13 +150,7 @@ internal object SafeOriginWriter {
             System.currentTimeMillis(),
         )
         try {
-            input.use { src ->
-                FileOutputStream(backup).use { dst ->
-                    src.copyTo(dst)
-                    dst.flush()
-                    dst.fd.sync()
-                }
-            }
+            input.use { AtomicFiles.copyStreamWithSync(it, backup) }
         } catch (e: Throwable) {
             backup.delete()
             throw e

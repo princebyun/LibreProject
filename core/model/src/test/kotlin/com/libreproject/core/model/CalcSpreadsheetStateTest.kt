@@ -13,6 +13,9 @@ class CalcSpreadsheetStateTest {
         assertEquals("AA", CalcSpreadsheetState.columnIndexToLabel(26))
         assertEquals("AZ", CalcSpreadsheetState.columnIndexToLabel(51))
         assertEquals("BA", CalcSpreadsheetState.columnIndexToLabel(52))
+        assertEquals("ZZ", CalcSpreadsheetState.columnIndexToLabel(701))
+        assertEquals("AAA", CalcSpreadsheetState.columnIndexToLabel(702))
+        assertEquals("XFD", CalcSpreadsheetState.columnIndexToLabel(CalcSpreadsheetState.LAST_COLUMN_INDEX))
     }
 
     @Test

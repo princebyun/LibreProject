@@ -139,7 +139,7 @@ class ViewportControllerTest {
         var revisions = 0
         controller.setRevisionListener { revisions++ }
 
-        // EditorRoute's zoom buttons and Ctrl+/Ctrl-/Ctrl+0 call only setZoomMilli: the listener is
+        // The editor's zoom buttons and Ctrl+/Ctrl-/Ctrl+0 call only setZoomMilli: the listener is
         // what gets the surface to request tiles for the new zoom without waiting for a touch.
         controller.setZoomMilli(1_200)
         assertEquals(1, revisions)

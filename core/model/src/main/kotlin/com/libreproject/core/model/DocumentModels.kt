@@ -106,7 +106,6 @@ enum class EditingContext {
     EMBEDDED_CHART,
     EMBEDDED_MATH,
     ANNOTATION_COMMENT,
-    FORM_CONTROL,
 }
 
 enum class SignatureState {
@@ -367,7 +366,6 @@ data class SearchBarState(
     val matchCase: Boolean = false,
     val useRegex: Boolean = false,
     val matchCount: Int = 0,
-    val activeMatchIndex: Int = 0,
     val notFound: Boolean = false,
 )
 
@@ -504,7 +502,6 @@ data class DrawLayer(
     val internalName: String = name,
     /** 1-based `LayerTabBar` page id used by `.uno:SwitchLayer` (`WhatLayer`). */
     val tabId: Int = 0,
-    val isStandard: Boolean = false,
 )
 
 data class PresentationStrokePoint(
@@ -576,9 +573,9 @@ data class ImpressDrawState(
 
     companion object {
         val DEFAULT_DRAW_LAYERS: List<DrawLayer> = listOf(
-            DrawLayer(0, "Layout", isVisible = true, isLocked = false, internalName = "layout", tabId = 1, isStandard = true),
-            DrawLayer(1, "Controls", isVisible = true, isLocked = false, internalName = "controls", tabId = 4, isStandard = true),
-            DrawLayer(2, "Dimension Lines", isVisible = true, isLocked = false, internalName = "measurelines", tabId = 5, isStandard = true),
+            DrawLayer(0, "Layout", isVisible = true, isLocked = false, internalName = "layout", tabId = 1),
+            DrawLayer(1, "Controls", isVisible = true, isLocked = false, internalName = "controls", tabId = 4),
+            DrawLayer(2, "Dimension Lines", isVisible = true, isLocked = false, internalName = "measurelines", tabId = 5),
         )
     }
 }

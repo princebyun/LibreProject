@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.common.HexColor
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.model.JsWidgetNode
 
@@ -266,7 +267,7 @@ internal fun RenderColorPicker(
     onWidgetAction: (String, String, String, String, String?) -> Unit,
     modifier: Modifier,
 ) {
-    val activeColor = parseHexToComposeColor(node.selectedColorHex)
+    val activeColor = Color(HexColor.toOpaqueArgbInt(node.selectedColorHex))
 
     OutlinedCard(modifier = modifier.fillMaxWidth()) {
         Column(
@@ -309,7 +310,7 @@ internal fun RenderColorPicker(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     rowHexes.forEach { hex ->
-                        val swatchColor = parseHexToComposeColor(hex)
+                        val swatchColor = Color(HexColor.toOpaqueArgbInt(hex))
                         val isSelected = hex.equals(node.selectedColorHex, ignoreCase = true)
                         val checkTint = if (swatchColor.luminance() > 0.5f) {
                             MaterialTheme.colorScheme.scrim
@@ -349,10 +350,4 @@ internal fun RenderColorPicker(
             }
         }
     }
-}
-
-private fun parseHexToComposeColor(hex: String): Color {
-    val clean = hex.trim().removePrefix("#")
-    val rgb = clean.toLongOrNull(16) ?: 0x000000L
-    return Color((0xFF000000L or (rgb and 0xFFFFFFL)).toInt())
 }

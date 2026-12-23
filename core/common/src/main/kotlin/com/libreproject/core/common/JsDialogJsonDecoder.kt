@@ -289,7 +289,7 @@ object JsDialogJsonDecoder {
         if (!primitive.isString) {
             val numeric = primitive.content.trim().toLongOrNull()
             return if (numeric != null && numeric >= 0L) {
-                String.format("#%06X", (numeric and 0xFFFFFFL))
+                HexColor.formatRgbHex(numeric)
             } else {
                 "#000000"
             }
@@ -313,7 +313,7 @@ object JsDialogJsonDecoder {
         val asDecimal = trimmed.toLongOrNull()
         if (asDecimal != null) {
             return if (asDecimal >= 0L) {
-                String.format("#%06X", (asDecimal and 0xFFFFFFL))
+                HexColor.formatRgbHex(asDecimal)
             } else {
                 "#000000"
             }

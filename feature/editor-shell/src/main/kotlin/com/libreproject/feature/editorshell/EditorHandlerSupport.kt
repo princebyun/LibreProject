@@ -7,6 +7,7 @@ import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.CoroutineScope
@@ -113,12 +114,7 @@ internal abstract class EditorDomainHandler(
         args: Map<String, UnoArgValue> = emptyMap(),
     ) {
         launchEngine {
-            gateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = command,
-                args = args,
-            )
+            gateway.postUnoCall(session, command, args)
         }
     }
 
@@ -144,12 +140,7 @@ internal abstract class EditorDomainHandler(
     ) {
         launchEngine {
             if (host.currentPartIndex() != partIndex) host.selectPart(session.sessionId, partIndex)
-            gateway.postUnoCommand(
-                sessionId = session.sessionId,
-                viewId = session.primaryViewId,
-                command = command,
-                args = args,
-            )
+            gateway.postUnoCall(session, command, args)
         }
     }
 
@@ -169,13 +160,32 @@ internal abstract class EditorDomainHandler(
         editUnoOnPart(partIndex, call.command, call.args)
 }
 
-/** Posts [call] to the primary view of [session]. */
-internal suspend fun LokEngineGateway.postUnoCall(session: DocumentSession, call: UnoCall) = postUnoCommand(
-    sessionId = session.sessionId,
-    viewId = session.primaryViewId,
-    command = call.command,
-    args = call.args,
-)
+/** Posts [command] to the primary view of [session]. */
+internal suspend fun LokEngineGateway.postUnoCall(
+    session: DocumentSession,
+    command: UnoCommand,
+    args: Map<String, UnoArgValue> = emptyMap(),
+) {
+    postUnoCommand(sessionId = session.sessionId, viewId = session.primaryViewId, command = command, args = args)
+}
+
+internal suspend fun LokEngineGateway.postUnoCall(session: DocumentSession, call: UnoCall) {
+    postUnoCall(session, call.command, call.args)
+}
+
+/** Press and release at a document point, on the primary view of [session]. */
+internal suspend fun LokEngineGateway.postClick(session: DocumentSession, xTwip: Twip, yTwip: Twip, clickCount: Int = 1) {
+    for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
+        postTouchEvent(
+            sessionId = session.sessionId,
+            viewId = session.primaryViewId,
+            action = action,
+            xTwip = xTwip,
+            yTwip = yTwip,
+            clickCount = clickCount,
+        )
+    }
+}
 
 /** Escape press and release on the primary view of [session] (leaves OLE editing, drops a selection). */
 internal suspend fun LokEngineGateway.pressEscape(session: DocumentSession) {

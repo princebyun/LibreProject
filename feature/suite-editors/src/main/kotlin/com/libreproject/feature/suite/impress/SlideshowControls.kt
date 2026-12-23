@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.common.HexColor
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.model.SlideshowState
 import com.libreproject.feature.suite.ColorSwatch
@@ -75,7 +76,7 @@ fun formatPresentationTimer(elapsedSeconds: Long): String {
 }
 
 internal fun slideshowInkRgb(hex: String): Int =
-    (hex.trim().removePrefix("#").toLongOrNull(16) ?: DEFAULT_INK_RGB.toLong()).toInt() and 0xFFFFFF
+    HexColor.parseRgbLong(hex, defaultRgb = DEFAULT_INK_RGB.toLong()).toInt()
 
 internal fun parseSlideshowColor(hex: String): Color = rgbToColor(slideshowInkRgb(hex))
 
@@ -235,7 +236,7 @@ private fun InkTools(
         ColorSwatchGrid(
             swatches = PRESENTER_INK_COLORS,
             selectedRgb = slideshowInkRgb(activeInkColorHex),
-            onSelect = { rgb -> onSelectInkColor(String.format(Locale.US, "#%06X", rgb)) },
+            onSelect = { rgb -> onSelectInkColor(HexColor.formatRgbHex(rgb.toLong())) },
         )
         IconButton(onClick = onClearInk, enabled = canClearInk) {
             Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.suite_slideshow_clear_ink))

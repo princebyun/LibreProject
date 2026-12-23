@@ -247,7 +247,6 @@ sealed interface EditorIntent {
     data class AddDrawLayer(val name: String) : Presentation
     data class SelectDrawLayer(val index: Int) : Presentation
     data class ToggleDrawLayerVisibility(val index: Int) : Presentation
-    data class DeleteDrawLayer(val index: Int) : Presentation
     data object StartSlideshow : Slideshow
     data object StopSlideshow : Slideshow
     data class SlideshowGoToSlide(val slideIndex: Int) : Slideshow

@@ -68,7 +68,6 @@ fun ImpressDrawInspectorDecks(
     onAddDrawLayer: (String) -> Unit,
     onSelectDrawLayer: (Int) -> Unit,
     onToggleDrawLayerVisibility: (Int) -> Unit,
-    onDeleteDrawLayer: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val session = common.session
@@ -90,7 +89,6 @@ fun ImpressDrawInspectorDecks(
                 onAddDrawLayer = onAddDrawLayer,
                 onSelectDrawLayer = onSelectDrawLayer,
                 onToggleDrawLayerVisibility = onToggleDrawLayerVisibility,
-                onDeleteDrawLayer = onDeleteDrawLayer,
             )
             // Neither the styles nor the changes tab is offered here (inspectorDecksFor).
             InspectorDeckType.PROPERTIES,
@@ -120,7 +118,6 @@ private fun ImpressDrawNavigatorDeck(
     onAddDrawLayer: (String) -> Unit,
     onSelectDrawLayer: (Int) -> Unit,
     onToggleDrawLayerVisibility: (Int) -> Unit,
-    onDeleteDrawLayer: (Int) -> Unit,
 ) {
     var draftLayerName by remember { mutableStateOf("") }
 
@@ -252,7 +249,6 @@ private fun ImpressDrawInspectorPreview() {
             onAddDrawLayer = {},
             onSelectDrawLayer = {},
             onToggleDrawLayerVisibility = {},
-            onDeleteDrawLayer = {},
         )
     }
 }

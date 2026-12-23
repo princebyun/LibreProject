@@ -7,6 +7,12 @@ import org.junit.Test
 class ImpressAndMathHelpersTest {
 
     @Test
+    fun unreadableInkColor_isTheDefaultRed() {
+        assertEquals(0x1976D2, slideshowInkRgb("#1976D2"))
+        assertEquals(0xD32F2F, slideshowInkRgb("not-a-color"))
+    }
+
+    @Test
     fun formatPresentationTimer_formatsMinutesSecondsHoursAndNegativeBoundary() {
         assertEquals("00:00", formatPresentationTimer(0L))
         assertEquals("00:00", formatPresentationTimer(-12L))

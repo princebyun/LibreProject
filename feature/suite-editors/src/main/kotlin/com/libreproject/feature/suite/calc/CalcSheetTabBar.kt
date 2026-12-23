@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreFormDialog
+import com.libreproject.core.common.HexColor
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CalcSelectionSummary
@@ -121,7 +122,7 @@ fun CalcSheetTabBar(
             ) {
                 items(parts, key = { "${it.index}_${it.hash}" }) { part ->
                     val isSelected = part.index == currentPartIndex
-                    val accentColor = tabColors[part.name]?.let(::parseSheetHexColor)
+                    val accentColor = tabColors[part.name]?.let { Color(HexColor.toOpaqueArgbInt(it)) }
                     val containerColor = if (isSelected) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
@@ -410,7 +411,7 @@ private fun SheetTabColorDialog(
                 ColorSwatchGrid(
                     swatches = ColorPalettes.SHEET_TAB,
                     selectedRgb = currentColorHex?.trim()?.removePrefix("#")?.toIntOrNull(16),
-                    onSelect = { rgb -> onSelectColor("#" + rgb.toString(16).uppercase().padStart(6, '0')) },
+                    onSelect = { rgb -> onSelectColor(HexColor.formatRgbHex(rgb.toLong())) },
                 )
             }
         },
@@ -425,12 +426,6 @@ private fun SheetTabColorDialog(
             }
         },
     )
-}
-
-private fun parseSheetHexColor(hex: String): Color {
-    val clean = hex.trim().removePrefix("#")
-    val rgb = clean.toLongOrNull(16) ?: 0x1976D2L
-    return Color((0xFF000000L or (rgb and 0xFFFFFFL)).toInt())
 }
 
 @Preview(showBackground = true, widthDp = 420)

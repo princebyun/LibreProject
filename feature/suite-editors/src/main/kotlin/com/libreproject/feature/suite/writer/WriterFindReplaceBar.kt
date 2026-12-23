@@ -40,7 +40,6 @@ import com.libreproject.feature.suite.R
 
 enum class LokSearchCommand(val code: Int) {
     FIND(0),
-    FIND_ALL(1),
     REPLACE(2),
     REPLACE_ALL(3),
 }

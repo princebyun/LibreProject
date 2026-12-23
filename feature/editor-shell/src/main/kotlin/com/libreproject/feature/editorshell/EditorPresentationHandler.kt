@@ -64,7 +64,6 @@ internal class EditorPresentationHandler(
             is EditorIntent.AddDrawLayer -> addDrawLayer(intent.name)
             is EditorIntent.SelectDrawLayer -> selectDrawLayer(intent.index)
             is EditorIntent.ToggleDrawLayerVisibility -> toggleDrawLayerVisibility(intent.index)
-            is EditorIntent.DeleteDrawLayer -> deleteDrawLayer(intent.index)
         }
     }
 
@@ -93,14 +92,7 @@ internal class EditorPresentationHandler(
         val session = sessionShowingSlides() ?: return
         val validIndices = selectedValidPartIndices(session).sortedDescending()
         if (validIndices.isEmpty()) return
-        launchEngine {
-            for (partIndex in validIndices) {
-                host.selectPart(session.sessionId, partIndex)
-                gateway.postUnoCommand(session.sessionId, session.primaryViewId, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
-            }
-        }
-        updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
-        markModified()
+        postOnSelectedParts(session, validIndices, UnoCommand.IMPRESS_DUPLICATE_SLIDE)
     }
 
     private fun toggleHideSelectedSlides() {
@@ -114,14 +106,7 @@ internal class EditorPresentationHandler(
         val command = if (shouldHide) UnoCommand.IMPRESS_HIDE_SLIDE else UnoCommand.IMPRESS_SHOW_SLIDE
         val targets = selectedParts.filter { it.isVisible == shouldHide }
         if (targets.isEmpty()) return
-        launchEngine {
-            for (part in targets) {
-                host.selectPart(session.sessionId, part.index)
-                gateway.postUnoCommand(session.sessionId, session.primaryViewId, command)
-            }
-        }
-        updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
-        markModified()
+        postOnSelectedParts(session, targets.map { it.index }, command)
     }
 
     private fun moveSlide(fromIndex: Int, toIndex: Int) {
@@ -141,14 +126,19 @@ internal class EditorPresentationHandler(
         // Delete from highest index down so earlier slide indices do not shift mid-batch.
         val toDelete = selectedValidPartIndices(session).sortedDescending().take(maxDeletable)
         if (toDelete.isEmpty()) return
+        postOnSelectedParts(session, toDelete, UnoCommand.IMPRESS_DELETE_SLIDE)
+    }
+
+    /**
+     * Posts [command] to each of [partIndices] in the order given, then drops the slide selection.
+     * Every part is selected anew, even the current one: the command before may have moved the engine
+     * to another. A failure is reported once and leaves the remaining parts alone.
+     */
+    private fun postOnSelectedParts(session: DocumentSession, partIndices: List<Int>, command: UnoCommand) {
         launchEngine {
-            for (partIndex in toDelete) {
+            for (partIndex in partIndices) {
                 host.selectPart(session.sessionId, partIndex)
-                gateway.postUnoCommand(
-                    session.sessionId,
-                    session.primaryViewId,
-                    UnoCommand.IMPRESS_DELETE_SLIDE,
-                )
+                gateway.postUnoCall(session, command)
             }
         }
         updateImpressDraw { it.copy(selectedSlideHashes = emptySet()) }
@@ -179,7 +169,6 @@ internal class EditorPresentationHandler(
                 isLocked = false,
                 internalName = clean,
                 tabId = nextTabId,
-                isStandard = false,
             )
             // SID_INSERTLAYER calls ResetActualLayer(), advancing LayerTabBar's current tab to the new layer.
             state.copy(
@@ -221,14 +210,5 @@ internal class EditorPresentationHandler(
             )
         }
         editUno(EngineCommands.modifyLayer(target.copy(isVisible = nextVisible)))
-    }
-
-    private fun deleteDrawLayer(index: Int) {
-        if (editableSession() == null) return
-        val target = uiState.value.impressDrawState.layers.firstOrNull { it.index == index } ?: return
-        if (target.isStandard) return
-        // DrawViewShell::DeleteActualLayer() always opens a synchronous Yes/No MessageDialog
-        // (unbundled messagedialog.ui) — blocked under ADR-05 (UnoCommandPolicy.ALWAYS_DIALOG).
-        sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_dialog_unavailable))
     }
 }

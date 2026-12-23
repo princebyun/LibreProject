@@ -39,8 +39,6 @@ import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.StarMathState
-import com.libreproject.core.model.UnoArgValue
-import com.libreproject.core.model.UnoCommand
 import com.libreproject.feature.suite.R
 
 enum class StarMathSymbolCategory(val labelRes: Int) {
@@ -134,7 +132,6 @@ fun StarMathEditorPanel(
     onMarkupChange: (String) -> Unit,
     onInsertSymbol: (String) -> Unit,
     onApplyMarkup: (String) -> Unit,
-    onExecuteUno: (UnoCommand, Map<String, UnoArgValue>) -> Unit,
     onExitInlineOle: (() -> Unit)? = null,
     onCursorChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -280,7 +277,6 @@ private fun StarMathEditorPanelPreview() {
             onMarkupChange = {},
             onInsertSymbol = {},
             onApplyMarkup = {},
-            onExecuteUno = { _, _ -> },
         )
     }
 }

@@ -267,22 +267,16 @@ class HardwareBufferTileCache(
         .findIntersectingFallbackTiles(viewId, partIndex, bounds, currentZoomMilli)
         .map { it.second }
 
-    fun allocateSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap =
-        acquireSoftwareBitmap(pixelSize)
-
-    /** Allocates a fresh native-heap `ARGB_8888` [Bitmap] of [pixelSize] (immutable once cached). */
+    /**
+     * Allocates a fresh native-heap `ARGB_8888` [Bitmap] of [pixelSize] (immutable once cached).
+     *
+     * One that is not needed after all must only be dropped, never `recycle()`d: when a tile coroutine is
+     * cancelled, `LokNativeCommandThread` may still be inside `AndroidBitmap_lockPixels`. ART's
+     * `NativeAllocationRegistry` frees the pixels once no thread holds the bitmap.
+     */
     fun acquireSoftwareBitmap(pixelSize: Int = TileKey.DEFAULT_TILE_PIXEL_SIZE): Bitmap {
         return Bitmap.createBitmap(pixelSize, pixelSize, Bitmap.Config.ARGB_8888)
     }
-
-    /**
-     * Intentionally does NOT call `bitmap.recycle()`: if a tile coroutine is cancelled while
-     * `LokNativeCommandThread` is still inside `AndroidBitmap_lockPixels`, recycling from the main
-     * thread would cause a native Use-After-Recycle race. Dropping the reference lets ART's
-     * `NativeAllocationRegistry` release native pixel memory safely once no thread holds it.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    fun recycleSoftwareBitmap(bitmap: Bitmap) = Unit
 
     private fun releaseCachedTile(tile: CachedTile) {
         tile.release()

@@ -1,5 +1,6 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.GraphicHandleRole
 import com.libreproject.core.model.GraphicSelectionState
@@ -243,7 +244,7 @@ internal object LokSelectionCallbackParser {
         }
         val column = nums.getOrNull(4)?.toInt()?.coerceAtLeast(0) ?: 0
         val row = nums.getOrNull(5)?.toInt()?.coerceAtLeast(0) ?: 0
-        val addressLabel = "${columnIndexToSpreadsheetLabel(column)}${row + 1}"
+        val addressLabel = "${CalcSpreadsheetState.columnIndexToLabel(column)}${row + 1}"
         return CellCursorParseResult.Cursor(
             CellCursorState(
                 bounds = TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3])),
@@ -305,19 +306,6 @@ internal object LokSelectionCallbackParser {
             return ""
         }
         return trimmed
-    }
-
-    /** Converts zero-based spreadsheet column index into Excel/Calc letters (0 -> "A", 26 -> "AA"). */
-    fun columnIndexToSpreadsheetLabel(columnIndex: Int): String {
-        if (columnIndex < 0) return ""
-        var n = columnIndex + 1
-        val sb = StringBuilder()
-        while (n > 0) {
-            val rem = (n - 1) % 26
-            sb.append(('A'.code + rem).toChar())
-            n = (n - 1) / 26
-        }
-        return sb.reverse().toString()
     }
 
     private fun extractJsonRectangleField(rawJson: String): String? {
@@ -535,15 +523,4 @@ internal class ViewSelectionStateReducer {
         synchronized(lock) {
             if (hadNonEmpty && mutationCount == expectedMutationCount) SelectionOverlayState() else null
         }
-
-    fun resetIfNonEmpty(): SelectionOverlayState? = synchronized(lock) {
-        val empty = SelectionOverlayState()
-        if (state == empty) return null
-        state = empty
-        explicitCursorVisible = null
-        pendingCellFormula = ""
-        pendingCellAddress = null
-        mutationCount += 1L
-        empty
-    }
 }
