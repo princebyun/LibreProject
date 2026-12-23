@@ -90,6 +90,20 @@ internal class WorkingCopyAuxiliaryExporter(
         }
     }
 
+    suspend fun writeTemplate(session: DocumentSession, target: File): Result<Unit> = suspendRunCatching {
+        check(!sealingStore.isPasswordSealed(session.sessionId)) { "A template cannot keep the document's password" }
+        val extension = requireNotNull(session.family.templateExtension) { "${session.family} has no templates" }
+        // A save that has begun goes on when nobody waits for it: whoever owns the target could not clean up.
+        withContext(NonCancellable) {
+            lokEngineGateway.saveWorkingCopy(
+                sessionId = session.sessionId,
+                exportFormatFilter = extension,
+                targetPath = target.absolutePath,
+            ).getOrThrow()
+        }
+        if (!target.isFile || target.length() == 0L) throw IOException("The engine did not produce the template")
+    }
+
     /** Through a copy the engine writes: it has no command that lists the headings. */
     suspend fun readHeadings(session: DocumentSession): Result<List<DocumentHeading>> = suspendRunCatching {
         val copy = File(

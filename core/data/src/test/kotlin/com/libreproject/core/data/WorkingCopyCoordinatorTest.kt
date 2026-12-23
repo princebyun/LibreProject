@@ -826,6 +826,27 @@ class WorkingCopyCoordinatorTest {
     }
 
     @Test
+    fun writeTemplate_writesTheTemplateFormatButNeverADocumentWithAPassword() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sourceFile = tempFolder.newFile("template_source.odt").apply { writeText("document") }
+        val fakeLok = FakeLokGateway(writeExportBytes = "template")
+        val connector = FileOriginConnector(tempFolder.newFolder("sessions_template"), sourceFile)
+        val coordinator =
+            WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), fakeLok, dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri(sourceFile.toURI().toString())).getOrThrow().session
+
+        val target = File(tempFolder.root, "written.tmp")
+        coordinator.writeTemplate(session, target).getOrThrow()
+        assertEquals("ott", fakeLok.lastExportFilter)
+        assertEquals("template", target.readText())
+
+        coordinator.enablePasswordSealing(session.sessionId, "Pass#2026")
+        val refused = File(tempFolder.root, "refused.tmp")
+        assertTrue(coordinator.writeTemplate(session, refused).isFailure)
+        assertFalse(refused.exists())
+    }
+
+    @Test
     fun readHeadings_leavesNoPlaintextCopyBehindEvenWhenItFails() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val sourceFile = tempFolder.newFile("outline.odt").apply { writeText("document") }

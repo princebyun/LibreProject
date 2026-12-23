@@ -23,6 +23,7 @@
     <string name="editor_format_label_txt">일반 텍스트 (.txt)</string>
     <string name="editor_format_label_html">웹 페이지 (.html)</string>
     <string name="editor_format_label_epub">전자책 (.epub)</string>
+    <string name="editor_format_label_md">마크다운 (.md)</string>
     <string name="editor_format_label_xlsx">Excel 통합 문서 (.xlsx) · MS Office 호환</string>
     <string name="editor_format_label_ods">OpenDocument 스프레드시트 (.ods) · LibreOffice 표준</string>
     <string name="editor_format_label_xls">Excel 97-2003 통합 문서 (.xls)</string>
@@ -47,6 +48,12 @@
     <string name="editor_menu_tools">도구</string>
     <string name="editor_menu_item_save">저장 (Ctrl+S)</string>
     <string name="editor_menu_item_save_as">다른 이름으로 저장…</string>
+    <string name="editor_menu_item_save_as_template">템플릿으로 저장…</string>
+    <string name="editor_template_dialog_title">템플릿으로 저장</string>
+    <string name="editor_template_dialog_confirm">저장</string>
+    <string name="editor_template_name">템플릿 이름</string>
+    <string name="editor_template_hint">홈 화면의 템플릿 목록에 추가됩니다. 지금 문서는 그대로 열려 있습니다.</string>
+    <string name="editor_template_saved_notice">‘%1$s’ 템플릿을 저장했습니다. 홈 화면의 템플릿에서 새 문서를 만들 수 있습니다.</string>
     <string name="editor_menu_item_export_pdf">PDF로 내보내기</string>
     <string name="editor_menu_item_share_document">문서 보내기</string>
     <string name="editor_menu_item_share_pdf">PDF로 보내기</string>
@@ -268,6 +275,8 @@
     <string name="editor_error_sign">전자서명에 실패했습니다.</string>
     <string name="editor_error_signed_save">서명한 문서를 저장하지 못했습니다.</string>
     <string name="editor_error_export">문서를 내보내지 못했습니다.</string>
+    <string name="editor_error_template">템플릿을 저장하지 못했습니다.</string>
+    <string name="editor_error_template_encrypted">비밀번호로 보호된 문서는 템플릿으로 저장할 수 없습니다. 템플릿에는 비밀번호가 남지 않습니다.</string>
     <string name="editor_error_pdf_options_lost">앱이 다시 시작되어 PDF 설정이 사라졌습니다. PDF로 내보내기를 다시 실행하세요.</string>
     <string name="editor_error_share">문서를 보내지 못했습니다.</string>
     <string name="editor_error_copy_too_large">복사한 내용이 너무 커서 이 문서 안에서만 붙여넣을 수 있습니다.</string>

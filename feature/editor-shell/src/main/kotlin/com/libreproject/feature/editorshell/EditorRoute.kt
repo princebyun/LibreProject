@@ -144,6 +144,9 @@ fun EditorRoute(
             is EditorSideEffect.ShowExportedToast -> {
                 show(context.getString(R.string.editor_exported_notice, effect.format.extension.uppercase()))
             }
+            is EditorSideEffect.ShowTemplateSavedToast -> {
+                show(context.getString(R.string.editor_template_saved_notice, effect.name))
+            }
             is EditorSideEffect.ShareFile -> context.showShareSheet(effect.path, effect.needsPassword)
             is EditorSideEffect.LaunchSystemPrintJob -> {
                 val launched = launchSystemPrintJob(context, effect.jobName, effect.pdfTempPath)

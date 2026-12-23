@@ -352,6 +352,7 @@ private fun isMenuItemEnabled(
     if (isExporting) {
         when (item.action) {
             LibreMenuAction.OpenSaveAsSheet,
+            LibreMenuAction.OpenSaveAsTemplateDialog,
             is LibreMenuAction.QuickExport,
             LibreMenuAction.ShareDocument,
             LibreMenuAction.OpenSharePdfDialog,
@@ -372,6 +373,7 @@ internal fun exportFormatLabelRes(format: ExportFormat): Int = when (format) {
     ExportFormat.TXT -> R.string.editor_format_label_txt
     ExportFormat.HTML -> R.string.editor_format_label_html
     ExportFormat.EPUB -> R.string.editor_format_label_epub
+    ExportFormat.MD -> R.string.editor_format_label_md
     ExportFormat.XLSX -> R.string.editor_format_label_xlsx
     ExportFormat.ODS -> R.string.editor_format_label_ods
     ExportFormat.XLS -> R.string.editor_format_label_xls

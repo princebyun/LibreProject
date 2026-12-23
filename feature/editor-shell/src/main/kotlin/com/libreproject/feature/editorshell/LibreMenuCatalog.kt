@@ -28,6 +28,7 @@ internal sealed interface LibreMenuAction {
 
     data object Save : LibreMenuAction
     data object OpenSaveAsSheet : LibreMenuAction
+    data object OpenSaveAsTemplateDialog : LibreMenuAction
     data class QuickExport(val format: ExportFormat) : LibreMenuAction
     data object ShareDocument : LibreMenuAction
     data object OpenSharePdfDialog : LibreMenuAction
@@ -88,7 +89,7 @@ internal data class LibreMenuSection(
 internal object LibreMenuCatalog {
 
     fun sectionsFor(family: DocumentFamily): List<LibreMenuSection> = buildList {
-        add(fileSection())
+        add(fileSection(family))
         add(editSection(family))
         add(viewSection(family))
         add(insertSection(family))
@@ -97,12 +98,14 @@ internal object LibreMenuCatalog {
         add(toolsSection(family))
     }.filter { it.items.isNotEmpty() }
 
-    private fun fileSection(): LibreMenuSection = LibreMenuSection(
+    private fun fileSection(family: DocumentFamily): LibreMenuSection = LibreMenuSection(
         category = LibreMenuCategory.FILE,
         titleRes = R.string.editor_menu_file,
-        items = listOf(
+        items = listOfNotNull(
             LibreMenuItem(R.string.editor_menu_item_save, LibreMenuAction.Save, requiresWritable = true),
             LibreMenuItem(R.string.editor_menu_item_save_as, LibreMenuAction.OpenSaveAsSheet),
+            LibreMenuItem(R.string.editor_menu_item_save_as_template, LibreMenuAction.OpenSaveAsTemplateDialog)
+                .takeIf { family.templateExtension != null },
             LibreMenuItem(R.string.editor_menu_item_export_pdf, LibreMenuAction.QuickExport(ExportFormat.PDF)),
             LibreMenuItem(R.string.editor_menu_item_share_document, LibreMenuAction.ShareDocument, dividerBefore = true),
             LibreMenuItem(R.string.editor_menu_item_share_pdf, LibreMenuAction.OpenSharePdfDialog),

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentSecurityInspector
+import com.libreproject.core.data.TemplateStore
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.lok.LokEngineGateway
@@ -39,6 +40,7 @@ class EditorViewModel @Inject constructor(
     securityInspector: DocumentSecurityInspector,
     private val customFontCatalog: CustomFontCatalog = CustomFontCatalog.NONE,
     appSettings: AppSettingsSource = AppSettingsSource.DEFAULTS,
+    templateStore: TemplateStore = TemplateStore.NONE,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -49,7 +51,7 @@ class EditorViewModel @Inject constructor(
 
     private val host = EditorHost(viewModelScope, lokEngineGateway, _uiState, _sideEffects)
 
-    private val persistence = EditorPersistence(host, workingCopyCoordinator, securityInspector)
+    private val persistence = EditorPersistence(host, workingCopyCoordinator, securityInspector, templateStore)
     private val sessionController = EditorSessionController(
         host = host,
         persistence = persistence,
@@ -167,6 +169,7 @@ class EditorViewModel @Inject constructor(
             }
             is EditorIntent.ExportDocument -> persistence.export(intent.format, intent.targetUri)
             is EditorIntent.ChoosePdfOptions -> persistence.choosePdfOptions(intent.options)
+            is EditorIntent.SaveAsTemplate -> persistence.saveAsTemplate(intent.name)
             is EditorIntent.SharePdf -> persistence.sharePdf(intent.options)
             EditorIntent.ShareDocument -> persistence.shareDocument()
             EditorIntent.OnAppBackgrounded -> persistence.checkpointNow()

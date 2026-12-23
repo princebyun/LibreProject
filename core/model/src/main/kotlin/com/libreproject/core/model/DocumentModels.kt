@@ -82,6 +82,15 @@ enum class DocumentFamily {
 
     /** The parts are slides or drawing pages. */
     val hasSlides: Boolean get() = this == IMPRESS || this == DRAW
+
+    /** File extension of a template; `null` where the engine writes none or no document can be made from one. */
+    val templateExtension: String?
+        get() = when (this) {
+            WRITER -> "ott"
+            CALC -> "ots"
+            IMPRESS -> "otp"
+            DRAW, MATH, BASE -> null
+        }
 }
 
 enum class EditingContext {

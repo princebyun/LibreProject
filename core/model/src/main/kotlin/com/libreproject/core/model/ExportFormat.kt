@@ -27,6 +27,7 @@ enum class ExportFormat(
     TXT("txt", "text/plain", "txt", true),
     HTML("html", "text/html", "html", false),
     EPUB("epub", "application/epub+zip", "epub", false),
+    MD("md", "text/markdown", "md", false),
 
     // Calc
     XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx", true),
@@ -62,7 +63,7 @@ enum class ExportFormat(
         }
 
         fun supportedFor(family: DocumentFamily): List<ExportFormat> = when (family) {
-            DocumentFamily.WRITER -> listOf(DOCX, ODT, DOC, RTF, TXT, HTML, EPUB, PDF)
+            DocumentFamily.WRITER -> listOf(DOCX, ODT, DOC, RTF, TXT, HTML, EPUB, MD, PDF)
             DocumentFamily.CALC -> listOf(XLSX, ODS, XLS, CSV, HTML, PDF)
             DocumentFamily.IMPRESS -> listOf(PPTX, ODP, PPT, PDF)
             DocumentFamily.DRAW -> listOf(ODG, SVG, PNG, PDF)
@@ -74,7 +75,7 @@ enum class ExportFormat(
         fun saveAsFormatsFor(family: DocumentFamily): List<ExportFormat> =
             supportedFor(family).filter { it.isEditableDocument }
 
-        /** Non-editable distribution/export formats for [family] (PDF, HTML, EPUB, SVG, PNG). */
+        /** Non-editable distribution/export formats for [family] (PDF, HTML, EPUB, Markdown, SVG, PNG). */
         fun exportOnlyFormatsFor(family: DocumentFamily): List<ExportFormat> =
             supportedFor(family).filterNot { it.isEditableDocument }
 

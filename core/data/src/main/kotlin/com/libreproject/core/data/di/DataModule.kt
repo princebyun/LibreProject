@@ -13,6 +13,7 @@ import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.HttpUrlConnectionWebDavClient
 import com.libreproject.core.data.KeystoreWebDavCredentialStore
 import com.libreproject.core.data.TemplateAndFontVault
+import com.libreproject.core.data.TemplateStore
 import com.libreproject.core.data.SharedPreferencesWebDavEtagStore
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavEtagStore
@@ -68,6 +69,9 @@ abstract class DataBindingsModule {
 
     @Binds
     abstract fun bindCustomFontCatalog(impl: TemplateAndFontVault): CustomFontCatalog
+
+    @Binds
+    abstract fun bindTemplateStore(impl: TemplateAndFontVault): TemplateStore
 }
 
 @Module

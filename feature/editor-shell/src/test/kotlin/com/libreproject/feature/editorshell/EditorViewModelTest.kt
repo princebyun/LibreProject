@@ -6,6 +6,7 @@ import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.OriginFileMetadata
+import com.libreproject.core.data.TemplateStore
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.RecentDocumentEntity
@@ -26,6 +27,7 @@ import com.libreproject.core.model.DocumentOutlineState
 import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
+import com.libreproject.core.model.DocumentTemplateItem
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.ExportFormat
@@ -1701,6 +1703,63 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.InsertStarMathSymbol("+-"))
         assertEquals("a +- b", viewModel.uiState.value.starMathState.markupText)
         assertEquals(4, viewModel.uiState.value.starMathState.cursorPosition)
+    }
+
+    @Test
+    fun saveAsTemplate_addsTheDocumentToTheTemplatesUnlessItHasAPassword() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("letter.odt")
+        ZipOutputStream(sampleFile.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("mimetype"))
+            zip.write("application/vnd.oasis.opendocument.text".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("content.xml"))
+            zip.write("<office:document-content/>".toByteArray())
+            zip.closeEntry()
+        }
+        val fakeLok = TestLokGateway()
+        val templates = mutableMapOf<String, String>()
+        val templateStore = object : TemplateStore {
+            override suspend fun addTemplate(
+                name: String,
+                family: DocumentFamily,
+                write: suspend (File) -> Unit,
+            ): Result<DocumentTemplateItem> = runCatching {
+                val target = tempFolder.newFile()
+                write(target)
+                templates[name] = target.readText()
+                DocumentTemplateItem(name, name, family, family.templateExtension!!, target.absolutePath)
+            }
+        }
+        val viewModel = EditorViewModel(
+            createCoordinator(sampleFile, fakeLok),
+            fakeLok,
+            DocumentSecurityInspector(testDispatcher),
+            templateStore = templateStore,
+        )
+        viewModel.open(sampleFile)
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.SaveAsTemplate("  "))
+            runCurrent()
+            expectNoEvents()
+            viewModel.onIntent(EditorIntent.SaveAsTemplate("편지"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowTemplateSavedToast("편지"), awaitItem())
+            assertEquals(mapOf("편지" to "EXPORTED-ott"), templates)
+            assertFalse(viewModel.uiState.value.isExporting)
+            assertFalse(viewModel.uiState.value.session!!.isModified)
+
+            viewModel.onIntent(EditorIntent.SaveEncryptedCopy("Pass#2026"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowEncryptedToast, awaitItem())
+            val savesBefore = fakeLok.saveWorkingCopyCount
+            viewModel.onIntent(EditorIntent.SaveAsTemplate("비밀"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_template_encrypted), awaitItem())
+            assertEquals(savesBefore, fakeLok.saveWorkingCopyCount)
+            assertEquals(setOf("편지"), templates.keys)
+        }
     }
 
     @Test

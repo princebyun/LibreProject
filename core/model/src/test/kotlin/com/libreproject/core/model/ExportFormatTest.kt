@@ -28,6 +28,7 @@ class ExportFormatTest {
                 ExportFormat.TXT,
                 ExportFormat.HTML,
                 ExportFormat.EPUB,
+                ExportFormat.MD,
                 ExportFormat.PDF,
             ),
             ExportFormat.supportedFor(DocumentFamily.WRITER),
@@ -62,7 +63,7 @@ class ExportFormatTest {
             ExportFormat.saveAsFormatsFor(DocumentFamily.WRITER),
         )
         assertEquals(
-            listOf(ExportFormat.HTML, ExportFormat.EPUB, ExportFormat.PDF),
+            listOf(ExportFormat.HTML, ExportFormat.EPUB, ExportFormat.MD, ExportFormat.PDF),
             ExportFormat.exportOnlyFormatsFor(DocumentFamily.WRITER),
         )
         assertEquals(

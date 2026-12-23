@@ -114,6 +114,7 @@ fun EditorScreen(
             is LibreMenuAction.Uno -> onIntent(EditorIntent.ExecuteUno(action.command, action.args))
             LibreMenuAction.Save -> onIntent(EditorIntent.SaveToOrigin)
             LibreMenuAction.OpenSaveAsSheet -> dialogs.showSaveAsSheet = true
+            LibreMenuAction.OpenSaveAsTemplateDialog -> dialogs.showSaveAsTemplateDialog = true
             is LibreMenuAction.QuickExport -> requestExport(action.format)
             LibreMenuAction.ShareDocument -> onIntent(EditorIntent.ShareDocument)
             LibreMenuAction.OpenSharePdfDialog -> dialogs.pdfPurpose = PdfPurpose.SHARE

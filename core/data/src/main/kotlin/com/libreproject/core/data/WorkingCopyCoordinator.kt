@@ -551,6 +551,14 @@ class WorkingCopyCoordinator @Inject constructor(
         }
     }
 
+    /**
+     * Writes the open document to [target] as a template. Fails for a document with a password: the
+     * template, and every document made from it, would hold its content without one.
+     */
+    suspend fun writeTemplate(session: DocumentSession, target: File): Result<Unit> = withContext(ioDispatcher) {
+        withSessionLock(session.sessionId) { auxiliaryExporter.writeTemplate(session, target) }
+    }
+
     /** The open document as a PDF for another app. */
     suspend fun prepareSharedPdf(session: DocumentSession, options: PdfExportOptions): Result<SharedFile> =
         withContext(ioDispatcher) {

@@ -95,6 +95,15 @@ class LibreMenuCatalogTest {
     }
 
     @Test
+    fun fileSection_offersTemplatesOnlyWhereTheEngineWritesThem() {
+        val offering = DocumentFamily.entries.filter { family ->
+            LibreMenuCatalog.sectionsFor(family).flatMap { it.items }
+                .any { it.action == LibreMenuAction.OpenSaveAsTemplateDialog && !it.requiresWritable }
+        }
+        assertEquals(listOf(DocumentFamily.WRITER, DocumentFamily.CALC, DocumentFamily.IMPRESS), offering)
+    }
+
+    @Test
     fun exportFormatLabelRes_coversEveryExportFormatWithoutThrowing() {
         for (format in ExportFormat.entries) {
             assertTrue("Expected valid string res for $format", exportFormatLabelRes(format) != 0)

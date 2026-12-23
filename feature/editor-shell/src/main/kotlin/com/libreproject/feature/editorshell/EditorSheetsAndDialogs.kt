@@ -44,6 +44,7 @@ internal class EditorDialogState {
     var showEncryptDialog by mutableStateOf(false)
     var showSignatureSheet by mutableStateOf(false)
     var showSaveAsSheet by mutableStateOf(false)
+    var showSaveAsTemplateDialog by mutableStateOf(false)
 
     /** What the PDF is for whose options are being chosen; `null` = the dialog is closed. */
     var pdfPurpose by mutableStateOf<PdfPurpose?>(null)
@@ -215,6 +216,18 @@ internal fun EditorSheetsAndDialogs(
             onSelectSaveAs = onSelectSaveAs,
             onSelectExport = onSelectExport,
             onDismiss = { dialogs.showSaveAsSheet = false },
+        )
+    }
+
+    if (dialogs.showSaveAsTemplateDialog && activeSession != null) {
+        SaveAsTemplateDialog(
+            documentName = activeSession.displayName,
+            isDocumentEncrypted = uiState.securityState.isPasswordEncrypted,
+            onConfirm = { name ->
+                dialogs.showSaveAsTemplateDialog = false
+                onIntent(EditorIntent.SaveAsTemplate(name))
+            },
+            onDismiss = { dialogs.showSaveAsTemplateDialog = false },
         )
     }
 

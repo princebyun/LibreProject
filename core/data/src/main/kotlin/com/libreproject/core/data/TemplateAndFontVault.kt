@@ -20,10 +20,6 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Manages user & built-in ODF Templates (`.ott`/`.ots`/`.otp`) and the Custom Font Vault
- * (`.ttf`/`.otf`/`.ttc`) mounted into the native LibreOffice fontconfig search directory.
- */
 /** Family names of the user's imported fonts, for font pickers. */
 interface CustomFontCatalog {
     suspend fun familyNames(): List<String>
@@ -35,12 +31,32 @@ interface CustomFontCatalog {
     }
 }
 
+/** Keeps documents as templates for new ones. */
+interface TemplateStore {
+    /**
+     * Adds the file that [write] produces as a template called [name]. A template that has this name
+     * already is kept: the new one gets a number.
+     */
+    suspend fun addTemplate(name: String, family: DocumentFamily, write: suspend (File) -> Unit): Result<DocumentTemplateItem>
+
+    companion object {
+        val NONE: TemplateStore = object : TemplateStore {
+            override suspend fun addTemplate(name: String, family: DocumentFamily, write: suspend (File) -> Unit) =
+                Result.failure<DocumentTemplateItem>(UnsupportedOperationException("No template store"))
+        }
+    }
+}
+
+/**
+ * Manages user & built-in ODF Templates (`.ott`/`.ots`/`.otp`) and the Custom Font Vault
+ * (`.ttf`/`.otf`/`.ttc`) mounted into the native LibreOffice fontconfig search directory.
+ */
 @Singleton
 class TemplateAndFontVault @Inject constructor(
     private val originConnector: DocumentOriginConnector,
     private val preferencesStore: UserPreferencesStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-) : CustomFontCatalog {
+) : CustomFontCatalog, TemplateStore {
 
     fun templatesDirectory(): File =
         File(originConnector.workingSessionsRootDir().parentFile, "templates_vault").apply { mkdirs() }
@@ -54,17 +70,43 @@ class TemplateAndFontVault @Inject constructor(
         dir.listFiles().orEmpty()
             .filter { it.isFile && it.extension.lowercase() in SUPPORTED_TEMPLATE_EXTENSIONS }
             .sortedBy { it.name.lowercase() }
-            .map { file ->
-                val ext = file.extension.lowercase()
-                DocumentTemplateItem(
-                    id = file.name,
-                    displayName = file.nameWithoutExtension.replace('_', ' '),
-                    family = templateExtensionToFamily(ext),
-                    extension = ext,
-                    localFilePath = file.absolutePath,
-                    isBuiltIn = file.name.startsWith(BUILTIN_PREFIX),
-                )
-            }
+            .map(::templateItemOf)
+    }
+
+    private fun templateItemOf(file: File): DocumentTemplateItem {
+        val ext = file.extension.lowercase()
+        return DocumentTemplateItem(
+            id = file.name,
+            displayName = file.nameWithoutExtension.replace('_', ' '),
+            family = templateExtensionToFamily(ext),
+            extension = ext,
+            localFilePath = file.absolutePath,
+            isBuiltIn = file.name.startsWith(BUILTIN_PREFIX),
+        )
+    }
+
+    override suspend fun addTemplate(
+        name: String,
+        family: DocumentFamily,
+        write: suspend (File) -> Unit,
+    ): Result<DocumentTemplateItem> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            val ext = requireNotNull(family.templateExtension) { "$family has no templates" }
+            // Documents made from it are called after it, with a time stamp: leave room for that.
+            val base = vaultSafeName(name.trim()).take(MAX_TEMPLATE_NAME_CHARS).trim()
+                .ifBlank { "Template_${System.currentTimeMillis()}" }
+            putIntoVault(File(templatesDirectory(), "$base.$ext"), write, ::requireTemplateArchive) { wanted ->
+                generateSequence(2) { it + 1 }
+                    .map { number -> File(wanted.parentFile, "${base}_$number.$ext") }
+                    .let { numbered -> sequenceOf(wanted) + numbered }
+                    .first { !it.exists() }
+            }.let(::templateItemOf)
+        }
+    }
+
+    /** Validate archive structure and entry caps before accepting a template. */
+    private fun requireTemplateArchive(staged: File) {
+        BoundedZipReader.listEntryNames(staged, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
     }
 
     suspend fun importTemplate(originUri: DocumentUri): Result<DocumentTemplateItem> = withContext(ioDispatcher) {
@@ -76,17 +118,8 @@ class TemplateAndFontVault @Inject constructor(
             }
             val safeBase = vaultSafeName(meta.displayName.substringBeforeLast('.'))
                 .ifBlank { "Template_${System.currentTimeMillis()}" }
-            val dest = importIntoVault(originUri, File(templatesDirectory(), "${safeBase}.$ext")) { staged ->
-                // Validate archive structure and entry caps before accepting the imported template.
-                BoundedZipReader.listEntryNames(staged, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
-            }
-            DocumentTemplateItem(
-                id = dest.name,
-                displayName = safeBase.replace('_', ' '),
-                family = templateExtensionToFamily(ext),
-                extension = ext,
-                localFilePath = dest.absolutePath,
-                isBuiltIn = false,
+            templateItemOf(
+                importIntoVault(originUri, File(templatesDirectory(), "${safeBase}.$ext"), ::requireTemplateArchive),
             )
         }
     }
@@ -213,16 +246,25 @@ class TemplateAndFontVault @Inject constructor(
         deleted
     }
 
+    private suspend fun importIntoVault(originUri: DocumentUri, target: File, validate: (File) -> Unit): File =
+        putIntoVault(target, { staged -> originConnector.copyToWorkingFile(originUri, staged).getOrThrow() }, validate)
+
     /**
-     * Copies [originUri] into a hidden staging file next to [target], runs [validate] on it, and
-     * only then moves it over [target] in one rename. A failed copy or a rejected file leaves the
-     * vault exactly as it was (an existing file of the same name included).
+     * Has [write] fill a hidden staging file next to [wanted], runs [validate] on it, and only then
+     * moves it over what [place] makes of [wanted] in one rename. A failed write or a rejected file
+     * leaves the vault exactly as it was (an existing file of the same name included).
      */
-    private fun importIntoVault(originUri: DocumentUri, target: File, validate: (File) -> Unit): File {
-        val staged = File(target.parentFile, ".import-${UUID.randomUUID()}.tmp")
+    private suspend fun putIntoVault(
+        wanted: File,
+        write: suspend (File) -> Unit,
+        validate: (File) -> Unit,
+        place: (File) -> File = { it },
+    ): File {
+        val staged = File(wanted.parentFile, ".import-${UUID.randomUUID()}.tmp")
         try {
-            originConnector.copyToWorkingFile(originUri, staged).getOrThrow()
+            write(staged)
             validate(staged)
+            val target = place(wanted)
             AtomicFiles.replaceAtomically(staged, target)
             return target
         } finally {
@@ -269,6 +311,7 @@ class TemplateAndFontVault @Inject constructor(
 
     companion object {
         private const val BUILTIN_PREFIX = "builtin_"
+        private const val MAX_TEMPLATE_NAME_CHARS = 60
         val SUPPORTED_TEMPLATE_EXTENSIONS = setOf("ott", "ots", "otp")
         val SUPPORTED_FONT_EXTENSIONS = setOf("ttf", "otf", "ttc")
 

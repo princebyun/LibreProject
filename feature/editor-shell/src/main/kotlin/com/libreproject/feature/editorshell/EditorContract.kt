@@ -162,6 +162,9 @@ sealed interface EditorIntent {
     data class ChoosePdfOptions(val options: PdfExportOptions) : EditorIntent
     data class SharePdf(val options: PdfExportOptions) : EditorIntent
 
+    /** Keeps the document, as it is now, under [name] among the templates of the home screen. */
+    data class SaveAsTemplate(val name: String) : EditorIntent
+
     /** Hands the document in its own format, with the edits made so far, to another app. */
     data object ShareDocument : EditorIntent
     data object OnAppBackgrounded : EditorIntent
@@ -293,6 +296,7 @@ sealed interface EditorSideEffect {
     data object ShowSignedToast : EditorSideEffect
     data class ShowSavedAsToast(val format: ExportFormat) : EditorSideEffect
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
+    data class ShowTemplateSavedToast(val name: String) : EditorSideEffect
     data class ShareFile(val path: String, val needsPassword: Boolean) : EditorSideEffect
     data class LaunchSystemPrintJob(val jobName: String, val pdfTempPath: String) : EditorSideEffect
     data class OpenConflictComparison(val originalUri: DocumentUri, val conflictCopyUri: DocumentUri) : EditorSideEffect

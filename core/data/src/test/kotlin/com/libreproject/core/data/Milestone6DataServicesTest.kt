@@ -162,6 +162,44 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(vault.listTemplates().single { it.id == "builtin_Business_Report.ott" }.isBuiltIn)
     }
 
+    @Test
+    fun addTemplate_keepsExistingOnesAndRejectsWhatIsNoArchive() = runTest(testDispatcher) {
+        val vault = TemplateAndFontVault(
+            FileOriginConnector(tempFolder.newFolder("vault_add_ws")),
+            UserPreferencesStore(InMemoryDataStore(UserPreferences())),
+            testDispatcher,
+        )
+        fun archive(text: String): suspend (File) -> Unit = { target ->
+            java.util.zip.ZipOutputStream(target.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val first = vault.addTemplate("주간 보고", DocumentFamily.WRITER, archive("<first/>")).getOrThrow()
+        assertEquals("주간 보고.ott", first.id)
+        val firstBytes = File(first.localFilePath).readBytes()
+        val second = vault.addTemplate("주간 보고", DocumentFamily.WRITER, archive("<second/>")).getOrThrow()
+        assertEquals("주간 보고_2.ott", second.id)
+        assertEquals("주간 보고 2", second.displayName)
+        assertTrue(File(first.localFilePath).readBytes().contentEquals(firstBytes))
+        // Another application's template may have the same name.
+        assertEquals("주간 보고.ots", vault.addTemplate("주간 보고", DocumentFamily.CALC, archive("<c/>")).getOrThrow().id)
+
+        assertTrue(vault.addTemplate("broken", DocumentFamily.WRITER) { it.writeText("NOT_AN_ARCHIVE") }.isFailure)
+        assertTrue(vault.addTemplate("failed", DocumentFamily.WRITER) { error("engine") }.isFailure)
+        assertTrue(vault.addTemplate("drawing", DocumentFamily.DRAW, archive("<d/>")).isFailure)
+        assertFalse(vault.addTemplate("builtin_x", DocumentFamily.WRITER, archive("<x/>")).getOrThrow().isBuiltIn)
+        assertEquals(3 + 4, vault.listTemplates().size)
+        assertTrue(vault.templatesDirectory().listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+
+        // The longest name still leaves room for the name of the document made from it.
+        val long = vault.addTemplate("가".repeat(200), DocumentFamily.WRITER, archive("<long/>")).getOrThrow()
+        val created = File(URI(vault.createDocumentFromTemplate(long).getOrThrow().raw))
+        assertTrue(created.name.toByteArray().size <= 255)
+        assertTrue(created.isFile)
+    }
+
     /** A minimal sfnt with only a `name` table holding the given (nameId, platform, language, text) records. */
     private fun syntheticFont(vararg names: List<Any>): ByteArray {
         val strings = names.map { (it[3] as String).toByteArray(if (it[1] == 1) Charsets.ISO_8859_1 else Charsets.UTF_16BE) }

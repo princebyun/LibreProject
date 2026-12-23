@@ -6,6 +6,7 @@ import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.OriginChangedExternallyException
 import com.libreproject.core.data.SaveOriginOutcome
 import com.libreproject.core.data.SharedFile
+import com.libreproject.core.data.TemplateStore
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
@@ -28,6 +29,7 @@ internal class EditorPersistence(
     private val host: EditorHost,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
+    private val templateStore: TemplateStore,
 ) {
     private val uiState = host.uiState
     private val scope = host.scope
@@ -398,6 +400,25 @@ internal class EditorPersistence(
                 uiState.update { it.copy(isExporting = false) }
                 host.emitError(R.string.editor_error_export, err.message)
             }
+        }
+    }
+
+    fun saveAsTemplate(name: String) {
+        if (name.isBlank() || uiState.value.session?.family?.templateExtension == null) return
+        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
+            // Neither the template nor the documents made from it would ask for the password.
+            if (uiState.value.securityState.isPasswordEncrypted) {
+                host.emitError(R.string.editor_error_template_encrypted)
+                return@runExclusiveWrite
+            }
+            uiState.update { it.copy(isExporting = true) }
+            val saved = templateStore.addTemplate(name, activeSession.family) { target ->
+                workingCopyCoordinator.writeTemplate(activeSession, target).getOrThrow()
+            }
+            uiState.update { it.copy(isExporting = false) }
+            saved
+                .onSuccess { sideEffects.trySend(EditorSideEffect.ShowTemplateSavedToast(it.displayName)) }
+                .onFailure { host.emitError(R.string.editor_error_template, it.message) }
         }
     }
 
