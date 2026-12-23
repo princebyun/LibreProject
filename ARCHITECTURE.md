@@ -431,6 +431,7 @@ sealed interface LokCallbackEvent {
         override val viewId: ViewId,
         val partIndex: Int,
         val dirtyRect: TwipRect?, // null 이면 전체 뷰 무효화 ("EMPTY")
+        val sequence: Long, // 엔진이 알린 순서. 이보다 먼저 그린 타일만 다시 그림
     ) : LokCallbackEvent
 
     data class UnoStateChanged(

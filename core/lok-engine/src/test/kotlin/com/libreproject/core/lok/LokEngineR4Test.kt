@@ -33,7 +33,7 @@ class LokEngineR4Test {
         assertEquals(50, LokCallbackType.INVALIDATE_SHEET_GEOMETRY)
 
         val emitted = mutableListOf<LokCallbackEvent>()
-        val router = LokNativeCallbackRouter(emit = { emitted += it })
+        val router = LokNativeCallbackRouter(emit = { emitted += it }, nextInvalidation = { 1L })
         router.route(
             sessionId = SessionId("s1"),
             viewId = ViewId(0),

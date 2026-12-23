@@ -33,6 +33,8 @@ sealed interface LokCallbackEvent {
         /** The part repainted, or [ALL_PARTS]. */
         val partIndex: Int,
         val dirtyRect: TwipRect?,
+        /** Grows with each invalidation; compared with what [LokEngineGateway.renderTileToBitmap] returns. */
+        val sequence: Long,
     ) : LokCallbackEvent {
         companion object {
             /** Every part of the document is stale (events were lost, see `DefaultLokEngineGateway.events`). */
@@ -221,13 +223,17 @@ interface LokEngineGateway {
      */
     suspend fun setClientVisibleArea(sessionId: SessionId, visibleRect: TwipRect) {}
 
-    /** Renders a tile into an `ARGB_8888` [Bitmap] (the only tile path: see `TileRenderScheduler`). */
+    /**
+     * Renders a tile into an `ARGB_8888` [Bitmap] (the only tile path: see `TileRenderScheduler`).
+     * Returns the [LokCallbackEvent.InvalidateTiles.sequence] reached when painting began: the tile
+     * already shows every change up to it, and only a later invalidation makes it stale.
+     */
     suspend fun renderTileToBitmap(
         sessionId: SessionId,
         key: TileKey,
         bitmap: Bitmap,
         isSpeculativePrefetch: Boolean = false,
-    ): Result<Unit> = Result.failure(UnsupportedOperationException("Software bitmap tile rendering not supported"))
+    ): Result<Long> = Result.failure(UnsupportedOperationException("Software bitmap tile rendering not supported"))
 
     /** Drops queued tiles of another zoom and those outside every one of [visibleBounds]. */
     fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>)

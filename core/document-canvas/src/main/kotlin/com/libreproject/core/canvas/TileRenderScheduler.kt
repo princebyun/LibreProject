@@ -33,13 +33,15 @@ internal enum class TileRenderOutcome {
 
 internal interface TileRenderExecutor {
     fun hasCached(key: TileKey): Boolean
-    fun invalidate(partIndex: Int, dirtyRect: TwipRect?)
+    fun invalidate(partIndex: Int, dirtyRect: TwipRect?, sequence: Long)
     fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int)
+
+    /** [canCommit] takes the invalidation sequence the engine had reached when it painted the tile. */
     suspend fun renderTile(
         sessionId: SessionId,
         key: TileKey,
         isPrefetch: Boolean,
-        canCommit: () -> Boolean,
+        canCommit: (paintedAt: Long) -> Boolean,
     ): TileRenderOutcome
 
     /** The tile [key], requested as a prefetch, is on screen now. */
@@ -79,8 +81,8 @@ internal class AndroidTileRenderExecutor(
     // A stale tile stays on screen but still needs its re-render.
     override fun hasCached(key: TileKey): Boolean = tileCache.isFresh(key)
 
-    override fun invalidate(partIndex: Int, dirtyRect: TwipRect?) {
-        tileCache.invalidate(partIndex, dirtyRect)
+    override fun invalidate(partIndex: Int, dirtyRect: TwipRect?, sequence: Long) {
+        tileCache.invalidate(partIndex, dirtyRect, sequence)
     }
 
     override fun adaptCapacity(viewportWidthPx: Int, viewportHeightPx: Int) {
@@ -91,10 +93,10 @@ internal class AndroidTileRenderExecutor(
         sessionId: SessionId,
         key: TileKey,
         isPrefetch: Boolean,
-        canCommit: () -> Boolean,
+        canCommit: (paintedAt: Long) -> Boolean,
     ): TileRenderOutcome {
         val bitmap = tileCache.acquireSoftwareBitmap(key.pixelSize)
-        val renderRes = lokEngineGateway.renderTileToBitmap(
+        val rendered = lokEngineGateway.renderTileToBitmap(
             sessionId = sessionId,
             key = key,
             bitmap = bitmap,
@@ -103,9 +105,9 @@ internal class AndroidTileRenderExecutor(
         // Never call bitmap.recycle() on cancellation, failure, or staleness: LokNativeCommandThread
         // may still hold locked pixels on coroutine cancellation, and ART NativeAllocationRegistry
         // reclaims native pixel memory deterministically once all references are dropped.
-        if (renderRes.isFailure) return TileRenderOutcome.FAILED
-        if (!canCommit()) return TileRenderOutcome.STALE
-        tileCache.putBitmap(key, bitmap)
+        val paintedAt = rendered.getOrElse { return TileRenderOutcome.FAILED }
+        if (!canCommit(paintedAt)) return TileRenderOutcome.STALE
+        tileCache.putBitmap(key, bitmap, paintedAt)
         return TileRenderOutcome.COMMITTED
     }
 
@@ -138,8 +140,10 @@ internal class TileRenderScheduler(
     private val failedAttempts = ConcurrentHashMap<TileKey, Int>()
 
     private val invalidationLock = Any()
-    private var invalidationSequence = 0L
     private val recentInvalidations = ArrayDeque<TileInvalidation>()
+
+    /** The latest sequence no longer in [recentInvalidations]. */
+    private var forgottenInvalidation = 0L
 
     @Volatile
     private var documentConfigured = false
@@ -275,16 +279,18 @@ internal class TileRenderScheduler(
         }
     }
 
-    /** Marks cached and in-flight tiles intersecting [dirtyRect] stale and requests them again. */
-    fun invalidateTiles(partIndex: Int, dirtyRect: TwipRect?) {
+    /**
+     * Marks tiles intersecting [dirtyRect] and painted before [sequence] stale and requests them again.
+     * This arrives some time after the change: tiles the engine painted in between already show it.
+     */
+    fun invalidateTiles(partIndex: Int, dirtyRect: TwipRect?, sequence: Long) {
         if (!active) return
-        executor.invalidate(partIndex, dirtyRect)
+        executor.invalidate(partIndex, dirtyRect, sequence)
         failedAttempts.clear()
         synchronized(invalidationLock) {
-            invalidationSequence++
-            recentInvalidations.addLast(TileInvalidation(invalidationSequence, partIndex, dirtyRect))
+            recentInvalidations.addLast(TileInvalidation(sequence, partIndex, dirtyRect))
             while (recentInvalidations.size > MAX_TRACKED_INVALIDATIONS) {
-                recentInvalidations.removeFirst()
+                forgottenInvalidation = maxOf(forgottenInvalidation, recentInvalidations.removeFirst().sequence)
             }
         }
         onTilesVisualChanged()
@@ -369,14 +375,13 @@ internal class TileRenderScheduler(
             if (!shouldRequestTile(key)) continue
             if (inFlightTiles.putIfAbsent(key, placement.isPrefetch) != null) continue
 
-            val requestedAt = synchronized(invalidationLock) { invalidationSequence }
             scope.launch {
                 try {
                     val outcome = executor.renderTile(
                         sessionId = activeSession.sessionId,
                         key = key,
                         isPrefetch = placement.isPrefetch,
-                        canCommit = { active && !invalidatedSince(requestedAt, key) },
+                        canCommit = { paintedAt -> active && !invalidatedSince(paintedAt, key) },
                     )
                     inFlightTiles.remove(key)
                     when (outcome) {
@@ -430,9 +435,7 @@ internal class TileRenderScheduler(
     }
 
     private fun invalidatedSince(sequence: Long, key: TileKey): Boolean = synchronized(invalidationLock) {
-        if (invalidationSequence == sequence) return false
-        val oldestTracked = recentInvalidations.firstOrNull()?.sequence ?: return true
-        if (oldestTracked > sequence + 1) return true // older entries were dropped: assume stale
+        if (forgottenInvalidation > sequence) return true // where it was is no longer known: assume stale
         return recentInvalidations.any { inv ->
             inv.sequence > sequence &&
                 (inv.partIndex < 0 || inv.partIndex == key.partIndex) &&

@@ -2858,7 +2858,7 @@ class EditorViewModelTest {
         runCurrent()
         val session = viewModel.uiState.value.session!!
         repeat(5) {
-            fakeLok.eventsFlow.emit(LokCallbackEvent.InvalidateTiles(session.sessionId, ViewId(0), partIndex = 1, dirtyRect = null))
+            fakeLok.eventsFlow.emit(LokCallbackEvent.InvalidateTiles(session.sessionId, ViewId(0), partIndex = 1, dirtyRect = null, sequence = 1L))
         }
         runCurrent()
         assertTrue(viewModel.uiState.value.impressDrawState.thumbnailRevisions.isEmpty())

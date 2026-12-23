@@ -252,7 +252,11 @@ fun DocumentTiledSurface(
             .collect { event ->
                 when (event) {
                     is LokCallbackEvent.InvalidateTiles -> {
-                        tileScheduler.invalidateTiles(canvasPartIndex(latestSession, event.partIndex), event.dirtyRect)
+                        tileScheduler.invalidateTiles(
+                            partIndex = canvasPartIndex(latestSession, event.partIndex),
+                            dirtyRect = event.dirtyRect,
+                            sequence = event.sequence,
+                        )
                     }
                     is LokCallbackEvent.DocumentSizeOrPartsChanged -> {
                         latestViewportController.configureDocument(

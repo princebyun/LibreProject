@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 internal class LokNativeCallbackRouter(
     private val emit: (LokCallbackEvent) -> Unit,
+    private val nextInvalidation: () -> Long,
 ) {
 
     /** [record] is `null` for a callback that arrives after (or before) its session is known. */
@@ -50,6 +51,7 @@ internal class LokNativeCallbackRouter(
                         viewId = viewId,
                         partIndex = partIndex,
                         dirtyRect = dirtyRect,
+                        sequence = nextInvalidation(),
                     ),
                 )
             }

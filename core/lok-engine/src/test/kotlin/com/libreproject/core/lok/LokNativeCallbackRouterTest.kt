@@ -20,7 +20,7 @@ class LokNativeCallbackRouterTest {
             parts = emptyList(),
             currentPartIndex = currentPartIndex,
         )
-        LokNativeCallbackRouter(events::add).route(
+        LokNativeCallbackRouter(events::add, nextInvalidation = { 1L }).route(
             sessionId = SessionId("s"),
             viewId = ViewId(0),
             record = record,
@@ -40,7 +40,7 @@ class LokNativeCallbackRouterTest {
     @Test
     fun contentControls_areReportedOncePerFieldAndOnlyWhenFilledByChoosing() {
         val events = mutableListOf<LokCallbackEvent>()
-        val router = LokNativeCallbackRouter(events::add)
+        val router = LokNativeCallbackRouter(events::add, nextInvalidation = { 1L })
         val record = LokSessionRecord(
             nativeHandle = 1L,
             workingFilePath = "form.docx",

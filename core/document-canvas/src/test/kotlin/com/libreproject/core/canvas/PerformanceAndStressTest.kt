@@ -216,7 +216,7 @@ class PerformanceAndStressTest {
         pool.put(untouched, 2)
         pool.put(otherPart, 3)
 
-        assertEquals(1, pool.invalidate(0, TwipRect(Twip(100L), Twip(100L), Twip(500L), Twip(200L))))
+        assertEquals(1, pool.invalidate(0, TwipRect(Twip(100L), Twip(100L), Twip(500L), Twip(200L)), sequence = 1L))
         // Still drawn (no placeholder flash) but due for a re-render.
         assertEquals(1, pool.get(typedLine))
         assertFalse(pool.isFresh(typedLine))
@@ -225,14 +225,42 @@ class PerformanceAndStressTest {
         assertTrue(released.isEmpty())
 
         // The fresh render replaces the stale tile.
-        pool.put(typedLine, 4)
+        pool.put(typedLine, 4, paintedAt = 1L)
         assertTrue(pool.isFresh(typedLine))
         assertEquals(listOf(1), released)
 
         // A whole-part invalidation marks every tile of that part only.
-        assertEquals(2, pool.invalidate(0, null))
+        assertEquals(2, pool.invalidate(0, null, sequence = 2L))
         assertFalse(pool.isFresh(untouched))
         assertTrue(pool.isFresh(otherPart))
         assertEquals(3, pool.metrics().cachedTileCount)
+    }
+
+    @Test
+    fun boundedTilePool_invalidationReportedLateSparesTilesThatAlreadyShowTheChange() {
+        val pool = BoundedTilePool<Int>(maxTiles = 2, onRelease = {})
+        fun key(y: Long) = TileKey(
+            viewId = ViewId(0),
+            partIndex = 0,
+            zoomMilli = 1000,
+            tileTwipRect = TwipRect(Twip(0L), Twip(y), Twip(3840L), Twip(3840L)),
+            pixelSize = 256,
+        )
+        val paintedBefore = key(0L)
+        val paintedAfter = key(3840L)
+        pool.put(paintedBefore, 1, paintedAt = 6L)
+        pool.put(paintedAfter, 2, paintedAt = 7L)
+
+        assertEquals(1, pool.invalidate(0, null, sequence = 7L))
+        assertFalse(pool.isFresh(paintedBefore))
+        assertTrue(pool.isFresh(paintedAfter))
+
+        // The next change makes it stale as usual, and an evicted tile is not fresh either.
+        assertEquals(1, pool.invalidate(0, null, sequence = 8L))
+        assertFalse(pool.isFresh(paintedAfter))
+        pool.put(paintedAfter, 3, paintedAt = 8L)
+        pool.put(key(3840L * 2), 4, paintedAt = 8L)
+        pool.put(key(3840L * 3), 5, paintedAt = 8L)
+        assertFalse(pool.isFresh(paintedAfter))
     }
 }

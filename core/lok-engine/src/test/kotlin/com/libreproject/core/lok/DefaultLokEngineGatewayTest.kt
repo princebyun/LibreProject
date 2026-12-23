@@ -11,6 +11,7 @@ import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.StyleFamily
+import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.TrackedChange
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
@@ -1180,6 +1181,39 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun renderedTile_isNumberedBeforeItsPaintSoOnlyLaterInvalidationsMakeItStale() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val csv = tempFolder.newFile("order.csv").apply { writeText("A,B\n1,2") }
+        fun invalidate() = fakeBackend.emitNativeCallback("order", 0, LokCallbackType.INVALIDATE_TILES, "0, 0, 100, 100, 0")
+        val key = TileKey(ViewId(0), 0, 1000, TwipRect(Twip.ZERO, Twip.ZERO, Twip(3840L), Twip(3840L)), 256)
+        // The fake engine never touches the pixels, and the JVM has no real Bitmap to give it.
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val bitmap = unsafeClass.getMethod("allocateInstance", Class::class.java)
+            .invoke(unsafe, android.graphics.Bitmap::class.java) as android.graphics.Bitmap
+
+        gateway.openSession(
+            sessionId = SessionId("order"),
+            workingFilePath = csv.absolutePath,
+            displayName = "order.csv",
+            mimeType = "text/csv",
+            originUriRaw = csv.toURI().toString(),
+        ).getOrThrow()
+        gateway.events.test {
+            invalidate()
+            val beforePaint = (awaitItem() as LokCallbackEvent.InvalidateTiles).sequence
+            fakeBackend.onPaintTile = ::invalidate
+            val paintedAt = gateway.renderTileToBitmap(SessionId("order"), key, bitmap).getOrThrow()
+            val duringPaint = (awaitItem() as LokCallbackEvent.InvalidateTiles).sequence
+
+            assertTrue("Already shown by the tile", beforePaint <= paintedAt)
+            assertTrue("May be missing from the tile", duringPaint > paintedAt)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun invalidateTilesCallback_parsesPartIndexFromFiveTupleEmptyPartAndLegacyPayloads() = runTest {
         val fakeBackend = FakeLokNativeBackend().apply {
             mode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT
@@ -1760,6 +1794,22 @@ class DefaultLokEngineGatewayTest {
         override fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode = mode
 
         override fun lastInitDiagnostic(): String? = initDiagnostic
+
+        var onPaintTile: () -> Unit = {}
+
+        override fun paintTileToBitmap(
+            docHandle: Long,
+            partIndex: Int,
+            editMode: Int,
+            tilePosXTwips: Long,
+            tilePosYTwips: Long,
+            tileWidthTwips: Long,
+            tileHeightTwips: Long,
+            bitmap: android.graphics.Bitmap,
+        ): Boolean {
+            onPaintTile()
+            return true
+        }
 
         override fun openDocument(
             sessionId: String,

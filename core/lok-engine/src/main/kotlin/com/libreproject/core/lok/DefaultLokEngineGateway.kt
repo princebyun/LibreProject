@@ -36,6 +36,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,6 +55,12 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
     private fun emitEvent(event: LokCallbackEvent) = eventStream.emit(event)
 
+    /**
+     * Number of the latest tile invalidation. Taken where the engine reports it, not where it is
+     * collected: the collector runs later, when tiles painted after the change may already be done.
+     */
+    private val invalidationSequence = AtomicLong()
+
     /** What a collector that missed events needs: every open document's size, parts and a full repaint. */
     private fun resyncAfterDroppedEvents(): List<LokCallbackEvent> = sessions.entries
         .filter { it.value.isOpen }
@@ -65,6 +72,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     viewId = ViewId(0),
                     partIndex = LokCallbackEvent.InvalidateTiles.ALL_PARTS,
                     dirtyRect = null,
+                    sequence = invalidationSequence.incrementAndGet(),
                 ),
             )
         }
@@ -72,7 +80,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
     override val lastInitDiagnostic: String?
         get() = nativeBackend.lastInitDiagnostic()
 
-    private val callbackRouter = LokNativeCallbackRouter(emit = ::emitEvent)
+    private val callbackRouter = LokNativeCallbackRouter(
+        emit = ::emitEvent,
+        nextInvalidation = invalidationSequence::incrementAndGet,
+    )
 
     /** Sessions showing an `.odf`, known before their record exists: the engine reports while loading. */
     private val formulaSessions = ConcurrentHashMap.newKeySet<SessionId>()
@@ -442,6 +453,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 viewId = ViewId(0),
                 partIndex = boundedIndex,
                 dirtyRect = null,
+                sequence = invalidationSequence.incrementAndGet(),
             ),
         )
         fallbackCellCursorPayload?.let { payload ->
@@ -615,7 +627,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         key: TileKey,
         bitmap: Bitmap,
         isSpeculativePrefetch: Boolean,
-    ): Result<Unit> = suspendRunCatching {
+    ): Result<Long> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val priority = if (isSpeculativePrefetch) {
             LokCommandPriority.P2_BACKGROUND
@@ -623,12 +635,14 @@ internal class DefaultLokEngineGateway @Inject constructor(
             LokCommandPriority.P1_UI_COMMAND
         }
         val waiting = if (isSpeculativePrefetch) LibreTrace.TILE_WAIT_PREFETCH else LibreTrace.TILE_WAIT_VISIBLE
-        val rendered = LibreTrace.asyncSection(waiting) {
+        LibreTrace.asyncSection(waiting) {
             dispatcher.execute(
                 priority = priority,
                 tileTag = LokCommandDispatcher.TileTaskTag(sessionId, key),
             ) {
-                LibreTrace.section(LibreTrace.TILE_PAINT) {
+                // Before painting: a change made meanwhile may be missing from the tile.
+                val paintedAt = invalidationSequence.get()
+                val rendered = LibreTrace.section(LibreTrace.TILE_PAINT) {
                     nativeBackend.paintTileToBitmap(
                         docHandle = record.docHandle,
                         partIndex = key.partIndex,
@@ -640,9 +654,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
                         bitmap = bitmap,
                     )
                 }
+                check(rendered) { "Native bitmap tile rendering returned false for part=${key.partIndex}" }
+                paintedAt
             }
         }
-        check(rendered) { "Native bitmap tile rendering returned false for part=${key.partIndex}" }
     }
 
     override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>) {
@@ -866,6 +881,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     record.currentPartIndex
                 },
                 dirtyRect = null,
+                sequence = invalidationSequence.incrementAndGet(),
             ),
         )
     }

@@ -59,9 +59,15 @@ class TileRenderSchedulerTest {
         val promotedKeys = mutableListOf<TileKey>()
         var invalidatedCount = 0
 
+        /** The engine's invalidation sequence; a render reads it as it starts, like the engine does. */
+        var engineSequence = 0L
+
+        /** Until this completes, requested tiles wait in the engine's queue. */
+        var queueGate: CompletableDeferred<Unit>? = null
+
         override fun hasCached(key: TileKey): Boolean = key in cache
 
-        override fun invalidate(partIndex: Int, dirtyRect: TwipRect?) {
+        override fun invalidate(partIndex: Int, dirtyRect: TwipRect?, sequence: Long) {
             invalidatedCount++
             cache.removeAll { key ->
                 key.partIndex == partIndex && (dirtyRect == null || key.tileTwipRect.intersects(dirtyRect))
@@ -74,10 +80,12 @@ class TileRenderSchedulerTest {
             sessionId: SessionId,
             key: TileKey,
             isPrefetch: Boolean,
-            canCommit: () -> Boolean,
+            canCommit: (paintedAt: Long) -> Boolean,
         ): TileRenderOutcome {
             requestedKeys += key
-            val outcome = onRender(key, isPrefetch, canCommit)
+            queueGate?.await()
+            val paintedAt = engineSequence
+            val outcome = onRender(key, isPrefetch) { canCommit(paintedAt) }
             if (outcome == TileRenderOutcome.COMMITTED) {
                 cache += key
             }
@@ -310,7 +318,7 @@ class TileRenderSchedulerTest {
         assertEquals(1, renderCalls)
 
         // Document edits invalidate tiles while render #1 is still in flight.
-        scheduler.invalidateTiles(partIndex = 0, dirtyRect = null)
+        scheduler.invalidateTiles(partIndex = 0, dirtyRect = null, sequence = ++executor.engineSequence)
         // Release render #1: canCommit() must now return false (STALE) and schedule render #2.
         firstRenderGate.complete(Unit)
         runCurrent()
@@ -319,6 +327,93 @@ class TileRenderSchedulerTest {
         assertTrue(frames.runFrameIfScheduled())
         runCurrent()
         assertEquals(2, renderCalls)
+        assertEquals(1, executor.cache.size)
+        scheduler.close()
+    }
+
+    @Test
+    fun tilePaintedAfterAChange_isKeptWhetherTheChangeIsReportedBeforeOrAfterThePaint() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val renderGate = CompletableDeferred<Unit>()
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            renderGate.await()
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val queueGate = CompletableDeferred<Unit>().also { executor.queueGate = it }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+        )
+        scheduler.markDocumentConfigured(session)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(1, executor.requestedKeys.size)
+
+        // More changes than are remembered while the tile waits in the queue, numbered with gaps (other
+        // documents share the engine). The last two are reported only once the tile is being painted.
+        val changes = (1L..100L).map { it * 3 }
+        changes.dropLast(2).forEach { scheduler.invalidateTiles(partIndex = 0, dirtyRect = null, sequence = it) }
+        executor.engineSequence = changes.last()
+        queueGate.complete(Unit)
+        runCurrent()
+        changes.takeLast(2).forEach { scheduler.invalidateTiles(partIndex = 0, dirtyRect = null, sequence = it) }
+        renderGate.complete(Unit)
+        runCurrent()
+
+        assertEquals(executor.requestedKeys.toSet(), executor.cache.toSet())
+        frames.runFrameIfScheduled()
+        runCurrent()
+        assertEquals("Painted once", 1, executor.requestedKeys.size)
+        scheduler.close()
+    }
+
+    @Test
+    fun tilePaintedBeforeMoreChangesThanAreRemembered_isPaintedAgain() = runTest {
+        val session = sampleSession(TwipRect(Twip.ZERO, Twip.ZERO, Twip(3_000L), Twip(3_000L)))
+        val controller = ViewportController(dpi = 96f, tileSizePx = 256).apply {
+            updateViewportSize(256, 256, fitWidthIfUnset = false)
+            configureDocument(session.documentSizeTwips, partIndex = 0, fitToWidth = false, resetScroll = true)
+        }
+        val frames = ManualFrameScheduler()
+        val renderGate = CompletableDeferred<Unit>()
+        val executor = FakeTileRenderExecutor { _, _, canCommit ->
+            renderGate.await()
+            if (canCommit()) TileRenderOutcome.COMMITTED else TileRenderOutcome.STALE
+        }
+        val scheduler = TileRenderScheduler(
+            session = session,
+            viewportController = controller,
+            executor = executor,
+            cancelPendingTiles = { _, _, _ -> },
+            scope = this,
+            onTilesVisualChanged = {},
+            frameScheduler = frames,
+        )
+        scheduler.markDocumentConfigured(session)
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+
+        // Only the first change touches the tile, and it is forgotten by the time the paint ends.
+        scheduler.invalidateTiles(partIndex = 0, dirtyRect = null, sequence = 1L)
+        (2L..100L).forEach { scheduler.invalidateTiles(partIndex = 5, dirtyRect = null, sequence = it) }
+        executor.engineSequence = 100L
+        renderGate.complete(Unit)
+        runCurrent()
+        assertTrue(executor.cache.isEmpty())
+
+        assertTrue(frames.runFrameIfScheduled())
+        runCurrent()
+        assertEquals(2, executor.requestedKeys.size)
         assertEquals(1, executor.cache.size)
         scheduler.close()
     }
