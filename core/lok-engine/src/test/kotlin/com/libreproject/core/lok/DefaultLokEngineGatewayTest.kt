@@ -3,6 +3,8 @@ package com.libreproject.core.lok
 import app.cash.turbine.test
 import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.OdfPackage
+import com.libreproject.core.model.ContentControl
+import com.libreproject.core.model.ContentControlInput
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.EngineRuntimeMode
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -158,6 +161,48 @@ class DefaultLokEngineGatewayTest {
         assertEquals(2, posted.size)
         assertTrue(posted[0].contains(".uno:AcceptTrackedChange"))
         assertTrue(posted[1].contains(".uno:RejectTrackedChange"))
+        gateway.closeSession(sessionId)
+    }
+
+    @Test
+    fun fillContentControl_sendsOnlyWhatTheFieldAtTheCursorTakes() = runTest {
+        val fakeBackend = FakeLokNativeBackend()
+        val gateway = DefaultLokEngineGateway(dispatcher, fakeBackend, EmbeddedDocumentParser())
+        val doc = tempFolder.newFile("form.txt").apply { writeText("Text") }
+        val sessionId = SessionId("form")
+        gateway.openSession(sessionId, doc.absolutePath, "form.txt", "text/plain", doc.toURI().toString()).getOrThrow()
+        val status = ContentControl(title = "상태", choices = listOf("승인", "반려"))
+        val date = ContentControl(isDate = true)
+        val today = ContentControlInput.Date(LocalDate.of(2026, 3, 5))
+        suspend fun fill(control: ContentControl, input: ContentControlInput) =
+            gateway.fillContentControl(sessionId, control, input).getOrThrow()
+
+        assertFalse("The cursor is in no field", fill(status, ContentControlInput.Choice(0)))
+        fakeBackend.emitNativeCallback(
+            "form", 0, LokCallbackType.CONTENT_CONTROL,
+            """{"action":"show","rectangles":"0, 0, 9, 9","items":["승인","반려"],"alias":"상태"}""",
+        )
+        assertTrue(fill(status, ContentControlInput.Choice(1)))
+        assertFalse("An unknown item crashes the engine", fill(status, ContentControlInput.Choice(2)))
+        assertFalse(fill(status, ContentControlInput.Choice(-1)))
+        assertFalse(fill(status, today))
+        assertFalse(fill(status.copy(choices = listOf("승인", "반려", "보류")), ContentControlInput.Choice(2)))
+
+        fakeBackend.emitNativeCallback(
+            "form", 0, LokCallbackType.CONTENT_CONTROL, """{"action":"show","rectangles":"0, 0, 9, 9","date":"true"}""",
+        )
+        assertFalse(fill(status, ContentControlInput.Choice(0)))
+        assertTrue(fill(date, today))
+        fakeBackend.emitNativeCallback("form", 0, LokCallbackType.CONTENT_CONTROL, """{"action":"hide"}""")
+        assertFalse(fill(date, today))
+
+        assertEquals(
+            listOf(
+                """{"type":"drop-down","selected":"1"}""",
+                """{"type":"date","selected":"2026-03-05T00:00:00Z"}""",
+            ),
+            fakeBackend.contentControlEvents,
+        )
         gateway.closeSession(sessionId)
     }
 
@@ -1689,6 +1734,7 @@ class DefaultLokEngineGatewayTest {
         var mode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
         val savedTargets = mutableListOf<String>()
         val dialogEvents = mutableListOf<String>()
+        val contentControlEvents = mutableListOf<String>()
         var throwOnGetDocumentSize = false
         var onOpenDocumentBlock: (() -> Unit)? = null
         var onCloseDocument: ((Long) -> Unit)? = null
@@ -1812,6 +1858,9 @@ class DefaultLokEngineGatewayTest {
         override fun postExtTextInput(docHandle: Long, phase: Int, text: String) = Unit
         override fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String) {
             dialogEvents += "$docHandle:$windowId:$argsJson"
+        }
+        override fun sendContentControlEvent(docHandle: Long, argsJson: String) {
+            contentControlEvents += argsJson
         }
         override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String): Boolean {
             commandOrder += "SAVE"

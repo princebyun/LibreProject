@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import com.libreproject.core.common.JsDialogJsonDecoder
+import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.SessionId
@@ -9,7 +10,9 @@ import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -94,6 +97,14 @@ internal class LokNativeCallbackRouter(
             }
             LokCallbackType.REDLINE_TABLE_SIZE_CHANGED, LokCallbackType.REDLINE_TABLE_ENTRY_MODIFIED ->
                 emit(LokCallbackEvent.TrackedChangesChanged(sessionId, viewId))
+            LokCallbackType.CONTENT_CONTROL -> {
+                if (record == null) return
+                val control = parseContentControl(payload)
+                // Reported again with every cursor move inside the same field.
+                if (control == record.contentControl) return
+                record.contentControl = control
+                emit(LokCallbackEvent.ContentControlChanged(sessionId, viewId, control))
+            }
             LokCallbackType.COMMENT -> {
                 val updated = record?.commentStore?.applyPayload(payload) ?: return
                 emit(LokCallbackEvent.CommentsUpdated(sessionId, viewId, updated))
@@ -187,6 +198,18 @@ internal class LokNativeCallbackRouter(
             "text" in lower -> EditingContext.WRITER_TEXT
             else -> EditingContext.DEFAULT
         }
+    }
+
+    /** `null` when the cursor left the field, or is in one that is filled by typing or tapping. */
+    private fun parseContentControl(payload: String): ContentControl? {
+        val obj = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return null
+        fun text(name: String) = (obj[name] as? JsonPrimitive)?.contentOrNull
+        if (text("action") != "show") return null
+        return ContentControl(
+            title = text("alias").orEmpty(),
+            choices = (obj["items"] as? JsonArray).orEmpty().map { (it as? JsonPrimitive)?.contentOrNull.orEmpty() },
+            isDate = text("date") == "true",
+        ).takeIf { it.choices.isNotEmpty() || it.isDate }
     }
 
     private fun parseUnoCommandResult(

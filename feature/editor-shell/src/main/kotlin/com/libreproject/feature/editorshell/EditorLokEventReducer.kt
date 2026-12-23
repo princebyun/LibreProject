@@ -152,6 +152,7 @@ internal object EditorLokEventReducer {
                 changesRevision = current.trackChangesState.changesRevision + 1,
             ),
         )
+        is LokCallbackEvent.ContentControlChanged -> current.copy(contentControl = event.control)
         is LokCallbackEvent.SearchNotFound -> current.copy(
             searchBarState = current.searchBarState?.copy(matchCount = 0, notFound = true),
         )

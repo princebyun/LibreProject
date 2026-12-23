@@ -33,4 +33,5 @@ internal object LokCallbackType {
     const val CELL_AUTO_FILL_AREA = 43
     const val JSDIALOG = 46
     const val INVALIDATE_SHEET_GEOMETRY = 50
+    const val CONTENT_CONTROL = 55
 }

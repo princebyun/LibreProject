@@ -5,6 +5,8 @@ import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.common.engineFileUrl
 import com.libreproject.core.common.suspendRunCatching
+import com.libreproject.core.model.ContentControl
+import com.libreproject.core.model.ContentControlInput
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -926,6 +928,20 @@ internal class DefaultLokEngineGateway @Inject constructor(
             val exists = readTrackedChanges(record).any { it.id == changeId }
             (exists && record.settledChangeIds.add(changeId)).also { send ->
                 if (send) nativeBackend.postUnoCommand(record.docHandle, command.command, args, false)
+            }
+        }
+    }
+
+    override suspend fun fillContentControl(
+        sessionId: SessionId,
+        control: ContentControl,
+        input: ContentControlInput,
+    ): Result<Boolean> = suspendRunCatching {
+        val record = editedByEngine(sessionId) ?: error("Session not found: ${sessionId.value}")
+        val args = LokJson.contentControlEvent(input)
+        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            (record.contentControl == control && control.accepts(input)).also { send ->
+                if (send) nativeBackend.sendContentControlEvent(record.docHandle, args)
             }
         }
     }

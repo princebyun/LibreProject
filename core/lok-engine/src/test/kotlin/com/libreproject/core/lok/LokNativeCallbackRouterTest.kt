@@ -1,5 +1,6 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.TwipRect
@@ -34,5 +35,38 @@ class LokNativeCallbackRouterTest {
         assertEquals(1, highlightsOf(DocumentFamily.WRITER, currentPartIndex = 2))
         assertEquals(1, highlightsOf(DocumentFamily.CALC, currentPartIndex = 0))
         assertEquals(0, highlightsOf(DocumentFamily.CALC, currentPartIndex = 2))
+    }
+
+    @Test
+    fun contentControls_areReportedOncePerFieldAndOnlyWhenFilledByChoosing() {
+        val events = mutableListOf<LokCallbackEvent>()
+        val router = LokNativeCallbackRouter(events::add)
+        val record = LokSessionRecord(
+            nativeHandle = 1L,
+            workingFilePath = "form.docx",
+            family = DocumentFamily.WRITER,
+            sizeTwips = TwipRect.A4_PAGE,
+            parts = emptyList(),
+        )
+        fun report(payload: String) =
+            router.route(SessionId("s"), ViewId(0), record, LokCallbackType.CONTENT_CONTROL, payload)
+
+        val status = """{"action":"show","rectangles":"1418, 1418, 900, 275","items":["승인","\"반려\"",""],"alias":"상태"}"""
+        report(status)
+        report(status)
+        report("""{"action":"show","rectangles":"1418, 1800, 900, 275","date":"true"}""")
+        // A text field or a check box.
+        report("""{"action":"show","rectangles":"1418, 2200, 900, 275","alias":"이름"}""")
+        report("""{"action":"hide"}""")
+        report(status)
+        report("""{"action":"change-picture"}""")
+        report("not json")
+
+        val choices = ContentControl(title = "상태", choices = listOf("승인", "\"반려\"", ""))
+        assertEquals(
+            listOf(choices, ContentControl(isDate = true), null, choices, null),
+            events.map { (it as LokCallbackEvent.ContentControlChanged).control },
+        )
+        assertEquals(null, record.contentControl)
     }
 }

@@ -226,7 +226,7 @@ struct _LibreOfficeKitDocumentClass {
     void* sendFormFieldEvent;
     void* setBlockedCommandList;
     void* renderSearchResult;
-    void* sendContentControlEvent;
+    void (*sendContentControlEvent)(LibreOfficeKitDocument* pThis, const char* pArguments);
     void* getSelectionTypeAndText;
     void* getDataArea;
     void* getEditMode;
@@ -280,6 +280,7 @@ constexpr int LOK_CALLBACK_CELL_SELECTION_AREA = 42;
 constexpr int LOK_CALLBACK_CELL_AUTO_FILL_AREA = 43;
 constexpr int LOK_CALLBACK_JSDIALOG = 46;
 constexpr int LOK_CALLBACK_INVALIDATE_SHEET_GEOMETRY = 50;
+constexpr int LOK_CALLBACK_CONTENT_CONTROL = 55;
 
 constexpr int LOK_TILEMODE_RGBA = 0;
 constexpr int LOK_TILEMODE_BGRA = 1;

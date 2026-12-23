@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import com.libreproject.core.model.CalcSheetGeometry
+import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.SessionId
@@ -39,6 +40,10 @@ internal data class LokSessionRecord(
     /** Names the copy the engine's own clipboard holds while it is on the system's clipboard too. */
     @Volatile
     var clipboardToken: String? = null
+
+    /** The form field the cursor is in, as the engine last reported it. */
+    @Volatile
+    var contentControl: ContentControl? = null
 
     /** Tracked changes the engine was told to accept or reject; it does so later. Engine thread only. */
     val settledChangeIds = mutableSetOf<Long>()

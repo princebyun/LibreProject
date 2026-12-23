@@ -2,6 +2,8 @@ package com.libreproject.core.lok
 
 import android.graphics.Bitmap
 import com.libreproject.core.model.CalcSheetGeometry
+import com.libreproject.core.model.ContentControl
+import com.libreproject.core.model.ContentControlInput
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -73,6 +75,13 @@ sealed interface LokCallbackEvent {
     data class TrackedChangesChanged(
         override val sessionId: SessionId,
         override val viewId: ViewId,
+    ) : LokCallbackEvent
+
+    /** Writer: the cursor entered or left ([control] is `null`) a form field that is filled by choosing. */
+    data class ContentControlChanged(
+        override val sessionId: SessionId,
+        override val viewId: ViewId,
+        val control: ContentControl?,
     ) : LokCallbackEvent
 
     data class SearchNotFound(
@@ -254,6 +263,16 @@ interface LokEngineGateway {
      */
     suspend fun settleTrackedChange(sessionId: SessionId, changeId: Long, accept: Boolean): Result<Boolean> =
         Result.failure(UnsupportedOperationException("settleTrackedChange not supported"))
+
+    /**
+     * Puts [input] into the form field [control]. `false` when the cursor is no longer in it: the
+     * engine always fills the field at the cursor, and crashes on a choice that one does not have.
+     */
+    suspend fun fillContentControl(
+        sessionId: SessionId,
+        control: ContentControl,
+        input: ContentControlInput,
+    ): Result<Boolean> = Result.failure(UnsupportedOperationException("fillContentControl not supported"))
 
     suspend fun postTouchEvent(
         sessionId: SessionId,

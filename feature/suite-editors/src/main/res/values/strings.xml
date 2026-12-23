@@ -322,6 +322,10 @@
     <string name="suite_math_cat_calc">미적분·합</string>
     <string name="suite_math_cat_greek">그리스</string>
     <string name="suite_math_cat_matrix">행렬·괄호</string>
+    <string name="suite_writer_form_field">입력란</string>
+    <string name="suite_writer_form_choose_item">항목 선택</string>
+    <string name="suite_writer_form_choose_date">날짜 선택</string>
+    <string name="suite_writer_form_date_confirm">확인</string>
     <string name="suite_ole_table_badge">인플레이스 표 편집 중</string>
     <string name="suite_ole_table_add_row">행 추가</string>
     <string name="suite_ole_table_add_col">열 추가</string>

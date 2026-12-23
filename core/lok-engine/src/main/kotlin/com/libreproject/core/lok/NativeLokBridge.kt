@@ -118,6 +118,9 @@ internal interface LokNativeBackend {
     fun postExtTextInput(docHandle: Long, phase: Int, text: String)
     fun sendDialogEvent(docHandle: Long, windowId: Long, argsJson: String)
 
+    /** Fills the content control at the cursor. An item index the control does not have crashes the engine. */
+    fun sendContentControlEvent(docHandle: Long, argsJson: String) {}
+
     /** [filterOptions] is passed to the engine's export filter as is; empty = the engine's defaults. */
     fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String): Boolean
     fun trimMemory(level: Int)
@@ -431,6 +434,11 @@ internal class NativeLokBridge @Inject constructor(
         nativeSendDialogEvent(docHandle, windowId, argsJson)
     }
 
+    override fun sendContentControlEvent(docHandle: Long, argsJson: String) {
+        ensureLibraryLoaded()
+        nativeSendContentControlEvent(docHandle, argsJson)
+    }
+
     override fun saveAs(docHandle: Long, targetPath: String, formatFilter: String, filterOptions: String): Boolean {
         ensureLibraryLoaded()
         val target = activeStrategy.resolveDocumentTarget(targetPath)
@@ -538,6 +546,7 @@ internal class NativeLokBridge @Inject constructor(
     private external fun nativePostKeyEvent(docHandle: Long, type: Int, charCode: Int, keyCode: Int)
     private external fun nativePostExtTextInput(docHandle: Long, phase: Int, text: String)
     private external fun nativeSendDialogEvent(docHandle: Long, windowId: Long, argsJson: String)
+    private external fun nativeSendContentControlEvent(docHandle: Long, argsJson: String)
     private external fun nativeSaveAs(
         docHandle: Long,
         targetPath: String,

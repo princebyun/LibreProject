@@ -1025,6 +1025,20 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativePostExtTextInput(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSendContentControlEvent(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jstring jArgsJson) {
+    const std::string args = jstringToStdString(env, jArgsJson);
+    withDocVoid(docHandle, [&](LibreOfficeKitDocument* doc) {
+        if (LIBREOFFICEKIT_DOCUMENT_HAS(doc, sendContentControlEvent)) {
+            doc->pClass->sendContentControlEvent(doc, args.c_str());
+        }
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeSendDialogEvent(
     JNIEnv* env,
     jobject /*thiz*/,

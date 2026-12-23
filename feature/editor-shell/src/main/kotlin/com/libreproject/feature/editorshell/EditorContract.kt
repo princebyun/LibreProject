@@ -9,6 +9,8 @@ import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CloudSyncConflict
+import com.libreproject.core.model.ContentControl
+import com.libreproject.core.model.ContentControlInput
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentHeading
@@ -49,6 +51,8 @@ data class EditorUiState(
     val comments: List<DocumentComment> = emptyList(),
     val selectedCommentId: String? = null,
     val trackChangesState: TrackChangesState = TrackChangesState(),
+    /** Writer only: the form field the cursor is in, when it is filled by choosing. */
+    val contentControl: ContentControl? = null,
     /** Every style of the document; read when the styles deck opens. */
     val styleNames: Map<StyleFamily, List<String>> = emptyMap(),
     /** Writer only: the headings, read when the navigator opens. */
@@ -187,6 +191,7 @@ sealed interface EditorIntent {
     data class GoToTrackedChange(val changeId: Long) : Writer
     data class GoToHeading(val heading: DocumentHeading) : Writer
     data object RefreshOutline : Writer
+    data class FillContentControl(val control: ContentControl, val input: ContentControlInput) : Writer
     data class CompareWithDocument(val compareUri: DocumentUri) : Writer, PickerResult
     data class UpdateFormulaInput(val text: String) : Calc
     data class CommitFormulaBarText(val formula: String) : Calc

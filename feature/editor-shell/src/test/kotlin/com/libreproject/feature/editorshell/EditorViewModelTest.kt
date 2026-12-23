@@ -22,6 +22,8 @@ import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.ContentControl
+import com.libreproject.core.model.ContentControlInput
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentOutlineState
 import com.libreproject.core.model.EngineRuntimeMode
@@ -487,6 +489,38 @@ class EditorViewModelTest {
         advanceTimeBy(1_001L)
         runCurrent()
         assertEquals(1, fakeLok.saveWorkingCopyCount)
+    }
+
+    @Test
+    fun contentControl_isFilledAndMarksTheDocumentOnlyWhenTheEngineTookIt() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("form.docx").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        val control = ContentControl(title = "상태", choices = listOf("승인", "반려"))
+        suspend fun report(current: ContentControl?) {
+            fakeLok.eventsFlow.emit(LokCallbackEvent.ContentControlChanged(session.sessionId, session.primaryViewId, current))
+            runCurrent()
+        }
+
+        report(control)
+        assertEquals(control, viewModel.uiState.value.contentControl)
+
+        fakeLok.contentControlTaken = false
+        viewModel.onIntent(EditorIntent.FillContentControl(control, ContentControlInput.Choice(1)))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        fakeLok.contentControlTaken = true
+        viewModel.onIntent(EditorIntent.FillContentControl(control, ContentControlInput.Choice(1)))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+        assertEquals(List(2) { control to ContentControlInput.Choice(1) }, fakeLok.contentControlLog)
+
+        report(null)
+        assertNull(viewModel.uiState.value.contentControl)
     }
 
     @Test
@@ -3086,6 +3120,16 @@ class EditorViewModelTest {
             val exists = trackedChanges.any { it.id == changeId }
             trackedChanges = trackedChanges.filterNot { it.id == changeId }
             return Result.success(exists)
+        }
+        var contentControlTaken = true
+        val contentControlLog = mutableListOf<Pair<ContentControl, ContentControlInput>>()
+        override suspend fun fillContentControl(
+            sessionId: SessionId,
+            control: ContentControl,
+            input: ContentControlInput,
+        ): Result<Boolean> {
+            contentControlLog += control to input
+            return Result.success(contentControlTaken)
         }
         val movePartLog = mutableListOf<String>()
         override suspend fun movePart(sessionId: SessionId, fromIndex: Int, toIndex: Int): Result<Unit> {

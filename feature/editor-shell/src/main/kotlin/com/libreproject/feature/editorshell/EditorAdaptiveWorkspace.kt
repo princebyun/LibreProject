@@ -40,6 +40,7 @@ import com.libreproject.feature.suite.InspectorCommonState
 import com.libreproject.feature.suite.calc.CalcInspectorDecks
 import com.libreproject.feature.suite.draw.ImpressDrawInspectorDecks
 import com.libreproject.feature.suite.impress.ImpressSlideSorterPanel
+import com.libreproject.feature.suite.writer.ContentControlBar
 import com.libreproject.feature.suite.writer.WriterFindReplaceBar
 import com.libreproject.feature.suite.writer.WriterInspectorDecks
 
@@ -107,9 +108,19 @@ internal fun EditorAdaptiveWorkspace(
             }
         }
 
+        val fillableControl = uiState.contentControl?.takeUnless { session.isReadOnly }
+        if (fillableControl != null) {
+            ContentControlBar(
+                control = fillableControl,
+                onFill = { input -> onIntent(EditorIntent.FillContentControl(fillableControl, input)) },
+            )
+            HorizontalDivider()
+        }
+
         val showInPlaceOleBar = (!isMath && uiState.activeContext == EditingContext.EMBEDDED_MATH) ||
             (!isCalc && uiState.activeContext == EditingContext.EMBEDDED_CHART) ||
-            uiState.activeContext == EditingContext.WRITER_TABLE
+            // Forms are often laid out in a table: one bar at a time leaves a phone room for the page.
+            (fillableControl == null && uiState.activeContext == EditingContext.WRITER_TABLE)
         if (showInPlaceOleBar) {
             InPlaceOleContextualBar(
                 editingContext = uiState.activeContext,

@@ -1,5 +1,6 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.model.ContentControlInput
 import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.PdfImageQuality
 import com.libreproject.core.model.UnoArgValue
@@ -110,6 +111,20 @@ internal object LokJson {
     }
 
     private const val PDF_A_2B = 2
+
+    /** What `sendContentControlEvent` takes: the engine reads every value as a string. */
+    fun contentControlEvent(input: ContentControlInput): String = buildJsonObject {
+        when (input) {
+            is ContentControlInput.Choice -> {
+                put("type", "drop-down")
+                put("selected", input.index.toString())
+            }
+            is ContentControlInput.Date -> {
+                put("type", "date")
+                put("selected", "${input.date}T00:00:00Z")
+            }
+        }
+    }.toString()
 
     /** A JSDialog widget event: `{"id":…,"type":…,"cmd":…,"data":…}` (`type`/`data` omitted when blank/null). */
     fun dialogEvent(

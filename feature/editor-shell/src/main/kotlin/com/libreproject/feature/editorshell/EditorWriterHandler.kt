@@ -89,6 +89,13 @@ internal class EditorWriterHandler(
                 goTo(session, EngineCommands.goToHeading(intent.heading))
             }
             EditorIntent.RefreshOutline -> outlineRefreshes.update { it + 1 }
+            is EditorIntent.FillContentControl -> {
+                val session = editableSession() ?: return
+                launchEngine {
+                    val filled = gateway.fillContentControl(session.sessionId, intent.control, intent.input).getOrThrow()
+                    if (filled) markModified()
+                }
+            }
             is EditorIntent.CompareWithDocument -> compareWithSecondaryDocument(intent.compareUri)
         }
     }
