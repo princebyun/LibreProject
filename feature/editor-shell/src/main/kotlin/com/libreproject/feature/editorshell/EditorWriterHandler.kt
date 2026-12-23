@@ -30,6 +30,9 @@ internal class EditorWriterHandler(
 
     private val outlineRefreshes = MutableStateFlow(0)
 
+    /** Whether the search sent last goes to a match; replacing all of them leaves the cursor alone. */
+    private var searchGoesToMatch = false
+
     fun handle(intent: EditorIntent.Writer) {
         when (intent) {
             EditorIntent.ToggleSearchBar -> toggleSearchBar()
@@ -190,31 +193,57 @@ internal class EditorWriterHandler(
         val session = uiState.value.session ?: return
         val sb = uiState.value.searchBarState ?: return
         if (sb.query.isEmpty()) return
-        val args = buildExecuteSearchUnoArgs(
-            query = sb.query,
-            replaceQuery = sb.replaceQuery,
-            command = LokSearchCommand.FIND,
-            backward = backward,
-            matchCase = sb.matchCase,
-            useRegex = sb.useRegex,
-        )
-        postUno(session, UnoCommand.EXECUTE_SEARCH, args)
+        search(session, sb, LokSearchCommand.FIND, backward)
     }
 
     private fun executeReplace(replaceAll: Boolean) {
         val session = editableSession() ?: return
         val sb = uiState.value.searchBarState ?: return
         if (sb.query.isEmpty()) return
-        val args = buildExecuteSearchUnoArgs(
-            query = sb.query,
-            replaceQuery = sb.replaceQuery,
-            command = if (replaceAll) LokSearchCommand.REPLACE_ALL else LokSearchCommand.REPLACE,
-            backward = false,
-            matchCase = sb.matchCase,
-            useRegex = sb.useRegex,
-        )
-        postUno(session, UnoCommand.EXECUTE_SEARCH, args)
+        search(session, sb, if (replaceAll) LokSearchCommand.REPLACE_ALL else LokSearchCommand.REPLACE, backward = false)
         markModified()
+    }
+
+    private fun search(session: DocumentSession, searchBar: SearchBarState, command: LokSearchCommand, backward: Boolean) {
+        updateSearchBar { it.copy(notFound = false) }
+        searchGoesToMatch = command != LokSearchCommand.REPLACE_ALL
+        launchEngine {
+            gateway.postUnoCommand(
+                sessionId = session.sessionId,
+                viewId = session.primaryViewId,
+                command = UnoCommand.EXECUTE_SEARCH,
+                args = buildExecuteSearchUnoArgs(
+                    query = searchBar.query,
+                    replaceQuery = searchBar.replaceQuery,
+                    command = command,
+                    backward = backward,
+                    matchCase = searchBar.matchCase,
+                    useRegex = searchBar.useRegex,
+                ),
+                notifyWhenFinished = true,
+            )
+        }
+    }
+
+    /**
+     * The search sent last is done. Writer tells by [success] whether it found something, and on
+     * Android in no other way; the other applications report a miss before this and never a success.
+     */
+    fun onSearchFinished(success: Boolean) {
+        val isWriter = uiState.value.session?.family == DocumentFamily.WRITER
+        uiState.update { current ->
+            val searchBar = current.searchBarState ?: return@update current
+            val missed = if (isWriter) !success else searchBar.notFound
+            current.copy(
+                searchBarState = searchBar.copy(
+                    notFound = missed,
+                    matchCount = if (missed) 0 else current.selectionOverlay.searchHighlightRects.size,
+                ),
+            )
+        }
+        if (searchGoesToMatch && uiState.value.searchBarState?.notFound == false) {
+            sideEffects.trySend(EditorSideEffect.RevealSearchMatch)
+        }
     }
 
     /** The open application's own comment commands: a Writer command means nothing to Calc or Impress. */

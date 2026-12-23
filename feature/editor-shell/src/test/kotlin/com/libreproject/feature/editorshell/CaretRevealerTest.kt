@@ -24,7 +24,8 @@ class CaretRevealerTest {
 
     private fun caretAt(topPx: Long) = TwipRect(Twip(1_500), Twip(topPx * 15), Twip(15), Twip(300))
     private fun scrollY() = viewport.currentSnapshot().scrollYPx
-    private fun TestScope.revealer() = CaretRevealer(backgroundScope, viewport, caret)
+    private val match = MutableStateFlow<TwipRect?>(caretAt(100))
+    private fun TestScope.revealer() = CaretRevealer(backgroundScope, viewport, caret, match)
 
     @Test
     fun followsTheCursorThroughEveryStepOfTheMove() = runTest {
@@ -60,6 +61,30 @@ class CaretRevealerTest {
         caret.value = caretAt(2_000)
         advanceTimeBy(CaretRevealer.WATCH_MS)
         assertEquals(300f, scrollY(), 0.5f)
+    }
+
+    @Test
+    fun aSearchMatchOnlyScrollsWhenItIsOffScreen() = runTest {
+        revealer().revealSearchMatch()
+        runCurrent()
+        match.value = caretAt(600)
+        advanceTimeBy(CaretRevealer.MOVED_REST_MS + 1)
+        assertEquals("already on screen", 0f, scrollY(), 0.5f)
+        match.value = caretAt(2_000)
+        advanceTimeBy(CaretRevealer.MOVED_REST_MS + 1)
+        assertEquals("as little as possible", 2_000f + 20f + 24f - 1_000f, scrollY(), 0.5f)
+    }
+
+    @Test
+    fun followsASearchMatchOnToAnotherSheet() = runTest {
+        viewport.panBy(0f, -300f)
+        revealer().revealSearchMatch()
+        runCurrent()
+        viewport.configureDocument(TwipRect(Twip.ZERO, Twip.ZERO, Twip(12_000), Twip(60_000)), partIndex = 1)
+        viewport.panBy(0f, 300f)
+        match.value = caretAt(2_000)
+        advanceTimeBy(CaretRevealer.MOVED_REST_MS + 1)
+        assertEquals(2_000f + 20f + 24f - 1_000f, scrollY(), 0.5f)
     }
 
     @Test

@@ -113,7 +113,12 @@ fun EditorRoute(
     }
 
     val caretRevealer = remember(viewModel, viewportController) {
-        CaretRevealer(noticeScope, viewportController, viewModel.uiState.map { it.selectionOverlay.caretRect })
+        CaretRevealer(
+            scope = noticeScope,
+            viewportController = viewportController,
+            caret = viewModel.uiState.map { it.selectionOverlay.caretRect },
+            searchMatch = viewModel.uiState.map { it.searchMatchRect },
+        )
     }
 
     CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
@@ -169,6 +174,7 @@ fun EditorRoute(
                 )
             }
             EditorSideEffect.RevealCaret -> caretRevealer.reveal()
+            EditorSideEffect.RevealSearchMatch -> caretRevealer.revealSearchMatch()
             EditorSideEffect.FinishDocumentActivity -> {
                 cancel()
                 // Primary finish is driven by LoadingPhase.Closed above; keep this as an

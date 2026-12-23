@@ -567,6 +567,101 @@ class EditorViewModelTest {
         assertEquals(DocumentOutlineState(status = DocumentOutlineState.Status.READY), viewModel.uiState.value.outline)
     }
 
+    private fun searchResult(session: DocumentSession, success: Boolean) = LokCallbackEvent.UnoCommandResult(
+        sessionId = session.sessionId,
+        viewId = ViewId(0),
+        commandName = ".uno:ExecuteSearch",
+        success = success,
+        resultJson = "",
+    )
+
+    @Test
+    fun writerSearch_showsTheMatchAndSaysWhenThereIsNone() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("search.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        val overlay = SelectionOverlayState(
+            caretRect = TwipRect(Twip(1_500), Twip(40_000), Twip(15), Twip(300)),
+            searchHighlightRects = listOf(TwipRect(Twip(1_000), Twip(40_000), Twip(500), Twip(300))),
+        )
+        viewModel.onIntent(EditorIntent.ToggleSearchBar)
+        viewModel.onIntent(EditorIntent.UpdateSearchQuery("word"))
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.ExecuteSearch(backward = false))
+            runCurrent()
+            assertEquals(listOf(UnoCommand.EXECUTE_SEARCH), fakeLok.notifiedCommands)
+            expectNoEvents()
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), overlay))
+            fakeLok.eventsFlow.emit(searchResult(session, success = true))
+            runCurrent()
+            assertEquals(EditorSideEffect.RevealSearchMatch, awaitItem())
+            assertEquals(overlay.caretRect, viewModel.uiState.value.searchMatchRect)
+            assertEquals(1, viewModel.uiState.value.searchBarState!!.matchCount)
+
+            // A miss leaves the view alone, and stays shown when the old marks are reported again.
+            viewModel.onIntent(EditorIntent.ExecuteSearch(backward = false))
+            fakeLok.eventsFlow.emit(searchResult(session, success = false))
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(session.sessionId, ViewId(0), overlay))
+            runCurrent()
+            expectNoEvents()
+            assertTrue(viewModel.uiState.value.searchBarState!!.notFound)
+            assertEquals(0, viewModel.uiState.value.searchBarState!!.matchCount)
+
+            // Replacing everything does not move the cursor.
+            viewModel.onIntent(EditorIntent.ExecuteReplace(replaceAll = true))
+            fakeLok.eventsFlow.emit(searchResult(session, success = true))
+            runCurrent()
+            expectNoEvents()
+            assertFalse(viewModel.uiState.value.searchBarState!!.notFound)
+            viewModel.onIntent(EditorIntent.ExecuteReplace(replaceAll = false))
+            fakeLok.eventsFlow.emit(searchResult(session, success = true))
+            runCurrent()
+            assertEquals(EditorSideEffect.RevealSearchMatch, awaitItem())
+
+            // Closing the bar meanwhile ends the search.
+            viewModel.onIntent(EditorIntent.ExecuteSearch(backward = false))
+            viewModel.onIntent(EditorIntent.ToggleSearchBar)
+            fakeLok.eventsFlow.emit(searchResult(session, success = true))
+            runCurrent()
+            expectNoEvents()
+            assertNull(viewModel.uiState.value.searchBarState)
+        }
+    }
+
+    @Test
+    fun calcSearch_goesByTheMissReportedBeforeTheResult() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("search.ods").apply { writeText("content") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(sampleFile, fakeLok)
+        viewModel.open(sampleFile)
+        runCurrent()
+        val session = viewModel.uiState.value.session!!
+        viewModel.onIntent(EditorIntent.ToggleSearchBar)
+        viewModel.onIntent(EditorIntent.UpdateSearchQuery("word"))
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.ExecuteSearch(backward = false))
+            runCurrent()
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SearchNotFound(session.sessionId, ViewId(0), "word"))
+            fakeLok.eventsFlow.emit(searchResult(session, success = false))
+            runCurrent()
+            expectNoEvents()
+            assertTrue(viewModel.uiState.value.searchBarState!!.notFound)
+
+            // Calc never reports a success.
+            viewModel.onIntent(EditorIntent.ExecuteSearch(backward = false))
+            runCurrent()
+            fakeLok.eventsFlow.emit(searchResult(session, success = false))
+            runCurrent()
+            assertEquals(EditorSideEffect.RevealSearchMatch, awaitItem())
+            assertFalse(viewModel.uiState.value.searchBarState!!.notFound)
+        }
+    }
+
     @Test
     fun outline_isNotReadWithoutTheFullEngineOrOutsideWriter() = runTest(testDispatcher) {
         listOf(
@@ -2824,6 +2919,7 @@ class EditorViewModelTest {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
         val touchLog = mutableListOf<String>()
         val unoLog = mutableListOf<String>()
+        val notifiedCommands = mutableListOf<UnoCommand>()
         val imeLog = mutableListOf<String>()
         val jsDialogLog = mutableListOf<String>()
         val formulaLog = mutableListOf<String>()
@@ -2952,6 +3048,7 @@ class EditorViewModelTest {
             val target = if (embeddedFormulaOpen) DocumentFamily.MATH else family
             UnoContract.violation(target, command, args)?.let { contractViolations += it }
             unoLog += "${command.command}:$args"
+            if (notifyWhenFinished) notifiedCommands += command
         }
         override suspend fun postTouchEvent(sessionId: SessionId, viewId: ViewId, action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int) {
             if (throwOnNextTouch) {

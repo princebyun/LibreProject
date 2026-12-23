@@ -38,7 +38,12 @@ internal object EditorLokEventReducer {
         is LokCallbackEvent.SelectionChanged -> {
             val highlights = event.overlay.searchHighlightRects
             val nextSearch = current.searchBarState?.let { sb ->
-                if (highlights.isNotEmpty()) sb.copy(matchCount = highlights.size, notFound = false) else sb
+                // The marks of the search before are reported again with every move of the cursor.
+                if (highlights.isNotEmpty() && highlights != current.selectionOverlay.searchHighlightRects) {
+                    sb.copy(matchCount = highlights.size, notFound = false)
+                } else {
+                    sb
+                }
             }
             val cell = event.overlay.cellCursor
             val nextCalc = if (cell != null) {

@@ -10,6 +10,7 @@ import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.DocumentComment
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DocumentOutlineState
 import com.libreproject.core.model.DocumentSecurityState
@@ -27,10 +28,11 @@ import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.StarMathState
-import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.StyleFamily
+import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TrackChangesState
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.WordCount
@@ -82,6 +84,15 @@ data class EditorUiState(
     /** Remembered after dismissing the conflict dialog so tapping the Conflict badge reopens it. */
     val latestConflict: CloudSyncConflict? = null,
 ) {
+    /** Where the match of the last search is. */
+    val searchMatchRect: TwipRect?
+        get() = when (session?.family) {
+            // Replacing moves on to the next match without marking it.
+            DocumentFamily.WRITER -> selectionOverlay.caretRect
+            DocumentFamily.CALC -> selectionOverlay.cellCursor?.bounds
+            else -> selectionOverlay.searchHighlightRects.firstOrNull()
+        }
+
     sealed interface LoadingPhase {
         data object Initializing : LoadingPhase
         data class PasswordPrompt(
@@ -294,5 +305,8 @@ sealed interface EditorSideEffect {
 
     /** A command that moves the cursor elsewhere was sent: scroll to where it ends up. */
     data object RevealCaret : EditorSideEffect
+
+    /** A search found something: bring it into view. */
+    data object RevealSearchMatch : EditorSideEffect
     data object FinishDocumentActivity : EditorSideEffect
 }

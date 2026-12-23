@@ -272,12 +272,16 @@ class ViewportController(
 
     /** Scrolls so [rect] is just below the top edge, with what follows it on screen. */
     fun scrollToTop(rect: TwipRect): ViewportSnapshot {
-        val marginPx = FOCUS_MARGIN_DP * snapshot.dpi / BASE_DPI
-        val s = ensureVisible(rect, marginPx)
+        val s = scrollIntoView(rect)
         if (s.viewportWidthPx <= 0 || s.viewportHeightPx <= 0) return s
         val top = TwipConverter.twipToPx(rect.y, s.dpi, s.zoomMilli)
-        return updateSnapshot(s.copy(scrollYPx = top - marginPx - s.frozenHeightPx).clamped())
+        return updateSnapshot(s.copy(scrollYPx = top - focusMarginPx - s.frozenHeightPx).clamped())
     }
+
+    /** [ensureVisible] with some room around [rect]. */
+    fun scrollIntoView(rect: TwipRect): ViewportSnapshot = ensureVisible(rect, focusMarginPx)
+
+    private val focusMarginPx: Float get() = FOCUS_MARGIN_DP * snapshot.dpi / BASE_DPI
 
     fun screenPointToDocumentTwips(screenXPx: Float, screenYPx: Float): Pair<Twip, Twip> {
         val s = snapshot

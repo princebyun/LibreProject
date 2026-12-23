@@ -33,6 +33,7 @@ internal class EditorSessionController(
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
     private val onCurrentCellReported: () -> Unit,
+    private val onSearchFinished: (success: Boolean) -> Unit,
     private val onDocumentOpened: () -> Unit,
 ) {
     private val uiState = host.uiState
@@ -259,6 +260,8 @@ internal class EditorSessionController(
         when {
             event is LokCallbackEvent.UnoStateChanged && event.command == UnoCommand.MODIFIED_STATUS ->
                 persistence.onEngineModifiedStatus(event.rawStateValue)
+            event is LokCallbackEvent.UnoCommandResult && event.commandName == UnoCommand.EXECUTE_SEARCH.command ->
+                onSearchFinished(event.success)
             event is LokCallbackEvent.ErrorOccurred ->
                 sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_engine, event.message))
             else -> {

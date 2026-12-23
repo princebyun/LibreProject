@@ -56,6 +56,7 @@ class EditorViewModel @Inject constructor(
         workingCopyCoordinator = workingCopyCoordinator,
         securityInspector = securityInspector,
         onCurrentCellReported = { calc.onCurrentCellReported() },
+        onSearchFinished = { success -> writer.onSearchFinished(success) },
         onDocumentOpened = ::runAwaitingPickerResults,
     )
 

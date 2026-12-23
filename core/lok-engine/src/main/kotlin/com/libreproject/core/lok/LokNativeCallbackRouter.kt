@@ -1,6 +1,7 @@
 package com.libreproject.core.lok
 
 import com.libreproject.core.common.JsDialogJsonDecoder
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
@@ -140,7 +141,8 @@ internal class LokNativeCallbackRouter(
         val updatedOverlay = reducer.reduce(
             callbackType = callbackType,
             payload = payload,
-            activePartIndex = record.currentPartIndex,
+            // To the engine a text is a single part; the current one is only the page of the cursor.
+            activePartIndex = if (record.family == DocumentFamily.WRITER) 0 else record.currentPartIndex,
         )
         if (updatedOverlay != null) {
             emit(LokCallbackEvent.SelectionChanged(sessionId = sessionId, viewId = viewId, overlay = updatedOverlay))
