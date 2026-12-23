@@ -423,6 +423,7 @@ class EditorViewModelTest {
 
             // An external edit stamped after our last save (but far below wall-clock time) must still be caught.
             originModifiedMillis = 3_500L
+            sampleFile.writeText("someone else's version")
             viewModel.onIntent(EditorIntent.MarkDocumentModified)
             viewModel.onIntent(EditorIntent.SaveToOrigin)
             runCurrent()
@@ -1278,6 +1279,7 @@ class EditorViewModelTest {
 
             // 4. External origin modification triggers Conflict Copy preservation & .uno:CompareDocuments
             originModifiedMillis = 9_999_999_999L
+            docFile.writeText("changed elsewhere")
             viewModel.onIntent(EditorIntent.MarkDocumentModified)
             viewModel.onIntent(EditorIntent.SaveToOrigin)
             runCurrent()
@@ -2759,6 +2761,7 @@ class EditorViewModelTest {
 
         // Trigger another conflict and choose Reload Origin
         originModifiedMillis = 3_000L
+        docFile.writeText("changed elsewhere")
         viewModel.onIntent(EditorIntent.MarkDocumentModified)
         viewModel.onIntent(EditorIntent.SaveToOrigin)
         runCurrent()

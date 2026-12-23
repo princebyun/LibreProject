@@ -293,10 +293,45 @@ class WorkingCopyCoordinatorTest {
 
         // Another app edits the origin -> conflict copy preserved, origin left untouched.
         connector.modifiedMillis = 4_500L
+        origin.writeText("v4 elsewhere")
         File(session.workingFilePath).writeText("v4 local")
         val third = coordinator.saveToOriginWithConflictCheck(session, 3_000L).getOrThrow()
         assertTrue(third is SaveOriginOutcome.ConflictPreserved)
+        assertEquals("v4 elsewhere", origin.readText())
+    }
+
+    @Test
+    fun aLaterTimestampOnWhatThisAppWrote_isNoConflict() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("uploaded.odt").apply { writeText("v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_upload"), origin, modifiedMillis = 1_000L)
+        val coordinator =
+            WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), FakeLokGateway(), dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/uploaded")).getOrThrow().session
+        val workingFile = File(session.workingFilePath)
+
+        // Never written by this session: only the time can tell.
+        connector.modifiedMillis = 1_500L
+        assertTrue(coordinator.saveToOriginWithConflictCheck(session, 1_000L).getOrThrow() is SaveOriginOutcome.ConflictPreserved)
+
+        workingFile.writeText("v2")
+        connector.nextWriteStampMillis = 2_000L
+        coordinator.saveToOriginWithConflictCheck(session, 1_500L).getOrThrow()
+
+        // The provider finished its upload and stamped the file again.
+        connector.modifiedMillis = 2_700L
+        workingFile.writeText("v3")
+        connector.nextWriteStampMillis = 3_000L
+        assertEquals(SaveOriginOutcome.Saved(3_000L), coordinator.saveToOriginWithConflictCheck(session, 2_000L).getOrThrow())
         assertEquals("v3", origin.readText())
+        assertTrue("no copy of the origin stays behind", workingFile.parentFile!!.list().orEmpty().none { it.startsWith(".origin_check_") })
+
+        // Back goes by the same rule.
+        connector.modifiedMillis = 3_700L
+        workingFile.writeText("v4")
+        coordinator.flushAndCloseSession(session, flushToOrigin = true, hasUnsavedChanges = true, baselineOriginModifiedMillis = 3_000L)
+            .getOrThrow()
+        assertEquals("v4", origin.readText())
     }
 
     @Test

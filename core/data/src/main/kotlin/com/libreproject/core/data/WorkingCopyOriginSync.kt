@@ -8,6 +8,7 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.KeptCopyKind
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinates origin timestamp conflict detection, durable atomic conflict-copy preservation,
@@ -20,10 +21,34 @@ internal class WorkingCopyOriginSync(
 ) {
     private val versions = DocumentVersionFiles(originConnector)
 
+    /** Session id to the SHA-256 of what this app last wrote to its origin. */
+    private val lastWritten = ConcurrentHashMap<String, String>()
+
     /** Replaces the origin with the working copy as it is on disk; what it held before becomes a version. */
     fun writeOrigin(session: DocumentSession) {
         versions.keepCurrent(session.originUri)
-        originConnector.writeFromWorkingFile(File(session.workingFilePath), session.originUri).getOrThrow()
+        val workingFile = File(session.workingFilePath)
+        originConnector.writeFromWorkingFile(workingFile, session.originUri).getOrThrow()
+        lastWritten[session.sessionId.value] = LocalFileState.of(workingFile).contentHash
+    }
+
+    fun forgetSession(session: DocumentSession) {
+        lastWritten.remove(session.sessionId.value)
+    }
+
+    /**
+     * Whether the origin still holds what this app last wrote. A provider that uploads in the background
+     * may stamp the file again after the write, which alone is no change by someone else. Whatever cannot
+     * be told counts as changed.
+     */
+    private fun holdsOurLastWrite(session: DocumentSession): Boolean {
+        val written = lastWritten[session.sessionId.value] ?: return false
+        val copy = File(File(session.workingFilePath).parentFile, ORIGIN_CHECK_PREFIX + System.nanoTime())
+        return try {
+            originConnector.copyToWorkingFile(session.originUri, copy).isSuccess && LocalFileState.of(copy).contentHash == written
+        } finally {
+            copy.delete()
+        }
     }
 
     /** The document is encrypted from now on: no readable version of it may stay behind. */
@@ -31,15 +56,15 @@ internal class WorkingCopyOriginSync(
 
     /**
      * Writes the working copy, as it is on disk, to the origin unless the origin changed after
-     * [baselineOriginModifiedMillis]; then the working copy is preserved atomically as a conflict
-     * copy instead and the external changes stay untouched.
+     * [baselineOriginModifiedMillis] to something this app did not write; then the working copy is
+     * preserved atomically as a conflict copy instead and the external changes stay untouched.
      */
     suspend fun writeOriginUnlessChangedExternally(
         session: DocumentSession,
         baselineOriginModifiedMillis: Long,
     ): SaveOriginOutcome {
         val currentMeta = originConnector.resolveMetadata(session.originUri).getOrNull()
-        if (currentMeta != null && currentMeta.isModifiedSince(baselineOriginModifiedMillis)) {
+        if (currentMeta != null && currentMeta.isModifiedSince(baselineOriginModifiedMillis) && !holdsOurLastWrite(session)) {
             val now = System.currentTimeMillis()
             val conflictFile = File(
                 KeptCopyFiles.directory(originConnector),
@@ -94,10 +119,15 @@ internal class WorkingCopyOriginSync(
     }
 
     suspend fun acceptOriginBaseline(session: DocumentSession, originModifiedMillis: Long) {
+        forgetSession(session)
         sessionJournalDao.updateOriginBaseline(session.sessionId.value, originModifiedMillis)
     }
 
     /** `0L` when unknown, which disables timestamp conflict detection rather than raising false conflicts. */
     fun currentOriginModifiedMillis(uri: DocumentUri): Long =
         originConnector.resolveMetadata(uri).getOrNull()?.lastModifiedMillis ?: 0L
+
+    private companion object {
+        const val ORIGIN_CHECK_PREFIX = ".origin_check_"
+    }
 }
