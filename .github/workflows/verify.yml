@@ -1,0 +1,50 @@
+name: 검증
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  # GitHub의 Actions 화면에서 직접 실행할 때
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 검증 중에 새로 푸시하면 앞의 실행은 멈추고 최신 커밋만 검증한다.
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # 이 이미지에는 Android SDK 36과 libs.versions.toml에 적힌 NDK가 들어 있다.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      # LibreOffice 엔진 바이너리는 저장소에 없으며 이 검증에는 필요 없다.
+      - name: 모듈 경계, 단위 테스트, Hilt, 네이티브 빌드
+        run: >
+          ./gradlew
+          verifyModuleDependencies
+          :core:model:test
+          testDebugUnitTest
+          :app:hiltJavaCompileDebug
+          :core:lok-engine:externalNativeBuildDebug
+          --parallel --continue --console=plain
+
+      - name: 실패한 테스트 보고서 보관
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: "**/build/reports/tests/"
+          if-no-files-found: ignore
+          retention-days: 7
