@@ -60,12 +60,12 @@
 | 영역 | 채택 기술 | 선정 이유 |
 | :--- | :--- | :--- |
 | **언어 및 빌드** | Kotlin 2.1+, C++20 (NDK r27+), AGP 8.7+, Gradle Convention Plugins | 최신 K2 컴파일러 성능 확보 및 Android 15+ **16KB 메모리 페이지 정렬(`-Wl,-z,max-page-size=16384`)** 필수 정책 대응 |
-| **UI 및 적응형 레이아웃** | Jetpack Compose, Material 3 Adaptive (`window-size-class`, `adaptive-layout`, `adaptive-navigation`) | 스마트폰·폴더블(힌지 인식)·태블릿·크롬북 레이아웃을 단일 선언형 코드베이스로 대응 |
+| **UI 및 적응형 레이아웃** | Jetpack Compose, Material 3 (`window-size-class`) | 스마트폰·폴더블(힌지 인식)·태블릿·크롬북 레이아웃을 단일 선언형 코드베이스로 대응 |
 | **문서 렌더링 엔진** | `LibreOfficeKit` JNI + 순수 Compose Draw-Phase `Canvas` + 불변 네이티브 힙 `ARGB_8888` `ImageBitmap` 타일 | 네이티브 C++ 조판 결과를 JVM 힙 밖 네이티브 메모리에 직접 기록하고, Compose `Canvas` draw 단계에서 100% 클리핑 격리 상태로 60~120fps 무깜빡임·동일 프레임 합성 |
 | **비동기 및 동시성** | Kotlin Coroutines & Flow + 단일 스레드 `LokCommandDispatcher` | LibreOffice 코어의 `SolarMutex` 스레드 안전성 보장 및 메인 스레드 ANR 원천 차단 |
 | **DI (의존성 주입)** | Dagger Hilt | 컴파일 타임 그래프 검증, `ActivityRetainedComponent` 및 `WorkManager` 통합 표준화 |
 | **로컬 저장소 및 백그라운드** | Room (세션 저널·최근 문서·템플릿 인덱스), Proto DataStore (앱/에디터 설정), WorkManager (원격 동기화·대용량 내보내기) | 타입 안전성 보장 및 OS 백그라운드 실행 제약 준수 |
-| **시스템 통합** | SAF (`DocumentFile`/`ContentResolver`), AndroidX `PrintHelper`/`PrintDocumentAdapter`, `DisplayManager` | 안드로이드 표준 파일 권한, 시스템 인쇄 스풀러, 외부 디스플레이 출력 완벽 호환 |
+| **시스템 통합** | SAF (`DocumentsContract`/`ContentResolver`), AndroidX `PrintHelper`/`PrintDocumentAdapter`, `DisplayManager` | 안드로이드 표준 파일 권한, 시스템 인쇄 스풀러, 외부 디스플레이 출력 완벽 호환 |
 
 ### 3.2 핵심 아키텍처 의사결정 기록 (ADR)
 

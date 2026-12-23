@@ -31,7 +31,9 @@
     - 원본 저장이 오래 멈춘 경우의 오류 이유는 영어로 나옴.
   - **검증**: 전체 명령(네이티브 빌드, 측정 모듈 컴파일 포함) 성공, **92개 스위트 · 726건 / 실패 0**(+35건). 화면 모양과 조작감은 추정.
   - **남은 작업**: 없음. TalkBack 문단 탐색만 보류 상태임(번들 엔진에서 되는지 확인되지 않음).
-  - **따로 정할 것**: 선언만 하고 쓰지 않는 의존성 6개를 지울지.
+  - **쓰지 않는 의존성 6개 삭제**: `navigation-compose`, `window`, `documentfile`, `material3 adaptive` 3개(`adaptive`, `adaptive-layout`, `adaptive-navigation`).
+    - `navigation`과 `window`는 다른 라이브러리가 필요로 해서 앱에 계속 들어가며, 버전은 그 라이브러리가 요구하는 값으로 낮아짐(`navigation` 2.9.0 → 2.5.1, `window` 1.4.0 → 1.0.0). 폴더블 힌지 인식 같은 기능을 만들 때는 `window`를 다시 선언할 것.
+    - 전체 테스트와 릴리스 축소 빌드(`:app:minifyReleaseWithR8`)가 통과함.
 
 - **[E12·E13 완료] 2026-12-23 — 고도화 E 항목 전체 완료, Writer 길게 누르기 앱 종료 결함 수정 (Windows PC)**
   - **길게 누르기 앱 종료 결함 수정**: Writer에서 필드(페이지 번호·날짜)나 각주를 누른 뒤 본문을 길게 누르면 엔진이 번들에 없는 대화상자를 열려다 앱이 종료될 수 있었음(원본 코드로 확인, 실행은 안 함). 이제 길게 누르면 커서만 옮긴 뒤(`setTextSelection`의 RESET) `.uno:SelectWord`로 단어를 고름.
@@ -1084,7 +1086,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 | D9 ✅ | 중간 | **(완료 2026-12-22)** Writer·Calc·Impress 인스펙터 덱의 같은 매개변수 16개, 댓글 분기 3벌 | `InspectorCommonState`/`InspectorCommonActions` 약 -100줄 | R13 | 묶음은 `remember`로 한 번만 생성 |
 | D10 ✅ | 중간 | **(완료 2026-12-22)** `AlertDialog` 17곳의 틀, Base 표 3벌 | `designsystem`의 `LibreFormDialog`(세로 스크롤 기본), `OdbGrid` | R13 대화상자 잘림·많은 행 그리기 | 암호·충돌 창은 유지. 스크롤 본문 안에 높이 제한 없는 `LazyColumn` 금지 |
 | D11 ✅ | 낮음 | **(완료 2026-12-23)** `SafeOriginWriter`의 원자적 쓰기, `parseXml`·열 이름 변환, 색 파싱 4곳 | `AtomicFiles`, `XmlText`, `columnIndexToLabel`, `HexColor` | 해당 파일을 고칠 때 | 빈 원본 거부 유지. 서명 정규화 이스케이프와 "색 없음"(-1) 처리는 제외 |
-| D12 ✅ | 낮음 | **(완료 2026-12-23, 의존성 6개는 따로 정함)** 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, ~~`onUpdateLaser`와 `laserPoint` 연쇄~~(2026-12-22 삭제), `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, ~~`observeRecentDocuments`·`togglePinRecent`~~(2026-12-22 삭제) | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13에서 연결함(2026-12-22) |
+| D12 ✅ | 낮음 | **(완료 2026-12-23, 의존성 6개도 삭제함)** 미사용 문자열 **80개**(suite-editors 41, editor-shell 32, base-studio 7), 미사용 매개변수 9개, ~~`onUpdateLaser`와 `laserPoint` 연쇄~~(2026-12-22 삭제), `DeleteDrawLayer`, `readFilteredStream`, `FIND_ALL`, ~~`observeRecentDocuments`·`togglePinRecent`~~(2026-12-22 삭제) | 삭제 | 기능 아이디어 채택을 정한 뒤 | `ImpressCompactSlidePillBar`의 콜백 4개는 R13에서 연결함(2026-12-22) |
 
 #### 파일 분리
 
@@ -1196,7 +1198,7 @@ R14 보강 중에 나온 결함이다. 코드와 LibreOffice 원본을 두 번 �
 
 - ~~Calc 셀을 한 번 눌렀을 때 키보드를 계속 띄울지~~ → 2026-12-23 결정: **첫 탭은 선택만 함**. 완료함.
 - ~~발표 중 홈으로 나갔을 때 외부 화면을 유지할지~~ → 2026-12-23 결정: **지금처럼 유지함**.
-- 선언만 하고 쓰지 않는 의존성 6개를 지울지.
+- ~~선언만 하고 쓰지 않는 의존성 6개를 지울지~~ → 2026-12-23 결정: **삭제함**.
 - ~~GitHub Actions로 main push마다 자동 검증을 돌릴지(E1)~~ → 2026-12-23 결정: **사용함**. E1로 추가함.
 - ~~매크로 화면을 어떻게 할지~~ → 2026-12-22 결정: **메뉴에서 제거(B안)**. R10-19로 완료함.
 - ~~성능 측정용 `androidx.benchmark`·`profileinstaller` 의존성을 추가할지(E5)~~ → 2026-12-23 결정: **추가함**. E5로 완료함.
