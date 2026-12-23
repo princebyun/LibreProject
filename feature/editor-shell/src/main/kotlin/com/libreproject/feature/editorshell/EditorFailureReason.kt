@@ -3,6 +3,7 @@ package com.libreproject.feature.editorshell
 import androidx.annotation.StringRes
 import com.libreproject.core.data.OriginNotWritableException
 import com.libreproject.core.data.OriginRestoreFailedException
+import com.libreproject.core.data.UnusableWorkingCopyException
 import java.io.FileNotFoundException
 
 /** The error to show for [failure]: with its reason in the user's words where there is one. */
@@ -15,7 +16,8 @@ internal fun errorFor(@StringRes messageRes: Int, failure: Throwable): EditorSid
         else -> null
     }
     // The app's own checks speak to developers; what the system reports may help the user.
-    val isInternal = failure is IllegalStateException || failure is IllegalArgumentException
+    val isInternal = failure is IllegalStateException || failure is IllegalArgumentException ||
+        failure is UnsupportedOperationException || failure is UnusableWorkingCopyException
     return EditorSideEffect.ShowError(
         messageRes = messageRes,
         detail = failure.message.takeIf { reasonRes == null && !isInternal },

@@ -133,7 +133,10 @@ class EditorViewModel @Inject constructor(
             return
         }
         when (intent) {
-            is EditorIntent.Canvas -> canvas.handle(intent)
+            is EditorIntent.Canvas -> {
+                canvas.handle(intent)
+                persistence.onUnrecordedInput()
+            }
             is EditorIntent.Writer -> writer.handle(intent)
             is EditorIntent.Calc -> calc.handle(intent)
             is EditorIntent.Presentation -> presentation.handle(intent)
@@ -188,7 +191,10 @@ class EditorViewModel @Inject constructor(
             EditorIntent.ExitInPlaceOle -> exitActiveOleObject()
             EditorIntent.ToggleObjectRotateMode -> toggleObjectRotateMode()
             is EditorIntent.HandleDesktopShortcut -> handleDesktopShortcut(intent.command)
-            is EditorIntent.DispatchJsDialogEvent -> dispatchJsDialogEvent(intent)
+            is EditorIntent.DispatchJsDialogEvent -> {
+                dispatchJsDialogEvent(intent)
+                persistence.onUnrecordedInput()
+            }
             is EditorIntent.DismissJsDialog -> dismissJsDialog(intent.dialogId)
             EditorIntent.RequestNavigateBack -> handleBackPriorityChain()
         }

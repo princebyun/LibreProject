@@ -44,7 +44,45 @@ class SheetTabColorReaderTest {
     }
 
     @Test
-    fun xlsx_takesTheColorWithoutItsAlphaAndSkipsThemeColors() {
+    fun ods_withoutColors_isNotReadToTheEnd() {
+        val sheets = """<c xmlns:s="s" xmlns:t="t"><s:style s:name="ta1"/><t:table t:name="A" t:style-name="ta1"/><broken"""
+        assertEquals(emptyMap<String, String>(), SheetTabColorReader.read(archive("large.ods", "content.xml" to sheets)))
+    }
+
+    @Test
+    fun xlsx_worksOutThemeColorsAsExcelDoes() {
+        fun sheet(attributes: String) = """<worksheet><sheetPr><tabColor $attributes/></sheetPr><sheetData/></worksheet>"""
+        val colors = listOf("1F497D", "EEECE1", "4F81BD", "C0504D", "9BBB59", "8064A2", "4BACC6", "F79646")
+        val names = listOf("dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6")
+        val theme = """<a:theme xmlns:a="a"><a:clrScheme><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>""" +
+            """<a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>""" +
+            names.zip(colors).joinToString("") { (name, color) -> """<a:$name><a:srgbClr val="$color"/></a:$name>""" } +
+            """<a:hlink><a:srgbClr val="0000FF"/></a:hlink></a:clrScheme></a:theme>"""
+        val tabs = listOf("""theme="0"""", """theme="3"""", """theme="4"""", """theme="4" tint="0.5"""", """theme="1" tint="0.5"""", """theme="0" tint="-0.5"""", """indexed="5"""")
+        val file = archive(
+            "themed.xlsx",
+            "xl/workbook.xml" to "<workbook><sheets>${tabs.indices.joinToString("") { """<sheet name="S$it" id="r$it"/>""" }}</sheets></workbook>",
+            "xl/_rels/workbook.xml.rels" to "<Relationships>" +
+                """<Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>""" +
+                tabs.indices.joinToString("") { """<Relationship Id="r$it" Target="worksheets/sheet$it.xml"/>""" } + "</Relationships>",
+            "xl/theme/theme1.xml" to theme,
+            *tabs.mapIndexed { i, attributes -> "xl/worksheets/sheet$i.xml" to sheet(attributes) }.toTypedArray(),
+        )
+        assertEquals(
+            mapOf(
+                "S0" to "#FFFFFF",
+                "S1" to "#1F497D",
+                "S2" to "#4F81BD",
+                "S3" to "#A7C0DE",
+                "S4" to "#808080",
+                "S5" to "#808080",
+            ),
+            SheetTabColorReader.read(file),
+        )
+    }
+
+    @Test
+    fun xlsx_takesTheColorWithoutItsAlphaAndNeedsTheThemeForThemeColors() {
         val file = archive(
             "book.xlsx",
             "xl/workbook.xml" to """<workbook><sheets><sheet name="Orange" id="r1"/><sheet name="Theme" id="r2"/><sheet name="Plain" id="r3"/><sheet name="Lost" id="r4"/></sheets></workbook>""",

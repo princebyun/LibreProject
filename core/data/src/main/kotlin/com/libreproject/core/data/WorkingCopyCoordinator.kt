@@ -139,7 +139,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 "Password protection requires an OpenDocument format (.$workingExt is not supported)"
             }
             withSessionLock(session.sessionId) {
-                sealingStore.withAppliedPassword(session.sessionId, password) {
+                sealingStore.withAppliedPassword(session, password) {
                     sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                     originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
                 }.also { outcome ->
@@ -279,11 +279,13 @@ class WorkingCopyCoordinator @Inject constructor(
                 readOnly = readOnly || !metadata.isWritable,
             )
             openedSession = opened.getOrNull()
+            var tabColors: Map<String, String>? = null
             if (sealingMaterial != null) {
+                tabColors = SheetTabColorReader.read(workingFile)
                 sealingStore.resealWithMaterial(workingFile, sealingMaterial).getOrThrow()
             }
             val session = opened.getOrThrow()
-            sealingMaterial?.let { sealingStore.rememberMaterial(sessionId, it) }
+            sealingMaterial?.let { sealingStore.rememberMaterial(sessionId, it, tabColors) }
 
             sessionJournalDao.updateState(
                 sessionId = sessionId.value,
@@ -476,13 +478,15 @@ class WorkingCopyCoordinator @Inject constructor(
      * Closes the native session. With [flushToOrigin] the working copy is first written back to the
      * origin; if that fails the session stays open and the failure is returned. With a
      * [baselineOriginModifiedMillis] (> 0) an origin changed since then is not overwritten: the
-     * failure is an [OriginChangedExternallyException] carrying the preserved conflict copy.
+     * failure is an [OriginChangedExternallyException] carrying the preserved conflict copy. Without
+     * [letEngineSave] the working copy goes there as it is, see [writeWorkingCopyToOrigin].
      */
     suspend fun flushAndCloseSession(
         session: DocumentSession,
         flushToOrigin: Boolean,
         hasUnsavedChanges: Boolean = false,
         baselineOriginModifiedMillis: Long = 0L,
+        letEngineSave: Boolean = true,
     ): Result<Unit> = withContext(ioDispatcher) {
         val mutex = sessionMutexes.computeIfAbsent(session.sessionId.value) { Mutex() }
         var closed = false
@@ -491,7 +495,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 suspendRunCatching {
                     val flushed = flushToOrigin && !session.isReadOnly
                     if (flushed) {
-                        sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                        if (letEngineSave) sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                         if (baselineOriginModifiedMillis > 0L) {
                             val outcome = originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
                             if (outcome is SaveOriginOutcome.ConflictPreserved) throw OriginChangedExternallyException(outcome)
@@ -621,9 +625,13 @@ class WorkingCopyCoordinator @Inject constructor(
         }
 
     /** The tab color (`#RRGGBB`) of each sheet of the working copy that has one; `null` when unknown. */
-    suspend fun readSheetTabColors(workingFilePath: String): Map<String, String>? =
+    suspend fun readSheetTabColors(session: DocumentSession): Map<String, String>? =
         withContext(ioDispatcher) {
-            SheetTabColorReader.read(File(workingFilePath))
+            if (sealingStore.isPasswordSealed(session.sessionId)) {
+                sealingStore.sheetTabColors(session.sessionId)
+            } else {
+                SheetTabColorReader.read(File(session.workingFilePath))
+            }
         }
 
     companion object {

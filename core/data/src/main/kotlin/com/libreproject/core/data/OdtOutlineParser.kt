@@ -1,9 +1,7 @@
 package com.libreproject.core.data
 
-import com.libreproject.core.common.BoundedInputStream
 import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.XmlText.byLocalName
-import com.libreproject.core.common.ZipReadLimits
 import com.libreproject.core.model.DocumentHeading
 import org.xml.sax.Attributes
 import java.io.File
@@ -20,10 +18,8 @@ import java.util.zip.ZipFile
 internal object OdtOutlineParser {
 
     fun read(file: File): List<DocumentHeading> = ZipFile(file).use { zip ->
-        val content = zip.getEntry(CONTENT) ?: throw IOException("The document has no $CONTENT")
         val collector = HeadingCollector()
-        BoundedInputStream(zip.getInputStream(content), ZipReadLimits.PACKAGE_LIMITS.maxEntryBytes, CONTENT)
-            .use { XmlText.parseEvents(it, collector) }
+        if (!zip.parsePart(CONTENT, collector)) throw IOException("The document has no $CONTENT")
         reachableHeadings(collector.headings)
     }
 

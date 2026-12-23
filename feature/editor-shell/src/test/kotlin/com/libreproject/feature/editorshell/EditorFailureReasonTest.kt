@@ -2,6 +2,7 @@ package com.libreproject.feature.editorshell
 
 import com.libreproject.core.data.OriginNotWritableException
 import com.libreproject.core.data.OriginRestoreFailedException
+import com.libreproject.core.data.UnusableWorkingCopyException
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.FileNotFoundException
@@ -29,5 +30,7 @@ class EditorFailureReasonTest {
         assertEquals(EditorSideEffect.ShowError(message, "connection reset"), errorFor(message, IOException("connection reset")))
         assertEquals(EditorSideEffect.ShowError(message), errorFor(message, IllegalStateException("Session not found")))
         assertEquals(EditorSideEffect.ShowError(message), errorFor(message, IllegalArgumentException("must not be empty")))
+        assertEquals(EditorSideEffect.ShowError(message), errorFor(message, UnsupportedOperationException("needs the full engine")))
+        assertEquals(EditorSideEffect.ShowError(message), errorFor(message, UnusableWorkingCopyException("missing: /data/a.odt")))
     }
 }

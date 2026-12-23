@@ -69,7 +69,7 @@ internal class EditorHost(
     }
 
     fun reportEngineError(failure: Throwable) {
-        emitError(R.string.editor_error_engine, failure.message)
+        emitError(R.string.editor_error_engine, failure)
     }
 
     fun emitError(@StringRes messageRes: Int, detail: String? = null) {

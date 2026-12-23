@@ -30,6 +30,7 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SlideViewMode
 import com.libreproject.core.model.UnoCommand
+import kotlinx.coroutines.delay
 
 /** The document canvas with its context menu, wired to the editor's intents. */
 @Composable
@@ -62,9 +63,7 @@ internal fun EditorCanvasHost(
         session.family.name,
     )
     val canvasA11yState = if (session.family == DocumentFamily.CALC) {
-        val cellText = remember(uiState.calcState.engineFormulaText) {
-            spokenCellText(uiState.calcState.engineFormulaText)
-        } ?: stringResource(R.string.editor_canvas_a11y_empty_cell)
+        val cellText = spokenCellText(settledCellText(session, uiState)) ?: stringResource(R.string.editor_canvas_a11y_empty_cell)
         stringResource(
             R.string.editor_canvas_a11y_state_calc,
             currentPartName,
@@ -292,3 +291,25 @@ private fun CanvasContextMenu(
         }
     }
 }
+
+/**
+ * What the current cell held before the edit going on: the engine reports the text with every letter
+ * typed, and a screen reader would say all of it each time.
+ */
+@Composable
+private fun settledCellText(session: DocumentSession, uiState: EditorUiState): String {
+    val calc = uiState.calcState
+    var settled by remember(session.sessionId, session.currentPartIndex, calc.activeAddressLabel) {
+        mutableStateOf(calc.engineFormulaText)
+    }
+    val isEditing = uiState.selectionOverlay.isCaretVisible
+    LaunchedEffect(calc.engineFormulaText, calc.activeAddressLabel, isEditing) {
+        if (isEditing) return@LaunchedEffect
+        // The text of the first letter may come before the text cursor, and that of a new cell after its address.
+        delay(CELL_TEXT_SETTLE_MILLIS)
+        settled = calc.engineFormulaText
+    }
+    return settled
+}
+
+private const val CELL_TEXT_SETTLE_MILLIS = 300L

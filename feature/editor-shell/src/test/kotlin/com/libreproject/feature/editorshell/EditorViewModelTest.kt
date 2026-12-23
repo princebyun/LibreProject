@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import app.cash.turbine.test
+import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.data.DocumentOriginConnector
@@ -83,6 +84,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EditorViewModelTest {
@@ -1109,7 +1111,7 @@ class EditorViewModelTest {
         assertTrue(fakeLok.touchLog.any { it == "SELECT_GRAPHIC:END:2400,1200" })
 
         // 2. Draw Layers add (4 args), toggle visibility on active LayerTabBar tab (4 args),
-        //    switch active layer (WhatLayer), guard non-tab visibility, block unbundled DeleteLayer dialog
+        //    switch active layer (WhatLayer), guard non-tab visibility
         viewModel.onIntent(EditorIntent.AddDrawLayer("Annotations"))
         runCurrent()
         val addedLayer = viewModel.uiState.value.impressDrawState.layers.last()
@@ -2395,18 +2397,246 @@ class EditorViewModelTest {
         }
     }
 
+    private fun writeOdt(file: File, text: String) = ZipOutputStream(file.outputStream()).use { zip ->
+        for ((name, content) in listOf(
+            "mimetype" to "application/vnd.oasis.opendocument.text",
+            "content.xml" to "<office:document-content><text:p>$text</text:p></office:document-content>",
+        )) {
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(content.toByteArray())
+            zip.closeEntry()
+        }
+    }
+
+    private suspend fun signatureIn(file: File) =
+        DocumentSecurityInspector(testDispatcher).inspectSecurity(file.absolutePath).signatureState
+
+    @Test
+    fun editTheEngineDoesNotReport_isFoundInItsUndoList() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("moved.odt").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "undo list $undoActions") } }
+        val viewModel = newEditor(docFile, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        fun badge() = viewModel.uiState.value.syncStatus
+        fun content() = ZipFile(docFile).use { zip -> zip.getInputStream(zip.getEntry("content.xml")).reader().readText() }
+        fakeLok.undoActions = 1
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        runCurrent()
+        assertEquals(SyncBadgeState.SAVED, badge())
+
+        // A click that changes nothing leaves the document saved.
+        viewModel.onIntent(EditorIntent.SendDocumentTap(Twip(10), Twip(10)))
+        advanceTimeBy(501)
+        runCurrent()
+        assertEquals(SyncBadgeState.SAVED, badge())
+
+        // A picture dragged with the mouse: shown as modified, and saved with the next checkpoint.
+        val saves = fakeLok.saveWorkingCopyCount
+        for (action in listOf(LokEngineGateway.TouchAction.DOWN, LokEngineGateway.TouchAction.UP)) {
+            viewModel.onIntent(EditorIntent.SendDocumentMouse(action, Twip(10), Twip(10), 1, 0))
+        }
+        fakeLok.undoActions = 2
+        advanceTimeBy(501)
+        runCurrent()
+        assertEquals(SyncBadgeState.MODIFIED_LOCAL, badge())
+        advanceTimeBy(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 1)
+        runCurrent()
+        assertEquals(saves + 1, fakeLok.saveWorkingCopyCount)
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        runCurrent()
+
+        // Back right after one more, before anything had time to notice it.
+        fakeLok.undoActions = 3
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        advanceUntilIdle()
+        assertEquals(EditorUiState.LoadingPhase.Closed, viewModel.uiState.value.loadingPhase)
+        assertTrue(content(), "undo list 3" in content())
+    }
+
+    @Test
+    fun signedDocument_neverLeavesOutAnEditToKeepItsSignature() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("signed_moved.odt").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "undo list $undoActions") } }
+        val viewModel = newEditor(docFile, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        fun content() = ZipFile(docFile).use { zip -> zip.getInputStream(zip.getEntry("content.xml")).reader().readText() }
+
+        viewModel.sideEffects.test {
+            // Typed while the file is being signed: not in the signed file, so not saved either.
+            fakeLok.saveGate = CompletableDeferred()
+            viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+            runCurrent()
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            fakeLok.saveGate!!.complete(Unit)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSignedToast, awaitItem())
+            assertEquals(EditorSideEffect.ShowSignatureLossNotice, awaitItem())
+            assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+            val saves = fakeLok.saveWorkingCopyCount
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertEquals(saves + 1, fakeLok.saveWorkingCopyCount)
+            assertEquals(SignatureState.NONE, signatureIn(docFile))
+
+            // An edit the engine did not report, right before saving.
+            viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSignedToast, awaitItem())
+            fakeLok.undoActions = 5
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSignatureLossNotice, awaitItem())
+            assertEquals(EditorSideEffect.ShowSavedToast, awaitItem())
+            assertTrue(content(), "undo list 5" in content())
+            assertEquals(SignatureState.NONE, viewModel.uiState.value.securityState.signatureState)
+
+            // The checkpoint of an edit ends the signature as well.
+            viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowSignedToast, awaitItem())
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            assertEquals(EditorSideEffect.ShowSignatureLossNotice, awaitItem())
+            viewModel.onIntent(EditorIntent.OnAppBackgrounded)
+            runCurrent()
+            assertEquals(SignatureState.NONE, viewModel.uiState.value.securityState.signatureState)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun signedDocument_keepsItsSignatureWhenBackWritesIt() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("signed_back.odt").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "saved by the engine") } }
+        var isOriginBroken = true
+        val coordinator = createCoordinator(docFile, fakeLok, onOriginWritten = { if (isOriginBroken) throw java.io.IOException("offline") })
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+        runCurrent()
+        assertEquals("the origin lacks the signature", SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+
+        isOriginBroken = false
+        writeOdt(docFile, "v1")
+        val saves = fakeLok.saveWorkingCopyCount
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        advanceUntilIdle()
+        assertEquals(EditorUiState.LoadingPhase.Closed, viewModel.uiState.value.loadingPhase)
+        assertEquals(saves, fakeLok.saveWorkingCopyCount)
+        assertEquals(SignatureState.UNTRUSTED_CERT, signatureIn(docFile))
+    }
+
+    @Test
+    fun failedPasswordOnASignedDocument_doesNotReachTheOriginWithTheNextSave() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("signed_password.odt").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "saved by the engine") } }
+        fakeLok.onSaveCopy = { writeOdt(it, "saved by the engine") }
+        var isOriginBroken = false
+        val coordinator = createCoordinator(docFile, fakeLok, onOriginWritten = { if (isOriginBroken) throw java.io.IOException("offline") })
+        val viewModel = newEditor(coordinator, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+        runCurrent()
+        isOriginBroken = true
+        viewModel.onIntent(EditorIntent.SaveEncryptedCopy("secret-123"))
+        advanceUntilIdle()
+        isOriginBroken = false
+
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        advanceUntilIdle()
+        val inFile = DocumentSecurityInspector(testDispatcher).inspectSecurity(docFile.absolutePath)
+        assertFalse(inFile.isPasswordEncrypted)
+        assertFalse(viewModel.uiState.value.securityState.isPasswordEncrypted)
+        assertEquals(SignatureState.UNTRUSTED_CERT, inFile.signatureState)
+        assertEquals(SignatureState.UNTRUSTED_CERT, viewModel.uiState.value.securityState.signatureState)
+    }
+
+    @Test
+    fun failedSigning_leavesTheSignedOriginAlone() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("signed_twice.odt").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "saved by the engine") } }
+        val viewModel = newEditor(docFile, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+        runCurrent()
+        assertEquals(SignatureState.UNTRUSTED_CERT, signatureIn(docFile))
+
+        // The engine writes something that cannot be signed.
+        fakeLok.onSaveWorkingCopy = { File(it).writeText("no archive") }
+        viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+        runCurrent()
+        assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        advanceUntilIdle()
+        assertEquals(EditorUiState.LoadingPhase.Closed, viewModel.uiState.value.loadingPhase)
+        assertEquals(SignatureState.UNTRUSTED_CERT, signatureIn(docFile))
+    }
+
+    @Test
+    fun signingWhileTypingInAShape_leavesTheShapeFirst() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("signed_slide.odp").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.IMPRESS)
+        fakeLok.onSaveWorkingCopy = { writeOdt(File(it), "undo list ${fakeLok.undoActions}") }
+        val viewModel = newEditor(docFile, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        val sessionId = viewModel.uiState.value.session!!.sessionId
+        suspend fun report(overlay: SelectionOverlayState) =
+            fakeLok.eventsFlow.emit(LokCallbackEvent.SelectionChanged(sessionId, ViewId(0), overlay))
+        report(SelectionOverlayState(caretRect = TwipRect(Twip(1000), Twip(1900), Twip(1), Twip(280)), isCaretVisible = true))
+        runCurrent()
+        // The engine lists what was typed once the shape is left.
+        fakeLok.onKeyEvent = { keyCode ->
+            assertEquals(LokVclKeyCodes.KEY_ESCAPE, keyCode)
+            fakeLok.undoActions = 1
+            report(SelectionOverlayState())
+        }
+
+        viewModel.onIntent(EditorIntent.SignDocumentWithX509("Director Park"))
+        runCurrent()
+        viewModel.onIntent(EditorIntent.SendDocumentTap(Twip(10), Twip(10)))
+        advanceTimeBy(501)
+        runCurrent()
+        assertEquals(SyncBadgeState.SAVED, viewModel.uiState.value.syncStatus)
+        assertEquals(SignatureState.UNTRUSTED_CERT, viewModel.uiState.value.securityState.signatureState)
+        assertEquals(SignatureState.UNTRUSTED_CERT, signatureIn(docFile))
+    }
+
+    @Test
+    fun secondBackAfterAConflict_leavesThoughTheEngineWroteNewEdits() = runTest(testDispatcher) {
+        val docFile = tempFolder.newFile("conflict_back.odt").also { writeOdt(it, "v1") }
+        val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "undo list $undoActions") } }
+        var originMillis = 100L
+        val viewModel = newEditor(createCoordinator(docFile, fakeLok) { originMillis }, fakeLok)
+        viewModel.open(docFile)
+        runCurrent()
+        fakeLok.undoActions = 1
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        viewModel.onIntent(EditorIntent.OnAppBackgrounded)
+        runCurrent()
+        fakeLok.undoActions = 2
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        writeOdt(docFile, "by someone else")
+        originMillis = 9_000L
+
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertEquals(SyncBadgeState.CONFLICT, viewModel.uiState.value.syncStatus)
+        val saves = fakeLok.saveWorkingCopyCount
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertEquals(EditorUiState.LoadingPhase.Closed, viewModel.uiState.value.loadingPhase)
+        assertTrue("$saves saves before", fakeLok.saveWorkingCopyCount <= saves + 1)
+    }
+
     @Test
     fun signedDocument_keepsItsSignatureUntilAnEditIsSaved() = runTest(testDispatcher) {
-        fun writeOdt(file: File, text: String) = ZipOutputStream(file.outputStream()).use { zip ->
-            for ((name, content) in listOf(
-                "mimetype" to "application/vnd.oasis.opendocument.text",
-                "content.xml" to "<office:document-content><text:p>$text</text:p></office:document-content>",
-            )) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(content.toByteArray())
-                zip.closeEntry()
-            }
-        }
         val docFile = tempFolder.newFile("signed.odt").also { writeOdt(it, "v1") }
         var originModifiedMillis = 1_000L
         val fakeLok = TestLokGateway().apply { onSaveWorkingCopy = { writeOdt(File(it), "saved by the engine") } }
@@ -2414,7 +2644,7 @@ class EditorViewModelTest {
         viewModel.open(docFile)
         runCurrent()
         fun shownStates() = viewModel.uiState.value.let { listOf(it.securityState.signatureState, it.session?.signatureState) }
-        suspend fun stateInFile() = DocumentSecurityInspector(testDispatcher).inspectSecurity(docFile.absolutePath).signatureState
+        suspend fun stateInFile() = signatureIn(docFile)
         val signed = SignatureState.UNTRUSTED_CERT
 
         viewModel.sideEffects.test {
@@ -2474,6 +2704,10 @@ class EditorViewModelTest {
         fakeLok.onSaveWorkingCopy = { File(it).writeOds(colored("#388e3c")) }
         viewModel.onIntent(EditorIntent.SetCalcSheetTabColor(0, "#388E3C"))
         runCurrent()
+        // The engine reports the change itself, which must not put the checkpoint off.
+        val sessionId = viewModel.uiState.value.session!!.sessionId
+        fakeLok.eventsFlow.emit(LokCallbackEvent.UnoStateChanged(sessionId, ViewId(0), UnoCommand.MODIFIED_STATUS, "true"))
+        runCurrent()
         assertEquals("not before the engine did it", mapOf("Sales" to "#1976D2"), shown())
         advanceTimeBy(1_001)
         runCurrent()
@@ -2491,6 +2725,14 @@ class EditorViewModelTest {
         )
         runCurrent()
         assertEquals(mapOf("Sales" to "#388E3C"), shown())
+
+        // Between the rename and the next checkpoint the tab is found by its new name.
+        viewModel.onIntent(EditorIntent.RenameCalcSheet(0, "Sales 2"))
+        runCurrent()
+        assertEquals("#388E3C", shown()["Sales 2"])
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals("the file still has the old name here", mapOf("Sales" to "#388E3C"), shown())
 
         // A file that cannot tell changes nothing.
         fakeLok.onSaveWorkingCopy = { File(it).writeText("unreadable") }
@@ -3469,6 +3711,9 @@ class EditorViewModelTest {
         var saveWorkingCopyCount: Int = 0
         var closeSessionCount: Int = 0
         var embeddedFormulaOpen: Boolean = false
+
+        /** The length of the engine's undo list. Like the engine, this fake does not report such edits. */
+        var undoActions: Int = 0
         var throwOnNextUno: Boolean = false
         var throwOnNextTouch: Boolean = false
         var onOpenSession: ((SessionId) -> Unit)? = null
@@ -3479,6 +3724,11 @@ class EditorViewModelTest {
         /** When set, the next working-copy saves suspend until it completes (simulates slow native I/O). */
         var saveGate: CompletableDeferred<Unit>? = null
         var onSaveWorkingCopy: ((workingPath: String) -> Unit)? = null
+
+        var onKeyEvent: (suspend (keyCode: Int) -> Unit)? = null
+
+        /** What the engine writes to a file to be sealed; `null` leaves the document as loaded. */
+        var onSaveCopy: ((File) -> Unit)? = null
         var lastExportFormat: String? = null
 
         /** Body of the `.odt` the engine exports; `null` exports something unreadable. */
@@ -3530,6 +3780,8 @@ class EditorViewModelTest {
             )
         }
 
+        override suspend fun getCommandValues(sessionId: SessionId, command: String): Result<String> =
+            if (command == ".uno:Undo") Result.success("$undoActions actions") else super.getCommandValues(sessionId, command)
         override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = Result.success(ViewId(1))
         override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
         override suspend fun closeSession(sessionId: SessionId) {
@@ -3621,7 +3873,9 @@ class EditorViewModelTest {
             imeLog += "${phase.name}:$text"
             engineLog += "IME:${phase.name}"
         }
-        override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) = Unit
+        override suspend fun postKeyEvent(sessionId: SessionId, viewId: ViewId, type: LokEngineGateway.KeyAction, charCode: Int, keyCode: Int) {
+            onKeyEvent?.invoke(keyCode)
+        }
         override suspend fun sendJsDialogAction(
             sessionId: SessionId,
             viewId: ViewId,
@@ -3646,6 +3900,7 @@ class EditorViewModelTest {
             if (targetPath != null && exportFormatFilter == null && workingPath != null) {
                 // An engine copy save into a sealing staging file: the document as loaded.
                 File(workingPath).copyTo(File(targetPath), overwrite = true)
+                onSaveCopy?.invoke(File(targetPath))
             } else if (targetPath != null && exportFormatFilter == "odt" && odtBody != null) {
                 ZipOutputStream(File(targetPath).outputStream()).use { zip ->
                     zip.putNextEntry(ZipEntry("content.xml"))

@@ -57,6 +57,25 @@ class EditSequenceTrackerTest {
     }
 
     @Test
+    fun withdrawnEditLeavesNoTraceButTheEditsAroundIt() {
+        val tracker = EditSequenceTracker().apply { reset(workingCopyAheadOfOrigin = false) }
+        val alone = tracker.recordEdit()
+        tracker.markCheckpointed(alone)
+        tracker.withdrawEdit(alone)
+        assertFalse(tracker.hasUnsavedOriginChanges)
+        assertFalse(tracker.hasUncheckpointedEdits)
+
+        tracker.recordEdit()
+        assertTrue("the next edit is a new one", tracker.hasUncheckpointedEdits)
+
+        val overtaken = tracker.recordEdit()
+        tracker.recordEdit()
+        tracker.markOriginSaved(overtaken)
+        tracker.withdrawEdit(overtaken)
+        assertTrue("typed meanwhile", tracker.hasUncheckpointedEdits)
+    }
+
+    @Test
     fun recoveredSessionStartsAheadOfOriginButCheckpointed() {
         val tracker = EditSequenceTracker().apply { reset(workingCopyAheadOfOrigin = true) }
 

@@ -85,10 +85,23 @@ internal class EditorCalcHandler(
             }
             is EditorIntent.RenameCalcSheet -> {
                 if (intent.newName.isBlank()) return
-                editUno(EngineCommands.renameSheet(intent.partIndex, intent.newName))
+                val oldName = editableSession()?.parts?.getOrNull(intent.partIndex)?.name
+                if (editUno(EngineCommands.renameSheet(intent.partIndex, intent.newName))) {
+                    // Under both names until the file is read again: the tab changes its name in between.
+                    updateCalc { calc ->
+                        val color = calc.sheetTabColors[oldName] ?: return@updateCalc calc
+                        calc.copy(sheetTabColors = calc.sheetTabColors + (intent.newName.trim() to color))
+                    }
+                    checkpointSoon()
+                }
             }
             is EditorIntent.DuplicateCalcSheet -> {
-                editUnoOnPart(intent.partIndex, EngineCommands.duplicateSheet(intent.partIndex))
+                // The copy has the color of its sheet.
+                if (editUnoOnPart(intent.partIndex, EngineCommands.duplicateSheet(intent.partIndex)) &&
+                    uiState.value.calcState.sheetTabColors.isNotEmpty()
+                ) {
+                    checkpointSoon()
+                }
             }
             is EditorIntent.MoveCalcSheet -> {
                 if (intent.fromIndex == intent.toIndex) return

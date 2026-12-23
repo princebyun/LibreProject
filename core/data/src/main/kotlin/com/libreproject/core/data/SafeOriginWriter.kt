@@ -21,6 +21,9 @@ class OriginRestoreFailedException(writeError: Throwable, val backupPath: String
         writeError,
     )
 
+/** Nothing was written: the working copy is gone or holds nothing. The message is for developers. */
+class UnusableWorkingCopyException(message: String) : IOException(message)
+
 /** Thrown before any byte is written when the origin reports that it cannot be written. */
 class OriginNotWritableException(uriRaw: String) :
     IOException("The original document is read-only and cannot be overwritten: $uriRaw")
@@ -99,7 +102,7 @@ internal object SafeOriginWriter {
         if (source.length() == 0L && backup != null && backup.length() > 0L) {
             // Checked before any byte is written, so there is nothing to restore.
             backup.delete()
-            throw IOException("Refusing to replace a non-empty document with an empty working copy")
+            throw UnusableWorkingCopyException("Refusing to replace a non-empty document with an empty working copy")
         }
         var keepBackup = false
         try {
@@ -131,14 +134,14 @@ internal object SafeOriginWriter {
     fun writeLocalFileAtomically(source: File, target: File) {
         requireValidSource(source)
         if (source.length() == 0L && target.isFile && target.length() > 0L) {
-            throw IOException("Refusing to replace a non-empty document with an empty working copy")
+            throw UnusableWorkingCopyException("Refusing to replace a non-empty document with an empty working copy")
         }
         AtomicFiles.copyFileAtomically(source, target)
     }
 
     private fun requireValidSource(source: File) {
-        if (!source.isFile) throw IOException("Working copy is missing: ${source.absolutePath}")
-        if (!source.canRead()) throw IOException("Working copy is not readable: ${source.absolutePath}")
+        if (!source.isFile) throw UnusableWorkingCopyException("Working copy is missing: ${source.absolutePath}")
+        if (!source.canRead()) throw UnusableWorkingCopyException("Working copy is not readable: ${source.absolutePath}")
     }
 
     private fun createBackup(target: OriginWriteTarget, backupDir: File, displayName: String): File? {

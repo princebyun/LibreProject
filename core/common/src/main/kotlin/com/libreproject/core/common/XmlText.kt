@@ -4,7 +4,6 @@ import org.w3c.dom.Document
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
 import org.xml.sax.ext.DefaultHandler2
-import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -74,34 +73,27 @@ object XmlText {
         return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
     }
 
-    /**
-     * Calls [onElement] for every start tag of [bytes] in order, with its local name and attributes,
-     * without building a document: for parts too large for a DOM. Refuses a DOCTYPE like [parseDocument].
-     */
-    fun forEachElement(bytes: ByteArray, onElement: (localName: String, attributes: Attributes) -> Unit) {
-        if (declaresDoctype(bytes)) throw SAXException("XML with a DOCTYPE declaration is not accepted")
-        val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
-        factory.newSAXParser().parse(
-            ByteArrayInputStream(bytes),
-            object : DefaultHandler() {
-                override fun startElement(uri: String?, localName: String, qName: String?, attributes: Attributes) =
-                    onElement(localName, attributes)
-            },
-        )
-    }
-
     /** SAX callbacks for [parseEvents], comments included; refuses a DOCTYPE like [parseDocument]. */
     abstract class EventHandler : DefaultHandler2() {
         final override fun startDTD(name: String?, publicId: String?, systemId: String?): Nothing =
             throw SAXException("XML with a DOCTYPE declaration is not accepted")
+
+        /** Ends the reading: the rest of the document does not matter. */
+        protected fun stop(): Nothing = throw StoppedReading()
     }
+
+    private class StoppedReading : SAXException()
 
     /** Streams [input] through [handler] without holding the document in memory. */
     fun parseEvents(input: InputStream, handler: EventHandler) {
         val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
         val parser = factory.newSAXParser()
         parser.setProperty("http://xml.org/sax/properties/lexical-handler", handler)
-        parser.parse(input, handler)
+        try {
+            parser.parse(input, handler)
+        } catch (_: StoppedReading) {
+            // The handler has what it needs.
+        }
     }
 
     /** The attribute with [localName] in whatever namespace, or `null`. */

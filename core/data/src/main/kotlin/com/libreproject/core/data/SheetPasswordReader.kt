@@ -1,10 +1,8 @@
 package com.libreproject.core.data
 
-import com.libreproject.core.common.BoundedZipReader
-import com.libreproject.core.common.XmlText
 import com.libreproject.core.common.XmlText.byLocalName
-import com.libreproject.core.common.ZipReadLimits
 import java.io.File
+import java.util.zip.ZipFile
 
 /**
  * Tells which sheets of a spreadsheet file are protected with a password. The engine only reports
@@ -15,34 +13,35 @@ internal object SheetPasswordReader {
     /** Sheet name to whether it has a password; `null` when the file cannot tell. */
     fun read(file: File): Map<String, Boolean>? = runCatching {
         when (file.extension.lowercase()) {
-            "ods", "ots" -> readOds(file)
-            in XlsxSheets.EXTENSIONS -> readXlsx(file)
+            "ods", "ots" -> ZipFile(file).use(::readOds)
+            in XlsxSheets.EXTENSIONS -> ZipFile(file).use(::readXlsx)
             else -> null
         }
     }.getOrNull()
 
-    private fun readOds(file: File): Map<String, Boolean>? {
-        val entries = BoundedZipReader.readFilteredEntries(file, ZipReadLimits.METADATA_LIMITS) { it == "content.xml" }
-        val content = entries["content.xml"] ?: return null
+    private fun readOds(zip: ZipFile): Map<String, Boolean>? {
         val sheets = LinkedHashMap<String, Boolean>()
-        XmlText.forEachElement(content) { element, attributes ->
+        zip.forEachElementOf("content.xml") { element, attributes ->
             val name = if (element == "table") attributes.byLocalName("name") else null
             if (name != null) sheets[name] = !attributes.byLocalName("protection-key").isNullOrEmpty()
+            true
         }
         return sheets.takeIf { it.isNotEmpty() }
     }
 
-    private fun readXlsx(file: File): Map<String, Boolean>? =
-        XlsxSheets.read(file)?.mapValues { (_, sheetXml) -> hasXlsxPassword(sheetXml ?: return null) }
+    private fun readXlsx(zip: ZipFile): Map<String, Boolean>? =
+        XlsxSheets.read(zip)?.sheets?.mapValues { (_, path) -> hasXlsxPassword(zip, path ?: return null) ?: return null }
 
-    private fun hasXlsxPassword(sheetXml: ByteArray): Boolean {
+    /** `null` when the file lacks the sheet. */
+    private fun hasXlsxPassword(zip: ZipFile, path: String): Boolean? {
         var found = false
-        XmlText.forEachElement(sheetXml) { element, attributes ->
+        val hasSheet = zip.forEachElementOf(path) { element, attributes ->
             if (element == "sheetProtection") {
                 found = PASSWORD_ATTRIBUTES.any { !attributes.byLocalName(it).isNullOrEmpty() }
             }
+            element != "sheetProtection"
         }
-        return found
+        return found.takeIf { hasSheet }
     }
 
     /** The old 16-bit hash and the one Excel writes since 2013. */

@@ -38,6 +38,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class WorkingCopyCoordinatorTest {
 
@@ -978,6 +980,59 @@ class WorkingCopyCoordinatorTest {
         connector.nextWriteStampMillis = 300L
         coordinator.applyPasswordProtectionAndSave(session, "secret-123", 200L).getOrThrow()
         assertTrue("no readable version may outlive the encryption", versions.list(uri).isEmpty())
+    }
+
+    @Test
+    fun sheetTabColors_ofADocumentWithAPassword_areTheOnesSealedLast() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        fun writeOds(target: File, color: String) = ZipOutputStream(target.outputStream()).use { zip ->
+            for ((name, text) in listOf(
+                "mimetype" to "application/vnd.oasis.opendocument.spreadsheet",
+                "content.xml" to """<c><style name="ta1"/><table-properties tab-color="$color"/><table name="Sales" style-name="ta1"/></c>""",
+            )) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val origin = tempFolder.newFile("book.ods").also { writeOds(it, "#111111") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_colors"), origin, modifiedMillis = 100L)
+        val lok = FakeLokGateway().apply { onSaveWorkingCopy = { writeOds(it, "#222222") } }
+        fun coordinator() = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher)
+        val uri = DocumentUri("content://provider/document/book.ods")
+        val first = coordinator()
+        val session = first.acquireAndOpenSession(uri).getOrThrow().session
+        assertEquals(mapOf("Sales" to "#111111"), first.readSheetTabColors(session))
+
+        first.applyPasswordProtectionAndSave(session, "secret-123", 100L).getOrThrow()
+        assertEquals(mapOf("Sales" to "#222222"), first.readSheetTabColors(session))
+
+        val second = coordinator()
+        val reopened = second.acquireAndOpenSession(uri, password = "secret-123").getOrThrow().session
+        assertEquals(mapOf("Sales" to "#222222"), second.readSheetTabColors(reopened))
+        assertSealedOdf(File(reopened.workingFilePath))
+    }
+
+    @Test
+    fun applyPasswordProtectionAndSave_thatDoesNotReachTheOrigin_leavesTheWorkingCopyAsItWas() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val origin = tempFolder.newFile("offline.odt").also { writePlainOdt(it, "v1") }
+        val connector = ClockedOriginConnector(tempFolder.newFolder("sessions_offline_enc"), origin, modifiedMillis = 100L)
+        val offline = object : DocumentOriginConnector by connector {
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> =
+                Result.failure(java.io.IOException("offline"))
+        }
+        val lok = FakeLokGateway().apply { onSaveWorkingCopy = { writePlainOdt(it, "by the engine") } }
+        val coordinator = WorkingCopyCoordinator(offline, InMemoryRecentDocumentDao(), InMemorySessionJournalDao(), lok, dispatcher)
+        val session = coordinator.acquireAndOpenSession(DocumentUri("content://provider/document/offline.odt")).getOrThrow().session
+        val workingFile = File(session.workingFilePath)
+        val before = workingFile.readBytes()
+
+        assertTrue(coordinator.applyPasswordProtectionAndSave(session, "secret-123", 100L).isFailure)
+        assertFalse(coordinator.isPasswordSealed(session.sessionId))
+        assertTrue("could be shared without the password", before.contentEquals(workingFile.readBytes()))
+        val left = workingFile.parentFile!!.list().orEmpty().filter { it.startsWith(WorkingCopyCoordinator.SEAL_STAGING_PREFIX) }
+        assertEquals(emptyList<String>(), left)
     }
 
     @Test
