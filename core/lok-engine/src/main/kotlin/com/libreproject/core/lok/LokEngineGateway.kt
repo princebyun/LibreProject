@@ -330,7 +330,10 @@ interface LokEngineGateway {
         keyCode: Int,
     )
 
-    /** Diagnostic message explaining why Full LibreOfficeKit fell back to embedded preview, if any. */
+    /**
+     * Why the LibreOffice engine of this build could not start, so documents open in the read-only
+     * preview. `null` while it runs, before the first document, and in builds without the engine.
+     */
     val lastInitDiagnostic: String?
         get() = null
 

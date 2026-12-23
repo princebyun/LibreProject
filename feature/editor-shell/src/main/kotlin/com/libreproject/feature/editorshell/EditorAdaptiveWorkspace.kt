@@ -7,8 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -16,10 +20,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +84,7 @@ internal fun EditorAdaptiveWorkspace(
         EditorLayout.readOnlyReason(session, uiState.isOriginWritable)?.let { reason ->
             ReadOnlyNotice(
                 reason = reason,
+                engineFailure = uiState.engineFailure,
                 isExporting = uiState.isExporting,
                 onRequestEditAsCopy = onRequestEditAsCopy,
             )
@@ -338,41 +346,77 @@ private fun EditorInspectorDeckContent(
     }
 }
 
-/** Why the document cannot be edited, with a one-tap Edit-as-Copy CTA when the origin is read-only. */
+/**
+ * Why the document cannot be edited, with a one-tap Edit-as-Copy CTA when the origin is read-only.
+ * An engine that failed to start ([engineFailure]) shows its error on request, to copy and report.
+ */
 @Composable
 private fun ReadOnlyNotice(
     reason: EditorLayout.ReadOnlyReason,
+    engineFailure: String?,
     isExporting: Boolean,
     onRequestEditAsCopy: () -> Unit,
 ) {
+    val shownFailure = engineFailure?.takeIf { reason == EditorLayout.ReadOnlyReason.PREVIEW_ENGINE }
+    var showsFailure by rememberSaveable { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
-        ) {
-            Text(
-                text = stringResource(
-                    when (reason) {
-                        EditorLayout.ReadOnlyReason.PREVIEW_ENGINE -> R.string.editor_read_only_preview_engine
-                        EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE -> R.string.editor_read_only_origin
-                        EditorLayout.ReadOnlyReason.DOCUMENT_PROTECTED -> R.string.editor_read_only_document
-                    },
-                ),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.weight(1f),
-            )
-            if (reason != EditorLayout.ReadOnlyReason.PREVIEW_ENGINE) {
-                FilledTonalButton(
-                    onClick = onRequestEditAsCopy,
-                    enabled = !isExporting,
+        Column(modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+            ) {
+                Text(
+                    text = stringResource(
+                        when (reason) {
+                            EditorLayout.ReadOnlyReason.PREVIEW_ENGINE ->
+                                if (shownFailure != null) {
+                                    R.string.editor_read_only_engine_failed
+                                } else {
+                                    R.string.editor_read_only_preview_engine
+                                }
+                            EditorLayout.ReadOnlyReason.ORIGIN_NOT_WRITABLE -> R.string.editor_read_only_origin
+                            EditorLayout.ReadOnlyReason.DOCUMENT_PROTECTED -> R.string.editor_read_only_document
+                        },
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                if (reason != EditorLayout.ReadOnlyReason.PREVIEW_ENGINE) {
+                    FilledTonalButton(
+                        onClick = onRequestEditAsCopy,
+                        enabled = !isExporting,
+                    ) {
+                        Text(text = stringResource(R.string.editor_read_only_edit_copy))
+                    }
+                }
+                if (shownFailure != null) {
+                    TextButton(onClick = { showsFailure = !showsFailure }) {
+                        Text(
+                            text = stringResource(
+                                if (showsFailure) R.string.editor_engine_failure_hide else R.string.editor_engine_failure_show,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (shownFailure != null && showsFailure) {
+                SelectionContainer(
+                    modifier = Modifier
+                        .heightIn(max = ENGINE_FAILURE_MAX_HEIGHT)
+                        .verticalScroll(rememberScrollState()),
                 ) {
-                    Text(text = stringResource(R.string.editor_read_only_edit_copy))
+                    Text(
+                        text = shownFailure,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                 }
             }
         }
     }
 }
+
+/** Keeps the document in view while the error is open; a longer one scrolls. */
+private val ENGINE_FAILURE_MAX_HEIGHT = 120.dp

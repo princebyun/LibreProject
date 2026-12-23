@@ -29,11 +29,19 @@ internal object LokDocumentType {
     const val OTHER = 4
 }
 
+/** Everything known about why the engine did not start, in the order the steps ran. */
+internal fun describeEngineFailure(assetsUnpacked: Boolean, loadFailure: String?, startFailure: String?): String =
+    listOfNotNull(
+        "Unpacking the engine's files failed".takeUnless { assetsUnpacked },
+        loadFailure?.ifBlank { null },
+        startFailure?.ifBlank { null },
+    ).distinct().joinToString("\n").ifEmpty { "Unknown error" }
+
 internal interface LokNativeBackend {
     fun setCallbackListener(listener: (sessionId: String, viewId: Int, callbackType: Int, payload: String) -> Unit)
     fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode
 
-    /** Diagnostic reason why Full LibreOfficeKit fell back to embedded preview, or null if Full LOK is active. */
+    /** See [LokEngineGateway.lastInitDiagnostic]. */
     fun lastInitDiagnostic(): String? = null
     fun openDocument(
         sessionId: String,
@@ -214,7 +222,7 @@ internal class NativeLokBridge @Inject constructor(
         LokUserProfile.fontsDir(context.filesDir).mkdirs()
 
         // Extract assets/unpack (sofficerc, UNO .rdb, bundled fonts, rewritten fonts.conf) if bundled.
-        LokRuntimeAssetUnpacker.ensureUnpacked(context)
+        val unpacked = LokRuntimeAssetUnpacker.ensureUnpacked(context)
         tryPreloadFullLibreOfficeLibraries()
 
         val modeCode = nativeInitialize(
@@ -231,14 +239,10 @@ internal class NativeLokBridge @Inject constructor(
             EngineRuntimeMode.FULL_LIBREOFFICE_KIT
         } else {
             val nativeDiag = runCatching { nativeGetLastInitError() }.getOrNull()
-            val combined = listOfNotNull(preloadFailureDiagnostic, nativeDiag)
-                .distinct()
-                .joinToString(" | ")
-                .ifBlank { null }
-            lastInitDiagnosticMessage = combined
-            if (combined != null) {
-                Log.w(TAG, "Full LibreOfficeKit unavailable; using embedded preview: $combined")
-            }
+            val failure = describeEngineFailure(unpacked, preloadFailureDiagnostic, nativeDiag)
+            // Without an engine to start, the failed library lookups are expected and no reason to show.
+            lastInitDiagnosticMessage = failure.takeIf { LokRuntimeAssetUnpacker.isEngineBundled(context) }
+            Log.w(TAG, "Full LibreOfficeKit unavailable; using embedded preview: $failure")
             activeStrategy = embeddedStrategy
             EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
         }

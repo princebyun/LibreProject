@@ -1478,6 +1478,16 @@ class DefaultLokEngineGatewayTest {
     }
 
     @Test
+    fun engineFailure_listsEveryFailedStepOnceAndIsNeverEmpty() {
+        assertEquals(
+            "Unpacking the engine's files failed\nnss3 not found\nhook returned null",
+            describeEngineFailure(assetsUnpacked = false, loadFailure = "nss3 not found", startFailure = "hook returned null"),
+        )
+        assertEquals("same", describeEngineFailure(assetsUnpacked = true, loadFailure = "same", startFailure = "same"))
+        assertEquals("Unknown error", describeEngineFailure(assetsUnpacked = true, loadFailure = null, startFailure = ""))
+    }
+
+    @Test
     fun lastInitDiagnostic_surfacesNativeFallbackReason() = runTest {
         val fakeBackend = FakeLokNativeBackend().apply {
             mode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE

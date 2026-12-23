@@ -258,6 +258,9 @@
     <string name="editor_canvas_a11y_state">%1$s · 확대 %2$d%%</string>
     <string name="editor_canvas_a11y_state_calc">%1$s · 셀 %2$s · 확대 %3$d%%</string>
     <string name="editor_read_only_preview_engine">읽기 전용 미리보기입니다. 이 빌드에는 편집 엔진(LibreOffice)이 포함되어 있지 않아 문서를 고치거나 저장할 수 없습니다.</string>
+    <string name="editor_read_only_engine_failed">읽기 전용 미리보기입니다. 편집 엔진(LibreOffice)을 시작하지 못해 문서를 고치거나 저장할 수 없습니다. 앱을 완전히 종료한 뒤 다시 열어 보세요.</string>
+    <string name="editor_engine_failure_show">이유 보기</string>
+    <string name="editor_engine_failure_hide">이유 숨기기</string>
     <string name="editor_read_only_origin">이 위치에는 저장할 수 없어 읽기 전용으로 열었습니다. 사본을 만들어 바로 편집할 수 있습니다.</string>
     <string name="editor_read_only_edit_copy">사본으로 편집</string>
     <string name="editor_edit_copy_opened_notice">편집 가능한 사본을 생성해 열었습니다.</string>

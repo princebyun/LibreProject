@@ -562,6 +562,20 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun engineThatFailedToStart_saysWhyOnTheOpenedPreview() = runTest(testDispatcher) {
+        val sampleFile = tempFolder.newFile("preview.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway(forceReadOnly = true)
+        // The engine starts with the first document, so the reason is known only once that is open.
+        fakeLok.onOpenSession = { fakeLok.lastInitDiagnostic = "libreofficekit_hook returned null" }
+        val viewModel = newEditor(sampleFile, fakeLok)
+        assertNull(viewModel.uiState.value.engineFailure)
+
+        viewModel.open(sampleFile)
+        runCurrent()
+        assertEquals("libreofficekit_hook returned null", viewModel.uiState.value.engineFailure)
+    }
+
+    @Test
     fun outline_isReadWhenTheNavigatorOpensAndLeadsToTheHeading() = runTest(testDispatcher) {
         val sampleFile = tempFolder.newFile("outline.odt").apply { writeText("content") }
         val fakeLok = TestLokGateway(forceReadOnly = true, runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT).apply {
@@ -3017,6 +3031,7 @@ class EditorViewModelTest {
         val jsDialogLog = mutableListOf<String>()
         val formulaLog = mutableListOf<String>()
         var formula: String? = null
+        override var lastInitDiagnostic: String? = null
         var openSessionCount: Int = 0
         var saveWorkingCopyCount: Int = 0
         var closeSessionCount: Int = 0

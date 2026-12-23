@@ -83,6 +83,8 @@ data class EditorUiState(
     val recoveredFromCrash: Boolean = false,
     /** `false` when the place the document came from refuses writes. */
     val isOriginWritable: Boolean = true,
+    /** Why the engine could not start (technical, untranslated); `null` when it runs or is not included. */
+    val engineFailure: String? = null,
     val securityState: DocumentSecurityState = DocumentSecurityState(),
     val activeConflict: CloudSyncConflict? = null,
     /** Remembered after dismissing the conflict dialog so tapping the Conflict badge reopens it. */

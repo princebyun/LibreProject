@@ -173,6 +173,7 @@ internal class EditorSessionController(
                 session = enrichedSession,
                 recoveredFromCrash = acquired.recoveredFromCrash,
                 isOriginWritable = acquired.isOriginWritable,
+                engineFailure = gateway.lastInitDiagnostic,
                 securityState = security,
                 starMathState = StarMathState(markupText = formula, cursorPosition = formula.length),
                 syncStatus = if (acquired.recoveredFromCrash) {

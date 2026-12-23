@@ -48,6 +48,10 @@ internal object LokRuntimeAssetUnpacker {
         FONTS_CONF_REL_PATH,
     )
 
+    /** `false` in a preview build, which ships without the LibreOffice engine and its assets. */
+    fun isEngineBundled(context: Context): Boolean =
+        !runCatching { context.assets.list(UNPACK_ASSET_ROOT) }.getOrNull().isNullOrEmpty()
+
     fun ensureUnpacked(context: Context): Boolean {
         if (unpackedInThisProcess) return true
         return synchronized(unpackLock) {
@@ -60,11 +64,7 @@ internal object LokRuntimeAssetUnpacker {
 
     private fun ensureUnpackedLocked(context: Context): Boolean {
         val assetManager = context.assets
-        val topEntries = runCatching { assetManager.list(UNPACK_ASSET_ROOT) }.getOrNull()
-        if (topEntries.isNullOrEmpty()) {
-            // Embedded preview build without bundled LibreOffice runtime assets.
-            return false
-        }
+        if (!isEngineBundled(context)) return false
 
         val dataDir = File(context.applicationInfo.dataDir)
         val fontCacheDir = File(context.cacheDir, "fontconfig").apply { mkdirs() }
