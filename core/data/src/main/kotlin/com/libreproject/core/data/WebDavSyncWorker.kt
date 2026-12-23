@@ -17,6 +17,7 @@ import androidx.work.workDataOf
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.prefs.UserPreferencesStore
+import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -34,17 +35,14 @@ import java.security.MessageDigest
 import javax.inject.Inject
 
 /**
- * Expedited WorkManager worker uploading a local working file to a WebDAV/Nextcloud endpoint
- * whenever network connectivity is available. Built by Hilt's worker factory, so the HTTP client
- * and the Keystore-backed secret store come from the graph (with their injected dispatchers).
+ * Expedited WorkManager worker syncing one document with its file on a WebDAV/Nextcloud server
+ * whenever network connectivity is available (see [WebDavDocuments.sync]).
  */
 @HiltWorker
 class WebDavSyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val httpClient: WebDavHttpClient,
-    private val credentialStore: WebDavCredentialStore,
-    private val etagStore: WebDavEtagStore,
+    private val documents: WebDavDocuments,
     private val preferencesStore: UserPreferencesStore,
 ) : CoroutineWorker(appContext, params) {
 
@@ -53,27 +51,15 @@ class WebDavSyncWorker @AssistedInject constructor(
         val localPath = inputData.getString(KEY_LOCAL_FILE_PATH).orEmpty()
         val username = inputData.getString(KEY_USERNAME).orEmpty()
         val accountId = inputData.getString(KEY_ACCOUNT_ID).orEmpty()
-        // Read from the Keystore-backed store: WorkManager keeps input data in plain text on disk.
-        val password = suspendRunCatching { accountId.takeIf { it.isNotEmpty() }?.let { credentialStore.load(it) }.orEmpty() }
-            .getOrElse { return failed(WebDavUploadFailure.AUTHENTICATION) }
-
         val localFile = File(localPath)
         if (remoteUrl.isBlank() || !localFile.exists()) return failed(WebDavUploadFailure.FILE_MISSING)
 
-        return WebDavSyncEngine.syncWithStoredBaseline(
-            httpClient = httpClient,
-            etagStore = etagStore,
-            accountId = accountId,
-            remoteUrl = remoteUrl,
-            username = username,
-            password = password,
-            localFile = localFile,
-        ).fold(
-            onSuccess = { outcome ->
+        return documents.sync(accountId, username, remoteUrl, localFile).fold(
+            onSuccess = { result ->
                 val now = System.currentTimeMillis()
                 suspendRunCatching { preferencesStore.setWebDavLastSync(accountId, now) }
                 Result.success(
-                    workDataOf(KEY_FINISHED_AT to now, KEY_CONFLICT_COPY to outcome.uploadedAsConflictCopy),
+                    workDataOf(KEY_FINISHED_AT to now, KEY_RESULT to result.name, KEY_DOCUMENT_NAME to localFile.name),
                 )
             },
             onFailure = { err ->
@@ -92,6 +78,7 @@ class WebDavSyncWorker @AssistedInject constructor(
             KEY_FINISHED_AT to System.currentTimeMillis(),
             KEY_FAILURE to failure.name,
             KEY_HTTP_STATUS to (httpStatus ?: 0),
+            KEY_DOCUMENT_NAME to File(inputData.getString(KEY_LOCAL_FILE_PATH).orEmpty()).name,
         ),
     )
 
@@ -101,7 +88,8 @@ class WebDavSyncWorker @AssistedInject constructor(
         const val KEY_USERNAME = "username"
         const val KEY_ACCOUNT_ID = "account_id"
         const val KEY_FINISHED_AT = "finished_at"
-        const val KEY_CONFLICT_COPY = "conflict_copy"
+        const val KEY_RESULT = "result"
+        const val KEY_DOCUMENT_NAME = "document_name"
         const val KEY_FAILURE = "failure"
         const val KEY_HTTP_STATUS = "http_status"
         const val MAX_RETRY_ATTEMPTS = 5
@@ -130,42 +118,57 @@ internal fun isPermanentWebDavFailure(
         error is MalformedURLException ||
         // Android refuses to send anything over plain http.
         error is UnknownServiceException ||
+        error is WebDavSecretUnreadableException ||
+        error is DeviceStorageFullException ||
         error is SecurityException
 }
 
-/** Why an upload was given up. */
+/** Why a transfer was given up. */
 enum class WebDavUploadFailure {
     AUTHENTICATION,
     INSECURE_ADDRESS,
-    /** The server answered, but did not take the file (e.g. the remote folder does not exist). */
+    /** The server answered, but refused (e.g. the remote folder does not exist). */
     REJECTED,
     UNREACHABLE,
     FILE_MISSING,
+    DEVICE_STORAGE_FULL,
 }
 
-internal fun webDavUploadFailureOf(error: Throwable): WebDavUploadFailure = when {
+fun webDavUploadFailureOf(error: Throwable): WebDavUploadFailure = when {
     error is WebDavHttpException && error.statusCode in setOf(401, 403) -> WebDavUploadFailure.AUTHENTICATION
     error is WebDavHttpException -> WebDavUploadFailure.REJECTED
+    error is WebDavSecretUnreadableException -> WebDavUploadFailure.AUTHENTICATION
     error is UnknownServiceException -> WebDavUploadFailure.INSECURE_ADDRESS
+    error is DeviceStorageFullException -> WebDavUploadFailure.DEVICE_STORAGE_FULL
     else -> WebDavUploadFailure.UNREACHABLE
 }
 
-/** Where the last upload to an account stands. */
+/** Where the last sync with an account stands. */
 sealed interface WebDavUploadStatus {
     /** Queued, running or waiting for the next try. */
     data object Pending : WebDavUploadStatus
-    data class Done(val finishedAtMillis: Long, val asConflictCopy: Boolean) : WebDavUploadStatus
+    data class Done(
+        val finishedAtMillis: Long,
+        val result: WebDavSyncResult,
+        val documentName: String? = null,
+    ) : WebDavUploadStatus
     data class Failed(
         val finishedAtMillis: Long,
         val failure: WebDavUploadFailure,
         val httpStatus: Int?,
+        val documentName: String? = null,
     ) : WebDavUploadStatus
+
+    /** Whether the user should hear of it even when other documents were synced later. */
+    val needsAttention: Boolean
+        get() = this is Failed ||
+            this is Done && result in setOf(WebDavSyncResult.CONFLICT_COPY, WebDavSyncResult.DOCUMENT_OPEN, WebDavSyncResult.REMOTE_MISSING)
 }
 
-/** One status out of all uploads to an account: a pending one, else the one that ended last. */
+/** One status out of the last one of each document: a pending one, else one that needs attention, else the one that ended last. */
 internal fun latestUploadStatus(uploads: List<WebDavUploadStatus>): WebDavUploadStatus? =
     uploads.firstOrNull { it is WebDavUploadStatus.Pending }
-        ?: uploads.maxByOrNull {
+        ?: uploads.filter { it.needsAttention }.ifEmpty { uploads }.maxByOrNull {
             when (it) {
                 WebDavUploadStatus.Pending -> Long.MAX_VALUE
                 is WebDavUploadStatus.Done -> it.finishedAtMillis
@@ -175,7 +178,8 @@ internal fun latestUploadStatus(uploads: List<WebDavUploadStatus>): WebDavUpload
 
 /** Where background WebDAV uploads are queued; a fake in tests, WorkManager in the app. */
 interface WebDavUploadQueue {
-    fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String)
+    /** With [restart] a sync of the same file that still waits, perhaps for a later retry, starts over. */
+    fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String, restart: Boolean)
 
     /** The [latestUploadStatus] by account id. */
     fun observeStatus(): Flow<Map<String, WebDavUploadStatus>>
@@ -191,7 +195,7 @@ class WorkManagerWebDavUploadQueue @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : WebDavUploadQueue {
 
-    override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String) {
+    override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String, restart: Boolean) {
         // Only the account id travels in the request: the worker loads the secret from the Keystore.
         val input = Data.Builder()
             .putString(WebDavSyncWorker.KEY_REMOTE_URL, remoteUrl)
@@ -211,7 +215,7 @@ class WorkManagerWebDavUploadQueue @Inject constructor(
         val request = requestBuilder.build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             webDavWorkName(account.id, remoteUrl),
-            ExistingWorkPolicy.REPLACE,
+            if (restart) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             request,
         )
     }
@@ -231,13 +235,18 @@ class WorkManagerWebDavUploadQueue @Inject constructor(
         val finishedAt = output.getLong(WebDavSyncWorker.KEY_FINISHED_AT, 0L)
         return when (work.state) {
             WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> WebDavUploadStatus.Pending
-            WorkInfo.State.SUCCEEDED ->
-                WebDavUploadStatus.Done(finishedAt, output.getBoolean(WebDavSyncWorker.KEY_CONFLICT_COPY, false))
+            WorkInfo.State.SUCCEEDED -> WebDavUploadStatus.Done(
+                finishedAtMillis = finishedAt,
+                result = WebDavSyncResult.entries.firstOrNull { it.name == output.getString(WebDavSyncWorker.KEY_RESULT) }
+                    ?: WebDavSyncResult.UP_TO_DATE,
+                documentName = output.getString(WebDavSyncWorker.KEY_DOCUMENT_NAME),
+            )
             WorkInfo.State.FAILED -> WebDavUploadStatus.Failed(
                 finishedAtMillis = finishedAt,
                 failure = WebDavUploadFailure.entries.firstOrNull { it.name == output.getString(WebDavSyncWorker.KEY_FAILURE) }
                     ?: WebDavUploadFailure.UNREACHABLE,
                 httpStatus = output.getInt(WebDavSyncWorker.KEY_HTTP_STATUS, 0).takeIf { it > 0 },
+                documentName = output.getString(WebDavSyncWorker.KEY_DOCUMENT_NAME)?.ifEmpty { null },
             )
             WorkInfo.State.CANCELLED -> null
         }
@@ -249,30 +258,58 @@ class WorkManagerWebDavUploadQueue @Inject constructor(
     }
 }
 
-/** What [WebDavSyncScheduler.syncMostRecentLocalDocument] did. */
+/** What [WebDavSyncScheduler.syncAccount] did. */
 sealed interface WebDavSyncRequest {
-    data class Scheduled(val displayName: String, val localFilePath: String, val remoteUrl: String) : WebDavSyncRequest
+    /** [documentCount] documents were queued, [displayName] among them. */
+    data class Scheduled(val displayName: String, val documentCount: Int) : WebDavSyncRequest
 
-    /** No recent document is a local file the worker can read by path (SAF documents are not). */
+    /** No document belongs to the account and no recent one is a local file (SAF documents are not). */
     data object NothingToSync : WebDavSyncRequest
 }
 
 /**
- * Decides what an account sync uploads and queues it, keeping file-system and WorkManager access
+ * Decides what is synced with an account and queues it, keeping file-system and WorkManager access
  * out of the UI layer.
  */
 class WebDavSyncScheduler @Inject constructor(
     private val recentDocumentsStore: RecentDocumentsStore,
+    private val documents: WebDavDocuments,
     private val uploadQueue: WebDavUploadQueue,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
 
     fun observeStatus(): Flow<Map<String, WebDavUploadStatus>> = uploadQueue.observeStatus()
 
-    /** Queues the most recent local (`file:`) document for upload to [account]. */
-    suspend fun syncMostRecentLocalDocument(account: WebDavAccount): WebDavSyncRequest {
+    /**
+     * Queues every document that belongs to a file of [account], and the most recent local
+     * (`file:`) document, which is uploaded to the account's folder if it does not belong to one yet.
+     */
+    suspend fun syncAccount(account: WebDavAccount): WebDavSyncRequest {
+        val linked = documents.linksOf(account.id)
+        linked.forEach { uploadQueue.enqueue(account, it.localPath, it.remoteUrl, restart = true) }
+
+        val recent = mostRecentLocalDocument()
+        val isNew = recent != null && linked.none { it.localPath == recent.second.absolutePath }
+        if (recent != null && isNew) {
+            val remoteUrl = WebDavSyncEngine.buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, recent.first.displayName)
+            uploadQueue.enqueue(account, recent.second.absolutePath, remoteUrl, restart = true)
+        }
+        val count = linked.size + if (isNew) 1 else 0
+        val name = recent?.first?.displayName ?: linked.firstOrNull()?.let { File(it.localPath).name }
+        return if (count == 0 || name == null) WebDavSyncRequest.NothingToSync else WebDavSyncRequest.Scheduled(name, count)
+    }
+
+    /** Queues the documents of [accounts] saved since their last sync; one already waiting stays as it is. */
+    suspend fun queueChangedDocuments(accounts: List<WebDavAccount>) {
+        val byId = accounts.associateBy { it.id }
+        documents.changedDocuments(byId.keys).forEach { link ->
+            uploadQueue.enqueue(byId.getValue(link.accountId), link.localPath, link.remoteUrl, restart = false)
+        }
+    }
+
+    private suspend fun mostRecentLocalDocument(): Pair<RecentDocument, File>? {
         val recents = recentDocumentsStore.observeRecentDocuments().first()
-        val local = withContext(ioDispatcher) {
+        return withContext(ioDispatcher) {
             // Not the list's own order, which puts pinned documents first.
             recents.sortedByDescending { it.lastOpenedEpochMillis }.asSequence()
                 .filter { it.uri.raw.startsWith("file:") }
@@ -282,10 +319,6 @@ class WebDavSyncScheduler @Inject constructor(
                         ?.let { doc to it }
                 }
                 .firstOrNull()
-        } ?: return WebDavSyncRequest.NothingToSync
-        val (doc, file) = local
-        val remoteUrl = WebDavSyncEngine.buildRemoteUrl(account.serverBaseUrl, account.remoteRootPath, doc.displayName)
-        uploadQueue.enqueue(account, file.absolutePath, remoteUrl)
-        return WebDavSyncRequest.Scheduled(doc.displayName, file.absolutePath, remoteUrl)
+        }
     }
 }

@@ -1,10 +1,14 @@
 package com.libreproject.core.data
 
 import com.libreproject.core.common.IoDispatcher
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.KeptCopyKind
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.EOFException
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpRetryException
 import java.net.HttpURLConnection
@@ -27,12 +31,6 @@ data class RemoteWebDavMetadata(
     val contentLength: Long,
 )
 
-data class WebDavUploadOutcome(
-    val targetUrl: String,
-    val uploadedAsConflictCopy: Boolean,
-    val newEtag: String?,
-)
-
 /**
  * Pure HTTP transport boundary for WebDAV / Nextcloud synchronization so offline conflict
  * detection and atomic uploads are 100% unit-testable without network calls.
@@ -46,6 +44,12 @@ interface WebDavHttpClient {
         sourceFile: File,
         ifMatchEtag: String? = null,
     ): Result<String?>
+
+    /** What is directly in the folder at [url]. */
+    suspend fun listFolder(url: String, username: String, password: String): Result<List<WebDavFolderEntry>>
+
+    /** Writes the file at [url] to [target], replacing it, and returns its ETag. */
+    suspend fun downloadFile(url: String, username: String, password: String, target: File): Result<String?>
 }
 
 @Singleton
@@ -65,6 +69,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 applyBasicAuth(username, password)
+                requestUncompressed()
             }
             try {
                 val code = conn.responseCode
@@ -113,7 +118,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                 sourceFile.inputStream().use { input ->
                     // Sent as it is read; without a known length the whole document is buffered in memory.
                     conn.setFixedLengthStreamingMode(input.channel.size())
-                    conn.outputStream.use { output -> input.copyTo(output, UPLOAD_BUFFER_BYTES) }
+                    conn.outputStream.use { output -> input.copyTo(output, TRANSFER_BUFFER_BYTES) }
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
@@ -129,99 +134,79 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
         }
     }
 
-    private fun HttpURLConnection.applyBasicAuth(username: String, password: String) {
-        if (username.isNotBlank()) {
-            val token = Base64.getEncoder().encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
-            setRequestProperty("Authorization", "Basic $token")
+    override suspend fun listFolder(
+        url: String,
+        username: String,
+        password: String,
+    ): Result<List<WebDavFolderEntry>> = withContext(ioDispatcher) {
+        suspendRunCatching { WebDavPropfind.parse(url, WebDavPropfind.send(url, basicAuth(username, password))) }
+    }
+
+    override suspend fun downloadFile(
+        url: String,
+        username: String,
+        password: String,
+        target: File,
+    ): Result<String?> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                applyBasicAuth(username, password)
+                requestUncompressed()
+            }
+            try {
+                val code = conn.responseCode
+                if (code != HttpURLConnection.HTTP_OK) throw WebDavHttpException(code, "WebDAV GET failed with HTTP $code")
+                val expected = conn.contentLengthLong
+                if (expected > 0 && target.absoluteFile.parentFile?.let { it.usableSpace < expected * SPACE_FACTOR } == true) {
+                    throw DeviceStorageFullException()
+                }
+                var received = 0L
+                FileOutputStream(target).use { output ->
+                    conn.inputStream.use { input ->
+                        val buffer = ByteArray(TRANSFER_BUFFER_BYTES)
+                        while (true) {
+                            ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                        }
+                    }
+                    output.fd.sync()
+                }
+                if (expected >= 0 && received != expected) throw EOFException("The connection closed early")
+                conn.getHeaderField("ETag")?.trim()
+            } finally {
+                conn.disconnect()
+            }
         }
+    }
+
+    private fun HttpURLConnection.applyBasicAuth(username: String, password: String) {
+        basicAuth(username, password)?.let { setRequestProperty("Authorization", it) }
+    }
+
+    /** Some servers give the compressed form of a file, which Android asks for by itself, another ETag. */
+    private fun HttpURLConnection.requestUncompressed() = setRequestProperty("Accept-Encoding", "identity")
+
+    private fun basicAuth(username: String, password: String): String? {
+        if (username.isBlank()) return null
+        return "Basic " + Base64.getEncoder().encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
     }
 
     private companion object {
-        const val UPLOAD_BUFFER_BYTES = 64 * 1024
+        const val TRANSFER_BUFFER_BYTES = 64 * 1024
+
+        /** The download, then its copy into the document. */
+        const val SPACE_FACTOR = 2
     }
 }
 
-/**
- * WebDAV / Nextcloud URL formatting, ETag conflict check, and conflict-safe upload helpers
- * (`ARCHITECTURE.md` Section 5.3) shared by [WebDavSyncWorker], [WebDavSyncScheduler], and [WorkingCopyCoordinator].
- */
+/** WebDAV / Nextcloud URL formatting shared by [WebDavDocuments], [WebDavPropfind] and [WebDavSyncScheduler]. */
 object WebDavSyncEngine {
-
-    /**
-     * Uploads [localFile] to [remoteUrl] against [etagStore]'s baseline for [accountId], and stores
-     * the version it leaves on the server as the next baseline (not after a conflict copy: the
-     * server's original is still someone else's version).
-     */
-    suspend fun syncWithStoredBaseline(
-        httpClient: WebDavHttpClient,
-        etagStore: WebDavEtagStore,
-        accountId: String,
-        remoteUrl: String,
-        username: String,
-        password: String,
-        localFile: File,
-        nowEpochMillis: Long = System.currentTimeMillis(),
-    ): Result<WebDavUploadOutcome> = uploadWithConflictCheck(
-        httpClient = httpClient,
-        remoteUrl = remoteUrl,
-        username = username,
-        password = password,
-        localFile = localFile,
-        expectedEtag = etagStore.etag(accountId, remoteUrl),
-        nowEpochMillis = nowEpochMillis,
-    ).onSuccess { outcome ->
-        if (outcome.uploadedAsConflictCopy) return@onSuccess
-        // Servers may omit the ETag on PUT: read it back so the next upload still has a baseline.
-        val stored = outcome.newEtag
-            ?: httpClient.headMetadata(remoteUrl, username, password).getOrNull()?.etag
-        if (!stored.isNullOrBlank()) etagStore.remember(accountId, remoteUrl, stored)
-    }
-
-    /**
-     * Checks the remote ETag before uploading [localFile] to [remoteUrl]. The original is only
-     * replaced when it is the version this device knows ([expectedEtag], also sent as `If-Match`)
-     * or does not exist yet. A diverged ETag, or an existing remote file with no known baseline,
-     * uploads a timestamped conflict copy beside it instead; so does a server that finds the version
-     * changed between the check and the upload (HTTP 412).
-     */
-    suspend fun uploadWithConflictCheck(
-        httpClient: WebDavHttpClient,
-        remoteUrl: String,
-        username: String,
-        password: String,
-        localFile: File,
-        expectedEtag: String?,
-        nowEpochMillis: Long = System.currentTimeMillis(),
-    ): Result<WebDavUploadOutcome> {
-        val head = httpClient.headMetadata(remoteUrl, username, password).getOrElse { err ->
-            return Result.failure(err)
-        }
-        val etagChanged = head.exists && (
-            expectedEtag.isNullOrBlank() ||
-                (!head.etag.isNullOrBlank() && head.etag != expectedEtag)
-            )
-
-        suspend fun upload(targetUrl: String, ifMatchEtag: String?) = httpClient.uploadFile(
-            url = targetUrl,
-            username = username,
-            password = password,
-            sourceFile = localFile,
-            ifMatchEtag = ifMatchEtag,
-        ).map { newEtag ->
-            WebDavUploadOutcome(targetUrl, uploadedAsConflictCopy = targetUrl != remoteUrl, newEtag = newEtag)
-        }
-
-        if (!etagChanged) {
-            // With no file there, If-Match always fails. A weak ETag never matches either (RFC 9110):
-            // for that one the comparison above has to do.
-            val ifMatch = expectedEtag?.takeIf { head.exists && !it.startsWith("W/") }
-            val uploaded = upload(remoteUrl, ifMatch)
-            if ((uploaded.exceptionOrNull() as? WebDavHttpException)?.statusCode != HttpURLConnection.HTTP_PRECON_FAILED) {
-                return uploaded
-            }
-        }
-        return upload(buildConflictRemoteUrl(remoteUrl, nowEpochMillis), ifMatchEtag = null)
-    }
 
     fun buildRemoteUrl(baseUrl: String, rootPath: String, relativePath: String): String {
         val cleanBase = baseUrl.trim().trimEnd('/')
@@ -280,7 +265,7 @@ object WebDavSyncEngine {
         return out.toString()
     }
 
-    private fun decodePathSegment(segment: String): String {
+    internal fun decodePathSegment(segment: String): String {
         // URLDecoder turns '+' into space; preserve literal '+' before decoding percent triplets.
         return runCatching {
             URLDecoder.decode(segment.replace("+", "%2B"), Charsets.UTF_8.name())

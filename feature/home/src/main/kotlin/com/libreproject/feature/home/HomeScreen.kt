@@ -226,7 +226,13 @@ fun HomeRoute(
                 onOpenDocument(effect.uri, effect.family)
             }
             is HomeSideEffect.WebDavSyncScheduled -> {
-                show(context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName, effect.documentName))
+                show(
+                    if (effect.documentCount > 1) {
+                        context.getString(R.string.home_cloud_sync_scheduled_many, effect.account.displayName, effect.documentCount)
+                    } else {
+                        context.getString(R.string.home_cloud_sync_scheduled, effect.account.displayName, effect.documentName)
+                    },
+                )
             }
             is HomeSideEffect.WebDavNothingToSync -> {
                 show(context.getString(R.string.home_cloud_sync_nothing))
@@ -571,7 +577,15 @@ fun HomeScreen(
             onRemoveFont = { onIntent(HomeIntent.RemoveCustomFont(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
         )
-        HomeVaultSheet.CLOUD_ACCOUNTS -> WebDavAccountsSheet(
+        HomeVaultSheet.CLOUD_ACCOUNTS -> uiState.webDavBrowser?.let { browser ->
+            WebDavFolderSheet(
+                browser = browser,
+                onOpen = { onIntent(HomeIntent.OpenWebDavEntry(it)) },
+                onUp = { onIntent(HomeIntent.WebDavFolderUp) },
+                onRetry = { onIntent(HomeIntent.ReloadWebDavFolder) },
+                onDismiss = { onIntent(HomeIntent.CloseWebDavBrowser) },
+            )
+        } ?: WebDavAccountsSheet(
             accounts = uiState.webDavAccounts,
             accountsWithSecret = uiState.webDavAccountsWithSecret,
             uploads = uiState.webDavUploads,
@@ -581,6 +595,7 @@ fun HomeScreen(
             onSetSecret = { id, secret -> onIntent(HomeIntent.SetWebDavSecret(id, secret)) },
             onRemoveAccount = { onIntent(HomeIntent.RemoveWebDavAccount(it)) },
             onScheduleSync = { onIntent(HomeIntent.TriggerWebDavSync(it)) },
+            onBrowse = { onIntent(HomeIntent.BrowseWebDav(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
         )
         HomeVaultSheet.KEPT_COPIES -> KeptCopiesSheet(

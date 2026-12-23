@@ -12,9 +12,13 @@ import com.libreproject.core.data.ShareOutbox
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.UnsavedEditsPendingException
 import com.libreproject.core.data.WebDavCredentialStore
+import com.libreproject.core.data.WebDavDocuments
+import com.libreproject.core.data.WebDavFolderEntry
+import com.libreproject.core.data.WebDavHttpException
 import com.libreproject.core.data.WebDavSyncRequest
 import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.WebDavUploadStatus
+import com.libreproject.core.data.webDavUploadFailureOf
 import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.model.AppSettings
 import com.libreproject.core.model.CustomFontEntry
@@ -28,6 +32,7 @@ import com.libreproject.core.model.KeptCopy
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -69,8 +75,10 @@ data class HomeUiState(
     val webDavAccounts: List<WebDavAccount> = emptyList(),
     /** Ids of the accounts with a stored password / app token. */
     val webDavAccountsWithSecret: Set<String> = emptySet(),
-    /** How the last upload to each account (by id) went, while the system remembers it. */
+    /** How the last sync with each account (by id) went, while the system remembers it. */
     val webDavUploads: Map<String, WebDavUploadStatus> = emptyMap(),
+    /** The server folder shown instead of the account list. */
+    val webDavBrowser: WebDavBrowser? = null,
     val activeVaultSheet: HomeVaultSheet? = null,
     /** Copies put aside after conflicts and failures; the user decides what becomes of them. */
     val keptCopies: List<KeptCopy> = emptyList(),
@@ -126,13 +134,24 @@ sealed interface HomeIntent {
     data class SetWebDavSecret(val accountId: String, val secret: String) : HomeIntent
     data class RemoveWebDavAccount(val accountId: String) : HomeIntent
     data class TriggerWebDavSync(val account: WebDavAccount) : HomeIntent
+    /** Shows the folder [account] starts in. */
+    data class BrowseWebDav(val account: WebDavAccount) : HomeIntent
+    /** Goes into a folder, or downloads a file and opens it. */
+    data class OpenWebDavEntry(val entry: WebDavFolderEntry) : HomeIntent
+    data object WebDavFolderUp : HomeIntent
+    data object ReloadWebDavFolder : HomeIntent
+    data object CloseWebDavBrowser : HomeIntent
 }
 
 sealed interface HomeSideEffect {
     data object LaunchSystemFilePicker : HomeSideEffect
     data class NavigateToDocument(val uri: DocumentUri, val family: DocumentFamily?) : HomeSideEffect
-    /** A background upload of [documentName] to [account] was queued. */
-    data class WebDavSyncScheduled(val account: WebDavAccount, val documentName: String) : HomeSideEffect
+    /** A background sync of [documentCount] documents with [account] was queued, [documentName] among them. */
+    data class WebDavSyncScheduled(
+        val account: WebDavAccount,
+        val documentName: String,
+        val documentCount: Int = 1,
+    ) : HomeSideEffect
 
     /** Nothing can be synced to [account]: no recent document is a local file the worker can read. */
     data class WebDavNothingToSync(val account: WebDavAccount) : HomeSideEffect
@@ -156,6 +175,7 @@ class HomeViewModel @Inject constructor(
     private val preferencesStore: UserPreferencesStore,
     private val credentialStore: WebDavCredentialStore,
     private val webDavSyncScheduler: WebDavSyncScheduler,
+    private val webDavDocuments: WebDavDocuments,
     private val keptDocumentsStore: KeptDocumentsStore,
     private val shareOutbox: ShareOutbox,
 ) : ViewModel() {
@@ -167,6 +187,8 @@ class HomeViewModel @Inject constructor(
     private val customFontsFlow = MutableStateFlow<List<CustomFontEntry>>(emptyList())
     private val activeVaultSheetFlow = MutableStateFlow<HomeVaultSheet?>(null)
     private val accountsWithSecretFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val webDavBrowserFlow = MutableStateFlow<WebDavBrowser?>(null)
+    private var webDavBrowserJob: Job? = null
 
     private val keptCopiesFlow = MutableStateFlow<List<KeptCopy>>(emptyList())
     private val historyFlow = MutableStateFlow<DocumentHistory?>(null)
@@ -177,6 +199,7 @@ class HomeViewModel @Inject constructor(
     init {
         refreshVaults()
         launchReporting { recentDocumentsStore.restoreAppDocuments() }
+        launchReporting { queueSavedWebDavDocuments() }
     }
 
     private data class VaultSnapshot(
@@ -185,6 +208,7 @@ class HomeViewModel @Inject constructor(
         val webDavAccounts: List<WebDavAccount>,
         val accountsWithSecret: Set<String>,
         val webDavUploads: Map<String, WebDavUploadStatus>,
+        val webDavBrowser: WebDavBrowser?,
         val activeSheet: HomeVaultSheet?,
         val keptCopies: List<KeptCopy>,
         val openHistory: DocumentHistory?,
@@ -196,7 +220,8 @@ class HomeViewModel @Inject constructor(
         accountsWithSecretFlow,
         // Only an extra on the account cards: never a reason for the whole screen to fail.
         webDavSyncScheduler.observeStatus().catch { emit(emptyMap()) },
-        ::Pair,
+        webDavBrowserFlow,
+        ::Triple,
     )
 
     private val sheetFlow = combine(activeVaultSheetFlow, keptCopiesFlow, historyFlow, ::Triple)
@@ -207,13 +232,14 @@ class HomeViewModel @Inject constructor(
         preferencesStore.preferences,
         accountStatusFlow,
         sheetFlow,
-    ) { templates, fonts, prefs, (withSecret, uploads), (sheet, keptCopies, history) ->
+    ) { templates, fonts, prefs, (withSecret, uploads, browser), (sheet, keptCopies, history) ->
         VaultSnapshot(
             templates = templates,
             customFonts = fonts,
             webDavAccounts = prefs.webDavAccounts.map { it.toModel() },
             accountsWithSecret = withSecret,
             webDavUploads = uploads,
+            webDavBrowser = browser,
             activeSheet = sheet,
             keptCopies = keptCopies,
             openHistory = history,
@@ -244,6 +270,7 @@ class HomeViewModel @Inject constructor(
             webDavAccounts = vault.webDavAccounts,
             webDavAccountsWithSecret = vault.accountsWithSecret,
             webDavUploads = vault.webDavUploads,
+            webDavBrowser = vault.webDavBrowser,
             activeVaultSheet = vault.activeSheet,
             keptCopies = vault.keptCopies,
             openHistory = vault.openHistory,
@@ -312,6 +339,7 @@ class HomeViewModel @Inject constructor(
                 _sideEffects.trySend(HomeSideEffect.NavigateToDocument(copy, document.family))
             }
             is HomeIntent.OpenVaultSheet -> {
+                closeWebDavBrowser()
                 activeVaultSheetFlow.value = intent.sheet
                 if (intent.sheet != null) refreshVaults()
             }
@@ -342,9 +370,24 @@ class HomeViewModel @Inject constructor(
             }
             is HomeIntent.RemoveWebDavAccount -> launchReporting(onFinally = ::refreshCredentials) {
                 preferencesStore.removeWebDavAccount(intent.accountId)
+                webDavDocuments.forgetAccount(intent.accountId)
                 credentialStore.remove(intent.accountId)
             }
             is HomeIntent.TriggerWebDavSync -> launchReporting { scheduleWebDavSync(intent.account) }
+            is HomeIntent.BrowseWebDav ->
+                loadWebDavFolder(WebDavBrowser(intent.account, listOf(webDavDocuments.rootFolder(intent.account))))
+            is HomeIntent.OpenWebDavEntry -> webDavBrowserFlow.value?.let { browser ->
+                if (intent.entry.isFolder) {
+                    loadWebDavFolder(browser.copy(folders = browser.folders + intent.entry))
+                } else {
+                    openWebDavFile(browser, intent.entry)
+                }
+            }
+            HomeIntent.WebDavFolderUp -> webDavBrowserFlow.value?.takeIf { it.folders.size > 1 }?.let {
+                loadWebDavFolder(it.copy(folders = it.folders.dropLast(1)))
+            }
+            HomeIntent.ReloadWebDavFolder -> webDavBrowserFlow.value?.let(::loadWebDavFolder)
+            HomeIntent.CloseWebDavBrowser -> closeWebDavBrowser()
         }
     }
 
@@ -412,12 +455,62 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun scheduleWebDavSync(account: WebDavAccount) {
-        val effect = when (val request = webDavSyncScheduler.syncMostRecentLocalDocument(account)) {
-            is WebDavSyncRequest.Scheduled -> HomeSideEffect.WebDavSyncScheduled(account, request.displayName)
+        val effect = when (val request = webDavSyncScheduler.syncAccount(account)) {
+            is WebDavSyncRequest.Scheduled ->
+                HomeSideEffect.WebDavSyncScheduled(account, request.displayName, request.documentCount)
             WebDavSyncRequest.NothingToSync -> HomeSideEffect.WebDavNothingToSync(account)
         }
         _sideEffects.trySend(effect)
     }
+
+    /** Sends documents that came from a server back there once they are saved: every save changes the recents. */
+    private suspend fun queueSavedWebDavDocuments() {
+        recentDocumentsStore.observeRecentDocuments().catch { }.collect {
+            // Only a head start on the next sync: not worth a message.
+            suspendRunCatching {
+                val accounts = preferencesStore.preferences.first().webDavAccounts.map { it.toModel() }
+                if (accounts.isNotEmpty()) webDavSyncScheduler.queueChangedDocuments(accounts)
+            }
+        }
+    }
+
+    /** Reads the last of [browser]'s folders. */
+    private fun loadWebDavFolder(browser: WebDavBrowser) {
+        val loading = browser.copy(entries = null, opening = null, failure = null)
+        showWebDav(loading) {
+            webDavDocuments.listFolder(loading.account, loading.folders.last())
+                .onSuccess { webDavBrowserFlow.value = loading.copy(entries = it) }
+                .onFailure { webDavBrowserFlow.value = loading.copy(failure = webDavFailureOf(it)) }
+        }
+    }
+
+    private fun openWebDavFile(browser: WebDavBrowser, entry: WebDavFolderEntry) {
+        if (browser.opening != null) return
+        showWebDav(browser.copy(opening = entry, failure = null)) {
+            webDavDocuments.open(browser.account, entry)
+                .onSuccess { uri ->
+                    webDavBrowserFlow.value = null
+                    activeVaultSheetFlow.value = null
+                    _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, entry.family))
+                }
+                .onFailure { webDavBrowserFlow.value = browser.copy(opening = null, failure = webDavFailureOf(it)) }
+        }
+    }
+
+    /** Shows [browser] while [action] works on it; whatever was being read before is given up. */
+    private fun showWebDav(browser: WebDavBrowser, action: suspend () -> Unit) {
+        webDavBrowserJob?.cancel()
+        webDavBrowserFlow.value = browser
+        webDavBrowserJob = viewModelScope.launch { action() }
+    }
+
+    private fun closeWebDavBrowser() {
+        webDavBrowserJob?.cancel()
+        webDavBrowserFlow.value = null
+    }
+
+    private fun webDavFailureOf(error: Throwable) =
+        WebDavFailure(webDavUploadFailureOf(error), (error as? WebDavHttpException)?.statusCode)
 
     private fun refreshCredentials() {
         launchReporting {

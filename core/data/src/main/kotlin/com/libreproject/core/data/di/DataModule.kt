@@ -14,9 +14,7 @@ import com.libreproject.core.data.HttpUrlConnectionWebDavClient
 import com.libreproject.core.data.KeystoreWebDavCredentialStore
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.TemplateStore
-import com.libreproject.core.data.SharedPreferencesWebDavEtagStore
 import com.libreproject.core.data.WebDavCredentialStore
-import com.libreproject.core.data.WebDavEtagStore
 import com.libreproject.core.data.WebDavHttpClient
 import com.libreproject.core.data.WebDavUploadQueue
 import com.libreproject.core.data.WorkManagerWebDavUploadQueue
@@ -52,10 +50,6 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindWebDavCredentialStore(impl: KeystoreWebDavCredentialStore): WebDavCredentialStore
-
-    @Binds
-    @Singleton
-    abstract fun bindWebDavEtagStore(impl: SharedPreferencesWebDavEtagStore): WebDavEtagStore
 
     @Binds
     @Singleton

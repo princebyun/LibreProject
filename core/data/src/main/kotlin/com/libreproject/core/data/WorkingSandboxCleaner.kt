@@ -60,6 +60,7 @@ internal class WorkingSandboxCleaner(
             WorkingCopyCoordinator.PRESERVED_BACKUP_DIR,
             WorkingCopyCoordinator.CONFLICTS_DIR,
             DocumentVersionFiles.VERSIONS_DIR,
+            WebDavLinkFiles.DIR,
             ShareOutbox.DIR,
         )
         val staleTempCutoffMs = System.currentTimeMillis() - STALE_ODB_TEMP_GRACE_MS

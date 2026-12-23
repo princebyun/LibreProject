@@ -40,7 +40,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.libreproject.core.data.WebDavUploadFailure
+import com.libreproject.core.data.WebDavSyncResult
 import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreFormDialog
@@ -215,6 +215,7 @@ fun WebDavAccountsSheet(
     onSetSecret: (accountId: String, secret: String) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onScheduleSync: (WebDavAccount) -> Unit,
+    onBrowse: (WebDavAccount) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var displayName by remember { mutableStateOf("") }
@@ -356,6 +357,10 @@ fun WebDavAccountsSheet(
                                 }
                             },
                         )
+                        FilledTonalButton(
+                            onClick = { onBrowse(account) },
+                            modifier = Modifier.padding(start = LibreSpacing.md, bottom = LibreSpacing.sm),
+                        ) { Text(stringResource(R.string.home_cloud_browse)) }
                     }
                 }
             }
@@ -379,7 +384,7 @@ fun WebDavAccountsSheet(
     }
 }
 
-/** How the last upload to [account] went; its last success when the system no longer knows. */
+/** How the last sync with [account] went; its last success when the system no longer knows. */
 @Composable
 private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?) {
     fun time(epochMillis: Long) =
@@ -389,14 +394,20 @@ private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?
         WebDavUploadStatus.Pending -> stringResource(R.string.home_cloud_upload_pending)
         is WebDavUploadStatus.Failed -> stringResource(
             R.string.home_cloud_upload_failed,
-            uploadFailureText(status),
+            withDocumentName(status.documentName, webDavFailureText(status.failure, status.httpStatus)),
         )
         is WebDavUploadStatus.Done, null -> {
-            val at = listOfNotNull((status as? WebDavUploadStatus.Done)?.finishedAtMillis, account.lastSyncEpochMillis).maxOrNull()
-            when {
-                at == null -> return
-                (status as? WebDavUploadStatus.Done)?.asConflictCopy == true ->
-                    stringResource(R.string.home_cloud_upload_conflict, time(at))
+            val done = status as? WebDavUploadStatus.Done
+            val at = listOfNotNull(done?.finishedAtMillis, account.lastSyncEpochMillis).maxOrNull() ?: return
+            when (done?.result) {
+                WebDavSyncResult.CONFLICT_COPY -> withDocumentName(
+                    done.documentName,
+                    stringResource(R.string.home_cloud_upload_conflict, time(done.finishedAtMillis)),
+                )
+                WebDavSyncResult.DOCUMENT_OPEN ->
+                    withDocumentName(done.documentName, stringResource(R.string.home_cloud_sync_document_open))
+                WebDavSyncResult.REMOTE_MISSING ->
+                    withDocumentName(done.documentName, stringResource(R.string.home_cloud_sync_remote_missing))
                 else -> stringResource(R.string.home_cloud_last_sync, time(at))
             }
         }
@@ -412,14 +423,7 @@ private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?
     )
 }
 
-@Composable
-private fun uploadFailureText(status: WebDavUploadStatus.Failed): String = when (status.failure) {
-    WebDavUploadFailure.AUTHENTICATION -> stringResource(R.string.home_cloud_failure_authentication)
-    WebDavUploadFailure.INSECURE_ADDRESS -> stringResource(R.string.home_cloud_failure_insecure)
-    WebDavUploadFailure.REJECTED -> stringResource(R.string.home_cloud_failure_rejected, status.httpStatus ?: 0)
-    WebDavUploadFailure.UNREACHABLE -> stringResource(R.string.home_cloud_failure_unreachable)
-    WebDavUploadFailure.FILE_MISSING -> stringResource(R.string.home_cloud_failure_file_missing)
-}
+private fun withDocumentName(name: String?, text: String) = if (name == null) text else "$name — $text"
 
 /** Password / app-token input: masked, password keyboard, never suggested or autocorrected. */
 @Composable

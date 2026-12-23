@@ -287,111 +287,11 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(vault.familyNames().isEmpty())
     }
 
-    @Test
-    fun webDavUploadWithConflictCheck_uploadsDirectlyWhenMatchingAndPreservesConflictCopyWhenEtagDiverges() = runTest(testDispatcher) {
-        val localFile = tempFolder.newFile("Proposal.odt").apply { writeText("local-v2") }
-        val remoteUrl = WebDavSyncEngine.buildRemoteUrl(
-            baseUrl = "https://cloud.example.com/dav",
-            rootPath = "/Documents",
-            relativePath = "Proposal.odt",
-        )
-
-        // 1. Clean upload when ETag matches
-        val cleanHttp = FakeWebDavClient(remoteEtag = "\"etag-v1\"")
-        val cleanOutcome = WebDavSyncEngine.uploadWithConflictCheck(
-            httpClient = cleanHttp,
-            remoteUrl = remoteUrl,
-            username = "alice",
-            password = "pw",
-            localFile = localFile,
-            expectedEtag = "\"etag-v1\"",
-            nowEpochMillis = 1_700_000_000L,
-        ).getOrThrow()
-        assertFalse(cleanOutcome.uploadedAsConflictCopy)
-        assertEquals("https://cloud.example.com/dav/Documents/Proposal.odt", cleanOutcome.targetUrl)
-        assertEquals(listOf("https://cloud.example.com/dav/Documents/Proposal.odt"), cleanHttp.uploadedUrls)
-
-        // 2. Conflict detected when remote ETag changed while offline -> uploads conflict copy without clobbering original
-        val conflictHttp = FakeWebDavClient(remoteEtag = "\"etag-remote-v2\"")
-        val conflictOutcome = WebDavSyncEngine.uploadWithConflictCheck(
-            httpClient = conflictHttp,
-            remoteUrl = remoteUrl,
-            username = "alice",
-            password = "pw",
-            localFile = localFile,
-            expectedEtag = "\"etag-v1\"",
-            nowEpochMillis = 1_700_000_000L,
-        ).getOrThrow()
-        assertTrue(conflictOutcome.uploadedAsConflictCopy)
-        assertEquals(
-            "https://cloud.example.com/dav/Documents/Proposal_conflict_1700000000.odt",
-            conflictOutcome.targetUrl,
-        )
-        assertEquals(listOf(conflictOutcome.targetUrl), conflictHttp.uploadedUrls)
-    }
-
-    @Test
-    fun webDavSyncWithStoredBaseline_neverOverwritesARemoteVersionThisDeviceDoesNotKnow() = runTest(testDispatcher) {
-        val localFile = tempFolder.newFile("Plan.odt").apply { writeText("local") }
-        val remoteUrl = "https://cloud.example.com/dav/Plan.odt"
-        val store = object : WebDavEtagStore {
-            val etags = mutableMapOf<String, String>()
-            override fun etag(accountId: String, remoteUrl: String) = etags["$accountId|$remoteUrl"]
-            override fun remember(accountId: String, remoteUrl: String, etag: String) {
-                etags["$accountId|$remoteUrl"] = etag
-            }
-        }
-        suspend fun sync(http: FakeWebDavClient, now: Long) = WebDavSyncEngine.syncWithStoredBaseline(
-            httpClient = http,
-            etagStore = store,
-            accountId = "acc",
-            remoteUrl = remoteUrl,
-            username = "alice",
-            password = "pw",
-            localFile = localFile,
-            nowEpochMillis = now,
-        ).getOrThrow()
-
-        // A file already on the server that this device never synced: kept, ours goes beside it.
-        val unknown = sync(FakeWebDavClient(remoteEtag = "\"theirs\"", putEtag = "\"copy\""), now = 1L)
-        assertTrue(unknown.uploadedAsConflictCopy)
-        assertTrue(store.etags.isEmpty())
-
-        // New remote file: uploaded in place, and the server's ETag becomes the baseline.
-        val server = FakeWebDavClient(remoteEtag = "", exists = false, putEtag = "\"v1\"")
-        assertFalse(sync(server, now = 2L).uploadedAsConflictCopy)
-        assertEquals("\"v1\"", store.etags["acc|$remoteUrl"])
-
-        // Next sync replaces only that version (sent as If-Match) and moves the baseline on.
-        assertFalse(sync(server, now = 3L).uploadedAsConflictCopy)
-        assertEquals("\"v1\"", server.ifMatchSent.last())
-
-        // Someone else saved on the server meanwhile: conflict copy, baseline unchanged.
-        server.remoteEtag = "\"colleague\""
-        val conflict = sync(server, now = 4L)
-        assertTrue(conflict.uploadedAsConflictCopy)
-        assertEquals("https://cloud.example.com/dav/Plan_conflict_4.odt", conflict.targetUrl)
-        assertEquals("\"v1\"", store.etags["acc|$remoteUrl"])
-
-        // The file was deleted on the server: no version to match, so nothing may demand one.
-        server.exists = false
-        assertFalse(sync(server, now = 5L).uploadedAsConflictCopy)
-        assertEquals(null, server.ifMatchSent.last())
-
-        // Changed between the check and the upload: the server refuses, ours goes beside it.
-        server.refuseIfMatch = true
-        val raced = sync(server, now = 6L)
-        assertTrue(raced.uploadedAsConflictCopy)
-        assertEquals(listOf(remoteUrl, "https://cloud.example.com/dav/Plan_conflict_6.odt"), server.uploadedUrls.takeLast(2))
-
-        // A weak ETag can never satisfy If-Match.
-        val weak = FakeWebDavClient(remoteEtag = "W/\"1\"").apply { refuseIfMatch = true }
-        store.remember("acc", remoteUrl, "W/\"1\"")
-        assertFalse(sync(weak, now = 7L).uploadedAsConflictCopy)
-    }
+    private fun lengthOf(response: String, content: String) =
+        if ("Content-Length" in response) "" else "Content-Length: ${content.length}\r\n"
 
     /** Answers one request with [response] and returns the request's head and body. */
-    private fun serveOnce(response: String, request: suspend (url: String) -> Unit): Pair<String, ByteArray> {
+    private fun serveOnce(response: String, content: String = "", request: suspend (url: String) -> Unit): Pair<String, ByteArray> {
         java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { server ->
             val received = java.util.concurrent.CompletableFuture<Pair<String, ByteArray>>()
             val thread = kotlin.concurrent.thread {
@@ -402,7 +302,7 @@ End Sub</script:module>""".toByteArray(),
                         while (!head.endsWith("\r\n\r\n")) head.append(input.readByte().toInt().toChar())
                         val length = Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
                         val body = ByteArray(length).also(input::readFully)
-                        socket.getOutputStream().write("HTTP/1.1 $response\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        socket.getOutputStream().write("HTTP/1.1 $response\r\n${lengthOf(response, content)}Connection: close\r\n\r\n$content".toByteArray())
                         socket.getOutputStream().flush()
                         received.complete(head.toString() to body)
                     }
@@ -438,12 +338,37 @@ End Sub</script:module>""".toByteArray(),
     }
 
     @Test
+    fun webDavClient_downloadsTheWholeFileOrFails() {
+        val client = HttpUrlConnectionWebDavClient(kotlinx.coroutines.Dispatchers.IO)
+        val target = tempFolder.newFile("incoming")
+        fun get(response: String, body: String = ""): Pair<Result<String?>, String> {
+            var result: Result<String?>? = null
+            val received = serveOnce(response, body) { result = client.downloadFile(it, "kim", "pw", target) }
+            return result!! to received.first
+        }
+
+        val (done, request) = get("200 OK\r\nETag: \"v3\"", "content")
+        assertEquals("\"v3\"", done.getOrThrow())
+        assertEquals("content", target.readText())
+        assertTrue(request.startsWith("GET /dav/a.odt"))
+        assertTrue(request.contains("Accept-Encoding: identity"))
+        assertTrue(request.contains("Authorization: Basic "))
+
+        assertEquals(404, (get("404 Not Found").first.exceptionOrNull() as WebDavHttpException).statusCode)
+        assertEquals(302, (get("302 Found\r\nLocation: https://elsewhere.example.com/").first.exceptionOrNull() as WebDavHttpException).statusCode)
+        assertTrue("cut short", get("200 OK\r\nContent-Length: 50", "half").first.exceptionOrNull() is java.io.IOException)
+    }
+
+    @Test
     fun webDavUploadStatus_showsAPendingUploadFirst_thenTheOneThatEndedLast() {
-        val done = WebDavUploadStatus.Done(finishedAtMillis = 10L, asConflictCopy = false)
+        val done = WebDavUploadStatus.Done(finishedAtMillis = 10L, result = WebDavSyncResult.UPLOADED)
         val failed = WebDavUploadStatus.Failed(finishedAtMillis = 20L, failure = WebDavUploadFailure.REJECTED, httpStatus = 409)
         assertEquals(failed, latestUploadStatus(listOf(done, failed)))
         assertEquals(WebDavUploadStatus.Pending, latestUploadStatus(listOf(done, WebDavUploadStatus.Pending, failed)))
         assertEquals(null, latestUploadStatus(emptyList()))
+        // A conflict is not hidden by the documents synced after it.
+        val conflict = WebDavUploadStatus.Done(finishedAtMillis = 5L, result = WebDavSyncResult.CONFLICT_COPY, documentName = "a.odt")
+        assertEquals(conflict, latestUploadStatus(listOf(done, conflict)))
 
         // Uploading a second document must not cancel the first one's.
         val first = webDavWorkName("acc", "https://dav.example.com/a.odt")
@@ -492,6 +417,12 @@ End Sub</script:module>""".toByteArray(),
         assertTrue(isPermanentWebDavFailure(WebDavHttpException(415, "Unsupported"), runAttemptCount = 0))
         assertTrue(isPermanentWebDavFailure(java.io.IOException("timeout"), runAttemptCount = WebDavSyncWorker.MAX_RETRY_ATTEMPTS))
 
+        assertTrue(isPermanentWebDavFailure(DeviceStorageFullException(), runAttemptCount = 0))
+        assertEquals(WebDavUploadFailure.DEVICE_STORAGE_FULL, webDavUploadFailureOf(DeviceStorageFullException()))
+        val unreadable = WebDavSecretUnreadableException(IllegalStateException("key store"))
+        assertTrue(isPermanentWebDavFailure(unreadable, runAttemptCount = 0))
+        assertEquals(WebDavUploadFailure.AUTHENTICATION, webDavUploadFailureOf(unreadable))
+
         // Neither comes right by waiting: a redirect needs a new address, plain http is blocked by Android.
         assertTrue(isPermanentWebDavFailure(WebDavHttpException(301, "Moved"), runAttemptCount = 0))
         val cleartext = java.net.UnknownServiceException("CLEARTEXT communication not permitted")
@@ -503,42 +434,5 @@ End Sub</script:module>""".toByteArray(),
         assertFalse(isPermanentWebDavFailure(WebDavHttpException(429, "Rate limited"), runAttemptCount = 1))
         assertFalse(isPermanentWebDavFailure(WebDavHttpException(503, "Service Unavailable"), runAttemptCount = 1))
         assertFalse(isPermanentWebDavFailure(java.io.IOException("reset"), runAttemptCount = 2))
-    }
-
-    private class FakeWebDavClient(
-        var remoteEtag: String,
-        var exists: Boolean = true,
-        private val putEtag: String? = "\"etag-uploaded\"",
-    ) : WebDavHttpClient {
-        /** The file changes on the server right after every check. */
-        var refuseIfMatch = false
-        val uploadedUrls = mutableListOf<String>()
-        val ifMatchSent = mutableListOf<String?>()
-        override suspend fun headMetadata(url: String, username: String, password: String): Result<RemoteWebDavMetadata> =
-            Result.success(
-                RemoteWebDavMetadata(
-                    exists = exists,
-                    etag = remoteEtag.takeIf { exists },
-                    lastModifiedMillis = 1_000L,
-                    contentLength = 10L,
-                ),
-            )
-
-        override suspend fun uploadFile(
-            url: String,
-            username: String,
-            password: String,
-            sourceFile: File,
-            ifMatchEtag: String?,
-        ): Result<String?> {
-            uploadedUrls += url
-            ifMatchSent += ifMatchEtag
-            if (refuseIfMatch && ifMatchEtag != null) return Result.failure(WebDavHttpException(412, "Precondition Failed"))
-            if (putEtag != null) {
-                exists = true
-                remoteEtag = putEtag
-            }
-            return Result.success(putEtag)
-        }
     }
 }

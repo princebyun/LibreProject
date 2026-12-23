@@ -51,27 +51,30 @@ object TwipConverter {
     )
 
     fun inferDocumentFamily(fileName: String, mimeType: String?): DocumentFamily {
-        val ext = fileName.substringAfterLast('.', "").lowercase()
-        return when (ext) {
+        return familyForExtension(fileName.substringAfterLast('.', "")) ?: when {
+            mimeType.isNullOrBlank() -> DocumentFamily.WRITER
+            mimeType.contains("spreadsheet", ignoreCase = true) ||
+                mimeType.contains("excel", ignoreCase = true) ||
+                mimeType.contains("csv", ignoreCase = true) -> DocumentFamily.CALC
+            mimeType.contains("presentation", ignoreCase = true) ||
+                mimeType.contains("powerpoint", ignoreCase = true) -> DocumentFamily.IMPRESS
+            mimeType.contains("graphics", ignoreCase = true) ||
+                mimeType.contains("pdf", ignoreCase = true) -> DocumentFamily.DRAW
+            mimeType.contains("formula", ignoreCase = true) -> DocumentFamily.MATH
+            mimeType.contains("database", ignoreCase = true) -> DocumentFamily.BASE
+            else -> DocumentFamily.WRITER
+        }
+    }
+
+    /** The application that opens files ending in [extension]; `null` when none does. */
+    fun familyForExtension(extension: String): DocumentFamily? =
+        when (extension.lowercase()) {
             "odt", "ott", "doc", "docx", "rtf", "txt", "md", "html", "htm", "epub" -> DocumentFamily.WRITER
             "ods", "ots", "xls", "xlsx", "csv", "tsv" -> DocumentFamily.CALC
             "odp", "otp", "ppt", "pptx" -> DocumentFamily.IMPRESS
             "odg", "otg", "svg", "pdf", "vsdx" -> DocumentFamily.DRAW
             "odf", "mml" -> DocumentFamily.MATH
             "odb" -> DocumentFamily.BASE
-            else -> when {
-                mimeType.isNullOrBlank() -> DocumentFamily.WRITER
-                mimeType.contains("spreadsheet", ignoreCase = true) ||
-                    mimeType.contains("excel", ignoreCase = true) ||
-                    mimeType.contains("csv", ignoreCase = true) -> DocumentFamily.CALC
-                mimeType.contains("presentation", ignoreCase = true) ||
-                    mimeType.contains("powerpoint", ignoreCase = true) -> DocumentFamily.IMPRESS
-                mimeType.contains("graphics", ignoreCase = true) ||
-                    mimeType.contains("pdf", ignoreCase = true) -> DocumentFamily.DRAW
-                mimeType.contains("formula", ignoreCase = true) -> DocumentFamily.MATH
-                mimeType.contains("database", ignoreCase = true) -> DocumentFamily.BASE
-                else -> DocumentFamily.WRITER
-            }
+            else -> null
         }
-    }
 }

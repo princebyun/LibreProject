@@ -10,6 +10,8 @@ import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.ShareOutbox
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
+import com.libreproject.core.data.WebDavDocuments
+import com.libreproject.core.data.WebDavHttpException
 import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.WebDavUploadFailure
 import com.libreproject.core.data.WebDavUploadQueue
@@ -21,6 +23,8 @@ import com.libreproject.core.data.prefs.UserPreferencesStore
 import com.libreproject.core.data.testing.InMemoryDataStore
 import com.libreproject.core.data.testing.InMemoryRecentDocumentDao
 import com.libreproject.core.data.testing.InMemorySessionJournalDao
+import com.libreproject.core.data.testing.InMemoryWebDavCredentialStore
+import com.libreproject.core.data.testing.InMemoryWebDavServer
 import com.libreproject.core.data.testing.MainDispatcherRule
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
@@ -185,7 +189,7 @@ class HomeViewModelTest {
                 ),
             ),
         )
-        val credentials = InMemoryCredentialStore()
+        val credentials = InMemoryWebDavCredentialStore()
         val uploads = RecordingUploadQueue()
         val viewModel = buildViewModel(recents, credentials, uploads)
         advanceUntilIdle()
@@ -426,21 +430,88 @@ class HomeViewModelTest {
         }
     }
 
-    private class InMemoryCredentialStore : WebDavCredentialStore {
-        val secrets = linkedMapOf<String, String>()
-        override suspend fun save(accountId: String, secret: String) {
-            secrets[accountId] = secret
+    @Test
+    fun webDavFolder_opensAFileFromTheServer_andSendsItBackOnceSaved() = runTest(testDispatcher) {
+        val server = InMemoryWebDavServer().apply { put("https://dav.example.com/Docs/plan.odt", "v1") }
+        val recents = InMemoryRecentDocumentDao()
+        val uploads = RecordingUploadQueue()
+        val viewModel = buildViewModel(recents, uploads = uploads, server = server)
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.AddWebDavAccount("Team", "https://dav.example.com", "kim", "/Docs", secret = "pw"))
+            viewModel.onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.CLOUD_ACCOUNTS))
+            advanceUntilIdle()
+            val account = expectMostRecentItem().webDavAccounts.single()
+
+            // A folder that cannot be read says why, and can be tried again.
+            server.failure = WebDavHttpException(401, "Unauthorized")
+            viewModel.onIntent(HomeIntent.BrowseWebDav(account))
+            advanceUntilIdle()
+            val failed = expectMostRecentItem().webDavBrowser!!
+            assertEquals(WebDavFailure(WebDavUploadFailure.AUTHENTICATION, 401), failed.failure)
+            assertEquals(null, failed.entries)
+
+            server.failure = null
+            viewModel.onIntent(HomeIntent.ReloadWebDavFolder)
+            advanceUntilIdle()
+            val entry = expectMostRecentItem().webDavBrowser!!.entries!!.single()
+            assertEquals("plan.odt", entry.name)
+
+            val document = viewModel.sideEffects.let { effects ->
+                var opened: HomeSideEffect.NavigateToDocument? = null
+                effects.test {
+                    viewModel.onIntent(HomeIntent.OpenWebDavEntry(entry))
+                    advanceUntilIdle()
+                    opened = awaitItem() as HomeSideEffect.NavigateToDocument
+                    cancelAndIgnoreRemainingEvents()
+                }
+                opened!!
+            }
+            assertEquals(DocumentFamily.WRITER, document.family)
+            val state = expectMostRecentItem()
+            assertEquals(null, state.webDavBrowser)
+            assertEquals(null, state.activeVaultSheet)
+
+            // The editor lists the document, and saving it changes its row.
+            val file = File(java.net.URI(document.uri.raw))
+            val row = RecentDocumentEntity(document.uri.raw, file.name, "", DocumentFamily.WRITER.name, 1L, file.length())
+            recents.upsert(row)
+            advanceUntilIdle()
+            assertTrue(uploads.requests.isEmpty())
+            file.writeText("edited here")
+            recents.updateFileSize(document.uri.raw, file.length())
+            advanceUntilIdle()
+            assertEquals("https://dav.example.com/Docs/plan.odt", uploads.requests.single().third)
+            cancelAndIgnoreRemainingEvents()
         }
-        override suspend fun load(accountId: String): String? = secrets[accountId]
-        override suspend fun remove(accountId: String) {
-            secrets.remove(accountId)
+    }
+
+    @Test
+    fun webDavFolder_goesDownAndUp_andCloses() = runTest(testDispatcher) {
+        val viewModel = buildViewModel(InMemoryRecentDocumentDao())
+        val account = WebDavAccount("acc", "Team", "https://dav.example.com", "kim", "/Docs")
+        val sub = com.libreproject.core.data.WebDavFolderEntry("2026", "https://dav.example.com/Docs/2026", isFolder = true)
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.BrowseWebDav(account))
+            viewModel.onIntent(HomeIntent.OpenWebDavEntry(sub))
+            advanceUntilIdle()
+            val below = expectMostRecentItem().webDavBrowser!!
+            assertEquals(listOf("https://dav.example.com/Docs", sub.url), below.folders.map { it.url })
+            assertTrue(below.entries!!.isEmpty())
+
+            // Up from the first folder leads nowhere.
+            repeat(2) { viewModel.onIntent(HomeIntent.WebDavFolderUp) }
+            advanceUntilIdle()
+            assertEquals(1, expectMostRecentItem().webDavBrowser!!.folders.size)
+            viewModel.onIntent(HomeIntent.CloseWebDavBrowser)
+            advanceUntilIdle()
+            assertEquals(null, expectMostRecentItem().webDavBrowser)
+            cancelAndIgnoreRemainingEvents()
         }
-        override suspend fun accountsWithSecret(): Set<String> = secrets.keys.toSet()
     }
 
     private class RecordingUploadQueue : WebDavUploadQueue {
         val requests = mutableListOf<Triple<WebDavAccount, String, String>>()
-        override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String) {
+        override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String, restart: Boolean) {
             requests += Triple(account, localFilePath, remoteUrl)
         }
 
@@ -493,8 +564,9 @@ class HomeViewModelTest {
 
     private fun buildViewModel(
         recentDao: RecentDocumentDao,
-        credentials: WebDavCredentialStore = InMemoryCredentialStore(),
+        credentials: WebDavCredentialStore = InMemoryWebDavCredentialStore(),
         uploads: WebDavUploadQueue = RecordingUploadQueue(),
+        server: InMemoryWebDavServer = InMemoryWebDavServer(),
         releasedUris: MutableList<DocumentUri> = mutableListOf(),
         prepareStorage: (appFilesDir: File) -> Unit = {},
     ): HomeViewModel {
@@ -513,9 +585,10 @@ class HomeViewModelTest {
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val prefsStore = UserPreferencesStore(InMemoryDataStore(UserPreferences()))
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
-        val syncScheduler = WebDavSyncScheduler(recentStore, uploads, testDispatcher)
+        val webDav = WebDavDocuments(server, credentials, connector, recentDao, InMemorySessionJournalDao(), testDispatcher)
+        val syncScheduler = WebDavSyncScheduler(recentStore, webDav, uploads, testDispatcher)
         val keptStore = KeptDocumentsStore(connector, recentDao, InMemorySessionJournalDao(), testDispatcher)
         val outbox = ShareOutbox(connector, InMemorySessionJournalDao(), DocumentSecurityInspector(testDispatcher), testDispatcher)
-        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, keptStore, outbox)
+        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, webDav, keptStore, outbox)
     }
 }

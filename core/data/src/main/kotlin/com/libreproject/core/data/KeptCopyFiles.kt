@@ -18,7 +18,7 @@ import java.util.zip.ZipFile
  */
 internal object KeptCopyFiles {
 
-    private const val MAX_BASE_BYTES = 160
+    const val MAX_BASE_BYTES = 160
     private const val UNKNOWN_NAME = "document"
     private const val DAMAGED_DRAFT_PREFIX = "corrupt_base_"
 
@@ -125,7 +125,7 @@ internal object KeptCopyFiles {
     }
 
     /** The longest start of the text that fits in [limit] UTF-8 bytes, never half a character. */
-    private fun String.takeUtf8Bytes(limit: Int): String {
+    fun String.takeUtf8Bytes(limit: Int): String {
         var bytes = 0
         var end = 0
         while (end < length) {

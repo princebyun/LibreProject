@@ -39,6 +39,7 @@ class RecentDocumentsStore @Inject constructor(
     }
 
     private val versions = DocumentVersionFiles(originConnector)
+    private val webDavLinks = WebDavLinkFiles(originConnector)
 
     fun observeRecentDocuments(): Flow<List<RecentDocument>> {
         return combine(
@@ -120,6 +121,8 @@ class RecentDocumentsStore @Inject constructor(
     private suspend fun deleteListed(uri: DocumentUri, file: File) {
         if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.name}")
         versions.clear(uri)
+        // The server keeps its file; only the document in the app is gone.
+        webDavLinks.removeDocument(file)
         recentDocumentDao.deleteByUri(uri.raw)
     }
 
