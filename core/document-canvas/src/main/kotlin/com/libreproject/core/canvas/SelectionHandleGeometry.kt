@@ -151,21 +151,9 @@ fun hitTestWaterdropHandleTarget(
     }
 }
 
-fun hitTestWaterdropHandle(
-    touchXPx: Float,
-    touchYPx: Float,
-    overlay: SelectionOverlayState,
-    viewportController: ViewportController,
-    handleRadiusPx: Float,
-    hitPaddingPx: Float,
-): SelectionHandleKind? = hitTestWaterdropHandleTarget(
-    touchXPx = touchXPx,
-    touchYPx = touchYPx,
-    overlay = overlay,
-    viewportController = viewportController,
-    handleRadiusPx = handleRadiusPx,
-    hitPaddingPx = hitPaddingPx,
-)?.kind
+/** Whether ([xTwip], [yTwip]) lies inside any active text, cell-range, or graphic selection (#29). */
+fun isPointInsideActiveSelection(overlay: SelectionOverlayState, xTwip: Twip, yTwip: Twip): Boolean =
+    MouseSelection.isInsideAnySelection(overlay, xTwip, yTwip)
 
 /**
  * Resolves screen-space Calc range-selection & AutoFill handle centers from
@@ -262,23 +250,6 @@ fun hitTestCalcHandleTarget(
         else -> null
     }
 }
-
-/**
- * Hit-tests Calc's bottom-right AutoFill square knob and top-left range-selection drag knob.
- */
-fun hitTestCalcHandle(
-    touchXPx: Float,
-    touchYPx: Float,
-    overlay: SelectionOverlayState,
-    viewportController: ViewportController,
-    hitRadiusPx: Float,
-): SelectionHandleKind? = hitTestCalcHandleTarget(
-    touchXPx = touchXPx,
-    touchYPx = touchYPx,
-    overlay = overlay,
-    viewportController = viewportController,
-    hitRadiusPx = hitRadiusPx,
-)?.kind
 
 /**
  * Pure decision rule for Calc cell handle touch disambiguation (Plan B):
@@ -453,20 +424,3 @@ fun hitTestGraphicHandleTarget(
     }
     return bestHit
 }
-
-/**
- * Hit-tests the active resize/rotate/shear handles of a [GraphicSelectionState].
- */
-fun hitTestGraphicHandle(
-    touchXPx: Float,
-    touchYPx: Float,
-    overlay: SelectionOverlayState,
-    viewportController: ViewportController,
-    hitRadiusPx: Float,
-): SelectionHandleKind? = hitTestGraphicHandleTarget(
-    touchXPx = touchXPx,
-    touchYPx = touchYPx,
-    overlay = overlay,
-    viewportController = viewportController,
-    hitRadiusPx = hitRadiusPx,
-)?.kind

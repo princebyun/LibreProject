@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="canvas_comment_pin_desc">주석 보기: %1$s</string>
+    <string name="canvas_fast_scroll_page">%1$d / %2$d 페이지</string>
+    <string name="canvas_fast_scroll_percent">%1$d%%</string>
 </resources>

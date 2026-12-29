@@ -12,11 +12,15 @@ import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentOriginConnector
 import com.libreproject.core.data.HttpUrlConnectionWebDavClient
 import com.libreproject.core.data.KeystoreWebDavCredentialStore
+import com.libreproject.core.data.OriginWriteQueue
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.TemplateStore
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavHttpClient
+import com.libreproject.core.data.DefaultWebDavSaveNotifier
+import com.libreproject.core.data.WebDavSaveNotifier
 import com.libreproject.core.data.WebDavUploadQueue
+import com.libreproject.core.data.WorkManagerOriginWriteQueue
 import com.libreproject.core.data.WorkManagerWebDavUploadQueue
 import com.libreproject.core.data.db.LibreDatabase
 import com.libreproject.core.data.db.RecentDocumentDao
@@ -60,6 +64,13 @@ abstract class DataBindingsModule {
 
     @Binds
     abstract fun bindWebDavUploadQueue(impl: WorkManagerWebDavUploadQueue): WebDavUploadQueue
+
+    @Binds
+    @Singleton
+    abstract fun bindWebDavSaveNotifier(impl: DefaultWebDavSaveNotifier): WebDavSaveNotifier
+
+    @Binds
+    abstract fun bindOriginWriteQueue(impl: WorkManagerOriginWriteQueue): OriginWriteQueue
 
     @Binds
     abstract fun bindCustomFontCatalog(impl: TemplateAndFontVault): CustomFontCatalog

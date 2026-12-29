@@ -44,9 +44,11 @@ internal class SlideImages {
 internal class SlideThumbnailCache {
     private data class Key(val slideHash: String, val viewMode: SlideViewMode)
 
-    data class Thumbnail(val image: ImageBitmap, val revision: Int)
+    data class Thumbnail(val image: ImageBitmap, val revision: Int, val requestedWidthPx: Int)
 
-    private val images = LruCache<Key, Thumbnail>(MAX_THUMBNAILS)
+    private val images = object : LruCache<Key, Thumbnail>(MAX_BYTES) {
+        override fun sizeOf(key: Key, value: Thumbnail): Int = value.image.width * value.image.height * BYTES_PER_PIXEL
+    }
 
     operator fun get(slideHash: String, viewMode: SlideViewMode): Thumbnail? = images.get(Key(slideHash, viewMode))
 
@@ -54,8 +56,19 @@ internal class SlideThumbnailCache {
         images.put(Key(slideHash, viewMode), thumbnail)
     }
 
-    private companion object {
-        /** About 130 KB each at 240 px wide: some 8 MB at most. */
-        const val MAX_THUMBNAILS = 60
+    companion object {
+        private const val MAX_BYTES = 16 * 1024 * 1024
+        private const val BYTES_PER_PIXEL = 4
+        private const val WIDTH_STEP_PX = 80
+        private const val MIN_WIDTH_PX = 240
+        private const val MAX_WIDTH_PX = 640
+
+        /** What to render for a card [cardWidthPx] wide, in steps so a slowly resized panel seldom renders again; 0 = not laid out. */
+        fun renderWidthPx(cardWidthPx: Int): Int =
+            if (cardWidthPx <= 0) {
+                0
+            } else {
+                ((cardWidthPx + WIDTH_STEP_PX - 1) / WIDTH_STEP_PX * WIDTH_STEP_PX).coerceIn(MIN_WIDTH_PX, MAX_WIDTH_PX)
+            }
     }
 }

@@ -15,11 +15,13 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PresentToAll
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.automirrored.outlined.SpeakerNotes
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.FilledIconToggleButton
 import androidx.compose.material3.FilterChip
@@ -87,6 +89,9 @@ internal fun SlideshowTopBar(
     onToggleTimer: () -> Unit,
     onResetTimer: () -> Unit,
     onExitSlideshow: () -> Unit,
+    isSlideOnly: Boolean = false,
+    /** Switches between the slide alone and the presenter console; `null` hides the button. */
+    onToggleSlideOnly: (() -> Unit)? = null,
 ) {
     Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -132,6 +137,16 @@ internal fun SlideshowTopBar(
                     imageVector = Icons.Outlined.Refresh,
                     contentDescription = stringResource(R.string.suite_slideshow_timer_reset),
                 )
+            }
+            if (onToggleSlideOnly != null) {
+                IconButton(onClick = onToggleSlideOnly) {
+                    Icon(
+                        imageVector = if (isSlideOnly) Icons.AutoMirrored.Outlined.SpeakerNotes else Icons.Outlined.Fullscreen,
+                        contentDescription = stringResource(
+                            if (isSlideOnly) R.string.suite_slideshow_presenter_view else R.string.suite_slideshow_slide_only,
+                        ),
+                    )
+                }
             }
             IconButton(onClick = onExitSlideshow) {
                 Icon(

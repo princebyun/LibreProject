@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -111,10 +113,13 @@ internal fun SlideThumbnailCard(
 ) {
     // An edit re-renders in place: the old picture stays until the new one is ready (no blank flash).
     var thumbnail by remember(part.hash, viewMode) { mutableStateOf(thumbnails[part.hash, viewMode]) }
-    LaunchedEffect(part.index, part.hash, viewMode, thumbnailRevision) {
-        if (thumbnail?.revision == thumbnailRevision) return@LaunchedEffect
-        loadSlideThumbnail(part.index, 240)?.let { image ->
-            thumbnail = SlideThumbnailCache.Thumbnail(image, thumbnailRevision)
+    var renderWidthPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(part.index, part.hash, viewMode, thumbnailRevision, renderWidthPx) {
+        if (renderWidthPx == 0) return@LaunchedEffect
+        val shown = thumbnail
+        if (shown?.revision == thumbnailRevision && shown.requestedWidthPx >= renderWidthPx) return@LaunchedEffect
+        loadSlideThumbnail(part.index, renderWidthPx)?.let { image ->
+            thumbnail = SlideThumbnailCache.Thumbnail(image, thumbnailRevision, renderWidthPx)
                 .also { thumbnails.put(part.hash, viewMode, it) }
         }
     }
@@ -177,6 +182,7 @@ internal fun SlideThumbnailCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { renderWidthPx = SlideThumbnailCache.renderWidthPx(it.width) }
                     .padding(top = LibreSpacing.xxs)
                     .aspectRatio(slideAspectRatio.coerceIn(0.5f, 2.5f))
                     .background(

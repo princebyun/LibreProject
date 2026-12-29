@@ -152,12 +152,15 @@ internal object EditorLokEventReducer {
                 changesRevision = current.trackChangesState.changesRevision + 1,
             ),
         )
+        is LokCallbackEvent.StatusIndicatorChanged -> current.copy(
+            engineProgress = event.percent?.let { percent ->
+                // Only the start names the step.
+                EngineProgress(percent, event.label ?: current.engineProgress?.label)
+            },
+        )
         is LokCallbackEvent.ContentControlChanged -> current.copy(contentControl = event.control)
         is LokCallbackEvent.SearchNotFound -> current.copy(
             searchBarState = current.searchBarState?.copy(matchCount = 0, notFound = true),
-        )
-        is LokCallbackEvent.PasswordRequired -> current.copy(
-            loadingPhase = EditorUiState.LoadingPhase.PasswordPrompt(event.isToModify),
         )
         else -> current
     }

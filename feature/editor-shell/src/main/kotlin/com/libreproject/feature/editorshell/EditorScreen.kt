@@ -23,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,8 +58,10 @@ import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.TextAlignment
 import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.ViewId
+import com.libreproject.feature.suite.LocalCommentDrafts
 import com.libreproject.feature.suite.calc.nextSheetName
 import com.libreproject.feature.suite.impress.ImpressSlideshowOverlay
+import com.libreproject.feature.suite.rememberCommentDrafts
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +77,10 @@ fun EditorScreen(
     modifier: Modifier = Modifier,
     onRequestSaveAs: (ExportFormat) -> Unit = onRequestExport,
     onRequestInsertImage: () -> Unit = {},
+    onRequestPickPkcs12Certificate: () -> Unit = {},
+    onRequestPickKeyChainCertificate: () -> Unit = {},
+    pendingPkcs12CertificateUri: DocumentUri? = null,
+    onConsumePendingPkcs12Uri: () -> Unit = {},
     onZoomReset: () -> Unit = {},
     saveAsTrigger: Int = 0,
     /** Bumped by Ctrl+K and the canvas context menu to open the native hyperlink dialog. */
@@ -85,12 +92,16 @@ fun EditorScreen(
     renderPartImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = { _, _ -> null },
     /** The slideshow stage and its next-slide preview: rendered ahead of thumbnails. */
     renderSlideImage: suspend (partIndex: Int, widthPx: Int) -> ImageBitmap? = renderPartImage,
+    /** Ends the app and starts it again: the way out when the engine hangs. */
+    onRestartApp: () -> Unit = {},
     /** Lay the slideshow presenter console beside the slide (wide or short windows). */
     presenterSideBySide: Boolean = widthSizeClass == WindowWidthSizeClass.Expanded,
 ) {
     val isCompact = widthSizeClass == WindowWidthSizeClass.Compact
     val isExpanded = widthSizeClass == WindowWidthSizeClass.Expanded
     val dialogs = remember { EditorDialogState() }
+    // Out here so that a slideshow in between does not cost what was written.
+    val commentDrafts = rememberCommentDrafts(uiState.session?.originUri?.raw)
 
     LaunchedEffect(saveAsTrigger) {
         if (saveAsTrigger > 0) {
@@ -105,6 +116,12 @@ fun EditorScreen(
     LaunchedEffect(shortcutHelpTrigger) {
         if (shortcutHelpTrigger > 0) {
             dialogs.showShortcutHelp = true
+        }
+    }
+    LaunchedEffect(pendingPkcs12CertificateUri) {
+        if (pendingPkcs12CertificateUri != null) {
+            dialogs.pendingPkcs12Uri = pendingPkcs12CertificateUri
+            onConsumePendingPkcs12Uri()
         }
     }
 
@@ -127,6 +144,7 @@ fun EditorScreen(
             LibreMenuAction.OpenSharePdfDialog -> dialogs.pdfPurpose = PdfPurpose.SHARE
             LibreMenuAction.Print -> onIntent(EditorIntent.PrintDocument)
             LibreMenuAction.OpenEncryptDialog -> dialogs.showEncryptDialog = true
+            LibreMenuAction.OpenRemovePasswordDialog -> dialogs.showRemovePasswordDialog = true
             LibreMenuAction.OpenSignatureSheet -> dialogs.showSignatureSheet = true
             LibreMenuAction.ToggleSearchBar -> onIntent(EditorIntent.ToggleSearchBar)
             LibreMenuAction.CompareDocument -> onRequestCompareDocument()
@@ -153,11 +171,19 @@ fun EditorScreen(
             LibreMenuAction.OpenBookmarkDialog -> dialogs.showBookmarkDialog = true
             LibreMenuAction.OpenPageSetupDialog -> dialogs.showPageSetupDialog = true
             LibreMenuAction.OpenShortcutHelp -> dialogs.showShortcutHelp = true
+            LibreMenuAction.StartViewMode -> onIntent(EditorIntent.SetViewMode(enabled = true))
             LibreMenuAction.OpenReadingView -> onIntent(EditorIntent.OpenReadingView)
             LibreMenuAction.OpenCalcSortDialog -> dialogs.showCalcSortDialog = true
             LibreMenuAction.UnprotectCurrentSheet ->
                 session?.let { onIntent(EditorIntent.UnprotectCalcSheet(it.currentPartIndex)) }
         }
+    }
+
+    if (uiState.isEngineStalled) {
+        EngineStalledDialog(
+            onKeepWaiting = { onIntent(EditorIntent.KeepWaitingForEngine) },
+            onRestartApp = onRestartApp,
+        )
     }
 
     if (uiState.impressDrawState.slideshow.isActive && uiState.session != null) {
@@ -170,7 +196,7 @@ fun EditorScreen(
             onGoToSlide = { onIntent(EditorIntent.SlideshowGoToSlide(it)) },
             onToggleTimer = { onIntent(EditorIntent.ToggleSlideshowTimer) },
             onResetTimer = { onIntent(EditorIntent.ResetSlideshowTimer) },
-            onTickTimer = { onIntent(EditorIntent.TickSlideshowTimer) },
+            onTickTimer = { onIntent(EditorIntent.TickSlideshowTimer(it)) },
             onToggleLaser = { onIntent(EditorIntent.ToggleSlideshowLaser) },
             onToggleInk = { onIntent(EditorIntent.ToggleSlideshowInk) },
             onSelectInkColor = { onIntent(EditorIntent.SelectSlideshowInkColor(it)) },
@@ -196,165 +222,174 @@ fun EditorScreen(
         return
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        // Usable height = window minus status/navigation bars and the soft keyboard.
-        val density = LocalDensity.current
-        val systemBars = WindowInsets.systemBars
-        val reservedBottomPx = maxOf(WindowInsets.ime.getBottom(density), systemBars.getBottom(density))
-        val usableHeight = maxHeight - with(density) { (systemBars.getTop(density) + reservedBottomPx).toDp() }
-        val condensed = EditorLayout.isChromeCondensed(usableHeight)
-        var ribbonCollapsedByUser by rememberSaveable { mutableStateOf(false) }
-        var ribbonRevealedWhileCondensed by rememberSaveable { mutableStateOf(false) }
-        LaunchedEffect(condensed) { ribbonRevealedWhileCondensed = false }
-        val showRibbon = EditorLayout.isRibbonVisible(condensed, ribbonCollapsedByUser, ribbonRevealedWhileCondensed)
-        val readySession = uiState.session?.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
+    CompositionLocalProvider(LocalCommentDrafts provides commentDrafts) {
+        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+            // Usable height = window minus status/navigation bars and the soft keyboard.
+            val density = LocalDensity.current
+            val systemBars = WindowInsets.systemBars
+            val reservedBottomPx = maxOf(WindowInsets.ime.getBottom(density), systemBars.getBottom(density))
+            val usableHeight = maxHeight - with(density) { (systemBars.getTop(density) + reservedBottomPx).toDp() }
+            val condensed = EditorLayout.isChromeCondensed(usableHeight)
+            var ribbonCollapsedByUser by rememberSaveable { mutableStateOf(false) }
+            var ribbonRevealedWhileCondensed by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(condensed) { ribbonRevealedWhileCondensed = false }
+            val showRibbon = EditorLayout.isRibbonVisible(condensed, ribbonCollapsedByUser, ribbonRevealedWhileCondensed)
+            val readySession = uiState.session?.takeIf { uiState.loadingPhase == EditorUiState.LoadingPhase.Ready }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                Column {
-                    EditorTopBar(
-                        uiState = uiState,
-                        isCompact = isCompact,
-                        actions = EditorLayout.topBarActions(
-                            width = widthSizeClass,
-                            isReadOnly = uiState.session?.isReadOnly ?: false,
-                            canSearch = uiState.session?.family != DocumentFamily.MATH,
-                        ),
-                        condensed = condensed,
-                        dialogs = dialogs,
-                        onIntent = onIntent,
-                        onRequestExport = requestExport,
-                        onZoomStep = onZoomStep,
-                    )
-                    // Desktop menu bar sits in the top bar slot, physically apart from the canvas.
-                    if (!isCompact && readySession != null) {
-                        LibreMenuBar(
-                            family = readySession.family,
-                            isReadOnly = readySession.isReadOnly,
-                            isExporting = uiState.isExporting,
-                            isPrinting = uiState.isPrinting,
-                            onAction = dispatchMenuAction,
-                            isRibbonVisible = showRibbon,
-                            onToggleRibbon = {
-                                if (condensed) {
-                                    ribbonRevealedWhileCondensed = !ribbonRevealedWhileCondensed
-                                } else {
-                                    ribbonCollapsedByUser = !ribbonCollapsedByUser
-                                }
-                            },
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    Column {
+                        EditorTopBar(
+                            uiState = uiState,
+                            isCompact = isCompact,
+                            actions = EditorLayout.topBarActions(
+                                width = widthSizeClass,
+                                isReadOnly = uiState.session?.isReadOnly ?: false,
+                                canSearch = uiState.session?.family != DocumentFamily.MATH,
+                            ),
+                            condensed = condensed,
+                            dialogs = dialogs,
+                            onIntent = onIntent,
+                            onRequestExport = requestExport,
+                            onZoomStep = onZoomStep,
                         )
-                        HorizontalDivider()
+                        // Desktop menu bar sits in the top bar slot, physically apart from the canvas.
+                        if (!isCompact && readySession != null) {
+                            LibreMenuBar(
+                                family = readySession.family,
+                                isReadOnly = readySession.isReadOnly,
+                                isExporting = uiState.isExporting,
+                                isPrinting = uiState.isPrinting,
+                                onAction = dispatchMenuAction,
+                                isPasswordEncrypted = uiState.securityState.isPasswordEncrypted,
+                                isRibbonVisible = showRibbon,
+                                onToggleRibbon = {
+                                    if (condensed) {
+                                        ribbonRevealedWhileCondensed = !ribbonRevealedWhileCondensed
+                                    } else {
+                                        ribbonCollapsedByUser = !ribbonCollapsedByUser
+                                    }
+                                },
+                            )
+                            HorizontalDivider()
+                        }
                     }
-                }
-            },
-            bottomBar = {
-                uiState.session?.let { session ->
-                    EditorBottomChrome(
-                        uiState = uiState,
-                        session = session,
-                        isCompact = isCompact,
-                        showCalcToolbar = !condensed,
-                        onIntent = onIntent,
-                        onOpenFunctionWizard = dialogs::openFunctionWizard,
-                        renderPartImage = renderPartImage,
-                    )
-                }
-            },
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .clipToBounds(),
-            ) {
-                when (val phase = uiState.loadingPhase) {
-                    EditorUiState.LoadingPhase.Initializing -> {
-                        LibreLoadingState(message = stringResource(R.string.editor_loading_document))
-                    }
-                    is EditorUiState.LoadingPhase.FatalError -> {
-                        LibreErrorState(
-                            title = stringResource(R.string.editor_error_title),
-                            detail = phase.reason ?: stringResource(R.string.editor_error_unknown),
-                            onRetry = { onIntent(EditorIntent.RetryOpen) },
+                },
+                bottomBar = {
+                    uiState.session?.let { session ->
+                        EditorBottomChrome(
+                            uiState = uiState,
+                            session = session,
+                            isCompact = isCompact,
+                            showCalcToolbar = !condensed,
+                            onIntent = onIntent,
+                            onOpenFunctionWizard = dialogs::openFunctionWizard,
+                            renderPartImage = renderPartImage,
                         )
                     }
-                    is EditorUiState.LoadingPhase.PasswordPrompt -> {
-                        PasswordPromptDialog(
-                            isToModify = phase.isToModify,
-                            wrongPassword = phase.wrongPassword,
-                            onSubmit = { pw -> onIntent(EditorIntent.SubmitPassword(pw)) },
-                            onCancel = { onIntent(EditorIntent.RequestNavigateBack) },
-                            onOpenReadOnly = { onIntent(EditorIntent.OpenReadOnlyWithoutModifyPassword) },
-                        )
-                    }
-                    EditorUiState.LoadingPhase.Closed -> {
-                        // Host Activity is finishing; keep screen clear without a spinner lock.
-                    }
-                    EditorUiState.LoadingPhase.Ready -> {
-                        val session = uiState.session
-                        if (session != null) {
-                            EditorAdaptiveWorkspace(
-                                uiState = uiState,
-                                session = session,
-                                isCompact = isCompact,
-                                isExpanded = isExpanded,
-                                onIntent = onIntent,
-                                onZoomStep = onZoomStep,
-                                onRequestCompareDocument = onRequestCompareDocument,
-                                onRequestEditAsCopy = onRequestEditAsCopy,
-                                onOpenFunctionWizard = dialogs::openFunctionWizard,
-                                showRibbon = showRibbon,
-                                renderPartImage = renderPartImage,
-                                canvasSlot = canvasSlot,
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .clipToBounds(),
+                ) {
+                    when (val phase = uiState.loadingPhase) {
+                        EditorUiState.LoadingPhase.Initializing -> {
+                            LibreLoadingState(message = stringResource(R.string.editor_loading_document))
+                        }
+                        is EditorUiState.LoadingPhase.FatalError -> {
+                            LibreErrorState(
+                                title = stringResource(R.string.editor_error_title),
+                                detail = phase.reasonRes?.let { stringResource(it) }
+                                    ?: phase.reason
+                                    ?: stringResource(R.string.editor_error_unknown),
+                                onRetry = { onIntent(EditorIntent.RetryOpen) },
                             )
                         }
-                    }
-                }
-
-                EditorSheetsAndDialogs(
-                    uiState = uiState,
-                    isCompact = isCompact,
-                    dialogs = dialogs,
-                    onIntent = onIntent,
-                    onSelectSaveAs = onRequestSaveAs,
-                    onSelectExport = requestExport,
-                    onPickPdfTarget = { onRequestExport(ExportFormat.PDF) },
-                    onMenuAction = dispatchMenuAction,
-                )
-            }
-        }
-
-        if (uiState.isClosing) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.35f))
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent().changes.forEach { it.consume() }
+                        is EditorUiState.LoadingPhase.PasswordPrompt -> {
+                            PasswordPromptDialog(
+                                isToModify = phase.isToModify,
+                                wrongPassword = phase.wrongPassword,
+                                onSubmit = { pw -> onIntent(EditorIntent.SubmitPassword(pw)) },
+                                onCancel = { onIntent(EditorIntent.RequestNavigateBack) },
+                                onOpenReadOnly = { onIntent(EditorIntent.OpenReadOnlyWithoutModifyPassword) },
+                            )
+                        }
+                        EditorUiState.LoadingPhase.Closed -> {
+                            // Host Activity is finishing; keep screen clear without a spinner lock.
+                        }
+                        EditorUiState.LoadingPhase.Ready -> {
+                            val session = uiState.session
+                            if (session != null) {
+                                EditorAdaptiveWorkspace(
+                                    uiState = uiState,
+                                    session = session,
+                                    isCompact = isCompact,
+                                    isExpanded = isExpanded,
+                                    onIntent = onIntent,
+                                    onZoomStep = onZoomStep,
+                                    onRequestCompareDocument = onRequestCompareDocument,
+                                    onRequestEditAsCopy = onRequestEditAsCopy,
+                                    onOpenFunctionWizard = dialogs::openFunctionWizard,
+                                    showRibbon = showRibbon,
+                                    renderPartImage = renderPartImage,
+                                    canvasSlot = canvasSlot,
+                                )
                             }
                         }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
+                    }
+
+                    EditorProgressBar(uiState, modifier = Modifier.align(Alignment.TopCenter))
+
+                    EditorSheetsAndDialogs(
+                        uiState = uiState,
+                        isCompact = isCompact,
+                        dialogs = dialogs,
+                        onIntent = onIntent,
+                        onSelectSaveAs = onRequestSaveAs,
+                        onSelectExport = requestExport,
+                        onPickPdfTarget = { onRequestExport(ExportFormat.PDF) },
+                        onPickPkcs12Certificate = onRequestPickPkcs12Certificate,
+                        onPickKeyChainCertificate = onRequestPickKeyChainCertificate,
+                        onMenuAction = dispatchMenuAction,
+                    )
+                }
+            }
+
+            if (uiState.isClosing) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.35f))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = LibreSpacing.lg, vertical = LibreSpacing.md),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        tonalElevation = 6.dp,
+                        shadowElevation = 8.dp,
                     ) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = stringResource(R.string.editor_closing_saving),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = LibreSpacing.lg, vertical = LibreSpacing.md),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(LibreSpacing.sm),
+                        ) {
+                            CircularProgressIndicator()
+                            Text(
+                                text = stringResource(R.string.editor_closing_saving),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
             }

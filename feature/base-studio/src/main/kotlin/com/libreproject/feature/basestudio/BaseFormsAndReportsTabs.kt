@@ -195,20 +195,17 @@ internal fun BaseReportsTab(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        sourceTable.columns.forEachIndexed { colIdx, col ->
-                            val nums = sourceTable.rows.mapNotNull { it.getOrNull(colIdx)?.toDoubleOrNull() }
-                            if (nums.isNotEmpty() && !col.isPrimaryKey) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.base_report_numeric_summary,
-                                        col.name,
-                                        nums.sum(),
-                                        nums.average(),
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                        state.reportColumnSummaries.forEach { summary ->
+                            Text(
+                                text = stringResource(
+                                    R.string.base_report_numeric_summary,
+                                    summary.columnName,
+                                    summary.sum,
+                                    summary.average,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }

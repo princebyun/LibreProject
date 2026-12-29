@@ -27,6 +27,12 @@ class InMemoryWebDavServer : WebDavHttpClient {
     /** Runs before each upload reaches the server. */
     var beforeUpload: suspend (url: String) -> Unit = {}
 
+    /** Runs after each upload reached the server, before its answer. */
+    var afterUpload: suspend (url: String) -> Unit = {}
+
+    /** If set, upload stores the file on the server and then fails with this exception (simulating dropped response). */
+    var afterUploadFailure: IOException? = null
+
     /** Runs after each download left the server. */
     var afterDownload: suspend (url: String) -> Unit = {}
 
@@ -59,6 +65,8 @@ class InMemoryWebDavServer : WebDavHttpClient {
             beforeUpload(url)
             if (ifMatchEtag != null && (files[url]?.etag != ifMatchEtag || ifMatchEtag.startsWith("W/"))) throw WebDavHttpException(412, "Precondition Failed")
             put(url, sourceFile.readText())
+            afterUpload(url)
+            afterUploadFailure?.let { throw it }
             files.getValue(url).etag
         }
 

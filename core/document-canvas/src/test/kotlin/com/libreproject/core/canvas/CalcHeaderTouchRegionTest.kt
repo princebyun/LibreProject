@@ -56,14 +56,14 @@ class CalcHeaderTouchRegionTest {
         assertNull(region(autoFill.x, autoFill.y))
         assertEquals(
             SelectionHandleKind.CELL_AUTO_FILL,
-            hitTestCalcHandle(autoFill.x, autoFill.y, overlay, controller, hitRadiusPx),
+            hitTestCalcHandleTarget(autoFill.x, autoFill.y, overlay, controller, hitRadiusPx)?.kind,
         )
 
         val topLeft = handles.topLeftKnobCenter
         assertNull(region(topLeft.x, topLeft.y))
         assertEquals(
             SelectionHandleKind.CELL_RANGE_TOP_LEFT,
-            hitTestCalcHandle(topLeft.x, topLeft.y, overlay, controller, hitRadiusPx),
+            hitTestCalcHandleTarget(topLeft.x, topLeft.y, overlay, controller, hitRadiusPx)?.kind,
         )
     }
 

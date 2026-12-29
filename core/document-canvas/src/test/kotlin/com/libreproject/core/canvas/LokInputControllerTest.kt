@@ -801,8 +801,6 @@ class LokInputControllerTest {
             readOnly: Boolean,
         ): Result<DocumentSession> = Result.failure(UnsupportedOperationException())
 
-        override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = Result.success(ViewId(1))
-        override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
         override suspend fun closeSession(sessionId: SessionId) = Unit
         override suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit> = Result.success(Unit)
         override fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>) = Unit
@@ -834,7 +832,10 @@ class LokInputControllerTest {
             text: String,
         ) {
             recordedEvents += "EXT:${phase.name}:$text"
+            onEvent("EXT:${phase.name}:$text")
         }
+
+        var onEvent: (String) -> Unit = {}
 
         override suspend fun postKeyEvent(
             sessionId: SessionId,
@@ -863,5 +864,28 @@ class LokInputControllerTest {
         ): Result<Unit> = Result.success(Unit)
 
         override suspend fun trimNativeMemory(level: Int) = Unit
+    }
+
+    @Test
+    fun ctrlS_runsAfterPreviouslyTypedTextInQueueOrder() = runTest {
+        val timeline = mutableListOf<String>()
+        val fakeLok = RecordingLokGateway().apply { onEvent = { timeline += it } }
+        val controller = LokInputController(
+            sessionIdProvider = { SessionId("doc-1") },
+            viewIdProvider = { ViewId(0) },
+            isReadOnlyProvider = { false },
+            familyProvider = { DocumentFamily.WRITER },
+            lokEngineGateway = fakeLok,
+            scope = backgroundScope,
+            onHardwareShortcut = { timeline += "SHORTCUT:${it.command}" },
+        )
+
+        controller.onSetComposingText("끝")
+        assertTrue(controller.onKeyEvent(KeyEvent.KEYCODE_S, KeyEvent.ACTION_DOWN, 0, true, false, false))
+        runCurrent()
+
+        val commitIdx = timeline.indexOf("EXT:COMMITTED:끝")
+        val saveIdx = timeline.indexOf("SHORTCUT:.uno:Save")
+        assertTrue("Expected Ctrl+S after committed text, timeline=$timeline", commitIdx in 0 until saveIdx)
     }
 }

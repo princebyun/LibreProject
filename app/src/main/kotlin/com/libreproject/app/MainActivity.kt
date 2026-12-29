@@ -1,6 +1,7 @@
 package com.libreproject.app
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,22 +30,27 @@ class MainActivity : ComponentActivity() {
             LibreAppTheme(appSettings) {
                 HomeRoute(
                     widthSizeClass = windowSizeClass.widthSizeClass,
-                    onOpenDocument = { uri, family ->
-                        launchDocumentWindow(uri, family)
-                    },
+                    onOpenDocument = ::launchDocumentWindow,
                     isDocumentOpen = { uri -> documentWindowOf(uri.raw) != null },
                 )
             }
         }
     }
 
-    private fun launchDocumentWindow(uri: DocumentUri, family: DocumentFamily?) {
+    private fun launchDocumentWindow(uri: DocumentUri, family: DocumentFamily?, isNew: Boolean) {
         val intent = DocumentActivity.createWindowIntent(
             context = this,
             uri = uri,
             family = family,
             launchAdjacent = isInMultiWindowMode,
+            startsEditing = isNew,
         )
-        startActivity(intent)
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(
+                this,
+                com.libreproject.feature.home.R.string.home_document_open_failed,
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 }

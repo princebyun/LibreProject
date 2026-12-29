@@ -37,6 +37,7 @@ import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.DrawLayer
 import com.libreproject.core.model.ImpressDrawState
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SessionId
@@ -196,7 +197,7 @@ private fun ImpressDrawNavigatorDeck(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(text = layer.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Text(text = layerLabel(layer), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         // Visibility modifies LibreOffice's current LayerTabBar tab (SID_MODIFYLAYER);
                         // only enable on the tab currently held by the engine to avoid editing another layer.
                         // Delete Layer is omitted because SID_DELETE_LAYER opens an unbundled confirmation dialog.
@@ -219,6 +220,15 @@ private fun ImpressDrawNavigatorDeck(
         inspectorEngineModeItem(session.runtimeMode)
         inspectorPartsSection(session.parts, onSelectPart)
     }
+}
+
+/** The standard layers have fixed names inside the engine, which mean nothing to the user. */
+@Composable
+private fun layerLabel(layer: DrawLayer): String = when (layer.internalName) {
+    "layout" -> stringResource(R.string.suite_draw_layer_layout)
+    "controls" -> stringResource(R.string.suite_draw_layer_controls)
+    "measurelines" -> stringResource(R.string.suite_draw_layer_dimension_lines)
+    else -> layer.name
 }
 
 @Preview(showBackground = true, widthDp = 340, heightDp = 520)

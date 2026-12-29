@@ -27,20 +27,69 @@ internal class DocumentVersionFiles(
             .also { if (!it.isFile) throw FileNotFoundException("Version ${it.name} no longer exists") }
 
     /**
-     * Keeps the current content of [origin], which is about to be replaced. Only a convenience: when
-     * it cannot be kept (too large, storage nearly full, unreadable) the save goes on without it.
+     * Writes the current content of [origin] into version history directly from a pre-fetched copy
+     * [existingCopy] (preserving the single-read pre-save backup path, #52).
      */
-    fun keepCurrent(origin: DocumentUri) {
+    fun keepFromExistingCopy(
+        origin: DocumentUri,
+        existingCopy: File,
+        lastModifiedMillis: Long,
+        writingEncrypted: Boolean = false,
+    ) {
         runCatching {
-            val metadata = originConnector.resolveMetadata(origin).getOrNull() ?: return
+            if (writingEncrypted && !OdfArchiveSealer.isEncryptedArchive(existingCopy)) {
+                clear(origin)
+                return
+            }
+            val size = existingCopy.length()
+            if (size !in 1..maxFileBytes) return
+            val dir = directoryFor(origin).apply { mkdirs() }
+            if (dir.usableSpace < size * SPACE_FACTOR) return
+            val newest = versionsIn(dir).lastOrNull()
+            if (newest != null && hasSameContent(newest, existingCopy)) return
+            val savedAt = lastModifiedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val name = maxOf(savedAt, (newest?.name?.toLong() ?: 0L) + 1)
+            val incoming = File(dir, "$INCOMING_PREFIX${System.nanoTime()}")
+            try {
+                existingCopy.copyTo(incoming, overwrite = true)
+                incoming.renameTo(File(dir, name.toString()))
+            } finally {
+                incoming.delete()
+            }
+            thinOut(dir)
+            limitTotalSize(dir)
+        }
+    }
+
+    /**
+     * Keeps the current content of [origin], which is about to be replaced. When [writingEncrypted]
+     * is `true` and [origin] is currently unencrypted, clears all prior plaintext versions instead
+     * so no readable copy remains behind (#18).
+     */
+    fun keepCurrent(origin: DocumentUri, writingEncrypted: Boolean = false) {
+        runCatching {
+            val metadata = originConnector.resolveMetadata(origin).getOrNull() ?: run {
+                if (writingEncrypted) clear(origin)
+                return
+            }
             val dir = directoryFor(origin)
-            if (metadata.sizeBytes > maxFileBytes) return
+            if (metadata.sizeBytes > maxFileBytes) {
+                if (writingEncrypted) clear(origin)
+                return
+            }
             dir.mkdirs()
             // The save itself needs room for the working copy and a backup of the origin.
-            if (dir.usableSpace < metadata.sizeBytes * SPACE_FACTOR) return
-            val incoming = File(dir, ".incoming_${System.nanoTime()}")
+            if (dir.usableSpace < metadata.sizeBytes * SPACE_FACTOR) {
+                if (writingEncrypted) clear(origin)
+                return
+            }
+            val incoming = File(dir, "$INCOMING_PREFIX${System.nanoTime()}")
             try {
                 originConnector.copyToWorkingFile(origin, incoming).getOrThrow()
+                if (writingEncrypted && !OdfArchiveSealer.isEncryptedArchive(incoming)) {
+                    clear(origin)
+                    return
+                }
                 if (incoming.length() !in 1..maxFileBytes) return
                 val newest = versionsIn(dir).lastOrNull()
                 if (newest != null && hasSameContent(newest, incoming)) return
@@ -54,6 +103,17 @@ internal class DocumentVersionFiles(
             thinOut(dir)
             limitTotalSize(dir)
         }
+    }
+
+    /** Purges leftover `.incoming_*` staging files left by a killed save (#45). */
+    fun purgeStaleIncomingFiles(): Int {
+        var removed = 0
+        rootDir.listFiles().orEmpty().filter { it.isDirectory }.forEach { dir ->
+            dir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith(INCOMING_PREFIX) }
+                .forEach { if (it.delete()) removed += 1 }
+        }
+        return removed
     }
 
     fun clear(origin: DocumentUri) {
@@ -126,6 +186,7 @@ internal class DocumentVersionFiles(
 
     companion object {
         const val VERSIONS_DIR = "versions"
+        const val INCOMING_PREFIX = ".incoming_"
         const val MAX_VERSIONS = 5
         private const val MAX_FILE_BYTES = 50L * 1024 * 1024
         private const val MAX_TOTAL_BYTES = 300L * 1024 * 1024

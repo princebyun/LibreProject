@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.lok.EngineWatchdogStall
 import app.cash.turbine.test
 import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.canvas.LongPressDragPhase
@@ -18,6 +19,7 @@ import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.model.AppSettings
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
@@ -1214,7 +1216,7 @@ class EditorViewModelTest {
         runCurrent()
         assertEquals(SlideViewMode.NORMAL, viewModel.uiState.value.impressDrawState.viewMode)
         val slideHash = viewModel.uiState.value.session!!.parts.first().hash
-        viewModel.onIntent(EditorIntent.TickSlideshowTimer)
+        viewModel.onIntent(EditorIntent.TickSlideshowTimer(1L))
         viewModel.onIntent(EditorIntent.UpdateExternalDisplayName("HDMI-1"))
         viewModel.onIntent(EditorIntent.UpdateSpeakerNotes(slideHash, "Key talking point"))
         viewModel.onIntent(EditorIntent.ToggleSlideshowLaser)
@@ -1281,7 +1283,12 @@ class EditorViewModelTest {
         runCurrent()
         assertEquals("x + y", viewModel.uiState.value.starMathState.markupText)
 
+        // Leaving a dirty embedded formula prompts first so edits are not silently discarded.
         viewModel.onIntent(EditorIntent.ExitInPlaceOle)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.showPendingFormulaDiscardDialog)
+        assertTrue(viewModel.uiState.value.isInPlaceOleActive)
+        viewModel.onIntent(EditorIntent.DiscardAndExitFormula)
         runCurrent()
         assertFalse(viewModel.uiState.value.isInPlaceOleActive)
 
@@ -1563,6 +1570,8 @@ class EditorViewModelTest {
             override suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity? = null
             override fun observePendingRecoveryUris(): Flow<List<String>> = MutableStateFlow(emptyList())
             override suspend fun findRecoverableSessionIds(): List<String> = emptyList()
+            override suspend fun listPendingRecoveries(): List<SessionJournalEntity> = emptyList()
+            override suspend fun findBySessionId(sessionId: String): SessionJournalEntity? = null
             override suspend fun upsert(entity: SessionJournalEntity) = Unit
             override suspend fun updateState(sessionId: String, state: String, timestamp: Long, unflushed: Boolean) {
                 journalUpdates += state to unflushed
@@ -1601,7 +1610,7 @@ class EditorViewModelTest {
             listOf(
                 // Never a double click: on a field it makes the engine open a dialog it does not have.
                 "SELECT_TEXT:RESET:100,200",
-                "SELECT_TEXT:END:900,200",
+                // Of the moves that wait only the newest is sent.
                 "SELECT_TEXT:END:1500,600",
             ),
             fakeLok.touchLog,
@@ -2896,9 +2905,30 @@ class EditorViewModelTest {
         assertEquals("C:C", viewModel.uiState.value.calcState.activeAddressLabel)
         assertEquals(before, viewModel.uiState.value.calcState.namedRanges)
 
+        viewModel.onIntent(EditorIntent.NavigateToCellAddress(" D7 "))
+        runCurrent()
+        assertEquals(listOf("D7") + before, viewModel.uiState.value.calcState.namedRanges)
+
+        // A name is only kept once the engine went there.
         viewModel.onIntent(EditorIntent.NavigateToCellAddress(" Budget "))
         runCurrent()
-        assertEquals(listOf("Budget") + before, viewModel.uiState.value.calcState.namedRanges)
+        val session = viewModel.uiState.value.session!!
+        fakeLok.eventsFlow.emit(
+            LokCallbackEvent.CalcFormulaOrAddressChanged(session.sessionId, session.primaryViewId, addressLabel = "B2:B9"),
+        )
+        runCurrent()
+        assertEquals(listOf("Budget", "D7") + before, viewModel.uiState.value.calcState.namedRanges)
+        assertEquals("B2:B9", viewModel.uiState.value.calcState.activeAddressLabel)
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.NavigateToCellAddress("Budgte"))
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_go_to_name), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertFalse("Budgte" in viewModel.uiState.value.calcState.namedRanges)
+        assertEquals("B2:B9", viewModel.uiState.value.calcState.activeAddressLabel)
     }
 
     @Test
@@ -3496,6 +3526,120 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun viewMode_keepsEarlierEditsAndStillSavesThemOnLeaving() = runTest(testDispatcher) {
+        val file = tempFolder.newFile("look.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(file, fakeLok)
+        viewModel.open(file)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+
+        viewModel.onIntent(EditorIntent.SetViewMode(enabled = true))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isViewMode)
+        assertTrue(viewModel.uiState.value.session!!.isReadOnly)
+        assertEquals("edits reached the working copy first", 1, fakeLok.saveWorkingCopyCount)
+        viewModel.onIntent(EditorIntent.ExecuteUno(UnoCommand.BOLD))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:Bold") })
+
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertEquals(listOf(true, false), fakeLok.readOnlyCalls)
+        assertEquals(EditorUiState.LoadingPhase.Closed, viewModel.uiState.value.loadingPhase)
+        assertEquals("the origin got them", 2, fakeLok.saveWorkingCopyCount)
+    }
+
+    @Test
+    fun viewModeSetting_locksOpenedDocumentsButNotNewOnes() = runTest(testDispatcher) {
+        val file = tempFolder.newFile("setting.odt").apply { writeText("content") }
+        val settings = object : AppSettingsSource {
+            override val settings = flowOf(AppSettings(openInReadOnlyMode = true))
+        }
+        fun editor(lok: LokEngineGateway) = EditorViewModel(
+            createCoordinator(file, lok), lok, DocumentSecurityInspector(testDispatcher), appSettings = settings,
+        )
+        val opened = editor(TestLokGateway())
+        opened.open(file)
+        runCurrent()
+        assertTrue(opened.uiState.value.isViewMode)
+        opened.onIntent(EditorIntent.SetViewMode(enabled = false))
+        runCurrent()
+        assertFalse(opened.uiState.value.isViewMode)
+        assertFalse(opened.uiState.value.session!!.isReadOnly)
+
+        val created = editor(TestLokGateway())
+        created.onIntent(EditorIntent.OpenDocument(DocumentUri(file.toURI().toString()), startsEditing = true))
+        runCurrent()
+        assertFalse(created.uiState.value.session!!.isReadOnly)
+    }
+
+    @Test
+    fun stalledEngine_asksUntilItComesBackOrTheUserWaits() = runTest(testDispatcher) {
+        val file = tempFolder.newFile("stall.odt").apply { writeText("content") }
+        val fakeLok = TestLokGateway()
+        val viewModel = newEditor(file, fakeLok)
+        runCurrent()
+        fakeLok.watchdogStalls.emit(EngineWatchdogStall("save", 45_000L))
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isEngineStalled)
+        viewModel.onIntent(EditorIntent.KeepWaitingForEngine)
+        assertFalse(viewModel.uiState.value.isEngineStalled)
+        fakeLok.watchdogStalls.emit(EngineWatchdogStall("save", 45_000L))
+        runCurrent()
+        fakeLok.watchdogStalls.emit(EngineWatchdogStall("save", 50_000L, recovered = true))
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isEngineStalled)
+    }
+
+    @Test
+    fun hiddenSheets_canBeShownAgain_andTheLastOneStays() = runTest(testDispatcher) {
+        val file = tempFolder.newFile("hidden.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.CALC,
+            initialParts = listOf(DocumentPart(0, "Shown", "a"), DocumentPart(1, "Hidden", "b", isVisible = false)),
+        )
+        val viewModel = newEditor(file, fakeLok)
+        viewModel.open(file)
+        runCurrent()
+        viewModel.onIntent(EditorIntent.HideCalcSheet(0))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:Hide") })
+        viewModel.onIntent(EditorIntent.ShowCalcSheet(1))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:Show:") && "Hidden" in it })
+    }
+
+    @Test
+    fun tapOnACell_putsItsAddressIntoTheFormulaBeingTyped() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("pick.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
+        runCurrent()
+
+        // Nothing waits for an address: not a formula, or one that is complete.
+        viewModel.onIntent(EditorIntent.PickFormulaReference(CalcCell(1, 1)))
+        assertEquals("", viewModel.uiState.value.calcState.formulaInputText)
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("=SUM()", cursor = 5))
+        assertTrue(viewModel.uiState.value.calcState.canPickReference)
+
+        val sent = fakeLok.unoLog.size
+        viewModel.onIntent(EditorIntent.PickFormulaReference(CalcCell(column = 1, row = 1)))
+        assertEquals("=SUM(B2)", viewModel.uiState.value.calcState.formulaInputText)
+        // The next tap corrects the choice.
+        viewModel.onIntent(EditorIntent.PickFormulaReference(CalcCell(column = 27, row = 9)))
+        assertEquals("=SUM(AB10)", viewModel.uiState.value.calcState.formulaInputText)
+        assertEquals(9, viewModel.uiState.value.calcState.formulaCursor)
+        runCurrent()
+        assertEquals("the engine sees nothing of it", sent, fakeLok.unoLog.size)
+
+        // With the caret moved, the address stays.
+        viewModel.onIntent(EditorIntent.MoveFormulaCursor(10))
+        assertFalse(viewModel.uiState.value.calcState.canPickReference)
+    }
+
+    @Test
     fun calcFormulaBar_keepsLeadingZerosByFormattingTheCellAsTextFirst() = runTest(testDispatcher) {
         val calcFile = tempFolder.newFile("phones.ods").apply { writeText("sheet") }
         val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
@@ -3743,18 +3887,140 @@ class EditorViewModelTest {
         assertFalse(viewModel.uiState.value.isGraphicRotateMode)
     }
 
+    @Test
+    fun saveAsLossyTextOrCsv_exportsCopyWithoutClosingModifiedDocument() = runTest(testDispatcher) {
+        val odtFile = tempFolder.newFile("report.odt").apply { writeText("formatted") }
+        val txtTarget = tempFolder.newFile("report.txt")
+        val fakeLok = TestLokGateway(family = DocumentFamily.WRITER, runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT)
+        val viewModel = newEditor(odtFile, fakeLok)
+        viewModel.open(odtFile)
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.MarkDocumentModified)
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+
+        viewModel.onIntent(EditorIntent.SaveAsDocument(ExportFormat.TXT, DocumentUri(txtTarget.toURI().toString())))
+        runCurrent()
+
+        // The current session stayed open with its unsaved edits intact, while TXT was exported as a copy.
+        assertEquals(0, fakeLok.closeSessionCount)
+        assertEquals(DocumentUri(odtFile.toURI().toString()), viewModel.uiState.value.session?.originUri)
+        assertTrue(viewModel.uiState.value.session!!.isModified)
+        assertEquals("EXPORTED-txt", txtTarget.readText())
+    }
+
+    @Test
+    fun delimitedCsvSession_blocksSheetAdditionAndDuplication() = runTest(testDispatcher) {
+        val csvFile = tempFolder.newFile("contacts.csv").apply { writeText("a,b\n1,2\n") }
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.CALC,
+            runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT,
+            isDelimitedText = true,
+            initialParts = listOf(DocumentPart(0, "Sheet1", "h0")),
+        )
+        val viewModel = newEditor(csvFile, fakeLok)
+        viewModel.open(csvFile)
+        runCurrent()
+
+        viewModel.sideEffects.test {
+            viewModel.onIntent(EditorIntent.AddCalcSheet("Sheet2"))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_csv_single_sheet), awaitItem())
+
+            viewModel.onIntent(EditorIntent.DuplicateCalcSheet(0))
+            runCurrent()
+            assertEquals(EditorSideEffect.ShowError(R.string.editor_error_csv_single_sheet), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:Insert:") || it.startsWith(".uno:Move:") })
+    }
+
+    @Test
+    fun uncommittedFormulaInput_commitsBeforeSaveBackSheetSwitchAndIgnoresUnchangedCommit() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("calc_commit.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(
+            family = DocumentFamily.CALC,
+            runtimeMode = EngineRuntimeMode.FULL_LIBREOFFICE_KIT,
+            initialParts = listOf(DocumentPart(0, "Sheet1", "s1"), DocumentPart(1, "Sheet2", "s2")),
+        )
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
+        runCurrent()
+
+        // Unchanged commit does not send EnterString or mark modified.
+        viewModel.onIntent(EditorIntent.CommitFormulaBarText(""))
+        runCurrent()
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:EnterString:") })
+        assertFalse(viewModel.uiState.value.session!!.isModified)
+
+        // Typing without pressing Enter marks modified and commits before SaveToOrigin.
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("42"))
+        assertEquals(SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+        viewModel.onIntent(EditorIntent.SaveToOrigin)
+        runCurrent()
+        assertFalse(viewModel.uiState.value.calcState.isFormulaEditing)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") && "42" in it })
+        assertEquals(1, fakeLok.saveWorkingCopyCount)
+
+        // Switching sheets commits pending formula input on Sheet1 before selecting Sheet2.
+        fakeLok.engineLog.clear()
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("99"))
+        viewModel.onIntent(EditorIntent.SelectPart(1))
+        runCurrent()
+        val enterIdx = fakeLok.engineLog.indexOf(".uno:EnterString")
+        val partIdx = fakeLok.engineLog.indexOf("PART:1")
+        assertTrue("Expected formula commit before part switch, log=${fakeLok.engineLog}", enterIdx in 0 until partIdx)
+
+        // Back commits a modified formula instead of silently discarding it.
+        fakeLok.unoLog.clear()
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("123"))
+        viewModel.onIntent(EditorIntent.RequestNavigateBack)
+        runCurrent()
+        assertFalse(viewModel.uiState.value.calcState.isFormulaEditing)
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") && "123" in it })
+    }
+
+    @Test
+    fun timedAutosave_leavesAFormulaBeingWrittenAlone_butCommitsItWhenTheAppGoesToTheBackground() = runTest(testDispatcher) {
+        val calcFile = tempFolder.newFile("calc_draft.ods").apply { writeText("sheet") }
+        val fakeLok = TestLokGateway(family = DocumentFamily.CALC)
+        val viewModel = newEditor(calcFile, fakeLok)
+        viewModel.open(calcFile)
+        runCurrent()
+
+        viewModel.onIntent(EditorIntent.UpdateFormulaInput("=SUM(A1"))
+        advanceTimeBy(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 1)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.calcState.isFormulaEditing)
+        assertEquals("=SUM(A1", viewModel.uiState.value.calcState.formulaInputText)
+        assertTrue(fakeLok.unoLog.none { it.startsWith(".uno:EnterString:") })
+
+        viewModel.onIntent(EditorIntent.OnAppBackgrounded)
+        runCurrent()
+        assertTrue(fakeLok.unoLog.any { it.startsWith(".uno:EnterString:") && "=SUM(A1" in it })
+    }
+
     private inner class TestLokGateway(
         private val failOpen: Boolean = false,
         private val family: DocumentFamily = DocumentFamily.WRITER,
         private val forceReadOnly: Boolean = false,
         private val requireModifyPassword: Boolean = false,
         private val runtimeMode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
+        private val isDelimitedText: Boolean = false,
         private val initialParts: List<DocumentPart> = listOf(
             DocumentPart(0, "Page 1", "h0"),
             DocumentPart(1, "Page 2", "h1"),
         ),
     ) : LokEngineGateway {
         val eventsFlow = MutableSharedFlow<LokCallbackEvent>(extraBufferCapacity = 32)
+        override val watchdogStalls = MutableSharedFlow<EngineWatchdogStall>(extraBufferCapacity = 4)
+        val readOnlyCalls = mutableListOf<Boolean>()
+
+        override suspend fun setReadOnly(sessionId: SessionId, readOnly: Boolean): Result<Boolean> {
+            readOnlyCalls += readOnly
+            return Result.success(readOnly)
+        }
+
         val touchLog = mutableListOf<String>()
         val unoLog = mutableListOf<String>()
 
@@ -3804,6 +4070,26 @@ class EditorViewModelTest {
             originUriRaw: String,
             password: String?,
             readOnly: Boolean,
+        ): Result<DocumentSession> = openSessionFromSource(
+            sessionId = sessionId,
+            workingFilePath = workingFilePath,
+            loadFilePath = workingFilePath,
+            displayName = displayName,
+            mimeType = mimeType,
+            originUriRaw = originUriRaw,
+            password = password,
+            readOnly = readOnly,
+        )
+
+        override suspend fun openSessionFromSource(
+            sessionId: SessionId,
+            workingFilePath: String,
+            loadFilePath: String,
+            displayName: String,
+            mimeType: String,
+            originUriRaw: String,
+            password: String?,
+            readOnly: Boolean,
         ): Result<DocumentSession> {
             openSessionCount++
             workingPaths[sessionId] = workingFilePath
@@ -3835,14 +4121,13 @@ class EditorViewModelTest {
                     isModified = false,
                     signatureState = SignatureState.NONE,
                     runtimeMode = runtimeMode,
+                    isDelimitedText = isDelimitedText,
                 ),
             )
         }
 
         override suspend fun getCommandValues(sessionId: SessionId, command: String): Result<String> =
             if (command == ".uno:Undo") Result.success("$undoActions actions") else super.getCommandValues(sessionId, command)
-        override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = Result.success(ViewId(1))
-        override suspend fun closeView(sessionId: SessionId, viewId: ViewId) = Unit
         override suspend fun closeSession(sessionId: SessionId) {
             closeSessionCount++
         }

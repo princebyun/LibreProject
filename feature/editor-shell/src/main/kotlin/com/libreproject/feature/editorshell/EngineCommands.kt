@@ -75,6 +75,9 @@ internal object EngineCommands {
         mapOf("Index" to UnoArgValue.Int32(index + 1)),
     )
 
+    /** Shows the hidden sheet [name]; the engine takes no position here. */
+    fun showSheet(name: String) = UnoCall(UnoCommand.CALC_SHOW_SHEET, mapOf("aTableName" to UnoArgValue.Str(name)))
+
     /** Copies the current sheet, which must be the one at [index], to right behind it. */
     fun duplicateSheet(index: Int) = placeSheetBefore(index + 1, copy = true)
 

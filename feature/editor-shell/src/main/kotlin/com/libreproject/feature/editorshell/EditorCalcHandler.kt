@@ -1,6 +1,8 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.WorkingCopyCoordinator
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.CalcFreezeMode
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
@@ -9,8 +11,16 @@ import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.FormulaEditTarget
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
+import com.libreproject.feature.suite.calc.CalcReferencePicking
 import com.libreproject.feature.suite.calc.insertFunctionIntoFormula
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** How long the engine may take to go to a named range. */
+private const val GO_TO_NAME_TIMEOUT_MILLIS = 1_500L
 
 /** Calc formula bar and name box, row/column headers, freeze panes and the sheet tab bar. */
 internal class EditorCalcHandler(
@@ -19,9 +29,12 @@ internal class EditorCalcHandler(
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     /** The working copy is where the tab colors are read from. */
     private val checkpointSoon: () -> Unit,
+    /** Reflects uncommitted formula-bar edits in the Modified badge and idle autosave timer. */
+    private val onFormulaDraftChanged: (Boolean) -> Unit = {},
 ) : EditorDomainHandler(host, markModified) {
 
     private val typingTracker = CellTypingTracker()
+    private val formulaCommitMutex = Mutex()
 
     /** The user typed on the canvas, which in Calc edits the current cell inside the engine. */
     fun onCanvasTyped() = typingTracker.onTyped()
@@ -45,32 +58,54 @@ internal class EditorCalcHandler(
         when (intent) {
             is EditorIntent.UpdateFormulaInput -> {
                 val session = editableSession() ?: return
-                updateCalc { beginFormulaEdit(it, session).copy(formulaInputText = intent.text) }
+                updateCalc {
+                    beginFormulaEdit(it, session).copy(
+                        formulaInputText = intent.text,
+                        formulaCursor = intent.cursor,
+                        pickedReferenceStart = null,
+                    )
+                }
+                onFormulaDraftChanged(intent.text != uiState.value.calcState.engineFormulaText)
             }
-            is EditorIntent.CommitFormulaBarText -> commitFormula(intent.formula)
+            is EditorIntent.MoveFormulaCursor -> updateCalc {
+                if (it.formulaCursor == intent.cursor) it else it.copy(formulaCursor = intent.cursor, pickedReferenceStart = null)
+            }
+            is EditorIntent.PickFormulaReference -> pickReference(intent.cell)
+            is EditorIntent.CommitFormulaBarText -> launchEngine {
+                commitPendingFormulaEdit(overrideFormula = intent.formula)
+            }
             EditorIntent.CancelFormulaEdit -> cancelFormulaEdit()
             is EditorIntent.NavigateToCellAddress -> navigateToCellAddress(intent.address)
             is EditorIntent.InsertCalcFunctionTemplate -> {
                 val session = editableSession() ?: return
+                var updatedText = ""
                 updateCalc { calc ->
+                    val inserted = insertFunctionIntoFormula(
+                        currentFormula = calc.formulaInputText,
+                        functionName = intent.functionName,
+                        cursor = intent.cursor ?: calc.formulaInputText.length,
+                    )
+                    updatedText = inserted
+                    val cursor = intent.cursor?.takeIf { calc.formulaInputText.startsWith('=') }
                     beginFormulaEdit(calc, session).copy(
-                        formulaInputText = insertFunctionIntoFormula(
-                            currentFormula = calc.formulaInputText,
-                            functionName = intent.functionName,
-                            cursor = intent.cursor ?: calc.formulaInputText.length,
-                        ),
+                        formulaInputText = inserted,
+                        // Behind the bracket, where the first argument goes.
+                        formulaCursor = cursor?.let { inserted.length - (calc.formulaInputText.length - it).coerceAtLeast(0) }
+                            ?.coerceIn(0, inserted.length) ?: inserted.length,
+                        pickedReferenceStart = null,
                     )
                 }
+                onFormulaDraftChanged(updatedText != uiState.value.calcState.engineFormulaText)
             }
             // The engine reports the sizes it settled on; the headers follow those.
             is EditorIntent.ResizeCalcHeader ->
                 editUno(EngineCommands.resizeHeader(intent.axis, intent.index, intent.newSizeTwips))
             is EditorIntent.SelectCalcHeader ->
-                goToCellAddress(EngineCommands.headerRange(intent.axis, intent.index..intent.index))
+                selectHeaders(EngineCommands.headerRange(intent.axis, intent.index..intent.index))
             is EditorIntent.RevealHiddenCalcHeaders -> {
                 if (editableSession() == null) return
                 // The engine shows what is selected.
-                goToCellAddress(EngineCommands.headerRange(intent.axis, intent.hidden))
+                selectHeaders(EngineCommands.headerRange(intent.axis, intent.hidden))
                 editUno(if (intent.axis == CalcHeaderAxis.COLUMN) UnoCommand.CALC_SHOW_COLUMNS else UnoCommand.CALC_SHOW_ROWS)
             }
             EditorIntent.SelectAllCalcCells -> {
@@ -81,7 +116,13 @@ internal class EditorCalcHandler(
             is EditorIntent.AddCalcSheet -> {
                 val session = editableSession() ?: return
                 if (intent.name.isBlank()) return
-                editUno(EngineCommands.insertSheet(intent.name, index = session.parts.size))
+                if (session.isDelimitedText) {
+                    emitError(R.string.editor_error_csv_single_sheet)
+                    return
+                }
+                runAfterFormulaCommit {
+                    editUno(EngineCommands.insertSheet(intent.name, index = (editableSession() ?: session).parts.size))
+                }
             }
             is EditorIntent.RenameCalcSheet -> {
                 if (intent.newName.isBlank()) return
@@ -96,26 +137,59 @@ internal class EditorCalcHandler(
                 }
             }
             is EditorIntent.DuplicateCalcSheet -> {
-                // The copy has the color of its sheet.
-                if (editUnoOnPart(intent.partIndex, EngineCommands.duplicateSheet(intent.partIndex)) &&
-                    uiState.value.calcState.sheetTabColors.isNotEmpty()
-                ) {
-                    checkpointSoon()
+                val session = editableSession() ?: return
+                if (session.isDelimitedText) {
+                    emitError(R.string.editor_error_csv_single_sheet)
+                    return
+                }
+                runAfterFormulaCommit {
+                    // The copy has the color of its sheet.
+                    if (editUnoOnPart(intent.partIndex, EngineCommands.duplicateSheet(intent.partIndex)) &&
+                        uiState.value.calcState.sheetTabColors.isNotEmpty()
+                    ) {
+                        checkpointSoon()
+                    }
                 }
             }
             is EditorIntent.MoveCalcSheet -> {
                 if (intent.fromIndex == intent.toIndex) return
-                editUnoOnPart(intent.fromIndex, EngineCommands.moveSheet(from = intent.fromIndex, to = intent.toIndex))
+                runAfterFormulaCommit {
+                    editUnoOnPart(intent.fromIndex, EngineCommands.moveSheet(from = intent.fromIndex, to = intent.toIndex))
+                }
             }
             is EditorIntent.SetCalcSheetTabColor -> {
                 if (editUnoOnPart(intent.partIndex, EngineCommands.sheetTabColor(intent.colorHex))) checkpointSoon()
             }
             is EditorIntent.UnprotectCalcSheet -> unprotectSheet(intent.partIndex)
+            is EditorIntent.HideCalcSheet -> runAfterFormulaCommit {
+                val session = editableSession() ?: return@runAfterFormulaCommit
+                // One sheet has to stay.
+                if (session.parts.count { it.isVisible } > 1) editUnoOnPart(intent.partIndex, UnoCommand.CALC_HIDE_SHEET)
+            }
+            is EditorIntent.ShowCalcSheet -> runAfterFormulaCommit {
+                val sheet = editableSession()?.parts?.getOrNull(intent.partIndex) ?: return@runAfterFormulaCommit
+                if (!sheet.isVisible) editUno(EngineCommands.showSheet(sheet.name))
+            }
             is EditorIntent.DeleteCalcSheet -> {
                 val session = editableSession() ?: return
                 if (session.parts.size <= 1) return
-                editUno(EngineCommands.deleteSheet(intent.partIndex))
+                runAfterFormulaCommit {
+                    val active = editableSession() ?: return@runAfterFormulaCommit
+                    if (active.parts.size <= 1) return@runAfterFormulaCommit
+                    editUno(EngineCommands.deleteSheet(intent.partIndex))
+                }
             }
+        }
+    }
+
+    private fun runAfterFormulaCommit(action: () -> Unit) {
+        if (!uiState.value.calcState.isFormulaEditing) {
+            action()
+            return
+        }
+        launchEngine {
+            if (!commitPendingFormulaEdit()) return@launchEngine
+            action()
         }
     }
 
@@ -123,26 +197,90 @@ internal class EditorCalcHandler(
         uiState.update { current -> current.copy(calcState = transform(current.calcState)) }
     }
 
-    /** The first keystroke of an edit pins the cell it belongs to. */
+    private fun pickReference(cell: CalcCell) {
+        val session = editableSession() ?: return
+        val calc = uiState.value.calcState
+        if (!calc.canPickReference) return
+        val target = calc.formulaEditTarget ?: return
+        val sheet = session.parts.getOrNull(session.currentPartIndex)
+        val isOtherSheet = if (target.partHash.isNotEmpty()) {
+            sheet?.hash != target.partHash
+        } else {
+            session.currentPartIndex != target.partIndex
+        }
+        val picked = CalcReferencePicking.pick(
+            formula = calc.formulaInputText,
+            cursor = calc.formulaCursor,
+            pickedStart = calc.pickedReferenceStart,
+            address = CalcSpreadsheetState.columnIndexToLabel(cell.column) + (cell.row + 1),
+            sheetName = sheet?.name?.takeIf { isOtherSheet },
+        )
+        updateCalc {
+            it.copy(
+                formulaInputText = picked.formula,
+                formulaCursor = picked.cursor,
+                pickedReferenceStart = picked.pickedStart,
+            )
+        }
+        onFormulaDraftChanged(picked.formula != calc.engineFormulaText)
+    }
+
+    /** The first keystroke of an edit pins the cell and sheet hash it belongs to. */
     private fun beginFormulaEdit(calc: CalcSpreadsheetState, session: DocumentSession): CalcSpreadsheetState =
         calc.copy(
             isFormulaEditing = true,
             formulaEditTarget = calc.formulaEditTarget.takeIf { calc.isFormulaEditing }
-                ?: FormulaEditTarget(session.currentPartIndex, calc.activeAddressLabel),
+                ?: FormulaEditTarget(
+                    partIndex = session.currentPartIndex,
+                    addressLabel = calc.activeAddressLabel,
+                    partHash = session.parts.getOrNull(session.currentPartIndex)?.hash.orEmpty(),
+                ),
         )
 
     /**
-     * Writes [formula] into the cell the edit started on. A tap on the grid moves the cursor without
-     * ending the edit, and `.uno:EnterString` writes to the cursor cell: go back to the pinned cell first.
+     * Commits any pending formula-bar edit to its pinned cell and waits until the engine call completes.
+     * Returns `true` when nothing needed writing or the commit succeeded; returns `false` (after showing
+     * an error) if the target sheet disappeared or the engine write failed so saves stop cleanly.
      */
-    private fun commitFormula(formula: String) {
-        val session = editableSession() ?: return
+    suspend fun commitPendingFormulaEdit(overrideFormula: String? = null): Boolean = formulaCommitMutex.withLock {
+        val session = editableSession() ?: return@withLock true
+        if (session.family != DocumentFamily.CALC) return@withLock true
         val calc = uiState.value.calcState
+        if (overrideFormula == null && !calc.isFormulaEditing) return@withLock true
+
+        val formula = overrideFormula ?: calc.formulaInputText
+        // On another cell by now, the text the engine reports is that cell's.
+        val isOnTarget = calc.formulaEditTarget?.takeIf { calc.isFormulaEditing }
+            ?.let { it.partIndex == session.currentPartIndex && it.addressLabel == calc.activeAddressLabel } ?: true
+        if (isOnTarget && formula == calc.engineFormulaText) {
+            updateCalc { it.copy(isFormulaEditing = false, formulaEditTarget = null) }
+            onFormulaDraftChanged(false)
+            return@withLock true
+        }
+
         val target = calc.formulaEditTarget?.takeIf { calc.isFormulaEditing }
-        launchEngine {
-            if (target != null) {
-                val otherSheet = target.partIndex != (host.currentPartIndex() ?: session.currentPartIndex)
-                if (otherSheet) host.selectPart(session.sessionId, target.partIndex)
+        val resolvedPartIndex = when {
+            target == null -> null
+            target.partHash.isNotEmpty() -> session.parts.firstOrNull { it.hash == target.partHash }?.index
+            else -> target.partIndex.takeIf { it in session.parts.indices }
+        }
+        if (target != null && resolvedPartIndex == null) {
+            updateCalc {
+                it.copy(
+                    formulaInputText = it.engineFormulaText,
+                    isFormulaEditing = false,
+                    formulaEditTarget = null,
+                )
+            }
+            onFormulaDraftChanged(false)
+            emitError(R.string.editor_error_formula_sheet_missing)
+            return@withLock false
+        }
+
+        val result = suspendRunCatching {
+            if (target != null && resolvedPartIndex != null) {
+                val otherSheet = resolvedPartIndex != (host.currentPartIndex() ?: session.currentPartIndex)
+                if (otherSheet) host.selectPart(session.sessionId, resolvedPartIndex)
                 if (otherSheet || target.addressLabel != calc.activeAddressLabel) {
                     val cell = mapOf("ToPoint" to UnoArgValue.Str(target.addressLabel))
                     gateway.postUnoCall(session, UnoCommand.CALC_GO_TO_CELL, cell)
@@ -154,41 +292,74 @@ internal class EditorCalcHandler(
             }
             gateway.postUnoCall(session, UnoCommand.CALC_ENTER_STRING, mapOf("StringName" to UnoArgValue.Str(formula)))
         }
-        markModified()
-        updateCalc {
-            it.copy(
-                formulaInputText = formula,
-                engineFormulaText = formula,
-                isFormulaEditing = false,
-                formulaEditTarget = null,
-            )
+        result.onFailure { err ->
+            emitError(R.string.editor_error_formula_commit, err)
+            return@withLock false
         }
+
+        updateCalc {
+            if (it.isFormulaEditing && it.formulaInputText != calc.formulaInputText) {
+                // Typed on while the engine took the text: that is the draft now.
+                it.copy(engineFormulaText = formula)
+            } else {
+                it.copy(
+                    formulaInputText = formula,
+                    engineFormulaText = formula,
+                    isFormulaEditing = false,
+                    formulaEditTarget = null,
+                )
+            }
+        }
+        markModified()
+        true
     }
 
-    /** Called by Back too: drops the typed text and shows the engine's formula again. */
+    /** Called by Cancel (and Back when nothing changed): drops typed text and restores engine state. */
     fun cancelFormulaEdit() {
         uiState.value.session?.let { session -> postUno(session, UnoCommand.CANCEL) }
         updateCalc { it.copy(formulaInputText = it.engineFormulaText, isFormulaEditing = false, formulaEditTarget = null) }
+        onFormulaDraftChanged(false)
     }
 
     /** Jumps to [address] (a cell, range or name) and remembers it in the name box history. */
     private fun navigateToCellAddress(address: String) {
-        val target = goToCellAddress(address) ?: return
-        updateCalc { calc ->
-            if (target in calc.namedRanges) {
-                calc
-            } else {
-                calc.copy(namedRanges = (listOf(target) + calc.namedRanges).take(12))
-            }
+        val target = address.trim()
+        if (CellTextEntry.isCellReference(target)) {
+            if (goToCellAddress(target) != null) rememberAddress(target)
+            return
+        }
+        // Whether a name exists only shows by where the engine goes.
+        val session = uiState.value.session ?: return
+        if (target.isEmpty()) return
+        val before = placeOf(uiState.value)
+        launchEngine {
+            gateway.postUnoCall(session, UnoCommand.CALC_GO_TO_CELL, mapOf("ToPoint" to UnoArgValue.Str(target)))
+            val arrived = withTimeoutOrNull(GO_TO_NAME_TIMEOUT_MILLIS) { uiState.first { placeOf(it) != before } }
+            if (arrived != null) rememberAddress(target) else emitError(R.string.editor_error_go_to_name)
         }
     }
 
-    /** Selects [address] and returns it trimmed, or `null` when there is nothing to go to. */
+    /** Whole columns or rows, which exist for certain: shown at once, for the engine may name only the cursor's cell. */
+    private fun selectHeaders(range: String) {
+        val target = goToCellAddress(range) ?: return
+        updateCalc { it.copy(activeAddressLabel = target) }
+    }
+
+    private fun placeOf(state: EditorUiState) =
+        Triple(state.session?.sessionId, state.session?.currentPartIndex, state.calcState.activeAddressLabel)
+
+    private fun rememberAddress(target: String) = updateCalc { calc ->
+        if (target in calc.namedRanges) calc else calc.copy(namedRanges = (listOf(target) + calc.namedRanges).take(12))
+    }
+
+    /**
+     * Selects [address] and returns it trimmed, or `null` when there is nothing to go to. The name box
+     * shows it once the engine reports it, so a refused address never looks like the current one.
+     */
     private fun goToCellAddress(address: String): String? {
         val session = uiState.value.session ?: return null
         val target = address.trim().ifEmpty { return null }
         postUno(session, UnoCommand.CALC_GO_TO_CELL, mapOf("ToPoint" to UnoArgValue.Str(target)))
-        updateCalc { it.copy(activeAddressLabel = target) }
         return target
     }
 
@@ -234,3 +405,7 @@ internal class EditorCalcHandler(
         }
     }
 }
+
+/** The formula being typed has a place for an address where its caret is. */
+internal val CalcSpreadsheetState.canPickReference: Boolean
+    get() = isFormulaEditing && CalcReferencePicking.canPick(formulaInputText, formulaCursor, pickedReferenceStart)

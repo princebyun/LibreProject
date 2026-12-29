@@ -48,7 +48,6 @@ internal object KeystoreErrorPolicy {
         isPermanentKeyInvalidation(error) ||
             error is AEADBadTagException ||
             error is BadPaddingException ||
-            error is IllegalBlockSizeException ||
             error is IllegalArgumentException ||
             error is IndexOutOfBoundsException ||
             error.cause?.let(::isPermanentCiphertextFailure) == true

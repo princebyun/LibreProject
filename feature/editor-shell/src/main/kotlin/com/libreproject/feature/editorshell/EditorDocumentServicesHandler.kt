@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.common.launchReporting
+import com.libreproject.core.data.DroppedTextTooLargeException
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentUri
@@ -20,13 +21,17 @@ internal class EditorDocumentServicesHandler(
     private val compareWithDocument: (DocumentUri, () -> Unit) -> Unit,
     /** Reopens the remote origin cleanly when the user discards local edits in a sync conflict. */
     private val reloadOriginDocument: (DocumentUri) -> Unit,
+    private val commitPendingFormula: suspend () -> Boolean = { true },
 ) : EditorDomainHandler(host, persistence::markModifiedAndScheduleCheckpoint) {
 
     fun handle(intent: EditorIntent.DocumentServices) {
         when (intent) {
             EditorIntent.PrintDocument -> prepareAndLaunchPrintJob()
             is EditorIntent.SaveEncryptedCopy -> persistence.encryptAndSave(intent.password)
+            EditorIntent.RemovePasswordProtection -> persistence.removePasswordAndSave()
             is EditorIntent.SignDocumentWithX509 -> persistence.signWithX509(intent.signerCommonName)
+            is EditorIntent.SignDocumentWithPkcs12 -> persistence.signWithPkcs12(intent.certificateUri, intent.password)
+            is EditorIntent.SignDocumentWithKeyChain -> persistence.signWithKeyChain(intent.privateKey, intent.certificateChain)
             EditorIntent.ResolveConflictByCompare -> resolveConflictByCompare()
             EditorIntent.ResolveConflictKeepMine -> persistence.resolveConflictKeepMine()
             EditorIntent.ResolveConflictReloadOrigin -> persistence.resolveConflictReloadOrigin(reloadOriginDocument)
@@ -37,6 +42,9 @@ internal class EditorDocumentServicesHandler(
             }
             EditorIntent.DismissConflictDialog -> uiState.update { it.copy(activeConflict = null) }
             is EditorIntent.HandleDroppedText -> insertDroppedTextAt(intent.text, intent.xTwip, intent.yTwip)
+            is EditorIntent.HandleDroppedTextUri -> {
+                insertDroppedTextUriAt(intent.textUri, intent.xTwip, intent.yTwip, intent.onSourceReleased)
+            }
             is EditorIntent.HandleDroppedImage -> {
                 insertDroppedImageAt(intent.imageUri, intent.xTwip, intent.yTwip, intent.onSourceReleased)
             }
@@ -71,6 +79,7 @@ internal class EditorDocumentServicesHandler(
             onFailure = { emitError(R.string.editor_error_print, it) },
             onFinally = { uiState.update { it.copy(isPrinting = false) } },
         ) {
+            if (!session.isReadOnly && !commitPendingFormula()) return@launchReporting
             val pdfFile = workingCopyCoordinator.preparePrintablePdf(session).getOrThrow()
             sideEffects.trySend(
                 EditorSideEffect.LaunchSystemPrintJob(
@@ -83,21 +92,67 @@ internal class EditorDocumentServicesHandler(
 
     private fun insertDroppedTextAt(text: String, xTwip: Twip, yTwip: Twip) {
         val session = uiState.value.session ?: return
-        val normalized = text.trim()
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n').trim()
         if (session.isReadOnly || normalized.isEmpty()) return
         launchEngine {
             gateway.postClick(session, xTwip, yTwip)
-            for (phase in listOf(LokEngineGateway.ImeCompositionPhase.COMPOSING, LokEngineGateway.ImeCompositionPhase.COMMITTED)) {
-                gateway.postImeExtTextInput(
-                    sessionId = session.sessionId,
-                    viewId = session.primaryViewId,
-                    phase = phase,
-                    text = normalized,
-                )
+            val lines = normalized.split('\n')
+            for (index in lines.indices) {
+                val line = lines[index]
+                if (line.isNotEmpty()) {
+                    for (phase in listOf(LokEngineGateway.ImeCompositionPhase.COMPOSING, LokEngineGateway.ImeCompositionPhase.COMMITTED)) {
+                        gateway.postImeExtTextInput(
+                            sessionId = session.sessionId,
+                            viewId = session.primaryViewId,
+                            phase = phase,
+                            text = line,
+                        )
+                    }
+                }
+                if (index < lines.lastIndex) {
+                    // Split multiline dropped text via real Return keystrokes (#51).
+                    gateway.postKeyStroke(
+                        sessionId = session.sessionId,
+                        viewId = session.primaryViewId,
+                        charCode = 13,
+                        keyCode = VCL_KEY_RETURN,
+                    )
+                }
             }
             sideEffects.trySend(EditorSideEffect.ShowDroppedTextToast)
         }
         markModified()
+    }
+
+    /** Reads a dropped text file URI off the main thread capped at 256 KiB and always releases the drag grant (#26). */
+    private fun insertDroppedTextUriAt(
+        textUri: DocumentUri,
+        xTwip: Twip,
+        yTwip: Twip,
+        onSourceReleased: () -> Unit,
+    ) {
+        val releaseSource = onceOnly(onSourceReleased)
+        val session = uiState.value.session
+        if (session == null || session.isReadOnly) {
+            releaseSource()
+            return
+        }
+        launchEngine {
+            val readResult = try {
+                workingCopyCoordinator.readDroppedTextSnippet(textUri)
+            } finally {
+                releaseSource()
+            }
+            readResult
+                .onSuccess { snippet -> insertDroppedTextAt(snippet, xTwip, yTwip) }
+                .onFailure { err ->
+                    if (err is DroppedTextTooLargeException) {
+                        emitError(R.string.editor_error_drop_text_too_large)
+                    } else {
+                        emitError(R.string.editor_error_drop_text, err)
+                    }
+                }
+        }.invokeOnCompletion { releaseSource() }
     }
 
     /**
@@ -155,5 +210,9 @@ internal class EditorDocumentServicesHandler(
     private fun onceOnly(action: () -> Unit): () -> Unit {
         val done = AtomicBoolean(false)
         return { if (done.compareAndSet(false, true)) action() }
+    }
+
+    private companion object {
+        const val VCL_KEY_RETURN = 1280
     }
 }

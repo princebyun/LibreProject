@@ -179,6 +179,8 @@ data class DocumentSession(
     val isModified: Boolean,
     val signatureState: SignatureState,
     val runtimeMode: EngineRuntimeMode = EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE,
+    /** `true` for plain delimited text spreadsheets (CSV/TSV), which can store only one sheet of values. */
+    val isDelimitedText: Boolean = false,
 )
 
 data class TileKey(
@@ -301,6 +303,20 @@ data class KeptCopy(
     val family: DocumentFamily?,
     val savedAtEpochMillis: Long,
     val sizeBytes: Long,
+)
+
+/** Unsaved edits still waiting in a session journal (shown in the home recovery inbox). */
+data class PendingRecoveryItem(
+    val sessionId: String,
+    val originUri: DocumentUri,
+    val displayName: String,
+    val mimeType: String,
+    val family: DocumentFamily,
+    val lastCheckpointMillis: Long,
+    val sizeBytes: Long,
+    val isEncrypted: Boolean = false,
+    /** `false` for Base delta drafts that cannot be exported as a standalone file without the origin `.odb`. */
+    val canExportStandalone: Boolean = true,
 )
 
 /** What a document held until the save that replaced it. */
@@ -427,8 +443,15 @@ data class CalcHeaderEntry(
     val endTwip: Twip get() = startTwip + sizeTwip
 }
 
-/** The cell a formula-bar edit started on; Enter writes there even if the cursor moved meanwhile. */
-data class FormulaEditTarget(val partIndex: Int, val addressLabel: String)
+/**
+ * The cell a formula-bar edit started on; Enter writes there even if the cursor moved meanwhile.
+ * [partHash] identifies the sheet even after sheets are reordered or removed.
+ */
+data class FormulaEditTarget(
+    val partIndex: Int,
+    val addressLabel: String,
+    val partHash: String = "",
+)
 
 data class CalcSpreadsheetState(
     val activeAddressLabel: String = "A1",
@@ -436,6 +459,10 @@ data class CalcSpreadsheetState(
     val engineFormulaText: String = "",
     val isFormulaEditing: Boolean = false,
     val formulaEditTarget: FormulaEditTarget? = null,
+    /** The caret in [formulaInputText] while it is being edited. */
+    val formulaCursor: Int = 0,
+    /** Where the address starts that a tap on a cell just put before [formulaCursor]. */
+    val pickedReferenceStart: Int? = null,
     val isFrozenPanes: Boolean = false,
     val frozenColumnCount: Int = 0,
     val frozenRowCount: Int = 0,
@@ -597,7 +624,36 @@ data class OdbColumnSpec(
     val name: String,
     val type: String = "TEXT",
     val isPrimaryKey: Boolean = false,
-)
+) {
+    /**
+     * `true` when this column's declared SQL type is numeric (`INT`, `INTEGER`, `BIGINT`,
+     * `SMALLINT`, `TINYINT`, `DECIMAL`, `NUMERIC`, `REAL`, `FLOAT`, `DOUBLE`, `NUMBER`).
+     * Used so `TEXT`/`VARCHAR` columns (zip codes, phone numbers, zero-padded IDs) are never
+     * coerced to numbers in `WHERE`, `ORDER BY`, or report totals (#37).
+     */
+    val isNumericType: Boolean
+        get() {
+            val base = type.trim().uppercase().substringBefore('(').substringBefore(' ').trim()
+            return base in NUMERIC_SQL_TYPES
+        }
+
+    companion object {
+        private val NUMERIC_SQL_TYPES = setOf(
+            "INT",
+            "INTEGER",
+            "BIGINT",
+            "SMALLINT",
+            "TINYINT",
+            "DECIMAL",
+            "DEC",
+            "NUMERIC",
+            "NUMBER",
+            "REAL",
+            "FLOAT",
+            "DOUBLE",
+        )
+    }
+}
 
 data class OdbTableData(
     val name: String,
@@ -628,13 +684,44 @@ data class OdbReportEntry(
     val summaryColumns: List<String>,
 )
 
+/** What the SQL engine has to say about a statement; the names and values it speaks of are in [OdbSqlNotice.args]. */
+enum class OdbSqlNoticeKind {
+    EMPTY,
+    UNTERMINATED_QUOTE,
+    MULTIPLE_STATEMENTS,
+    UNSUPPORTED_COMMAND,
+    INVALID_SYNTAX,
+    TABLE_NOT_FOUND,
+    INVALID_WHERE,
+    UNKNOWN_COLUMN,
+    VALUE_COUNT,
+    UNSUPPORTED_VALUE,
+    DUPLICATE_KEY,
+    INVALID_ASSIGNMENT,
+    TABLE_EXISTS,
+    INVALID_COLUMN,
+    DUPLICATE_COLUMN,
+    NO_COLUMNS,
+    ROWS_RETURNED,
+    ROWS_INSERTED,
+    ROWS_UPDATED,
+    ROWS_DELETED,
+    TABLE_CREATED,
+    /** Created, but without the constraints named in the last argument. */
+    TABLE_CREATED_WITHOUT_CONSTRAINTS,
+}
+
+data class OdbSqlNotice(val kind: OdbSqlNoticeKind, val args: List<String> = emptyList())
+
 data class OdbSqlQueryResult(
     val sql: String,
     val columns: List<String> = emptyList(),
     val rows: List<List<String>> = emptyList(),
     val affectedRows: Int = 0,
+    /** For logs and tests; people read [notice]. */
     val message: String? = null,
     val isError: Boolean = false,
+    val notice: OdbSqlNotice? = null,
 )
 
 data class OdbDatabaseDocument(
@@ -646,6 +733,10 @@ data class OdbDatabaseDocument(
     val reports: List<OdbReportEntry>,
     /** The origin's modification time when this content was read; `0L` when the provider reports none. */
     val originModifiedMillis: Long = 0L,
+    /** `true` when the origin `.odb` is known to reject writes (#40). */
+    val isReadOnly: Boolean = false,
+    /** `true` when the `.odb` carries desktop embedded HSQLDB/Firebird database files unreadable by Kotlin SQL (#41). */
+    val hasDesktopEmbeddedDatabase: Boolean = false,
 )
 
 data class X509CertificateSummary(
@@ -656,11 +747,23 @@ data class X509CertificateSummary(
     val validUntilIso: String,
     val sha256Fingerprint: String,
     val isTrusted: Boolean = true,
+    /** `true` when this signature does not cover every required payload entry of the package. */
+    val isPartialCoverage: Boolean = false,
+    /** `true` when SHA-1 was used for the signature or any reference digest. */
+    val isWeakAlgorithm: Boolean = false,
+    /** `true` for a local hash-only integrity record without a real X.509 private-key signature. */
+    val isLocalIntegrityRecord: Boolean = false,
+    /** `false` when the certificate's KeyUsage / ExtendedKeyUsage excludes document signing (e.g. TLS-only cert). */
+    val isSigningPurposeValid: Boolean = true,
+    /** Per-signature verification outcome so multi-signature documents show which signature has an issue. */
+    val verdictState: SignatureState = if (isTrusted) SignatureState.VALID else SignatureState.UNTRUSTED_CERT,
 )
 
 data class DocumentSecurityState(
     val isPasswordEncrypted: Boolean = false,
     val hasModifyPassword: Boolean = false,
+    /** `true` when an encrypted ODF archive also contains unencrypted payload entries. */
+    val hasUnencryptedEntries: Boolean = false,
     val signatureState: SignatureState = SignatureState.NONE,
     val signatures: List<X509CertificateSummary> = emptyList(),
 )

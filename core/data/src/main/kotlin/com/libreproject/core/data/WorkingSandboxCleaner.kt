@@ -41,6 +41,7 @@ internal class WorkingSandboxCleaner(
         File(rootDir, ShareOutbox.DIR).listFiles().orEmpty()
             .filter { it.lastModified() < sentBefore }
             .forEach { if (it.deleteRecursively()) removed += 1 }
+        removed += DocumentVersionFiles(originConnector).purgeStaleIncomingFiles()
         preserveLeftoverOriginBackups(rootDir)
 
         val recoverableIds = try {
@@ -76,11 +77,24 @@ internal class WorkingSandboxCleaner(
             if (entry.name in reservedDirs) return@forEach
             if (entry.name in liveSessionIds) return@forEach
             if (entry.name in recoverableIds || entry.name in sealedSessionIds) {
-                // Kept for recovery, but plaintext left behind by a process killed while sealing,
-                // reading the headings or loading a formula must go.
+                // Keep ONLY the journal's working copy inside recoverable session directories;
+                // purge all staging, export, outline, formula, and pasted plaintext artifacts (#45).
+                val workingName = suspendRunCatching {
+                    sessionJournalDao.findBySessionId(entry.name)?.workingFilePath?.let { File(it).name }
+                }.getOrNull()
                 entry.listFiles().orEmpty()
-                    .filter { it.isFile && PLAINTEXT_PREFIXES.any(it.name::startsWith) }
-                    .forEach { if (it.delete()) removed += 1 }
+                    .filter { child ->
+                        if (workingName != null) {
+                            val keepBaseTablePart = workingName == OdbWorkingCopyStore.DRAFT_FILE_NAME &&
+                                child.isFile &&
+                                child.name.startsWith("table_") &&
+                                child.name.endsWith(".json")
+                            child.name != workingName && !keepBaseTablePart
+                        } else {
+                            child.isFile && PLAINTEXT_PREFIXES.any(child.name::startsWith)
+                        }
+                    }
+                    .forEach { if (it.deleteRecursively()) removed += 1 }
                 return@forEach
             }
             if (entry.deleteRecursively()) removed += 1
@@ -124,9 +138,12 @@ internal class WorkingSandboxCleaner(
         val PLAINTEXT_PREFIXES = listOf(
             WorkingCopyCoordinator.SEAL_STAGING_PREFIX,
             WorkingCopyCoordinator.OUTLINE_PREFIX,
+            "export_",
+            ".seal_entry_",
+            ".unseal_entry_",
             LokEngineGateway.FORMULA_VIEW_PREFIX,
             LokEngineGateway.PASTED_IMAGE_PREFIX,
         )
-        val ODB_TEMP_FILE_REGEX = Regex("""odb_(?:(?:open|base|save)_\d+\.odb|csv_\d+\.[ct]sv)""")
+        val ODB_TEMP_FILE_REGEX = Regex("""(?:\.odb_origin_check_\d+|odb_(?:(?:open|base|save|saveas)_\d+\.odb|tables_\d+\.json|csv_\d+\.[ct]sv))""")
     }
 }

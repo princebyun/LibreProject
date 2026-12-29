@@ -80,6 +80,10 @@ value class UnoCommand(val command: String) {
         val CALC_MOVE_OR_COPY_SHEET = UnoCommand(".uno:Move")
         val CALC_SET_TAB_BG_COLOR = UnoCommand(".uno:SetTabBgColor")
         val CALC_PROTECT_SHEET = UnoCommand(".uno:Protect")
+        /** Hides the current sheet. */
+        val CALC_HIDE_SHEET = UnoCommand(".uno:Hide")
+        /** Shows the hidden sheet named `aTableName` again. */
+        val CALC_SHOW_SHEET = UnoCommand(".uno:Show")
         val CALC_GO_TO_CELL = UnoCommand(".uno:GoToCell")
         val CALC_ENTER_STRING = UnoCommand(".uno:EnterString")
         val CALC_AUTO_SUM = UnoCommand(".uno:AutoSum")

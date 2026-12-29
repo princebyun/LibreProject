@@ -24,16 +24,45 @@ internal class WorkingCopyOriginSync(
     /** Session id to the SHA-256 of what this app last wrote to its origin. */
     private val lastWritten = ConcurrentHashMap<String, String>()
 
-    /** Replaces the origin with the working copy as it is on disk; what it held before becomes a version. */
+    /**
+     * Replaces the origin with the working copy as it is on disk; what it held before becomes a
+     * version unless an encrypted working copy is replacing an unencrypted origin, in which case
+     * plaintext versions are cleared in one place (#18).
+     */
     fun writeOrigin(session: DocumentSession) {
-        versions.keepCurrent(session.originUri)
         val workingFile = File(session.workingFilePath)
-        originConnector.writeFromWorkingFile(workingFile, session.originUri).getOrThrow()
+        // Check available internal storage before writing backup + version + atomic copy (G18, #47).
+        val sessionsDir = originConnector.workingSessionsRootDir()
+        val usable = sessionsDir.usableSpace
+        val required = workingFile.length() + MIN_SAVE_HEADROOM_BYTES
+        if (usable in 1L until required) {
+            throw InsufficientStorageException(required, usable)
+        }
+        val writingEncrypted = OdfArchiveSealer.isEncryptedArchive(workingFile)
+        if (originConnector.supportsPreSaveBackupHook) {
+            // Single-read SAF path (#52): SafeOriginWriter captures the pre-save backup once and
+            // feeds it straight into DocumentVersionFiles before atomic replacement.
+            var captured = false
+            originConnector.writeFromWorkingFileWithBackupHook(workingFile, session.originUri) { backup, modifiedMillis ->
+                captured = true
+                versions.keepFromExistingCopy(session.originUri, backup, modifiedMillis, writingEncrypted)
+            }.getOrThrow()
+            if (!captured && writingEncrypted) versions.clear(session.originUri)
+        } else {
+            versions.keepCurrent(session.originUri, writingEncrypted = writingEncrypted)
+            originConnector.writeFromWorkingFile(workingFile, session.originUri).getOrThrow()
+        }
         lastWritten[session.sessionId.value] = LocalFileState.of(workingFile).contentHash
     }
 
     fun forgetSession(session: DocumentSession) {
         lastWritten.remove(session.sessionId.value)
+    }
+
+    /** Whether the origin's time stamp is still that of [baselineOriginModifiedMillis]. Reads no content. */
+    fun looksUnchanged(session: DocumentSession, baselineOriginModifiedMillis: Long): Boolean {
+        val current = originConnector.resolveMetadata(session.originUri).getOrNull() ?: return false
+        return !current.isModifiedSince(baselineOriginModifiedMillis)
     }
 
     /**
@@ -129,5 +158,6 @@ internal class WorkingCopyOriginSync(
 
     private companion object {
         const val ORIGIN_CHECK_PREFIX = ".origin_check_"
+        const val MIN_SAVE_HEADROOM_BYTES = 1L * 1024L * 1024L
     }
 }

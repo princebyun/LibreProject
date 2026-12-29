@@ -22,6 +22,9 @@ import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Another document in the app already has the name [documentName]. */
+class DocumentNameTakenException(val documentName: String) : IOException("The name is taken: $documentName")
+
 /**
  * Decoupled store for recent document queries and pinning so :feature:home never
  * transitively depends on native engine types (:core:lok-engine).
@@ -32,6 +35,7 @@ class RecentDocumentsStore @Inject constructor(
     private val sessionJournalDao: SessionJournalDao,
     private val originConnector: DocumentOriginConnector,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val uploadQueue: WebDavUploadQueue = WebDavUploadQueue.NONE,
 ) {
     /** URI prefix of the documents in [appDocumentsDir], in the form their creators write it. */
     private val appDocumentsUriPrefix: String by lazy {
@@ -69,6 +73,19 @@ class RecentDocumentsStore @Inject constructor(
     }
 
     /**
+     * `true` when [uri] can be read right now OR has an unsaved recovery copy waiting (which can
+     * open even after a temporary external URI grant expires).
+     */
+    suspend fun canOpenOrRecover(uri: DocumentUri): Boolean = withContext(ioDispatcher) {
+        val hasRecovery = suspendRunCatching {
+            val journal = sessionJournalDao.findRecoverableByOrigin(uri.raw)
+            journal != null && journal.hasUnflushedChanges &&
+                File(journal.workingFilePath).let { it.isFile && it.length() > 0L }
+        }.getOrDefault(false)
+        hasRecovery || originConnector.hasReadAccess(uri)
+    }
+
+    /**
      * Lists every document stored inside the app again: earlier versions could drop one from recents
      * while its file stayed behind, unreachable.
      */
@@ -99,6 +116,67 @@ class RecentDocumentsStore @Inject constructor(
         suspendRunCatching { deleteListed(uri, savedAppDocument(uri)) }
     }
 
+    /**
+     * Renames a document stored inside the app (`local_documents/`), keeping its file extension
+     * and migrating its recent entry (including pin state), version history, and WebDAV links (G10).
+     */
+    suspend fun renameAppDocument(uri: DocumentUri, newBaseName: String): Result<RecentDocument> =
+        withContext(ioDispatcher) {
+            suspendRunCatching {
+                val oldFile = savedAppDocument(uri)
+                if (!oldFile.isFile) throw FileNotFoundException(oldFile.name)
+                val ext = oldFile.extension
+                val safeBase = OfficeFormats.sanitizeDocumentBaseName(
+                    newBaseName,
+                    fallback = oldFile.nameWithoutExtension.ifBlank { "document" },
+                )
+                val newFileName = if (ext.isNotEmpty()) "$safeBase.$ext" else safeBase
+                val newFile = File(oldFile.parentFile, newFileName)
+                if (newFile.canonicalFile != oldFile.canonicalFile) {
+                    if (newFile.exists()) throw DocumentNameTakenException(newFileName)
+                    if (!oldFile.renameTo(newFile)) {
+                        throw IOException("Could not rename ${oldFile.name} to $newFileName")
+                    }
+                }
+                val newUri = DocumentUri(newFile.toURI().toString())
+                val listed = recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == uri.raw }
+                val pinned = listed?.isPinned ?: false
+                if (newUri != uri) {
+                    // A queued upload would look for the old file; the changed list queues it again.
+                    webDavLinks.linksForDocument(oldFile)
+                        .forEach { link -> uploadQueue.cancel(link.accountId, link.remoteUrl) }
+                    versions.move(from = uri, to = newUri)
+                    webDavLinks.updateLocalPath(oldFile, newFile)
+                    recentDocumentDao.deleteByUri(uri.raw)
+                }
+                val mimeType = OfficeFormats.mimeTypeForExtension(newFile.extension)
+                val family = TwipConverter.inferDocumentFamily(newFile.name, mimeType)
+                val lastOpened = listed?.lastOpenedEpochMillis ?: newFile.lastModified()
+                recentDocumentDao.upsert(
+                    RecentDocumentEntity(
+                        uriRaw = newUri.raw,
+                        displayName = newFile.name,
+                        mimeType = mimeType,
+                        familyName = family.name,
+                        lastOpenedEpochMillis = lastOpened,
+                        fileSizeBytes = newFile.length(),
+                        isPinned = pinned,
+                    ),
+                )
+                RecentDocument(
+                    uri = newUri,
+                    displayName = newFile.name,
+                    mimeType = mimeType,
+                    family = family,
+                    lastOpenedEpochMillis = lastOpened,
+                    fileSizeBytes = newFile.length(),
+                    isPinned = pinned,
+                    hasPendingRecovery = false,
+                    isStoredInApp = newUri.raw.startsWith(appDocumentsUriPrefix),
+                )
+            }
+        }
+
     /** Copies a document or kept copy stored inside the app to [targetUri], then deletes the one in the app. */
     suspend fun moveAppDocumentTo(uri: DocumentUri, targetUri: DocumentUri): Result<Unit> = withContext(ioDispatcher) {
         suspendRunCatching {
@@ -107,6 +185,38 @@ class RecentDocumentsStore @Inject constructor(
             originConnector.writeFromWorkingFile(file, targetUri).getOrThrow()
             versions.move(from = uri, to = targetUri)
             deleteListed(uri, file)
+        }
+    }
+
+    /** Result of bulk-exporting app-internal documents to a user-chosen folder (G7). */
+    data class BulkExportResult(val exportedCount: Int, val failedCount: Int)
+
+    /**
+     * Copies every document stored inside the app (`local_documents/`) to [treeUri] without
+     * deleting originals, so the user can back up all internal documents before uninstalling (G7).
+     */
+    suspend fun exportAllAppDocumentsToTree(treeUri: DocumentUri): Result<BulkExportResult> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            val files = originConnector.appDocumentsDir()
+                .listFiles()
+                .orEmpty()
+                .filter { it.isFile && !it.name.startsWith(".") }
+                .sortedBy { it.name.lowercase() }
+            var exported = 0
+            var failed = 0
+            files.forEach { file ->
+                val mime = OfficeFormats.mimeTypeForExtension(file.extension)
+                val res = originConnector.exportFileToTree(treeUri, file.name, mime, file)
+                if (res.isSuccess) exported++ else failed++
+            }
+            BulkExportResult(exportedCount = exported, failedCount = failed)
+        }
+    }
+
+    /** Writes a plain-text diagnostics report to a user-picked SAF URI (G1). */
+    suspend fun exportDiagnosticsText(targetUri: DocumentUri, text: String): Result<Unit> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            originConnector.writeTextToUri(targetUri, text).getOrThrow()
         }
     }
 
@@ -119,6 +229,9 @@ class RecentDocumentsStore @Inject constructor(
     }
 
     private suspend fun deleteListed(uri: DocumentUri, file: File) {
+        // Cancel any queued WebDAV uploads BEFORE deleting the file so links are still visible (#49).
+        webDavLinks.linksForDocument(file)
+            .forEach { link -> uploadQueue.cancel(link.accountId, link.remoteUrl) }
         if (file.exists() && !file.delete()) throw IOException("Cannot delete ${file.name}")
         versions.clear(uri)
         // The server keeps its file; only the document in the app is gone.
@@ -138,23 +251,48 @@ class RecentDocumentsStore @Inject constructor(
         versions.retainOnly(recentDocumentDao.observeAll().first().map { DocumentUri(it.uriRaw) })
     }
 
-    /** Lists [uri] as just opened. */
+    /** Lists [uri] as just opened, and caps old unpinned external recents to avoid unbounded DB growth (G8). */
     internal suspend fun recordOpened(
         uri: DocumentUri,
         displayName: String,
         mimeType: String,
         family: DocumentFamily,
         sizeBytes: Long,
-    ) = recentDocumentDao.upsertKeepingPin(
-        RecentDocumentEntity(
-            uriRaw = uri.raw,
-            displayName = displayName,
-            mimeType = mimeType,
-            familyName = family.name,
-            lastOpenedEpochMillis = System.currentTimeMillis(),
-            fileSizeBytes = sizeBytes,
-        ),
-    )
+    ) {
+        recentDocumentDao.upsertKeepingPin(
+            RecentDocumentEntity(
+                uriRaw = uri.raw,
+                displayName = displayName,
+                mimeType = mimeType,
+                familyName = family.name,
+                lastOpenedEpochMillis = System.currentTimeMillis(),
+                fileSizeBytes = sizeBytes,
+            ),
+        )
+        pruneExcessExternalRecents()
+    }
+
+    private suspend fun pruneExcessExternalRecents() {
+        suspendRunCatching {
+            val pending = sessionJournalDao.observePendingRecoveryUris().first().toSet()
+            val evictable = recentDocumentDao.observeAll().first().filter { entity ->
+                !entity.isPinned &&
+                    entity.uriRaw !in pending &&
+                    !entity.uriRaw.startsWith(appDocumentsUriPrefix)
+            }
+            if (evictable.size <= MAX_EXTERNAL_RECENTS) return
+            evictable.sortedByDescending { it.lastOpenedEpochMillis }.drop(MAX_EXTERNAL_RECENTS).forEach { stale ->
+                val staleUri = DocumentUri(stale.uriRaw)
+                recentDocumentDao.deleteByUri(stale.uriRaw)
+                versions.clear(staleUri)
+                releasePermissionIfUnlisted(staleUri)
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_EXTERNAL_RECENTS = 200
+    }
 
     /**
      * Gives up the permission for a document that is no longer listed, unless an open window or a

@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.SaveAs
+import androidx.compose.material3.Surface
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -248,8 +251,17 @@ fun BaseStudioScreen(
                             Icon(Icons.AutoMirrored.Outlined.Redo, stringResource(R.string.base_action_redo))
                         }
                         IconButton(
-                            onClick = { onIntent(BaseStudioIntent.SaveDatabase) },
+                            onClick = { csvPickers.pickSaveAsTarget(loaded.document.summary.displayName) },
                             enabled = !loaded.isSaving,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SaveAs,
+                                contentDescription = stringResource(R.string.base_action_save_as),
+                            )
+                        }
+                        IconButton(
+                            onClick = { onIntent(BaseStudioIntent.SaveDatabase) },
+                            enabled = !loaded.isSaving && !loaded.document.isReadOnly,
                         ) {
                             if (loaded.isSaving) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -287,6 +299,32 @@ fun BaseStudioScreen(
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
+                    if (uiState.document.isReadOnly) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.base_readonly_banner),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
+                            )
+                        }
+                    }
+                    if (uiState.draftCheckpointFailed) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.base_draft_checkpoint_failed_banner),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
+                            )
+                        }
+                    }
                     val tabs = BaseStudioTab.entries
                     PrimaryTabRow(selectedTabIndex = tabs.indexOf(uiState.activeTab).coerceAtLeast(0)) {
                         tabs.forEach { tab ->

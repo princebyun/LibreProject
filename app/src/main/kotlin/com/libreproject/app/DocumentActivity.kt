@@ -3,9 +3,12 @@ package com.libreproject.app
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -84,6 +87,15 @@ class DocumentActivity : ComponentActivity() {
                             updateClaimedDocument(activeUri.raw, activeDisplayName)
                         },
                         isOpenInAnotherWindow = isOpenInAnotherWindow,
+                        startsEditing = intent.getBooleanExtra(EXTRA_STARTS_EDITING, false),
+                        onRestartApp = ::restartApp,
+                        onSecureScreenRequiredChanged = { secure ->
+                            if (secure) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            }
+                        },
                     )
                 }
             }
@@ -122,6 +134,14 @@ class DocumentActivity : ComponentActivity() {
             )
         }
         startActivity(forward)
+    }
+
+    /** The hanging engine call cannot be stopped, only the process it runs in. */
+    private fun restartApp() {
+        packageManager.getLaunchIntentForPackage(packageName)?.let { home ->
+            startActivity(home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        }
+        Process.killProcess(Process.myPid())
     }
 
     private fun isInternalLaunch(source: Intent): Boolean = DocumentIntentValidator.hasValidInternalToken(
@@ -165,12 +185,18 @@ class DocumentActivity : ComponentActivity() {
     }
 
     private fun inferFamily(source: Intent): DocumentFamily {
+        val explicitExtra = source.getStringExtra(EXTRA_DOCUMENT_FAMILY)
+        val hasValidToken = isInternalLaunch(source)
+        if (hasValidToken && !explicitExtra.isNullOrBlank()) {
+            // Skip ContentResolver IPC on the main thread when the internal launcher already knows the family (#52).
+            runCatching { DocumentFamily.valueOf(explicitExtra) }.getOrNull()?.let { return it }
+        }
         val resolvedMime = source.type ?: source.data?.let { uri ->
             runCatching { contentResolver.getType(uri) }.getOrNull()
         }
         return DocumentIntentValidator.resolveDocumentFamily(
-            explicitFamilyExtra = source.getStringExtra(EXTRA_DOCUMENT_FAMILY),
-            hasValidInternalToken = isInternalLaunch(source),
+            explicitFamilyExtra = explicitExtra,
+            hasValidInternalToken = hasValidToken,
             fileName = source.data?.lastPathSegment.orEmpty(),
             mimeType = resolvedMime,
         )
@@ -190,6 +216,7 @@ class DocumentActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_DOCUMENT_FAMILY = "extra_document_family"
+        private const val EXTRA_STARTS_EDITING = "extra_starts_editing"
         private const val EXTRA_INTERNAL_LAUNCH_TOKEN = "extra_internal_launch_token"
         private const val STATE_ACTIVE_DOCUMENT_URI = "state_active_document_uri"
 
@@ -198,18 +225,33 @@ class DocumentActivity : ComponentActivity() {
             uri: DocumentUri,
             family: DocumentFamily?,
             launchAdjacent: Boolean = false,
+            startsEditing: Boolean = false,
         ): Intent = Intent(context, DocumentActivity::class.java).apply {
             action = Intent.ACTION_VIEW
-            data = Uri.parse(uri.raw)
+            val parsed = Uri.parse(uri.raw)
+            data = parsed
             family?.let { putExtra(EXTRA_DOCUMENT_FAMILY, it.name) }
+            putExtra(EXTRA_STARTS_EDITING, startsEditing)
             putExtra(EXTRA_INTERNAL_LAUNCH_TOKEN, DocumentIntentValidator.internalLaunchToken(context.filesDir))
+            // Only forward URI grant flags this process actually holds: attaching an unheld grant
+            // flag causes startActivity() to throw SecurityException and terminate the whole app.
+            if (parsed.scheme.equals("content", ignoreCase = true)) {
+                val pid = Process.myPid()
+                val uid = Process.myUid()
+                if (context.checkUriPermission(parsed, pid, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                if (context.checkUriPermission(parsed, pid, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }
+            }
             // NEW_DOCUMENT without MULTIPLE_TASK: a second launch of the same URI focuses its existing
             // window (documentLaunchMode="intoExisting") instead of opening a duplicate editing session.
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT,
-            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
             if (launchAdjacent) {
                 addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
             }

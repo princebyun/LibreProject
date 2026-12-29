@@ -1,5 +1,6 @@
 package com.libreproject.core.data
 
+import com.libreproject.core.common.AppDiagnosticsLog
 import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
@@ -11,13 +12,19 @@ import com.libreproject.core.data.db.SessionJournalEntity
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CloudSyncConflict
+import com.libreproject.core.model.CsvExportOptions
+import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentHeading
+import com.libreproject.core.model.DocumentSecurityState
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.KeptCopyKind
 import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.ReadingText
 import com.libreproject.core.model.SessionId
+import com.libreproject.core.model.SignatureState
+import com.libreproject.core.model.TwipRect
+import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -42,8 +49,12 @@ data class AcquiredDocumentSession(
      * opening) was set aside here instead of being deleted; the document opened fresh from its origin.
      */
     val quarantinedRecoveryCopy: DocumentUri? = null,
+    /** `true` when quarantining a broken recovery copy failed (e.g. disk full) so it was left untouched. */
+    val recoveryQuarantineFailed: Boolean = false,
     /** `false` when the origin rejects writes, which is why [session] is read-only then. */
     val isOriginWritable: Boolean = true,
+    /** Security state verified over plaintext during sealed open so encrypted+signed docs verify cleanly (#22). */
+    val initialSecurityState: DocumentSecurityState? = null,
 )
 
 sealed interface SaveOriginOutcome {
@@ -85,6 +96,8 @@ class WorkingCopyCoordinator @Inject constructor(
     private val lokEngineGateway: LokEngineGateway,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val securityInspector: DocumentSecurityInspector = DocumentSecurityInspector(ioDispatcher),
+    private val webDavSaveNotifier: WebDavSaveNotifier = WebDavSaveNotifier.NONE,
+    private val originWriteQueue: OriginWriteQueue = OriginWriteQueue.NONE,
 ) {
     /**
      * Process-lifetime scope (this class is a @Singleton) for teardown work that must outlive a
@@ -115,11 +128,6 @@ class WorkingCopyCoordinator @Inject constructor(
         return mutex.withLock { action() }
     }
 
-    /** From now on, every save of [sessionId] is encrypted with [password] (AES-256-GCM package). */
-    fun enablePasswordSealing(sessionId: SessionId, password: String) {
-        sealingStore.enablePasswordSealing(sessionId, password)
-    }
-
     fun isPasswordSealed(sessionId: SessionId): Boolean = sealingStore.isPasswordSealed(sessionId)
 
     /**
@@ -142,13 +150,126 @@ class WorkingCopyCoordinator @Inject constructor(
             withSessionLock(session.sessionId) {
                 sealingStore.withAppliedPassword(session, password) {
                     sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                    markUnflushedBeforeOriginWrite(session)
                     originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
                 }.also { outcome ->
-                    if (outcome is SaveOriginOutcome.Saved) originSync.forgetVersions(session)
+                    if (outcome is SaveOriginOutcome.Saved) {
+                        originSync.forgetVersions(session)
+                        webDavSaveNotifier.onOriginSaved(session.originUri)
+                    }
                 }
             }
         }
     }
+
+    /**
+     * Atomically removes password protection from [session], saves the plaintext ODF to disk, and
+     * writes it back to the origin (G16). Restores prior encryption on any failure.
+     */
+    suspend fun removePasswordProtectionAndSave(
+        session: DocumentSession,
+        baselineOriginModifiedMillis: Long,
+    ): Result<SaveOriginOutcome> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
+            withSessionLock(session.sessionId) {
+                sealingStore.withRemovedPassword(session) {
+                    sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                    markUnflushedBeforeOriginWrite(session)
+                    originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
+                }.also { outcome ->
+                    if (outcome is SaveOriginOutcome.Saved) {
+                        webDavSaveNotifier.onOriginSaved(session.originUri)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Signs [session]'s working copy over plaintext payload entries (keeping encrypted sessions
+     * sealed on disk so signatures verify cleanly on reopen, #22) and marks the journal unflushed.
+     */
+    suspend fun signWorkingCopy(
+        session: DocumentSession,
+        signPlainFile: suspend (plainFile: File, includeManifest: Boolean) -> DocumentSecurityState,
+    ): Result<DocumentSecurityState> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            check(!session.isReadOnly) { "Read-only document cannot be signed" }
+            withSessionLock(session.sessionId) {
+                val updated = sealingStore.signWorkingCopy(session, signPlainFile)
+                sessionJournalDao.updateState(
+                    sessionId = session.sessionId.value,
+                    state = STATE_ACTIVE,
+                    timestamp = System.currentTimeMillis(),
+                    unflushed = true,
+                )
+                updated
+            }
+        }
+    }
+
+    /** Inspects signatures of [session] against plaintext payload entries even when sealed (#22). */
+    suspend fun inspectSessionSecurity(session: DocumentSession): DocumentSecurityState = withContext(ioDispatcher) {
+        withSessionLock(session.sessionId) {
+            sealingStore.inspectSessionSecurity(session)
+        }
+    }
+
+    /** Reads actual Draw layers (name, order, visibility, lock) from an `.odg` working copy (#34). */
+    suspend fun readDrawLayers(session: DocumentSession): List<com.libreproject.core.model.DrawLayer>? =
+        withContext(ioDispatcher) {
+            withSessionLock(session.sessionId) {
+                val workingFile = File(session.workingFilePath)
+                if (sealingStore.isPasswordSealed(session.sessionId)) null else DrawLayerReader.read(workingFile)
+            }
+        }
+
+    /** Audits referenced desktop fonts against locally available + custom vault fonts (G15). */
+    suspend fun findMissingDocumentFonts(
+        session: DocumentSession,
+        customFontFamilies: Collection<String>,
+    ): List<String> = withContext(ioDispatcher) {
+        withSessionLock(session.sessionId) {
+            val workingFile = File(session.workingFilePath)
+            if (sealingStore.isPasswordSealed(session.sessionId)) {
+                emptyList()
+            } else {
+                DocumentFontAuditor.findMissingFonts(workingFile, customFontFamilies)
+            }
+        }
+    }
+
+    /** Whether unencrypted conflict/backup/recovery kept copies exist for a document named [displayName] (#45). */
+    suspend fun hasExistingKeptCopies(displayName: String): Boolean = withContext(ioDispatcher) {
+        KeptCopyFiles.directory(originConnector)
+            .listFiles()
+            .orEmpty()
+            .mapNotNull(KeptCopyFiles::describe)
+            .any { copy -> copy.originalName.equals(displayName, ignoreCase = true) }
+    }
+
+    /** Reads small auxiliary bytes (e.g. a `.p12`/`.pfx` certificate file) via [originConnector] (G24). */
+    suspend fun readAuxiliaryBytes(uri: DocumentUri, maxBytes: Long = 4L * 1024L * 1024L): Result<ByteArray> =
+        withContext(ioDispatcher) {
+            suspendRunCatching {
+                val stagingDir = File(originConnector.workingSessionsRootDir(), NEW_DOC_STAGING_DIR).apply { mkdirs() }
+                val temp = File(stagingDir, "aux_${System.nanoTime()}.bin")
+                try {
+                    val size = originConnector.copyToWorkingFile(uri, temp).getOrThrow()
+                    require(size in 1L..maxBytes) { "Certificate file size ($size) exceeds limit" }
+                    temp.readBytes()
+                } finally {
+                    temp.delete()
+                }
+            }
+        }
+
+    /** Reads a dropped text file off the main thread capped at [maxBytes] (256 KiB default, #26). */
+    suspend fun readDroppedTextSnippet(uri: DocumentUri, maxBytes: Int = 256 * 1024): Result<String> =
+        withContext(ioDispatcher) {
+            originConnector.readBoundedUtf8Text(uri, maxBytes)
+        }
 
     suspend fun acquireAndOpenSession(
         originUri: DocumentUri,
@@ -158,71 +279,101 @@ class WorkingCopyCoordinator @Inject constructor(
         suspendRunCatching {
             // A previous window may still be checkpointing/closing this document in the background.
             pendingReleases.awaitIdle(originUri)
-            val metadata = originConnector.resolveMetadata(originUri).getOrThrow()
-            var recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
-            var quarantinedCopy: DocumentUri? = null
-            // If the previous attempt crashed while still in STATE_OPENING (before reaching STATE_ACTIVE),
-            // quarantine that poisoned working copy so the user is never trapped in an infinite crash loop.
-            if (recoverable != null && recoverable.state == STATE_OPENING) {
-                quarantinedCopy = quarantineBrokenRecovery(recoverable)
-                recoverable = null
-            }
-            val recoverableFile = recoverable?.workingFilePath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+            // Claimed before it is read, so that no background write starts on it from here on.
+            val claimedId = sessionJournalDao.findRecoverableByOrigin(originUri.raw)?.sessionId
+                ?.takeIf { liveSessionIds.add(it) }
+            if (claimedId != null) pendingReleases.awaitIdle(originUri)
+            var keepsClaim = false
+            try {
+                // Check crash-recovery journals before resolving the origin: an external URI whose temporary
+                // grant expired after the window closed can still reopen its unsaved working copy read-only.
+                var recoverable = sessionJournalDao.findRecoverableByOrigin(originUri.raw)
+                var quarantinedCopy: DocumentUri? = null
+                var quarantineFailed = false
+                // If the previous attempt crashed while still in STATE_OPENING (before reaching STATE_ACTIVE),
+                // quarantine that poisoned working copy so the user is never trapped in an infinite crash loop.
+                if (recoverable != null && recoverable.state == STATE_OPENING) {
+                    val quarantine = quarantineBrokenRecovery(recoverable)
+                    quarantinedCopy = quarantine.preservedCopy
+                    quarantineFailed = quarantine.failedToMove
+                    recoverable = null
+                }
+                val recoverableFile = recoverable?.workingFilePath?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+                val originMetaResult = originConnector.resolveMetadata(originUri)
+                val originMetadata = originMetaResult.getOrNull()
 
-            if (recoverable != null && recoverableFile != null && recoverable.hasUnflushedChanges) {
-                val recoveredResult = suspendRunCatching {
-                    openPreparedSession(
-                        originUri = originUri,
-                        metadata = metadata,
-                        sessionId = SessionId(recoverable.sessionId),
-                        workingFile = recoverableFile,
-                        recovered = true,
-                        originBaseline = recoverable.originLastModifiedMillis,
-                        password = password,
-                        readOnly = readOnly,
+                if (recoverable != null && recoverableFile != null && recoverable.hasUnflushedChanges) {
+                    val effectiveMetadata = originMetadata ?: OriginFileMetadata(
+                        displayName = recoverable.displayName,
+                        mimeType = recoverable.mimeType,
+                        sizeBytes = recoverableFile.length(),
+                        lastModifiedMillis = recoverable.originLastModifiedMillis,
+                        isWritable = false,
                     )
+                    val recoveredResult = suspendRunCatching {
+                        openPreparedSession(
+                            originUri = originUri,
+                            metadata = effectiveMetadata,
+                            sessionId = SessionId(recoverable.sessionId),
+                            workingFile = recoverableFile,
+                            recovered = true,
+                            originBaseline = recoverable.originLastModifiedMillis,
+                            password = password,
+                            readOnly = readOnly,
+                        )
+                    }
+                    val failure = recoveredResult.exceptionOrNull()
+                    if (failure == null) {
+                        keepsClaim = true
+                        return@suspendRunCatching recoveredResult.getOrThrow()
+                    }
+                    // Password prompts must preserve the recovered copy so the user can enter their password.
+                    if (failure is DocumentPasswordRequiredException) {
+                        throw failure
+                    }
+                    // Any non-password failure on a recovered copy falls back cleanly to a fresh copy from origin.
+                    val quarantine = quarantineBrokenRecovery(recoverable)
+                    quarantinedCopy = quarantine.preservedCopy
+                    quarantineFailed = quarantine.failedToMove
+                } else if (recoverable != null && (recoverable.sessionId == claimedId || recoverable.sessionId !in liveSessionIds)) {
+                    // Left by a killed process without unsaved edits (or without the file that held them).
+                    suspendRunCatching { sandboxCleaner.forgetSession(recoverable.sessionId, recoverable.workingFilePath) }
                 }
-                val failure = recoveredResult.exceptionOrNull()
-                if (failure == null) {
-                    return@suspendRunCatching recoveredResult.getOrThrow()
-                }
-                // Password prompts must preserve the recovered copy so the user can enter their password.
-                if (failure is DocumentPasswordRequiredException) {
+
+                val metadata = originMetaResult.getOrThrow()
+                val freshSessionId = SessionId(UUID.randomUUID().toString())
+                val safeExt = OfficeFormats.resolveExtension(metadata.displayName, metadata.mimeType)
+                // Registered before its directory exists, so a concurrent startup cleanup never deletes it.
+                liveSessionIds.add(freshSessionId.value)
+                val sessionDir = File(originConnector.workingSessionsRootDir(), freshSessionId.value)
+                // Unique per session: Calc finds the target of a sheet move by document title (the file
+                // name), so two open spreadsheets must never share one.
+                val freshWorkingFile = File(sessionDir, "document-${freshSessionId.value.take(8)}.$safeExt")
+                try {
+                    sessionDir.mkdirs()
+                    originConnector.copyToWorkingFile(originUri, freshWorkingFile).getOrThrow()
+                } catch (failure: Throwable) {
+                    AppDiagnosticsLog.recordFailure("SESSION", "copyToWorkingFile", failure)
+                    liveSessionIds.remove(freshSessionId.value)
+                    sandboxCleaner.deleteSessionDirectoryIfOwned(freshSessionId.value, freshWorkingFile.absolutePath)
                     throw failure
                 }
-                // Any non-password failure on a recovered copy falls back cleanly to a fresh copy from origin.
-                quarantinedCopy = quarantineBrokenRecovery(recoverable)
-            } else if (recoverable != null && recoverable.sessionId !in liveSessionIds) {
-                // Left by a killed process without unsaved edits (or without the file that held them).
-                suspendRunCatching { sandboxCleaner.forgetSession(recoverable.sessionId, recoverable.workingFilePath) }
+                openPreparedSession(
+                    originUri = originUri,
+                    metadata = metadata,
+                    sessionId = freshSessionId,
+                    workingFile = freshWorkingFile,
+                    recovered = false,
+                    originBaseline = metadata.lastModifiedMillis,
+                    password = password,
+                    readOnly = readOnly,
+                ).copy(
+                    quarantinedRecoveryCopy = quarantinedCopy,
+                    recoveryQuarantineFailed = quarantineFailed,
+                )
+            } finally {
+                if (claimedId != null && !keepsClaim) liveSessionIds.remove(claimedId)
             }
-
-            val freshSessionId = SessionId(UUID.randomUUID().toString())
-            val safeExt = OfficeFormats.resolveExtension(metadata.displayName, metadata.mimeType)
-            // Registered before its directory exists, so a concurrent startup cleanup never deletes it.
-            liveSessionIds.add(freshSessionId.value)
-            val sessionDir = File(originConnector.workingSessionsRootDir(), freshSessionId.value)
-            // Unique per session: Calc finds the target of a sheet move by document title (the file
-            // name), so two open spreadsheets must never share one.
-            val freshWorkingFile = File(sessionDir, "document-${freshSessionId.value.take(8)}.$safeExt")
-            try {
-                sessionDir.mkdirs()
-                originConnector.copyToWorkingFile(originUri, freshWorkingFile).getOrThrow()
-            } catch (failure: Throwable) {
-                liveSessionIds.remove(freshSessionId.value)
-                sandboxCleaner.deleteSessionDirectoryIfOwned(freshSessionId.value, freshWorkingFile.absolutePath)
-                throw failure
-            }
-            openPreparedSession(
-                originUri = originUri,
-                metadata = metadata,
-                sessionId = freshSessionId,
-                workingFile = freshWorkingFile,
-                recovered = false,
-                originBaseline = metadata.lastModifiedMillis,
-                password = password,
-                readOnly = readOnly,
-            ).copy(quarantinedRecoveryCopy = quarantinedCopy)
         }
     }
 
@@ -237,11 +388,11 @@ class WorkingCopyCoordinator @Inject constructor(
         readOnly: Boolean,
     ): AcquiredDocumentSession {
         liveSessionIds.add(sessionId.value)
-        // A package this app sealed with a password: the engine cannot read it, so it is decrypted
-        // for the engine to load and re-sealed with the cached key material right after loading.
-        val sealingMaterial = try {
+        // A package sealed by OdfArchiveSealer: decrypt into a sibling .seal_staging_ temp file so
+        // the working copy stays encrypted on disk at all times even if the process dies mid-open (#18).
+        val unsealedForOpen = try {
             if (securityInspector.isPasswordSealedArchive(workingFile)) {
-                sealingStore.unsealForOpening(workingFile, password, discardOnFailure = !recovered)
+                sealingStore.unsealToTempForOpening(workingFile, password, discardOnFailure = !recovered)
             } else {
                 null
             }
@@ -249,6 +400,8 @@ class WorkingCopyCoordinator @Inject constructor(
             liveSessionIds.remove(sessionId.value)
             throw failure
         }
+        val decryptedStaging = unsealedForOpen?.first
+        val sealingMaterial = unsealedForOpen?.second
 
         val now = System.currentTimeMillis()
         var openedSession: DocumentSession? = null
@@ -268,22 +421,40 @@ class WorkingCopyCoordinator @Inject constructor(
                 ),
             )
 
-            val opened = lokEngineGateway.openSession(
-                sessionId = sessionId,
-                workingFilePath = workingFile.absolutePath,
-                displayName = metadata.displayName,
-                mimeType = metadata.mimeType,
-                originUriRaw = originUri.raw,
-                password = password.takeIf { sealingMaterial == null },
-                // An origin that rejects writes (SAF doc without FLAG_SUPPORTS_WRITE) opens read-only
-                // instead of letting the user edit and only fail at save time.
-                readOnly = readOnly || !metadata.isWritable,
-            )
+            val effectiveReadOnly = readOnly || !metadata.isWritable
+            val opened = if (decryptedStaging != null) {
+                lokEngineGateway.openSessionFromSource(
+                    sessionId = sessionId,
+                    workingFilePath = workingFile.absolutePath,
+                    loadFilePath = decryptedStaging.absolutePath,
+                    displayName = metadata.displayName,
+                    mimeType = metadata.mimeType,
+                    originUriRaw = originUri.raw,
+                    password = null,
+                    readOnly = effectiveReadOnly,
+                )
+            } else {
+                lokEngineGateway.openSession(
+                    sessionId = sessionId,
+                    workingFilePath = workingFile.absolutePath,
+                    displayName = metadata.displayName,
+                    mimeType = metadata.mimeType,
+                    originUriRaw = originUri.raw,
+                    password = password,
+                    readOnly = effectiveReadOnly,
+                )
+            }
             openedSession = opened.getOrNull()
             var tabColors: Map<String, String>? = null
-            if (sealingMaterial != null) {
-                tabColors = SheetTabColorReader.read(workingFile)
-                sealingStore.resealWithMaterial(workingFile, sealingMaterial).getOrThrow()
+            var initialSecurity: DocumentSecurityState? = null
+            if (sealingMaterial != null && decryptedStaging != null) {
+                tabColors = SheetTabColorReader.read(decryptedStaging)
+                // Inspect signatures over the decrypted plaintext so signed+encrypted docs verify (#22).
+                initialSecurity = securityInspector.inspectSecurity(
+                    workingFilePath = decryptedStaging.absolutePath,
+                    overrideEncrypted = true,
+                    overrideHasUnencryptedEntries = OdfArchiveSealer.hasUnencryptedPayloadEntries(workingFile),
+                )
             }
             val session = opened.getOrThrow()
             sealingMaterial?.let { sealingStore.rememberMaterial(sessionId, it, tabColors) }
@@ -308,6 +479,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 recoveredFromCrash = recovered,
                 originBaselineModifiedMillis = originBaseline,
                 isOriginWritable = metadata.isWritable,
+                initialSecurityState = initialSecurity,
             )
         } catch (failure: Throwable) {
             // Also on cancellation (e.g. back pressed while loading): the engine session and the
@@ -315,9 +487,11 @@ class WorkingCopyCoordinator @Inject constructor(
             withContext(NonCancellable) {
                 if (openedSession != null) lokEngineGateway.closeSession(sessionId)
                 sealingStore.remove(sessionId.value)
-                abandonOpening(sessionId, workingFile, recovered, sealingMaterial)
+                abandonOpening(sessionId, workingFile, recovered)
             }
             throw failure
+        } finally {
+            decryptedStaging?.delete()
         }
     }
 
@@ -329,15 +503,9 @@ class WorkingCopyCoordinator @Inject constructor(
         sessionId: SessionId,
         workingFile: File,
         recovered: Boolean,
-        sealingMaterial: SealingKeyMaterial?,
     ) {
         liveSessionIds.remove(sessionId.value)
-        var keepWorkingCopy = recovered
-        if (sealingMaterial != null && !securityInspector.isPasswordSealedArchive(workingFile)) {
-            val resealed = sealingStore.resealWithMaterial(workingFile, sealingMaterial)
-            if (resealed.isFailure) keepWorkingCopy = false
-        }
-        if (keepWorkingCopy) {
+        if (recovered) {
             sessionJournalDao.updateState(
                 sessionId = sessionId.value,
                 state = STATE_CLOSED_UNFLUSHED,
@@ -349,30 +517,60 @@ class WorkingCopyCoordinator @Inject constructor(
         }
     }
 
+    private data class QuarantineOutcome(
+        val preservedCopy: DocumentUri? = null,
+        val failedToMove: Boolean = false,
+    )
+
     /**
-     * Retires a recovery copy that crashed or failed while opening, so it is never retried. One crash
-     * is not proof the file is broken (the system may have killed the app), and the copy may hold the
-     * only version of unsaved edits: one with such edits is moved next to the conflict copies instead
-     * of being deleted. Returns where it went, or null when nothing worth keeping was there.
+     * Retires a recovery copy that crashed or failed while opening, so it is never retried.
+     * Moves it into `conflicts/` via same-filesystem rename (requiring zero extra disk space) with
+     * an atomic copy fallback. If neither succeeds (e.g. disk full), the recovery file is kept intact
+     * instead of deleted and the caller is told so it can warn the user.
      */
-    private suspend fun quarantineBrokenRecovery(entry: SessionJournalEntity): DocumentUri? {
-        val preserved = if (entry.hasUnflushedChanges) {
-            val source = File(entry.workingFilePath)
-            runCatching {
-                if (!source.isFile || source.length() == 0L) return@runCatching null
-                val target = File(
-                    KeptCopyFiles.directory(originConnector),
-                    KeptCopyFiles.nameFor(entry.displayName, KeptCopyKind.RECOVERY, System.currentTimeMillis()),
-                )
-                AtomicFiles.copyFileAtomically(source, target)
-                DocumentUri(target.toURI().toString())
-            }.getOrNull()
-        } else {
-            null
+    private suspend fun quarantineBrokenRecovery(entry: SessionJournalEntity): QuarantineOutcome {
+        val source = File(entry.workingFilePath)
+        val hasRecoverableFile = entry.hasUnflushedChanges && source.isFile && source.length() > 0L
+        if (!hasRecoverableFile) {
+            sealingStore.remove(entry.sessionId)
+            sandboxCleaner.forgetSession(entry.sessionId, entry.workingFilePath)
+            return QuarantineOutcome()
         }
+        val moved = runCatching {
+            val targetDir = KeptCopyFiles.directory(originConnector).apply { mkdirs() }
+            val target = File(
+                targetDir,
+                KeptCopyFiles.nameFor(entry.displayName, KeptCopyKind.RECOVERY, System.currentTimeMillis()),
+            )
+            // Prefer renameTo on the same filesystem so quarantine still works when storage is full.
+            if (!source.renameTo(target)) {
+                AtomicFiles.copyFileAtomically(source, target)
+            }
+            DocumentUri(target.toURI().toString())
+        }.getOrNull()
         sealingStore.remove(entry.sessionId)
+        if (moved == null) {
+            // Preserve the only copy of unsaved edits rather than deleting it on storage failure.
+            sessionJournalDao.updateState(
+                sessionId = entry.sessionId,
+                state = STATE_CLOSED_UNFLUSHED,
+                timestamp = System.currentTimeMillis(),
+                unflushed = true,
+            )
+            return QuarantineOutcome(preservedCopy = null, failedToMove = true)
+        }
         sandboxCleaner.forgetSession(entry.sessionId, entry.workingFilePath)
-        return preserved
+        return QuarantineOutcome(preservedCopy = moved, failedToMove = false)
+    }
+
+    /** Marks the working copy recoverable before writing to the origin so a crash mid-write keeps it. */
+    private suspend fun markUnflushedBeforeOriginWrite(session: DocumentSession) {
+        sessionJournalDao.updateState(
+            sessionId = session.sessionId.value,
+            state = STATE_ACTIVE,
+            timestamp = System.currentTimeMillis(),
+            unflushed = true,
+        )
     }
 
     suspend fun checkpointWorkingCopy(session: DocumentSession): Result<Unit> = withContext(ioDispatcher) {
@@ -408,6 +606,7 @@ class WorkingCopyCoordinator @Inject constructor(
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             withSessionLock(session.sessionId) {
                 if (letEngineSave) sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                markUnflushedBeforeOriginWrite(session)
                 originSync.writeOrigin(session)
                 sessionJournalDao.updateState(
                     sessionId = session.sessionId.value,
@@ -415,6 +614,7 @@ class WorkingCopyCoordinator @Inject constructor(
                     timestamp = System.currentTimeMillis(),
                     unflushed = false,
                 )
+                webDavSaveNotifier.onOriginSaved(session.originUri)
                 originSync.recordOriginBaseline(session)
             }
         }
@@ -431,7 +631,10 @@ class WorkingCopyCoordinator @Inject constructor(
         suspendRunCatching {
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             withSessionLock(session.sessionId) {
-                originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
+                markUnflushedBeforeOriginWrite(session)
+                originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis).also { outcome ->
+                    if (outcome is SaveOriginOutcome.Saved) webDavSaveNotifier.onOriginSaved(session.originUri)
+                }
             }
         }
     }
@@ -449,7 +652,25 @@ class WorkingCopyCoordinator @Inject constructor(
             check(!session.isReadOnly) { "Read-only document cannot be saved to origin" }
             withSessionLock(session.sessionId) {
                 sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
-                originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
+                markUnflushedBeforeOriginWrite(session)
+                originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis).also { outcome ->
+                    if (outcome is SaveOriginOutcome.Saved) webDavSaveNotifier.onOriginSaved(session.originUri)
+                }
+            }
+        }
+    }
+
+    /** Preserves edits made after a save conflict before reloading the origin cleanly. */
+    suspend fun preserveAdditionalConflictEdits(session: DocumentSession): Result<DocumentUri> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            withSessionLock(session.sessionId) {
+                sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                val copy = File(
+                    KeptCopyFiles.directory(originConnector).apply { mkdirs() },
+                    KeptCopyFiles.nameFor(session.displayName, KeptCopyKind.CONFLICT, System.currentTimeMillis()),
+                )
+                AtomicFiles.copyFileAtomically(File(session.workingFilePath), copy)
+                DocumentUri(copy.toURI().toString())
             }
         }
     }
@@ -481,6 +702,9 @@ class WorkingCopyCoordinator @Inject constructor(
      * [baselineOriginModifiedMillis] (> 0) an origin changed since then is not overwritten: the
      * failure is an [OriginChangedExternallyException] carrying the preserved conflict copy. Without
      * [letEngineSave] the working copy goes there as it is, see [writeWorkingCopyToOrigin].
+     *
+     * With [mayWriteLater] the session closes once the working copy is safe on this device, and the
+     * origin is written after that (G22), if it is one this app can still write to by then.
      */
     suspend fun flushAndCloseSession(
         session: DocumentSession,
@@ -488,6 +712,7 @@ class WorkingCopyCoordinator @Inject constructor(
         hasUnsavedChanges: Boolean = false,
         baselineOriginModifiedMillis: Long = 0L,
         letEngineSave: Boolean = true,
+        mayWriteLater: Boolean = false,
     ): Result<Unit> = withContext(ioDispatcher) {
         val mutex = sessionMutexes.computeIfAbsent(session.sessionId.value) { Mutex() }
         var closed = false
@@ -495,8 +720,16 @@ class WorkingCopyCoordinator @Inject constructor(
             mutex.withLock {
                 suspendRunCatching {
                     val flushed = flushToOrigin && !session.isReadOnly
-                    if (flushed) {
-                        if (letEngineSave) sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                    // An origin that changed meanwhile is written now: the user has to be asked.
+                    val writesLater = flushed && mayWriteLater && baselineOriginModifiedMillis > 0L &&
+                        originConnector.keepsWriteAccess(session.originUri) &&
+                        originSync.looksUnchanged(session, baselineOriginModifiedMillis)
+                    if (flushed && letEngineSave) sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
+                    if (writesLater) {
+                        markUnflushedBeforeOriginWrite(session)
+                        sessionJournalDao.updateOriginBaseline(session.sessionId.value, baselineOriginModifiedMillis)
+                    } else if (flushed) {
+                        markUnflushedBeforeOriginWrite(session)
                         if (baselineOriginModifiedMillis > 0L) {
                             val outcome = originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis)
                             if (outcome is SaveOriginOutcome.ConflictPreserved) throw OriginChangedExternallyException(outcome)
@@ -504,15 +737,25 @@ class WorkingCopyCoordinator @Inject constructor(
                             originSync.writeOrigin(session)
                         }
                         originSync.refreshRecentFileSize(session)
+                        webDavSaveNotifier.onOriginSaved(session.originUri)
                     }
                     lokEngineGateway.closeSession(session.sessionId)
                     sealingStore.remove(session.sessionId.value)
-                    originSync.forgetSession(session)
+                    if (!writesLater) originSync.forgetSession(session)
                     auxiliaryExporter.cleanupSessionAuxiliaryFiles(session.sessionId)
                     liveSessionIds.remove(session.sessionId.value)
                     // Also for read-only sessions: a crash-recovered copy of a now read-only origin must survive.
                     val keepRecoverable = !flushed && hasUnsavedChanges
-                    if (keepRecoverable) {
+                    if (writesLater) {
+                        sessionJournalDao.updateState(
+                            sessionId = session.sessionId.value,
+                            state = STATE_CLOSED_WRITING,
+                            timestamp = System.currentTimeMillis(),
+                            unflushed = true,
+                        )
+                        originWriteQueue.enqueue(session.sessionId.value)
+                        pendingReleases.enqueue(session.originUri) { writeClosedSession(session.sessionId.value) }
+                    } else if (keepRecoverable) {
                         sessionJournalDao.updateState(
                             sessionId = session.sessionId.value,
                             state = STATE_CLOSED_UNFLUSHED,
@@ -532,6 +775,65 @@ class WorkingCopyCoordinator @Inject constructor(
             }
         }
     }
+
+    /**
+     * Writes the working copy of a session that [flushAndCloseSession] closed to its origin, unless that
+     * is done already or the document was opened again: then its window saves the edits.
+     */
+    suspend fun finishOriginWrite(sessionId: String): OriginWriteResult = withContext(ioDispatcher) {
+        val entry = sessionJournalDao.findBySessionId(sessionId) ?: return@withContext OriginWriteResult.Done
+        var result: OriginWriteResult = OriginWriteResult.Done
+        pendingReleases.enqueue(DocumentUri(entry.originUriRaw)) { result = writeClosedSession(sessionId) }.join()
+        result
+    }
+
+    /** The write failed for good: from now on its edits count as unsaved ones to recover. */
+    suspend fun giveUpOriginWrite(sessionId: String) = withContext(ioDispatcher) {
+        val entry = sessionJournalDao.findBySessionId(sessionId)
+        if (entry?.state == STATE_CLOSED_WRITING && sessionId !in liveSessionIds) {
+            sessionJournalDao.updateState(sessionId, STATE_CLOSED_UNFLUSHED, System.currentTimeMillis(), unflushed = true)
+        }
+    }
+
+    /** Only ever called on [pendingReleases], one at a time per origin. */
+    private suspend fun writeClosedSession(sessionId: String): OriginWriteResult {
+        val entry = sessionJournalDao.findBySessionId(sessionId) ?: return OriginWriteResult.Done
+        if (entry.state != STATE_CLOSED_WRITING || sessionId in liveSessionIds) return OriginWriteResult.Done
+        val session = entry.asClosedSession()
+        return suspendRunCatching<OriginWriteResult> {
+            val outcome = originSync.writeOriginUnlessChangedExternally(session, entry.originLastModifiedMillis)
+            originSync.forgetSession(session)
+            sandboxCleaner.forgetSession(sessionId, entry.workingFilePath)
+            recentDocuments.releasePermissionIfUnlisted(session.originUri)
+            if (outcome is SaveOriginOutcome.Saved) {
+                webDavSaveNotifier.onOriginSaved(session.originUri)
+                OriginWriteResult.Done
+            } else {
+                OriginWriteResult.ConflictKept(entry.displayName)
+            }
+        }.getOrElse { failure ->
+            AppDiagnosticsLog.recordFailure("ORIGIN_WRITE", "afterClose", failure)
+            OriginWriteResult.Failed(entry.displayName, failure)
+        }
+    }
+
+    /** What the origin write needs to know of a session the engine has closed. */
+    private fun SessionJournalEntity.asClosedSession() = DocumentSession(
+        sessionId = SessionId(sessionId),
+        primaryViewId = ViewId(0),
+        originUri = DocumentUri(originUriRaw),
+        workingFilePath = workingFilePath,
+        displayName = displayName,
+        mimeType = mimeType,
+        family = DocumentFamily.WRITER,
+        pageOrPartCount = 0,
+        currentPartIndex = 0,
+        parts = emptyList(),
+        documentSizeTwips = TwipRect.EMPTY,
+        isReadOnly = false,
+        isModified = false,
+        signatureState = SignatureState.NONE,
+    )
 
     /**
      * Non-blocking teardown for a session whose owner is going away without saving to the origin
@@ -557,9 +859,10 @@ class WorkingCopyCoordinator @Inject constructor(
         targetUri: DocumentUri,
         formatFilter: String?,
         pdfOptions: PdfExportOptions = PdfExportOptions(),
+        csvOptions: CsvExportOptions? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
         withSessionLock(session.sessionId) {
-            auxiliaryExporter.exportWorkingCopy(session, targetUri, formatFilter, pdfOptions)
+            auxiliaryExporter.exportWorkingCopy(session, targetUri, formatFilter, pdfOptions, csvOptions)
         }
     }
 
@@ -647,6 +950,9 @@ class WorkingCopyCoordinator @Inject constructor(
 
         /** Closed while the working copy still had edits missing from the origin: recoverable. */
         const val STATE_CLOSED_UNFLUSHED = "CLOSED_UNFLUSHED"
+
+        /** Closed while its edits are being written to the origin, see [finishOriginWrite]. */
+        const val STATE_CLOSED_WRITING = "CLOSED_WRITING"
 
         internal const val PRINT_SPOOL_DIR = "print_spool"
         internal const val COMPARE_CACHE_DIR = "compare_cache"

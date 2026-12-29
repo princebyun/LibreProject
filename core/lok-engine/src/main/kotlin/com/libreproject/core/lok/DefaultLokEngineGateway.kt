@@ -1,13 +1,12 @@
 package com.libreproject.core.lok
 
 import android.graphics.Bitmap
-import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.common.LibreTrace
-import com.libreproject.core.common.engineFileUrl
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.ContentControlInput
+import com.libreproject.core.model.CsvExportOptions
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -29,12 +28,10 @@ import com.libreproject.core.model.UnoCommandPolicy
 import com.libreproject.core.model.UnoEffect
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -45,15 +42,28 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private val dispatcher: LokCommandDispatcher,
     private val nativeBackend: LokNativeBackend,
     private val embeddedParser: EmbeddedDocumentParser,
-    private val systemClipboard: SystemClipboard = SystemClipboard.None,
+    systemClipboard: SystemClipboard = SystemClipboard.None,
     private val userName: EngineUserName = EngineUserName { EngineUserName.DEFAULT },
 ) : LokEngineGateway {
 
     private val sessions = ConcurrentHashMap<SessionId, LokSessionRecord>()
     private val eventStream = LokEventStream(resync = ::resyncAfterDroppedEvents)
     override val events: Flow<LokCallbackEvent> = eventStream.events
+    override val watchdogStalls: Flow<EngineWatchdogStall> = dispatcher.stalls
+
+    private val documentSaver = LokDocumentSaver(
+        dispatcher = dispatcher,
+        nativeBackend = nativeBackend,
+        runtimeMode = { initializedMode },
+        findRecord = sessions::get,
+        redrawFormula = ::redrawFormula,
+        onFormulaRedrawn = { sessionId, viewId, record -> emitPartsChanged(sessionId, viewId, record) },
+    )
 
     private fun emitEvent(event: LokCallbackEvent) = eventStream.emit(event)
+
+    private val partsReader = LokPartsReader(nativeBackend)
+    private val clipboard = LokClipboardExchange(dispatcher, nativeBackend, systemClipboard, ::emitEvent)
 
     /**
      * Number of the latest tile invalidation. Taken where the engine reports it, not where it is
@@ -105,12 +115,32 @@ internal class DefaultLokEngineGateway @Inject constructor(
         originUriRaw: String,
         password: String?,
         readOnly: Boolean,
+    ): Result<DocumentSession> = openSessionFromSource(
+        sessionId = sessionId,
+        workingFilePath = workingFilePath,
+        loadFilePath = workingFilePath,
+        displayName = displayName,
+        mimeType = mimeType,
+        originUriRaw = originUriRaw,
+        password = password,
+        readOnly = readOnly,
+    )
+
+    override suspend fun openSessionFromSource(
+        sessionId: SessionId,
+        workingFilePath: String,
+        loadFilePath: String,
+        displayName: String,
+        mimeType: String,
+        originUriRaw: String,
+        password: String?,
+        readOnly: Boolean,
     ): Result<DocumentSession> = suspendRunCatching {
-        val file = File(workingFilePath)
-        require(file.exists() && file.isFile) { "Working file does not exist: $workingFilePath" }
+        val file = File(loadFilePath)
+        require(file.exists() && file.isFile) { "Working file does not exist: $loadFilePath" }
 
         try {
-            loadDocument(sessionId, workingFilePath, displayName, mimeType, originUriRaw, password, readOnly, file)
+            loadDocument(sessionId, workingFilePath, loadFilePath, displayName, mimeType, originUriRaw, password, readOnly, file)
         } catch (cancelled: CancellationException) {
             // The engine thread may still be loading the document for this cancelled caller. The
             // close is queued behind that load (same priority, later sequence), so it closes the
@@ -123,6 +153,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
     private suspend fun loadDocument(
         sessionId: SessionId,
         workingFilePath: String,
+        loadFilePath: String,
         displayName: String,
         mimeType: String,
         originUriRaw: String,
@@ -139,10 +170,18 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
         val author = userName.engineUserName()
         if (formula != null) formulaSessions.add(sessionId)
-        return dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+        return dispatcher.execute(
+            priority = LokCommandPriority.P0_REALTIME,
+            taskKind = "open",
+            stallThresholdMs = LokCommandDispatcher.HEAVY_OP_STALL_THRESHOLD_MS,
+        ) {
             val runtimeMode = initializedMode
-                ?: LibreTrace.section(LibreTrace.ENGINE_INIT) { nativeBackend.initialize("", "") }.also {
-                    initializedMode = it
+                ?: LibreTrace.section(LibreTrace.ENGINE_INIT) { nativeBackend.initialize("", "") }.also { mode ->
+                    // Never permanently cache fallback preview mode when the full engine IS bundled
+                    // so retrying after a transient unpack/storage error works without process kill (#48).
+                    if (mode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT || !nativeBackend.isEngineBundled()) {
+                        initializedMode = mode
+                    }
                 }
 
             // In FULL_LIBREOFFICE_KIT mode, LibreOffice parses any supported format natively
@@ -155,7 +194,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             }
 
             val inferredFamily = parsed?.family ?: TwipConverter.inferDocumentFamily(displayName, mimeType)
-            val fallbackSize = parsed?.sizeTwips ?: defaultSizeForFamily(inferredFamily)
+            val fallbackSize = parsed?.sizeTwips ?: partsReader.defaultSizeForFamily(inferredFamily)
             val partNames = parsed?.parts?.map { it.part.name }?.toTypedArray() ?: emptyArray()
             val partLineBlocks = parsed?.parts?.map { it.lines.joinToString("\n") }?.toTypedArray() ?: emptyArray()
 
@@ -168,7 +207,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 } else {
                     nativeBackend.openDocument(
                         sessionId = sessionId.value,
-                        filePath = workingFilePath,
+                        filePath = loadFilePath,
                         title = parsed?.title ?: displayName,
                         familyOrdinal = inferredFamily.ordinal,
                         widthTwips = fallbackSize.width.value,
@@ -194,7 +233,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
                         wrongPassword = true,
                     )
             }
-            require(handle > 0L) { "Native engine failed to load document: $displayName" }
+            if (handle <= 0L) {
+                val nativeErr = nativeBackend.lastNativeError()?.takeIf { it.isNotBlank() }
+                throw LokEngineOperationException(nativeErr ?: "Native engine failed to load document: $displayName")
+            }
             // From here on the document is loaded: any failure must close it, or it stays open
             // in the engine with nobody holding its handle.
             try {
@@ -257,15 +299,15 @@ internal class DefaultLokEngineGateway @Inject constructor(
             // The engine loads such a document but can neither paint nor save it: better an
             // error than an empty page whose edits are lost.
             check(nativeType != LokDocumentType.OTHER) { "The engine cannot show or save this kind of document" }
-            resolveNativeFamily(nativeType, loaded.inferredFamily)
+            partsReader.resolveNativeFamily(nativeType, loaded.inferredFamily)
         } else {
             loaded.inferredFamily
         }
 
         val parts = if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            queryNativeParts(handle, family)?.parts
+            partsReader.queryNativeParts(handle, family)?.parts
                 ?: loaded.previewParts
-                ?: listOf(DocumentPart(index = 0, name = defaultPartName(family, 0), hash = "lok-0"))
+                ?: listOf(DocumentPart(index = 0, name = partsReader.defaultPartName(family, 0), hash = "lok-0"))
         } else {
             checkNotNull(loaded.previewParts)
         }
@@ -280,7 +322,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
 
         // The full engine knows the real laid-out size; the parser's size is only an estimate.
-        val sizeTwips = readDocumentSize(handle) ?: loaded.fallbackSize
+        val sizeTwips = partsReader.readDocumentSize(handle) ?: loaded.fallbackSize
 
         val effectiveReadOnly = readOnly ||
             runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE ||
@@ -311,7 +353,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
 
         emitEvent(LokCallbackEvent.ContextChanged(sessionId, ViewId(0), defaultContext))
         if (runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-            if (rereadSheetGeometry(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
+            if (partsReader.rereadSheetGeometry(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
             emitExistingComments(sessionId, record)
         }
 
@@ -334,6 +376,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             isModified = false,
             signatureState = SignatureState.NONE,
             runtimeMode = runtimeMode,
+            isDelimitedText = loaded.delimitedText != null,
         )
     }
 
@@ -346,7 +389,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             File(workingFilePath).absoluteFile.parentFile,
             "${LokEngineGateway.FORMULA_VIEW_PREFIX}${System.nanoTime()}.odt",
         )
-        val size = defaultSizeForFamily(DocumentFamily.WRITER)
+        val size = partsReader.defaultSizeForFamily(DocumentFamily.WRITER)
         val handle = try {
             formula.writeView(view)
             nativeBackend.openDocument(
@@ -377,7 +420,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         // The old view stays until the new one is loaded, so a failure leaves something to show.
         val handle = openFormulaView(sessionId, record.workingFilePath, formula)
         nativeBackend.closeDocument(record.replaceFormulaView(handle, formula))
-        readDocumentSize(handle)?.let { record.sizeTwips = it }
+        partsReader.readDocumentSize(handle)?.let { record.sizeTwips = it }
         return true
     }
 
@@ -395,23 +438,46 @@ internal class DefaultLokEngineGateway @Inject constructor(
             if (redrawn) emitPartsChanged(sessionId, ViewId(0), record)
         }
 
-    override suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId> = runCatching {
-        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
-        ViewId(record.nextViewId.getAndIncrement())
-    }
-
-    override suspend fun closeView(sessionId: SessionId, viewId: ViewId) {
-        // Secondary views share the native document handle until closeSession is called.
-    }
-
     override suspend fun closeSession(sessionId: SessionId) {
         // Not cancellable, and the record leaves the map only on the engine thread right before the
         // native close: a caller cancelled midway can no longer drop the record and leak the document.
         withContext(NonCancellable) {
-            dispatcher.execute(LokCommandPriority.P0_REALTIME) {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME, taskKind = "close") {
                 formulaSessions.remove(sessionId)
                 val record = sessions.remove(sessionId) ?: return@execute
                 nativeBackend.closeDocument(record.markClosed())
+            }
+        }
+    }
+
+    override suspend fun setReadOnly(sessionId: SessionId, readOnly: Boolean): Result<Boolean> = suspendRunCatching {
+        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
+            return@suspendRunCatching record.isReadOnly
+        }
+        dispatcher.execute(LokCommandPriority.P0_REALTIME, taskKind = "set_read_only") {
+            if (!record.isOpen) return@execute record.isReadOnly
+            if (nativeBackend.setViewReadOnly(record.docHandle, readOnly)) {
+                record.isReadOnly = readOnly
+            }
+            record.isReadOnly
+        }
+    }
+
+    override suspend fun getPartPageRectangles(sessionId: SessionId): List<TwipRect> {
+        val record = sessions[sessionId] ?: return emptyList()
+        if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) return emptyList()
+        val raw = runCatching {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME, taskKind = "page_rects") {
+                if (!record.isOpen) null else nativeBackend.getPartPageRectangles(record.docHandle)
+            }
+        }.getOrNull() ?: return emptyList()
+        return raw.split(';').mapNotNull { entry ->
+            val nums = entry.split(',').mapNotNull { it.trim().toLongOrNull() }
+            if (nums.size >= 4 && nums[2] > 0L && nums[3] > 0L) {
+                TwipRect(Twip(nums[0]), Twip(nums[1]), Twip(nums[2]), Twip(nums[3]))
+            } else {
+                null
             }
         }
     }
@@ -429,10 +495,10 @@ internal class DefaultLokEngineGateway @Inject constructor(
             record.currentPartIndex = boundedIndex
             nativeBackend.setPart(record.docHandle, boundedIndex)
             if (partChanged && initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
-                readDocumentSize(record.docHandle)?.let { record.sizeTwips = it }
+                partsReader.readDocumentSize(record.docHandle)?.let { record.sizeTwips = it }
                 // Never keep another sheet's sizes: without its own, the headers show the defaults.
                 record.sheetGeometry = null
-                rereadSheetGeometry(record)
+                partsReader.rereadSheetGeometry(record)
             }
             // Calc may omit a fresh CELL_CURSOR callback when switching sheets (e.g. identical A1
             // geometry deduplicated by LOK's callback flush handler); query the active cell cursor directly.
@@ -504,13 +570,13 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 SlideViewMode.MASTER -> postViewCommand(record, UnoCommand.IMPRESS_NORMAL_VIEW)
                 SlideViewMode.NOTES -> nativeBackend.setPartMode(record.docHandle, PART_MODE_SLIDES)
             }
-            refreshNativeParts(record)
+            partsReader.refreshNativeParts(record)
             when (mode) {
                 SlideViewMode.NORMAL -> Unit
                 SlideViewMode.MASTER -> postViewCommand(record, UnoCommand.IMPRESS_SLIDE_MASTER_PAGE)
                 SlideViewMode.NOTES -> nativeBackend.setPartMode(record.docHandle, PART_MODE_NOTES)
             }
-            refreshNativeParts(record)
+            partsReader.refreshNativeParts(record)
         }
         emitPartsChanged(sessionId, ViewId(0), record, PartsChange.VIEW)
         emitClearedSelections(sessionId, record, resetSnapshots)
@@ -539,7 +605,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
             nativeBackend.moveSelectedParts(record.docHandle, targetPosition, duplicate = false)
             nativeBackend.setPart(record.docHandle, toIndex)
             record.currentPartIndex = toIndex
-            refreshNativeParts(record)
+            partsReader.refreshNativeParts(record)
         }
         emitPartsChanged(sessionId, ViewId(0), record)
     }
@@ -554,8 +620,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
         if (initializedMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) return
         if (tilePixelWidth <= 0 || tilePixelHeight <= 0 || tileTwipWidth <= 0 || tileTwipHeight <= 0) return
         val record = sessions[sessionId] ?: return
-        var sizeChanged = false
-        var refreshedCellCursorPayload: String? = null
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             if (!record.isOpen) return@execute
             nativeBackend.setClientZoom(
@@ -566,26 +630,14 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 tileTwipHeight = tileTwipHeight,
             )
             if (record.family == DocumentFamily.CALC) {
-                sizeChanged = rereadDocumentSize(record)
+                if (partsReader.rereadDocumentSize(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
                 if (record.selectionReducers[ViewId(0)]?.currentState()?.cellCursor != null) {
-                    refreshedCellCursorPayload = nativeBackend.getCommandValues(
-                        record.docHandle,
-                        CALC_CELL_CURSOR_COMMAND,
-                    )
+                    // Handed on right here: later it could overwrite a cursor the engine moved meanwhile.
+                    nativeBackend.getCommandValues(record.docHandle, CALC_CELL_CURSOR_COMMAND)?.let { payload ->
+                        callbackRouter.route(sessionId, ViewId(0), record, LokCallbackType.CELL_CURSOR, payload)
+                    }
                 }
             }
-        }
-        if (sizeChanged) {
-            emitEvent(record.sizeOrPartsEvent(sessionId))
-        }
-        refreshedCellCursorPayload?.let { payload ->
-            callbackRouter.route(
-                sessionId = sessionId,
-                viewId = ViewId(0),
-                record = record,
-                callbackType = LokCallbackType.CELL_CURSOR,
-                payload = payload,
-            )
         }
     }
 
@@ -613,7 +665,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                         record.docHandle,
                         "$VIEW_ROW_COLUMN_HEADERS_COMMAND?x=$x&y=$y&width=$w&height=$h",
                     )
-                    sizeExpanded = rereadDocumentSize(record)
+                    sizeExpanded = partsReader.rereadDocumentSize(record)
                 }
             }
         }
@@ -627,7 +679,19 @@ internal class DefaultLokEngineGateway @Inject constructor(
         key: TileKey,
         bitmap: Bitmap,
         isSpeculativePrefetch: Boolean,
-    ): Result<Long> = suspendRunCatching {
+    ): Result<Long> = renderTileToBitmap(
+        sessionId = sessionId,
+        key = key,
+        bitmapProvider = { bitmap },
+        isSpeculativePrefetch = isSpeculativePrefetch,
+    ).map { it.second }
+
+    override suspend fun renderTileToBitmap(
+        sessionId: SessionId,
+        key: TileKey,
+        bitmapProvider: () -> Bitmap,
+        isSpeculativePrefetch: Boolean,
+    ): Result<Pair<Bitmap, Long>> = suspendRunCatching {
         val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
         val priority = if (isSpeculativePrefetch) {
             LokCommandPriority.P2_BACKGROUND
@@ -640,6 +704,8 @@ internal class DefaultLokEngineGateway @Inject constructor(
                 priority = priority,
                 tileTag = LokCommandDispatcher.TileTaskTag(sessionId, key),
             ) {
+                // Allocate bitmap only at execution start so cancelled queued tiles allocate nothing (#53).
+                val bitmap = bitmapProvider()
                 // Before painting: a change made meanwhile may be missing from the tile.
                 val paintedAt = invalidationSequence.get()
                 val rendered = LibreTrace.section(LibreTrace.TILE_PAINT) {
@@ -655,7 +721,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
                     )
                 }
                 check(rendered) { "Native bitmap tile rendering returned false for part=${key.partIndex}" }
-                paintedAt
+                bitmap to paintedAt
             }
         }
     }
@@ -680,9 +746,9 @@ internal class DefaultLokEngineGateway @Inject constructor(
         val record = editedByEngine(sessionId) ?: return
         if (initializedMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT) {
             when (command) {
-                UnoCommand.COPY, UnoCommand.CUT -> copyToSystemClipboard(sessionId, viewId, record)
+                UnoCommand.COPY, UnoCommand.CUT -> clipboard.copyToSystemClipboard(sessionId, viewId, record)
                 UnoCommand.PASTE, UnoCommand.PASTE_UNFORMATTED -> {
-                    val paste = takeFromSystemClipboard(sessionId, viewId, record, command) ?: return
+                    val paste = clipboard.takeFromSystemClipboard(sessionId, viewId, record, command) ?: return
                     execute(sessionId, viewId, record, paste.command, serializeUnoArgs(paste.args), notifyWhenFinished)
                     return
                 }
@@ -691,84 +757,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
         }
         execute(sessionId, viewId, record, command, serializeUnoArgs(args), notifyWhenFinished)
     }
-
-    private class PasteCall(val command: UnoCommand, val args: Map<String, UnoArgValue> = emptyMap())
-
-    /**
-     * Hands the selection to other apps, ahead of the engine's own copy: that one runs later on the
-     * engine's main loop and does not say when it is done.
-     */
-    private suspend fun copyToSystemClipboard(sessionId: SessionId, viewId: ViewId, record: LokSessionRecord) {
-        val copy = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-            val text = nativeBackend.getTextSelection(record.docHandle, ClipboardFormats.PLAIN_TEXT)
-            // Of a text that is too large already, formatting it would only take time.
-            val html = if ((text?.length ?: 0) > ClipboardFormats.MAX_CHARS) {
-                null
-            } else {
-                nativeBackend.getTextSelection(record.docHandle, ClipboardFormats.HTML)
-            }
-            ClipboardFormats.copyOf(text, html)
-        } ?: return
-        val token = UUID.randomUUID().toString()
-        // Copying inside the document works even when Android refuses the content.
-        val written = suspendRunCatching { systemClipboard.write(copy, token) }.isSuccess
-        record.clipboardToken = token.takeIf { written }
-        if (!written || copy == ClipboardCopy.TooLarge) {
-            emitEvent(LokCallbackEvent.ClipboardLimited(sessionId, viewId, LokCallbackEvent.ClipboardLimited.Limit.COPY_TOO_LARGE))
-        }
-    }
-
-    /**
-     * Prepares pasting what is on the system's clipboard and returns the command that does it, or
-     * `null` when there is nothing to paste. The engine keeps its own, richer copy as long as nothing
-     * was copied elsewhere since.
-     */
-    private suspend fun takeFromSystemClipboard(
-        sessionId: SessionId,
-        viewId: ViewId,
-        record: LokSessionRecord,
-        command: UnoCommand,
-    ): PasteCall? {
-        val unformatted = command == UnoCommand.PASTE_UNFORMATTED
-        val content = suspendRunCatching { systemClipboard.read() }.getOrNull() ?: return PasteCall(command)
-        val text = content.text.orEmpty()
-        val fillsCells = record.family == DocumentFamily.CALC && ClipboardFormats.spansCells(text)
-        val isOwnCopy = content.token != null && content.token == record.clipboardToken
-        if (isOwnCopy && !(unformatted && fillsCells)) return PasteCall(command)
-
-        val html = when {
-            unformatted -> ClipboardFormats.toHtmlTable(text).takeIf { fillsCells }
-            !content.html.isNullOrBlank() -> content.html
-            else -> ClipboardFormats.toHtmlTable(text).takeIf { fillsCells }
-        }
-        if (text.isNotEmpty() || html != null) {
-            val formats = buildMap {
-                if (html != null) put(ClipboardFormats.HTML, ClipboardFormats.toAsciiHtml(html))
-                if (text.isNotEmpty()) put(ClipboardFormats.PLAIN_TEXT, text)
-            }
-            record.clipboardToken = null
-            dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-                nativeBackend.setClipboard(record.docHandle, formats.keys.toTypedArray(), formats.values.toTypedArray())
-            }
-            return PasteCall(if (html != null) UnoCommand.PASTE else command)
-        }
-        val image = content.image?.let { suspendRunCatching { stagePastedImage(record, it) }.getOrNull() }
-        if (image == null) {
-            emitEvent(LokCallbackEvent.ClipboardLimited(sessionId, viewId, LokCallbackEvent.ClipboardLimited.Limit.NOTHING_TO_PASTE))
-            return null
-        }
-        return PasteCall(UnoCommand.INSERT_GRAPHIC, mapOf("FileName" to UnoArgValue.Str(engineFileUrl(image.path))))
-    }
-
-    /** The engine reads an image from a file, some time after the command; the file goes with the session. */
-    private suspend fun stagePastedImage(record: LokSessionRecord, image: ClipboardContent.Image): File? =
-        withContext(Dispatchers.IO) {
-            val name = "${LokEngineGateway.PASTED_IMAGE_PREFIX}${System.nanoTime()}.${image.extension}"
-            val target = File(File(record.workingFilePath).absoluteFile.parentFile, name)
-            val source = image.open() ?: return@withContext null
-            source.use { input -> target.outputStream().use(input::copyTo) }
-            target.takeIf { it.length() > 0L }
-        }
 
     private suspend fun execute(
         sessionId: SessionId,
@@ -790,7 +778,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         dispatcher.execute(LokCommandPriority.P0_REALTIME) {
             nativeBackend.postUnoCommand(record.docHandle, command.command, argsJson, notifyWhenFinished)
             if (refreshParts) {
-                change = refreshNativeParts(record)
+                change = partsReader.refreshNativeParts(record)
                 // Comments name their sheet by position, which any of these commands may have changed.
                 if (change != PartsChange.NONE && record.family == DocumentFamily.CALC) {
                     emitExistingComments(sessionId, record)
@@ -802,65 +790,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
         if (!refreshParts && UnoCommandPolicy.ruleOf(command).effect == UnoEffect.EDIT) {
             scheduleGeometryRefresh(sessionId, record)
         }
-    }
-
-    /**
-     * Re-reads the part list, current part and sizes from the engine (engine thread only). With
-     * [onlyIfCountChanged] it stops when the cheap part count and the slide view still match.
-     */
-    private fun refreshNativeParts(record: LokSessionRecord, onlyIfCountChanged: Boolean = false): PartsChange {
-        val docHandle = record.docHandle
-        if (onlyIfCountChanged) {
-            val count = nativeBackend.getPartsCount(docHandle)
-            val sameView = !record.family.hasSlides ||
-                LokPartInfo.parse(nativeBackend.getPartInfo(docHandle, 0)).viewMode == record.slideViewMode
-            if (count <= 0 || (count == record.parts.size && sameView)) return PartsChange.NONE
-        }
-        val native = queryNativeParts(docHandle, record.family, previous = record.parts) ?: return PartsChange.NONE
-        val refreshed = native.parts
-        val newCurrent = nativeBackend.getCurrentPart(docHandle)
-            .takeIf { it >= 0 }
-            ?.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
-            ?: record.currentPartIndex.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0))
-        readDocumentSize(docHandle)?.let { record.sizeTwips = it }
-        val geometryChanged = rereadSheetGeometry(record)
-        synchronized(record.partsLock) {
-            val change = when {
-                native.viewMode != record.slideViewMode -> PartsChange.VIEW
-                refreshed != record.parts || newCurrent != record.currentPartIndex || geometryChanged -> PartsChange.PARTS
-                else -> PartsChange.NONE
-            }
-            record.parts = refreshed
-            record.currentPartIndex = newCurrent
-            record.slideViewMode = native.viewMode
-            return change
-        }
-    }
-
-    /** What [refreshNativeParts] found: [VIEW] also turned every part into another kind of page. */
-    private enum class PartsChange { NONE, PARTS, VIEW }
-
-    /** Re-reads the current sheet's column widths and row heights; `true` when they changed. Engine thread only. */
-    private fun rereadSheetGeometry(record: LokSessionRecord): Boolean {
-        if (record.family != DocumentFamily.CALC) return false
-        val geometry = SheetGeometryParser.parse(
-            nativeBackend.getCommandValues(record.docHandle, SheetGeometryParser.COMMAND),
-        )
-        if (geometry == null || geometry == record.sheetGeometry) return false
-        record.sheetGeometry = geometry
-        return true
-    }
-
-    /** The laid-out size the engine reports, or `null` when it has none yet. Engine thread only. */
-    private fun readDocumentSize(docHandle: Long): TwipRect? = nativeBackend.getDocumentSizeTwips(docHandle)
-        ?.takeIf { it.size >= 2 && it[0] > 0L && it[1] > 0L }
-        ?.let { TwipRect(Twip.ZERO, Twip.ZERO, Twip(it[0]), Twip(it[1])) }
-
-    /** Updates [record]'s size; `true` when it changed. Engine thread only. */
-    private fun rereadDocumentSize(record: LokSessionRecord): Boolean {
-        val size = readDocumentSize(record.docHandle)?.takeIf { it != record.sizeTwips } ?: return false
-        record.sizeTwips = size
-        return true
     }
 
     /** Also repaints the whole part: for a changed part list only, never for a mere size change. */
@@ -897,7 +826,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         dispatcher.submit(LokCommandPriority.P0_REALTIME) {
             record.partsRefreshQueued.set(false)
             if (!record.isOpen) return@submit
-            val change = runCatching { refreshNativeParts(record, onlyIfCountChanged = true) }
+            val change = runCatching { partsReader.refreshNativeParts(record, onlyIfCountChanged = true) }
                 .getOrDefault(PartsChange.NONE)
             if (change != PartsChange.NONE) emitPartsChanged(sessionId, ViewId(0), record, change)
         }
@@ -909,7 +838,7 @@ internal class DefaultLokEngineGateway @Inject constructor(
         if (!record.geometryRefreshQueued.compareAndSet(false, true)) return
         dispatcher.submit(LokCommandPriority.P0_REALTIME) {
             record.geometryRefreshQueued.set(false)
-            if (record.isOpen && rereadSheetGeometry(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
+            if (record.isOpen && partsReader.rereadSheetGeometry(record)) emitEvent(record.sizeOrPartsEvent(sessionId))
         }
     }
 
@@ -1073,8 +1002,26 @@ internal class DefaultLokEngineGateway @Inject constructor(
     ) {
         val record = editedByEngine(sessionId) ?: return
         val lokType = if (type == LokEngineGateway.KeyAction.PRESS) 0 else 1
-        dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-            nativeBackend.postKeyEvent(record.docHandle, lokType, charCode, keyCode)
+        LibreTrace.asyncSection(LibreTrace.KEY_INPUT_WAIT) {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME, taskKind = "key") {
+                nativeBackend.postKeyEvent(record.docHandle, lokType, charCode, keyCode)
+            }
+        }
+    }
+
+    /** Merges PRESS + RELEASE into a single engine-thread dispatch to halve key latency (G19, #51). */
+    override suspend fun postKeyStroke(
+        sessionId: SessionId,
+        viewId: ViewId,
+        charCode: Int,
+        keyCode: Int,
+    ) {
+        val record = editedByEngine(sessionId) ?: return
+        LibreTrace.asyncSection(LibreTrace.KEY_INPUT_WAIT) {
+            dispatcher.execute(LokCommandPriority.P0_REALTIME, taskKind = "key_stroke") {
+                nativeBackend.postKeyEvent(record.docHandle, 0, charCode, keyCode)
+                nativeBackend.postKeyEvent(record.docHandle, 1, charCode, keyCode)
+            }
         }
     }
 
@@ -1102,86 +1049,13 @@ internal class DefaultLokEngineGateway @Inject constructor(
         sessionId: SessionId,
         exportFormatFilter: String?,
         targetPath: String?,
-    ): Result<Unit> = save(sessionId, exportFormatFilter, targetPath, filterOptions = "")
+    ): Result<Unit> = documentSaver.save(sessionId, exportFormatFilter, targetPath, filterOptions = "", csvOptions = null)
 
     override suspend fun exportPdf(sessionId: SessionId, targetPath: String, options: PdfExportOptions): Result<Unit> =
-        save(sessionId, "pdf", targetPath, LokJson.pdfExportOptions(options))
+        documentSaver.save(sessionId, "pdf", targetPath, LokJson.pdfExportOptions(options), csvOptions = null)
 
-    private suspend fun save(
-        sessionId: SessionId,
-        exportFormatFilter: String?,
-        targetPath: String?,
-        filterOptions: String,
-    ): Result<Unit> = suspendRunCatching {
-        val record = sessions[sessionId] ?: error("Session not found: ${sessionId.value}")
-        val destination = targetPath ?: record.workingFilePath
-        if (initializedMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE) {
-            // The preview runtime never changes the document: "saving" it is copying the working
-            // file, and converting it to another format is impossible without the full engine.
-            if (!exportFormatFilter.isNullOrBlank()) {
-                throw UnsupportedOperationException("Export to $exportFormatFilter needs the full LibreOffice engine")
-            }
-            if (destination != record.workingFilePath) {
-                File(record.workingFilePath).copyTo(File(destination), overwrite = true)
-            }
-            return@suspendRunCatching
-        }
-
-        val formula = record.formula
-        if (formula != null) {
-            if (exportFormatFilter.isNullOrBlank() || exportFormatFilter.equals("odf", ignoreCase = true)) {
-                formula.writeTo(File(destination))
-                return@suspendRunCatching
-            }
-            // Other formats show the formula, which may have been typed without being drawn yet.
-            val redrawn = dispatcher.execute(LokCommandPriority.P0_REALTIME) { redrawFormula(sessionId, record) }
-            if (redrawn) emitPartsChanged(sessionId, ViewId(0), record)
-        }
-
-        val workingFile = File(record.workingFilePath)
-        val isInPlaceWorkingSave = targetPath == null ||
-            File(targetPath).absoluteFile == workingFile.absoluteFile
-        if (!isInPlaceWorkingSave) {
-            val saved = saveNative(record, File(destination), exportFormatFilter.orEmpty(), filterOptions)
-            check(saved) { "Failed to persist document working copy to $destination" }
-            return@suspendRunCatching
-        }
-
-        // Never overwrite the live working file in place: write to a same-directory sibling preserving
-        // the extension (so LOK picks the right filter) and atomically replace only on verified success.
-        val ext = workingFile.extension.ifBlank { "tmp" }
-        val stagingFile = File(workingFile.parentFile ?: File("."), ".save_${System.nanoTime()}.$ext")
-        try {
-            val saved = saveNative(record, stagingFile, exportFormatFilter.orEmpty(), filterOptions)
-            check(saved) { "Failed to persist document working copy to ${workingFile.absolutePath}" }
-            check(stagingFile.isFile && stagingFile.length() > 0L) {
-                "Engine saveAs did not produce a non-empty staging file at ${stagingFile.absolutePath}"
-            }
-            AtomicFiles.replaceAtomically(stagingFile, workingFile)
-        } finally {
-            if (stagingFile.exists()) {
-                runCatching { stagingFile.delete() }
-            }
-        }
-    }
-
-    /** Saves to [target]; without an explicit [format] a CSV/TSV document keeps how its file was written. */
-    private suspend fun saveNative(
-        record: LokSessionRecord,
-        target: File,
-        format: String,
-        filterOptions: String,
-    ): Boolean {
-        val ownText = record.delimitedText.takeIf { format.isBlank() }
-        val saved = dispatcher.execute(LokCommandPriority.P0_REALTIME) {
-            // Named explicitly: the engine derives the format from the extension and does not know "tsv".
-            LibreTrace.section(LibreTrace.DOCUMENT_SAVE) {
-                nativeBackend.saveAs(record.docHandle, target.path, if (ownText != null) "csv" else format, filterOptions)
-            }
-        }
-        if (saved && ownText != null && target.isFile) ownText.applyTo(target)
-        return saved
-    }
+    override suspend fun exportCsv(sessionId: SessionId, targetPath: String, options: CsvExportOptions): Result<Unit> =
+        documentSaver.save(sessionId, "csv", targetPath, filterOptions = "", csvOptions = options)
 
     override suspend fun trimNativeMemory(level: Int) {
         dispatcher.execute(LokCommandPriority.P2_BACKGROUND) {
@@ -1206,66 +1080,6 @@ internal class DefaultLokEngineGateway @Inject constructor(
         if (record != null && (callbackType == LokCallbackType.INVALIDATE_HEADER || callbackType == LokCallbackType.SET_PART)) {
             scheduleGeometryRefresh(sessionId, record)
         }
-    }
-
-    private fun resolveNativeFamily(nativeType: Int, fallback: DocumentFamily): DocumentFamily = when (nativeType) {
-        LokDocumentType.TEXT -> DocumentFamily.WRITER
-        LokDocumentType.SPREADSHEET -> DocumentFamily.CALC
-        LokDocumentType.PRESENTATION -> DocumentFamily.IMPRESS
-        LokDocumentType.DRAWING -> DocumentFamily.DRAW
-        else -> fallback
-    }
-
-    private class NativeParts(val parts: List<DocumentPart>, val viewMode: SlideViewMode)
-
-    /** [previous] tells which slides are hidden while the engine shows (and describes) their notes pages. */
-    private fun queryNativeParts(
-        docHandle: Long,
-        family: DocumentFamily,
-        previous: List<DocumentPart> = emptyList(),
-    ): NativeParts? {
-        val count = nativeBackend.getPartsCount(docHandle)
-        if (count <= 0) return null
-        // Writer's parts are its pages: many, and with nothing to tell.
-        val hasInfo = family == DocumentFamily.CALC || family.hasSlides
-        var viewMode = SlideViewMode.NORMAL
-        val parts = List(count) { index ->
-            val name = nativeBackend.getPartName(docHandle, index)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: defaultPartName(family, index)
-            val hash = nativeBackend.getPartHash(docHandle, index)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: "lok-$index"
-            val info = if (hasInfo) LokPartInfo.parse(nativeBackend.getPartInfo(docHandle, index)) else LokPartInfo()
-            viewMode = info.viewMode
-            val part = DocumentPart(index = index, name = name, hash = hash)
-            when (info.viewMode) {
-                SlideViewMode.NORMAL -> part.copy(
-                    isVisible = info.isVisible,
-                    isProtected = info.isProtected,
-                    pageId = info.pageId.takeIf { family.hasSlides },
-                )
-                SlideViewMode.NOTES -> previous.firstOrNull { it.hash == hash }
-                    ?.let { slide -> part.copy(isVisible = slide.isVisible, pageId = slide.pageId) }
-                    ?: part
-                SlideViewMode.MASTER -> part
-            }
-        }
-        return NativeParts(parts, viewMode)
-    }
-
-    private fun defaultPartName(family: DocumentFamily, index: Int): String = when (family) {
-        DocumentFamily.CALC -> "Sheet${index + 1}"
-        DocumentFamily.IMPRESS -> "Slide ${index + 1}"
-        else -> "Page ${index + 1}"
-    }
-
-    private fun defaultSizeForFamily(family: DocumentFamily): TwipRect = when (family) {
-        DocumentFamily.CALC -> TwipRect(Twip.ZERO, Twip.ZERO, Twip(22_000L), Twip(18_000L))
-        DocumentFamily.IMPRESS -> TwipRect(Twip.ZERO, Twip.ZERO, Twip(15_874L), Twip(8_929L))
-        else -> TwipRect.A4_PAGE
     }
 
     private fun serializeUnoArgs(args: Map<String, UnoArgValue>): String = LokJson.unoArgs(args)

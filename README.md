@@ -9,7 +9,7 @@
 
 **LibreProject**는 세계적인 오픈소스 오피스 스위트인 **LibreOffice**([`LibreOffice/core`](https://github.com/LibreOffice/core))를 역공학(Reverse-engineering)하여, 안드로이드 플랫폼의 생명주기·입력 방식·메모리 제약·화면 폼팩터에 완벽히 부합하는 네이티브 앱으로 구축하는 프로젝트입니다.
 
-기존 모바일 오피스 뷰어들이 읽기 전용이나 제한적인 텍스트 편집에 머무르거나, 데스크톱 화면을 그대로 축소해 모바일에서 사용하기 어려운 한계를 극복하기 위해 **네이티브 C++20 엔진 브릿지(`LibreOfficeKit` + `AHardwareBuffer` Zero-Copy 타일 렌더링)**와 **100% Jetpack Compose Material 3 Adaptive UI + 동적 `JSDialog` 렌더러**를 결합한 하이브리드 아키텍처를 채택했습니다.
+기존 모바일 오피스 뷰어들이 읽기 전용이나 제한적인 텍스트 편집에 머무르거나, 데스크톱 화면을 그대로 축소해 모바일에서 사용하기 어려운 한계를 극복하기 위해 **네이티브 C++20 엔진 브릿지(`LibreOfficeKit` + 불변 `ARGB_8888` `256x256` 타일 렌더링)**와 **100% Jetpack Compose Material 3 Adaptive UI + 동적 `JSDialog` 렌더러**를 결합한 하이브리드 아키텍처를 채택했습니다.
 
 ---
 
@@ -25,7 +25,7 @@
 | **Impress** (프레젠테이션) | `.odp`/`.pptx` 슬라이드 편집·재정렬, 마스터 슬라이드, 애니메이션 및 화면 전환, 하드웨어 가속 슬라이드쇼, 외부 디스플레이 연결 시 **듀얼 화면 발표자 콘솔(Presenter Console)** |
 | **Draw** (벡터 드로잉) | `.odg`/`.pdf` 벡터 도형, 베지어 곡선, 커넥터, 다중 레이어 관리, 정밀 정렬/배분, 스타일러스 필기 |
 | **Math** (수식 편집기) | `.odf`/MathML StarMath 마크업 편집기, 시각적 수식 기호 팔레트, Writer/Impress/Calc 내 **인플레이스(In-Place) OLE 수식 편집** |
-| **Base** (데이터베이스) | `.odb` 내장 **Firebird** 네이티브 구동(레거시 HSQLDB 자동 마이그레이션 포함), 테이블 그리드, SQL 쿼리 빌더, 내장 폼(Form)·리포트(Report) |
+| **Base** (데이터베이스) | `.odb` 테이블 그리드·CSV 입출력·순수 Kotlin SQL 쿼리 실행기(`OdbSqlEngine`)·폼·리포트 편집(데스크톱 `.odb` 내 기존 Embedded Firebird/HSQLDB 엔트리는 무손실 보존) |
 | **공통 고급 기능** | 비밀번호 암호화 문서 열람/저장, X.509 전자서명(`xmlsecurity`), 시스템 인쇄(`PrintManager`), WebDAV/Nextcloud 오프라인 동기화 및 충돌 사본 비교 |
 
 ### ② 모바일과 태블릿·대화면 모두에 최적화된 네이티브 UX
@@ -33,7 +33,7 @@
 - **태블릿 · 폴더블 · DeX · 크롬북 (Medium / Expanded)**: 상단 `Tabbed Compact (NotebookBar)` 리본, 우측 상시 도킹 가능 인스펙터 사이드 패널, **안드로이드 순정 멀티윈도우 분할 화면(Split-Screen) 동시 문서 편집**, 하드웨어 키보드 전체 단축키 및 마우스 우클릭 컨텍스트 메뉴.
 
 ### ③ 안드로이드 플랫폼급 성능·안정성 표준
-- **60/120fps 타일 렌더링 & OOM 방어**: C++ 코어가 `AHardwareBuffer` GPU 공유 메모리에 `256x256` 타일을 직접 기록(Zero-Copy)하고, 스크롤·핀치 줌 중 Compose 리컴포지션 0회를 유지.
+- **60/120fps 타일 렌더링 & OOM 방어**: C++ 코어가 `AndroidBitmap_lockPixels`로 불변 `ARGB_8888` `256x256` 타일에 직접 기록하고, 순수 Jetpack Compose Draw-Phase `Canvas`에서 스크롤·핀치 줌 중 리컴포지션 0회를 유지하며 합성.
 - **무손실 생명주기 복구**: 외부 SAF(`content://`) 원본을 직접 훼손하지 않고 내부 NVMe 워킹 카피에서 작업하며, Room 세션 저널링을 통해 `lmkd`(메모리 부족 강제 종료)나 네이티브 크래시 이후에도 작업 내용을 자동 복구.
 - **Android 15+ 16KB 페이지 정렬 준수**: 모든 네이티브 바이너리(`liblok_bridge.so` 등)에 `-Wl,-z,max-page-size=16384`를 적용해 최신 안드로이드 기기 및 Play Store 정책을 100% 충족.
 
@@ -73,7 +73,7 @@ LibreProject/
 │   ├── common/               # Coroutine Dispatchers, Twip <-> Pixel 정밀 변환기
 │   ├── designsystem/         # Material 3 Adaptive 테마, 6대 스위트 컬러/아이콘 토큰, 공통 UI 컴포넌트
 │   ├── lok-engine/           # [NDK C++20] liblok_bridge.so(16KB 정렬), dlopen LOKit 로더, 우선순위 직렬 큐
-│   ├── document-canvas/      # SurfaceView + AHardwareBuffer 타일 풀, 핀치 줌/패닝 ViewportController
+│   ├── document-canvas/      # 순수 Compose Draw-Phase Canvas 타일 컴포지터, 무드로잉 LibreInputHostView, ViewportController
 │   ├── jsdialog-compose/     # LOK_CALLBACK_JSDIALOG JSON 파서 및 Material 3 동적 위젯 렌더러
 │   └── data/                 # Room(최근 문서·크래시 복구 저널), Typed DataStore, SAF WorkingCopy 코디네이터
 └── feature/
@@ -85,7 +85,7 @@ LibreProject/
 
 ### 네이티브 엔진 듀얼 런타임 동작 방식 (`:core:lok-engine`)
 - **Full LibreOfficeKit 모드 (편집·저장 지원, LibreOffice `26.2.7.3` 고정)**: `scripts/fetch-lok-prebuilt.ps1` / `.sh`로 공식 오픈소스(MPL 2.0) LibreOffice `26.2.7.3` 16KB 정렬 바이너리(`liblo-native-code.so` + 12개 NSS `.so`)와 런타임 에셋(`program/`·`share/`·`unpack/`)을 Git 외부 캐시(`~/.libre-lok-prebuilt/26.2.7.3`)에 수집한 뒤 Release APK를 빌드하면 자동 번들링됩니다. 앱 최초 실행 시 `LokRuntimeAssetUnpacker`가 `assets/unpack/`을 내부 저장소로 전개하고 `fonts.conf` 경로·호환 폰트 별칭을 재작성하며, `NativeLokBridge` + `liblok_bridge.so`가 `libreofficekit_initialize` → `libreofficekit_hook`으로 Full LOK 런타임을 초기화합니다.
-- **내장 미리보기(Embedded Preview) 모드**: `--preview-only` / `-PreviewOnly`로 빌드하거나 엔진 바이너리가 없는 개발·CI 환경에서는 문서에서 추출한 텍스트를 Android 텍스트 스택(`EmbeddedPreviewRenderer`)으로 그려 같은 `AHardwareBuffer` 타일 경로로 표시합니다. 한글·CJK 등 시스템 글꼴이 지원하는 모든 문자가 실제 글리프로 그려지며, 이 모드의 문서는 **읽기 전용**입니다(편집·저장은 Full LibreOfficeKit 모드에서만 가능).
+- **내장 미리보기(Embedded Preview) 모드**: `--preview-only` / `-PreviewOnly`로 빌드하거나 엔진 바이너리가 없는 개발·CI 환경에서는 문서에서 추출한 텍스트를 Android 텍스트 스택(`EmbeddedPreviewRenderer`)으로 그려 같은 `ARGB_8888` 타일 경로로 표시합니다. 한글·CJK 등 시스템 글꼴이 지원하는 모든 문자가 실제 글리프로 그려지며, 이 모드의 문서는 **읽기 전용**입니다(편집·저장은 Full LibreOfficeKit 모드에서만 가능).
 
 ---
 
@@ -93,12 +93,12 @@ LibreProject/
 
 상세 작업 이력과 다음 마일스톤 인계 메모는 **[PROGRESS.md](PROGRESS.md)**에서 관리합니다.
 
-- [x] **Milestone 1**: 프로젝트 기반 구축, 12개 모듈 경계 검증, NDK C++20 `liblok_bridge.so`(16KB 정렬) 및 `AHardwareBuffer` 타일 뷰어·SAF 워킹 카피 파이프라인 완성
+- [x] **Milestone 1**: 프로젝트 기반 구축, 12개 모듈 경계 검증, NDK C++20 `liblok_bridge.so`(16KB 정렬) 및 `ARGB_8888` 타일 뷰어·SAF 워킹 카피 파이프라인 완성
 - [x] **Milestone 2**: 코어 인터랙티브 편집, 한글/CJK 조합 IME(`LokInputConnection`), 커서·선택 핸들·돋보기, 반응형 서식 바, 자동 저장/복구 및 SAF 원본 저장·PDF/ODF/OOXML 내보내기
 - [x] **Milestone 3**: `JSDialog` 동적 Compose 엔진 완성 및 Writer 100% 고급 기능(탐색기, 찾기/바꾸기, 주석, 변경 내용 추적, 문서 비교)
 - [x] **Milestone 4**: Calc 스프레드시트 전체 기능(시트 탭, 수식 입력줄, 자동 채우기, 틀 고정, 피벗 테이블, 조건부 서식, `chart2` 차트)
 - [x] **Milestone 5**: Impress·Draw·Math 전체 기능(마스터 슬라이드, 애니메이션, 듀얼 화면 발표자 콘솔, 벡터 레이어, StarMath 수식, 인플레이스 OLE 편집)
-- [x] **Milestone 6**: Base 스튜디오(Embedded Firebird), 암호화·X.509 전자서명, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
+- [x] **Milestone 6**: Base 스튜디오(`.odb` Kotlin SQL 엔진·원본 무손실 병합), OASIS ODF 1.2 암호화·X.509 전자서명, 시스템 인쇄 및 WebDAV/Nextcloud 충돌 병합 동기화
 - [x] **Milestone 7**: 태블릿/폴더블/DeX 멀티윈도우 고도화, 1,000페이지/10만 행 스트레스 튜닝, Play Asset Delivery 패키징 및 최종 릴리즈 검증
 - [x] **감사(Audit) 후속 수정**: 묶음 1~4(데이터 무결성·입력·엔진 ABI·UX·기능 연결·아키텍처 준수·대형 파일 분할) 완료 — 이후 작업과 세부 현황은 PROGRESS.md 참고
 

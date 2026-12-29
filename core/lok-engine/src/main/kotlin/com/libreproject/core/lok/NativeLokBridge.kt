@@ -43,6 +43,13 @@ internal interface LokNativeBackend {
 
     /** See [LokEngineGateway.lastInitDiagnostic]. */
     fun lastInitDiagnostic(): String? = null
+
+    /** Last native error string from `LibreOfficeKit::getError()` on load/save failure (#47). */
+    fun lastNativeError(): String? = null
+
+    /** `true` when the engine runtime assets are bundled in this APK (#48). */
+    fun isEngineBundled(): Boolean = false
+
     fun openDocument(
         sessionId: String,
         filePath: String,
@@ -62,6 +69,12 @@ internal interface LokNativeBackend {
 
     /** `true` when LibreOffice opened the document read-only (requested or modify-password declined). */
     fun isDocumentReadOnly(docHandle: Long): Boolean = false
+
+    /** Switches view read-only mode on an open session via LOK `setViewReadOnly` (G9). */
+    fun setViewReadOnly(docHandle: Long, readOnly: Boolean): Boolean = false
+
+    /** Writer page rectangles (`x, y, w, h; ...`) from `getPartPageRectangles` (G14). */
+    fun getPartPageRectangles(docHandle: Long): String? = null
 
     /** Upstream `LibreOfficeKitDocumentType` (0..4), or [LokDocumentType.UNKNOWN] in embedded preview. */
     fun getDocumentType(docHandle: Long): Int = LokDocumentType.UNKNOWN
@@ -205,15 +218,29 @@ internal class NativeLokBridge @Inject constructor(
 
     override fun lastInitDiagnostic(): String? = lastInitDiagnosticMessage
 
+    override fun lastNativeError(): String? =
+        if (isLibraryLoaded) runCatching { nativeGetLastNativeError() }.getOrNull() else null
+
+    override fun isEngineBundled(): Boolean = LokRuntimeAssetUnpacker.isEngineBundled(context)
+
     override fun setCallbackListener(listener: (String, Int, Int, String) -> Unit) {
         this.listener = listener
     }
+
+    private var clearedTempFolder = false
 
     override fun initialize(nativeLibDir: String, userProfileDir: String): EngineRuntimeMode {
         ensureLibraryLoaded()
         val resolvedLibDir = nativeLibDir.ifBlank { context.applicationInfo.nativeLibraryDir.orEmpty() }
         val dataDir = context.applicationInfo.dataDir.orEmpty()
         val cacheDir = context.cacheDir.absolutePath
+        val tempFolder = File(context.noBackupFilesDir, "lok_tmp")
+        if (!clearedTempFolder) {
+            // What a killed process left behind; Android does not empty this folder.
+            tempFolder.deleteRecursively()
+            clearedTempFolder = true
+        }
+        val tempDir = tempFolder.apply { mkdirs() }.absolutePath
         val apkFile = context.packageResourcePath.orEmpty()
         val profileDir = userProfileDir.takeIf { it.isNotBlank() }?.let(::File)
             ?: LokUserProfile.profileDir(context.filesDir)
@@ -222,7 +249,13 @@ internal class NativeLokBridge @Inject constructor(
         LokUserProfile.fontsDir(context.filesDir).mkdirs()
 
         // Extract assets/unpack (sofficerc, UNO .rdb, bundled fonts, rewritten fonts.conf) if bundled.
+        val engineBundled = LokRuntimeAssetUnpacker.isEngineBundled(context)
         val unpacked = LokRuntimeAssetUnpacker.ensureUnpacked(context)
+        if (engineBundled && !unpacked) {
+            val detail = "Unpacking LibreOffice runtime assets failed (check available storage)"
+            lastInitDiagnosticMessage = detail
+            throw LokEngineOperationException(detail)
+        }
         tryPreloadFullLibreOfficeLibraries()
 
         val modeCode = nativeInitialize(
@@ -232,6 +265,7 @@ internal class NativeLokBridge @Inject constructor(
             apkFile,
             context.assets,
             LokUserProfile.profileUrl(profileDir),
+            tempDir,
         )
         val mode = if (modeCode == 0) {
             lastInitDiagnosticMessage = null
@@ -241,7 +275,7 @@ internal class NativeLokBridge @Inject constructor(
             val nativeDiag = runCatching { nativeGetLastInitError() }.getOrNull()
             val failure = describeEngineFailure(unpacked, preloadFailureDiagnostic, nativeDiag)
             // Without an engine to start, the failed library lookups are expected and no reason to show.
-            lastInitDiagnosticMessage = failure.takeIf { LokRuntimeAssetUnpacker.isEngineBundled(context) }
+            lastInitDiagnosticMessage = failure.takeIf { engineBundled }
             Log.w(TAG, "Full LibreOfficeKit unavailable; using embedded preview: $failure")
             activeStrategy = embeddedStrategy
             EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE
@@ -284,6 +318,16 @@ internal class NativeLokBridge @Inject constructor(
     override fun isDocumentReadOnly(docHandle: Long): Boolean {
         ensureLibraryLoaded()
         return nativeIsDocumentReadOnly(docHandle)
+    }
+
+    override fun setViewReadOnly(docHandle: Long, readOnly: Boolean): Boolean {
+        ensureLibraryLoaded()
+        return nativeSetViewReadOnly(docHandle, readOnly)
+    }
+
+    override fun getPartPageRectangles(docHandle: Long): String? {
+        ensureLibraryLoaded()
+        return nativeGetPartPageRectangles(docHandle)
     }
 
     override fun getDocumentType(docHandle: Long): Int {
@@ -476,9 +520,11 @@ internal class NativeLokBridge @Inject constructor(
         apkFile: String,
         assetManager: AssetManager,
         userProfileDir: String,
+        tempDir: String,
     ): Int
 
     private external fun nativeGetLastInitError(): String?
+    private external fun nativeGetLastNativeError(): String?
 
     private external fun nativeOpenDocument(
         sessionId: String,
@@ -489,6 +535,8 @@ internal class NativeLokBridge @Inject constructor(
         renderOptions: String,
     ): Long
     private external fun nativeIsDocumentReadOnly(docHandle: Long): Boolean
+    private external fun nativeSetViewReadOnly(docHandle: Long, readOnly: Boolean): Boolean
+    private external fun nativeGetPartPageRectangles(docHandle: Long): String?
     private external fun nativeGetDocumentType(docHandle: Long): Int
     private external fun nativeGetPartsCount(docHandle: Long): Int
     private external fun nativeGetCurrentPart(docHandle: Long): Int

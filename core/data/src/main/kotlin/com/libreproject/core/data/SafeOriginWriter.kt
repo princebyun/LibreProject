@@ -28,6 +28,10 @@ class UnusableWorkingCopyException(message: String) : IOException(message)
 class OriginNotWritableException(uriRaw: String) :
     IOException("The original document is read-only and cannot be overwritten: $uriRaw")
 
+/** Thrown before writing when available storage is clearly insufficient for an atomic save (G18, #47). */
+class InsufficientStorageException(requiredBytes: Long, availableBytes: Long) :
+    IOException("No space left on device (need ~$requiredBytes bytes, have $availableBytes bytes)")
+
 /**
  * Raw cursor values of a single SAF/ContentProvider row. Columns the provider does not
  * expose are `null`, so the resolution rules below can run as plain JVM code in unit tests.
@@ -41,6 +45,8 @@ internal data class SafDocumentRow(
     val mediaDateModifiedSeconds: Long? = null,
     /** `DocumentsContract.Document.COLUMN_FLAGS`; only read for DocumentsProvider URIs. */
     val documentFlags: Int? = null,
+    /** Explicit URI write-grant check when the provider does not expose `COLUMN_FLAGS`. */
+    val hasWriteGrant: Boolean? = null,
 )
 
 internal object SafMetadataRules {
@@ -57,10 +63,14 @@ internal object SafMetadataRules {
         return 0L
     }
 
-    /** A DocumentsProvider without `FLAG_SUPPORTS_WRITE` is read-only; unknown providers are assumed writable. */
+    /**
+     * A DocumentsProvider without `FLAG_SUPPORTS_WRITE` is read-only; for non-DocumentsProvider
+     * URIs (e.g. messengers) the held URI write grant decides; unknown cases default to writable.
+     */
     fun isWritable(row: SafDocumentRow): Boolean {
-        val flags = row.documentFlags ?: return true
-        return flags and FLAG_SUPPORTS_WRITE != 0
+        val flags = row.documentFlags
+        if (flags != null) return flags and FLAG_SUPPORTS_WRITE != 0
+        return row.hasWriteGrant ?: true
     }
 }
 
@@ -96,6 +106,7 @@ internal object SafeOriginWriter {
         backupDir: File,
         displayName: String,
         keptCopiesDir: File,
+        onBackupCreated: ((File) -> Unit)? = null,
     ) {
         requireValidSource(source)
         val backup = createBackup(target, backupDir, displayName)
@@ -104,13 +115,19 @@ internal object SafeOriginWriter {
             backup.delete()
             throw UnusableWorkingCopyException("Refusing to replace a non-empty document with an empty working copy")
         }
+        if (backup != null && onBackupCreated != null) {
+            runCatching { onBackupCreated(backup) }
+        }
         var keepBackup = false
+        var targetOpenedForWrite = false
         try {
-            writeAll(source, target)
+            writeAll(source, target) { targetOpenedForWrite = true }
         } catch (writeError: Throwable) {
-            if (backup != null) {
+            // If opening the target for writing failed before any byte could be modified (e.g.
+            // read-only grant or missing file), the original is untouched: skip restore & backup keep.
+            if (backup != null && targetOpenedForWrite) {
                 try {
-                    writeAll(backup, target)
+                    writeAll(backup, target) {}
                 } catch (restoreError: Throwable) {
                     // The backup is now the only intact copy of the previous origin content.
                     keepBackup = true
@@ -161,12 +178,15 @@ internal object SafeOriginWriter {
         return backup
     }
 
-    private fun writeAll(source: File, target: OriginWriteTarget) {
+    private fun writeAll(source: File, target: OriginWriteTarget, onTargetOpened: () -> Unit) {
         val channel = openUsableChannel(target)
         if (channel != null) {
+            onTargetOpened()
             writeThroughChannel(source, channel)
         } else {
-            target.openTruncatingStream().use { output ->
+            val stream = target.openTruncatingStream()
+            onTargetOpened()
+            stream.use { output ->
                 FileInputStream(source).use { input -> input.copyTo(output) }
                 output.flush()
                 runCatching { (output as? FileOutputStream)?.fd?.sync() }

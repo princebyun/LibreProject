@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -75,7 +76,11 @@ fun CalcSheetTabBar(
     onSetTabColor: (Int, String?) -> Unit,
     onUnprotectSheet: (Int) -> Unit,
     onDeleteSheet: (Int) -> Unit,
+    onHideSheet: (Int) -> Unit,
+    onShowSheet: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** `false` for delimited text (CSV/TSV), which cannot store more than one sheet. */
+    allowMultipleSheets: Boolean = true,
     /** Sheet name to `#RRGGBB`. */
     tabColors: Map<String, String> = emptyMap(),
     /** Sum and average of the selected cells, at the end of the bar. */
@@ -87,9 +92,11 @@ fun CalcSheetTabBar(
     var deleteTargetPart by remember { mutableStateOf<DocumentPart?>(null) }
     var showAddSheetDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // Someone hid them on purpose. The current one is shown in any case, so that it can be left.
+    val (shownSheets, hiddenSheets) = parts.partition { it.isVisible || it.index == currentPartIndex }
 
-    LaunchedEffect(currentPartIndex, parts.size) {
-        val targetPos = parts.indexOfFirst { it.index == currentPartIndex }
+    LaunchedEffect(currentPartIndex, shownSheets.size) {
+        val targetPos = shownSheets.indexOfFirst { it.index == currentPartIndex }
         if (targetPos >= 0) {
             listState.animateScrollToItem(targetPos)
         }
@@ -106,7 +113,7 @@ fun CalcSheetTabBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xxs),
         ) {
-            if (!isReadOnly) {
+            if (!isReadOnly && allowMultipleSheets) {
                 IconButton(onClick = { showAddSheetDialog = true }) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
@@ -115,12 +122,16 @@ fun CalcSheetTabBar(
                 }
             }
 
+            if (!isReadOnly && hiddenSheets.isNotEmpty()) {
+                HiddenSheetsButton(hiddenSheets, onShowSheet)
+            }
+
             LazyRow(
                 state = listState,
                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 modifier = Modifier.weight(1f),
             ) {
-                items(parts, key = { "${it.index}_${it.hash}" }) { part ->
+                items(shownSheets, key = { "${it.index}_${it.hash}" }) { part ->
                     val isSelected = part.index == currentPartIndex
                     val accentColor = tabColors[part.name]?.let { Color(HexColor.toOpaqueArgbInt(it)) }
                     val containerColor = if (isSelected) {
@@ -221,29 +232,45 @@ fun CalcSheetTabBar(
                                     renameTargetPart = part
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.suite_calc_sheet_duplicate)) },
-                                onClick = {
-                                    menuSheetIndex = null
-                                    onDuplicateSheet(part.index)
-                                },
-                            )
+                            if (allowMultipleSheets) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.suite_calc_sheet_duplicate)) },
+                                    onClick = {
+                                        menuSheetIndex = null
+                                        onDuplicateSheet(part.index)
+                                    },
+                                )
+                            }
+                            // Past the hidden ones between, which would make the move look like none.
+                            val position = shownSheets.indexOf(part)
+                            val left = shownSheets.getOrNull(position - 1)
+                            val right = shownSheets.getOrNull(position + 1)
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.suite_calc_sheet_move_left)) },
-                                enabled = part.index > 0,
+                                enabled = left != null,
                                 onClick = {
                                     menuSheetIndex = null
-                                    onMoveSheet(part.index, (part.index - 1).coerceAtLeast(0))
+                                    left?.let { onMoveSheet(part.index, it.index) }
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.suite_calc_sheet_move_right)) },
-                                enabled = part.index < parts.lastIndex,
+                                enabled = right != null,
                                 onClick = {
                                     menuSheetIndex = null
-                                    onMoveSheet(part.index, (part.index + 1).coerceAtMost(parts.lastIndex))
+                                    right?.let { onMoveSheet(part.index, it.index) }
                                 },
                             )
+                            if (part.isVisible && allowMultipleSheets) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.suite_calc_sheet_hide)) },
+                                    enabled = parts.count { it.isVisible } > 1,
+                                    onClick = {
+                                        menuSheetIndex = null
+                                        onHideSheet(part.index)
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.suite_calc_sheet_tab_color)) },
                                 onClick = {
@@ -342,6 +369,30 @@ fun CalcSheetTabBar(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun HiddenSheetsButton(hiddenSheets: List<DocumentPart>, onShowSheet: (Int) -> Unit) {
+    var isOpen by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { isOpen = true }) {
+            Icon(
+                imageVector = Icons.Outlined.VisibilityOff,
+                contentDescription = stringResource(R.string.suite_calc_hidden_sheets, hiddenSheets.size),
+            )
+        }
+        DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
+            hiddenSheets.forEach { sheet ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.suite_calc_sheet_show, sheet.name)) },
+                    onClick = {
+                        isOpen = false
+                        onShowSheet(sheet.index)
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -448,6 +499,8 @@ private fun CalcSheetTabBarPreview() {
             onSetTabColor = { _, _ -> },
             onUnprotectSheet = {},
             onDeleteSheet = {},
+            onHideSheet = {},
+            onShowSheet = {},
             tabColors = mapOf("Summary" to "#1976D2", "Q1_Sales" to "#388E3C"),
         )
     }

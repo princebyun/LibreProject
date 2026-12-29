@@ -29,7 +29,8 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     useLegacyPackaging = false
                 }
                 resources {
-                    excludes += "/META-INF/{AL2.0,LGPL2.1}"
+                    // Keep open-source license texts inside the APK/AAB (#43) while avoiding duplicate merge errors.
+                    pickFirsts += listOf("/META-INF/AL2.0", "/META-INF/LGPL2.1")
                 }
             }
         }

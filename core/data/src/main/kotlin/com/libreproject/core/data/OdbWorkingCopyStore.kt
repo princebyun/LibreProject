@@ -21,8 +21,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -71,6 +75,7 @@ data class SavedOrigin(
  * Uses the shared `session_journals` table so [WorkingSandboxCleaner], [RecentDocumentsStore.remove],
  * and Home's pending-recovery indicator automatically coordinate with Base Studio sessions.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Singleton
 class OdbWorkingCopyStore @Inject constructor(
     private val originConnector: DocumentOriginConnector,
@@ -125,15 +130,8 @@ class OdbWorkingCopyStore @Inject constructor(
             if (existing != null && existing.hasUnflushedChanges) {
                 val draftFile = File(existing.workingFilePath)
                 val owned = isOwnedDraftFile(existing.sessionId, draftFile)
-                if (owned && draftFile.isFile && draftFile.length() in 1L..MAX_DRAFT_BYTES) {
-                    val decoded = runCatching {
-                        val raw = draftFile.readText(Charsets.UTF_8)
-                        val payload = json.decodeFromString(SerializedOdbWorkingDraft.serializer(), raw)
-                        require(payload.version == DRAFT_SCHEMA_VERSION) {
-                            "Unsupported Base draft version: ${payload.version}"
-                        }
-                        payload.toDomain()
-                    }.getOrNull()
+                if (owned && draftFile.isFile && draftFile.length() in 1L..MAX_DRAFT_MANIFEST_BYTES) {
+                    val decoded = runCatching { readDraft(draftFile) }.getOrNull()
 
                     if (decoded != null) {
                         val merged = mergeDraftIntoDocument(originDocument, decoded)
@@ -380,13 +378,7 @@ class OdbWorkingCopyStore @Inject constructor(
         journalState: String,
     ) {
         val draftFile = draftFileFor(sessionId)
-        val payloadBytes = json.encodeToString(
-            SerializedOdbWorkingDraft.serializer(),
-            draft.toSerialized(),
-        ).toByteArray(Charsets.UTF_8)
-        require(payloadBytes.size <= MAX_DRAFT_BYTES) {
-            "Base working draft exceeded size limit (${payloadBytes.size} bytes)"
-        }
+        val sessionDir = draftFile.parentFile!!
         val now = System.currentTimeMillis()
         // Register recoverable journal before mkdirs/write so startup cleanup never races it.
         sessionJournalDao.upsert(
@@ -403,9 +395,31 @@ class OdbWorkingCopyStore @Inject constructor(
             ),
         )
         try {
-            AtomicFiles.writeAtomically(draftFile) { fos ->
-                fos.write(payloadBytes)
+            // Write each table into its own streamed per-table file (v2) so large multi-table databases
+            // never fail a single 16 MiB blob cap or allocate one huge serialized String (#38).
+            val generation = System.nanoTime().toString(36).replace("-", "n")
+            val tableFiles = mutableListOf<String>()
+            draft.tables.forEachIndexed { idx, table ->
+                val tableFileName = "$TABLE_DRAFT_PREFIX${generation}_$idx.json"
+                val tableFile = File(sessionDir, tableFileName)
+                AtomicFiles.writeAtomically(tableFile) { fos ->
+                    val out = BufferedOutputStream(fos)
+                    json.encodeToStream(SerializedOdbTable.serializer(), table.toSerialized(), out)
+                    out.flush()
+                }
+                tableFiles += tableFileName
             }
+            val manifest = draft.toManifestSerialized(tableFiles)
+            AtomicFiles.writeAtomically(draftFile) { fos ->
+                val out = BufferedOutputStream(fos)
+                json.encodeToStream(SerializedOdbWorkingDraft.serializer(), manifest, out)
+                out.flush()
+            }
+            // Only now: until the new manifest is there, the previous one still names its own files.
+            sessionDir.listFiles()
+                .orEmpty()
+                .filter { it.name.startsWith(TABLE_DRAFT_PREFIX) && it.name.endsWith(".json") && it.name !in tableFiles }
+                .forEach { it.delete() }
         } catch (failure: Throwable) {
             val hasValidDraft = draftFile.isFile && draftFile.length() > 0L
             runCatching {
@@ -417,6 +431,32 @@ class OdbWorkingCopyStore @Inject constructor(
                 )
             }
             throw failure
+        }
+    }
+
+    private fun readDraft(draftFile: File): OdbWorkingDraft {
+        val payload = draftFile.inputStream().buffered().use { input ->
+            json.decodeFromStream(SerializedOdbWorkingDraft.serializer(), input)
+        }
+        return when (payload.version) {
+            DRAFT_SCHEMA_VERSION_V1 -> payload.toDomain()
+            DRAFT_SCHEMA_VERSION_V2 -> {
+                val sessionDir = draftFile.parentFile!!
+                val loadedTables = payload.tableFiles.map { fileName ->
+                    require(fileName.startsWith(TABLE_DRAFT_PREFIX) && fileName.endsWith(".json") && '/' !in fileName && '\\' !in fileName) {
+                        "Invalid table draft file name: $fileName"
+                    }
+                    val tableFile = File(sessionDir, fileName)
+                    require(tableFile.isFile && tableFile.length() in 1L..MAX_SINGLE_TABLE_DRAFT_BYTES) {
+                        "Missing or oversized table draft file: $fileName"
+                    }
+                    tableFile.inputStream().buffered().use { input ->
+                        json.decodeFromStream(SerializedOdbTable.serializer(), input).toDomain()
+                    }
+                }
+                payload.toDomain(loadedTables)
+            }
+            else -> throw IllegalArgumentException("Unsupported Base draft version: ${payload.version}")
         }
     }
 
@@ -484,11 +524,16 @@ class OdbWorkingCopyStore @Inject constructor(
 
     companion object {
         const val DRAFT_FILE_NAME = "base_draft.json"
+        private const val TABLE_DRAFT_PREFIX = "table_"
         private const val BASE_SESSION_PREFIX = "base-"
-        private const val DRAFT_SCHEMA_VERSION = 1
+        private const val DRAFT_SCHEMA_VERSION_V1 = 1
+        private const val DRAFT_SCHEMA_VERSION_V2 = 2
 
-        /** Upper bound for reading/writing a JSON working draft (guards against corrupted huge files). */
-        private const val MAX_DRAFT_BYTES = 16L * 1024L * 1024L
+        /** Upper bound for reading legacy v1 draft or v2 manifest. */
+        private const val MAX_DRAFT_MANIFEST_BYTES = 16L * 1024L * 1024L
+
+        /** Per-table streamed draft ceiling so multi-table databases do not hit one global 16 MiB cap (#38). */
+        private const val MAX_SINGLE_TABLE_DRAFT_BYTES = 64L * 1024L * 1024L
     }
 }
 
@@ -503,6 +548,7 @@ private data class SerializedOdbSavedQuery(
 private data class SerializedOdbWorkingDraft(
     val version: Int = 1,
     val tables: List<SerializedOdbTable> = emptyList(),
+    val tableFiles: List<String> = emptyList(),
     val savedQueries: List<SerializedOdbSavedQuery> = emptyList(),
     val selectedTableName: String = "",
     val sqlDraft: String = "",
@@ -512,8 +558,8 @@ private data class SerializedOdbWorkingDraft(
     val formDraftTable: String? = null,
     val selectedReportId: String? = null,
 ) {
-    fun toDomain(): OdbWorkingDraft = OdbWorkingDraft(
-        tables = tables.map { it.toDomain() },
+    fun toDomain(overrideTables: List<OdbTableData>? = null): OdbWorkingDraft = OdbWorkingDraft(
+        tables = overrideTables ?: tables.map { it.toDomain() },
         savedQueries = savedQueries.map { OdbSavedQuery(it.name, it.sql, it.folder) },
         selectedTableName = selectedTableName,
         sqlDraft = sqlDraft,
@@ -525,15 +571,17 @@ private data class SerializedOdbWorkingDraft(
     )
 }
 
-private fun OdbWorkingDraft.toSerialized(): SerializedOdbWorkingDraft = SerializedOdbWorkingDraft(
-    version = 1,
-    tables = tables.map { it.toSerialized() },
-    savedQueries = savedQueries.map { SerializedOdbSavedQuery(it.name, it.sql, it.folder) },
-    selectedTableName = selectedTableName,
-    sqlDraft = sqlDraft,
-    selectedFormId = selectedFormId,
-    activeFormRecordIndex = activeFormRecordIndex.coerceAtLeast(0),
-    formFieldDraft = formFieldDraft,
-    formDraftTable = formDraftTable,
-    selectedReportId = selectedReportId,
-)
+private fun OdbWorkingDraft.toManifestSerialized(tableFiles: List<String>): SerializedOdbWorkingDraft =
+    SerializedOdbWorkingDraft(
+        version = 2,
+        tables = emptyList(),
+        tableFiles = tableFiles,
+        savedQueries = savedQueries.map { SerializedOdbSavedQuery(it.name, it.sql, it.folder) },
+        selectedTableName = selectedTableName,
+        sqlDraft = sqlDraft,
+        selectedFormId = selectedFormId,
+        activeFormRecordIndex = activeFormRecordIndex.coerceAtLeast(0),
+        formFieldDraft = formFieldDraft,
+        formDraftTable = formDraftTable,
+        selectedReportId = selectedReportId,
+    )

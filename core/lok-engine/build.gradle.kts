@@ -12,6 +12,10 @@ val skipExternalNativeBuild = providers.gradleProperty("skipExternalNativeBuild"
 android {
     namespace = "com.libreproject.core.lok"
 
+    testFixtures {
+        enable = true
+    }
+
     if (!skipExternalNativeBuild) {
         externalNativeBuild {
             ndkBuild {
@@ -25,6 +29,9 @@ dependencies {
     api(projects.core.model)
     implementation(projects.core.common)
     implementation(libs.kotlinx.serialization.json)
+
+    testFixturesImplementation(projects.core.model)
+    testFixturesImplementation(libs.kotlinx.coroutines.core)
 
     testImplementation(testFixtures(projects.core.model))
     testImplementation(libs.junit)

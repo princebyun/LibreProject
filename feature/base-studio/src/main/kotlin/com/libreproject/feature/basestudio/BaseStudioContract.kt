@@ -34,8 +34,12 @@ sealed interface BaseStudioUiState {
         /** The table [formFieldDraft] was typed for; meaningless without a draft. */
         val formDraftTable: String? = null,
         val selectedReportId: String? = null,
+        /** Precomputed numeric column aggregates for the active report, computed off the main thread (#53). */
+        val reportColumnSummaries: List<BaseReportColumnSummary> = emptyList(),
         val isDirty: Boolean = false,
         val isSaving: Boolean = false,
+        /** `true` when the latest crash-recovery draft checkpoint failed so the user is warned (#38). */
+        val draftCheckpointFailed: Boolean = false,
         /** Shown when leaving with unsaved edits: save, discard or keep editing. */
         val showUnsavedChangesDialog: Boolean = false,
         /** Set when a save found the `.odb` changed elsewhere: overwrite it, reload it or keep editing. */
@@ -93,6 +97,13 @@ sealed interface BaseStudioUiState {
 /** [closeAfterSave]: the refused save was "save and close". */
 data class BaseOriginConflict(val closeAfterSave: Boolean)
 
+@Immutable
+data class BaseReportColumnSummary(
+    val columnName: String,
+    val sum: Double,
+    val average: Double,
+)
+
 sealed interface BaseStudioIntent {
     data class Load(val uri: DocumentUri) : BaseStudioIntent
     data class SelectTab(val tab: BaseStudioTab) : BaseStudioIntent
@@ -125,6 +136,8 @@ sealed interface BaseStudioIntent {
     data object CancelCsvImport : BaseStudioIntent
     data class ExportCsv(val tableName: String, val target: DocumentUri) : BaseStudioIntent
     data object SaveDatabase : BaseStudioIntent
+    /** Saves a copy of the database to [target] (available even when the origin `.odb` is read-only, #40). */
+    data class SaveDatabaseAs(val target: DocumentUri) : BaseStudioIntent
     /** Triggered on `ON_STOP` so unsaved Base edits are checkpointed before Android can kill the process. */
     data object OnAppBackgrounded : BaseStudioIntent
 

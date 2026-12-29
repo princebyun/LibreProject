@@ -75,6 +75,22 @@ class OdbDatabaseRepositoryTest {
     }
 
     @Test
+    fun tablesWithTheSameName_areToldApartWhenOpened() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val connector = FileOriginConnector(tempFolder.newFolder("same"))
+        val uri = SampleDocumentCreator(connector, dispatcher).createNewDocument(DocumentFamily.BASE, "Same").getOrThrow()
+        val repo = OdbDatabaseRepository(connector, dispatcher)
+        val opened = repo.openDatabase(uri).getOrThrow()
+        val columns = listOf(OdbColumnSpec("ID", "INTEGER", true))
+        val tables = listOf("A", "a", "A_2", "B").mapIndexed { index, name -> OdbTableData(name, columns, listOf(listOf("$index"))) }
+        repo.saveDatabase(opened.copy(tables = tables)).getOrThrow()
+
+        val reopened = repo.openDatabase(uri).getOrThrow().tables
+        assertEquals(listOf("A", "a_3", "A_2", "B"), reopened.map { it.name })
+        assertEquals(tables.map { it.rows }, reopened.map { it.rows })
+    }
+
+    @Test
     fun formAndReportNames_areReadWithoutTheirXmlEscapes() {
         assertEquals(mapOf("forms/Obj1" to "Q&A \"새\""), OdbContentXml.componentNames("""<db:component xlink:href="forms/Obj1/" db:name="Q&amp;A &quot;새&quot;"/>"""))
         assertEquals("R&D", OdbContentXml.firstAttribute("""<form name="x" table="R&amp;D"/>""", "table"))
@@ -290,6 +306,53 @@ class OdbDatabaseRepositoryTest {
             assertTrue(zip.getEntry("ppt/slideMasters/slideMaster1.xml") != null)
             assertTrue(zip.getEntry("ppt/theme/theme1.xml") != null)
         }
+    }
+
+    @Test
+    fun multilineQuery_desktopBannerFlag_readOnly_saveAs_andCloudRestampHash_workCorrectly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("odb_bundle5")
+        val desktopFile = writeDesktopOdb(File(tempFolder.root, "desktop_b5.odb"))
+        var currentModified = 10_000L
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = sessionsDir
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = runCatching {
+                val f = File(URI(uri.raw))
+                OriginFileMetadata(f.name, OdbDatabaseRepository.ODB_MIME_TYPE, f.length(), currentModified, isWritable = true)
+            }
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                val f = File(URI(uri.raw))
+                f.copyTo(destinationFile, overwrite = true)
+                f.length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+                sourceFile.copyTo(File(URI(targetUri.raw)), overwrite = true)
+            }
+        }
+        val repo = OdbDatabaseRepository(connector, dispatcher)
+        val uri = DocumentUri(desktopFile.toURI().toString())
+        val opened = repo.openDatabase(uri).getOrThrow()
+        assertTrue("Desktop Firebird archive must set hasDesktopEmbeddedDatabase (#41)", opened.hasDesktopEmbeddedDatabase)
+        assertFalse(opened.isReadOnly)
+
+        // Multiline SQL survives content.xml attribute round-trip (#57).
+        val multilineSql = "SELECT *\nFROM ITEMS\nWHERE QTY > 5"
+        val updated = opened.copy(savedQueries = opened.savedQueries + OdbSavedQuery("Multiline", multilineSql))
+        repo.saveDatabase(updated, baselineOriginModifiedMillis = 10_000L, sessionKey = "sess-1").getOrThrow()
+
+        // Cloud provider re-stamps our exact written bytes: second save in same session must NOT falsely conflict (#40).
+        currentModified = 20_000L
+        repo.saveDatabase(updated, baselineOriginModifiedMillis = 10_000L, sessionKey = "sess-1").getOrThrow()
+
+        val reopened = repo.openDatabase(uri).getOrThrow()
+        assertEquals(multilineSql, reopened.savedQueries.first { it.name == "Multiline" }.sql)
+
+        // Save As writes a standalone copy to another target URI (#40).
+        val copyFile = File(tempFolder.root, "desktop_copy.odb")
+        repo.saveDatabaseAs(reopened, DocumentUri(copyFile.toURI().toString())).getOrThrow()
+        assertTrue(copyFile.isFile && copyFile.length() > 0L)
+        val reopenedCopy = repo.openDatabase(DocumentUri(copyFile.toURI().toString())).getOrThrow()
+        assertEquals(multilineSql, reopenedCopy.savedQueries.first { it.name == "Multiline" }.sql)
     }
 
     private fun writeDesktopOdb(target: File): File {

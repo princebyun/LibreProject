@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class EditorCanvasInputHandler(
     host: EditorHost,
     markModified: () -> Unit,
+    private val commitPendingFormula: suspend () -> Boolean = { true },
 ) : EditorDomainHandler(host, markModified) {
 
     /**
@@ -29,8 +30,11 @@ internal class EditorCanvasInputHandler(
      */
     private val pointerQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
-    /** Last point of the long-press selection drag in progress, `null` when none is. */
-    private var longPressDragPoint: Pair<Twip, Twip>? = null
+    /** Active long-press selection drag state for latest-only MOVE coalescing (#28). */
+    private var activeLongPressDrag: LongPressDragState? = null
+
+    /** Active selection-handle drag state for latest-only MOVE coalescing (#28). */
+    private var activeHandleDrag: HandleDragState? = null
 
     private var mousePress: MousePress? = null
 
@@ -52,7 +56,16 @@ internal class EditorCanvasInputHandler(
         when (intent) {
             is EditorIntent.SendDocumentTap -> {
                 val session = uiState.value.session ?: return
-                enqueuePointer { gateway.postClick(session, intent.xTwip, intent.yTwip, clickCount = 1) }
+                enqueuePointer {
+                    val calc = uiState.value.calcState
+                    if (session.family == DocumentFamily.CALC &&
+                        calc.isFormulaEditing &&
+                        !calc.formulaInputText.trimStart().startsWith("=")
+                    ) {
+                        commitPendingFormula()
+                    }
+                    gateway.postClick(session, intent.xTwip, intent.yTwip, clickCount = 1)
+                }
             }
             is EditorIntent.SendDocumentDoubleTap -> {
                 val session = uiState.value.session ?: return
@@ -250,10 +263,30 @@ internal class EditorCanvasInputHandler(
         const val CARET_TOLERANCE_TWIPS = 30L
     }
 
+    private class LongPressDragState(
+        val session: DocumentSession,
+        val isCalc: Boolean,
+        var x: Twip,
+        var y: Twip,
+    ) {
+        var isMoveQueued = false
+    }
+
+    private class HandleDragState(
+        val session: DocumentSession,
+        val handle: SelectionHandleKind,
+        var x: Twip,
+        var y: Twip,
+    ) {
+        var isMoveQueued = false
+    }
+
     /**
      * Calc: the long press puts the cell cursor down and the drag extends a cell range, exactly like a
      * mouse drag. Other documents: the long press selects the word under the finger and the drag moves
-     * the selection's end while its start stays anchored.
+     * the selection's end while its start stays anchored. Moves are coalesced so at most one MOVE waits
+     * in [pointerQueue], always using the latest finger coordinates (#28).
+     * One still waiting when the finger lifts is sent all the same: it is where the selection ends.
      */
     private fun handleLongPressDrag(intent: EditorIntent.SendDocumentLongPressDrag) {
         val session = uiState.value.session ?: return
@@ -262,7 +295,8 @@ internal class EditorCanvasInputHandler(
         val y = intent.yTwip
         when (intent.phase) {
             LongPressDragPhase.START -> {
-                longPressDragPoint = x to y
+                val drag = LongPressDragState(session, isCalc, x, y)
+                activeLongPressDrag = drag
                 if (isCalc) {
                     enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.DOWN, x, y) }
                 } else if (session.family == DocumentFamily.WRITER && !opensGraphic(session, x, y)) {
@@ -273,29 +307,33 @@ internal class EditorCanvasInputHandler(
                 }
             }
             LongPressDragPhase.MOVE -> {
-                if (longPressDragPoint == null) return
-                longPressDragPoint = x to y
-                if (isCalc) {
-                    enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.MOVE, x, y) }
-                } else {
-                    enqueuePointer {
+                val drag = activeLongPressDrag ?: return
+                drag.x = x
+                drag.y = y
+                if (drag.isMoveQueued) return
+                drag.isMoveQueued = true
+                enqueuePointer {
+                    drag.isMoveQueued = false
+                    if (drag.isCalc) {
+                        postPointer(drag.session, LokEngineGateway.TouchAction.MOVE, drag.x, drag.y)
+                    } else {
                         gateway.setTextSelection(
-                            session.sessionId,
-                            session.primaryViewId,
+                            drag.session.sessionId,
+                            drag.session.primaryViewId,
                             LokEngineGateway.TextSelectionType.END,
-                            x,
-                            y,
+                            drag.x,
+                            drag.y,
                         )
                     }
                 }
             }
             LongPressDragPhase.END, LongPressDragPhase.CANCEL -> {
-                val last = longPressDragPoint ?: return
-                longPressDragPoint = null
+                val drag = activeLongPressDrag ?: return
+                activeLongPressDrag = null
                 // A cancelled gesture still releases the native mouse button, at the last point it reached.
-                val (upX, upY) = if (intent.phase == LongPressDragPhase.END) x to y else last
-                if (isCalc) {
-                    enqueuePointer { postPointer(session, LokEngineGateway.TouchAction.UP, upX, upY) }
+                val (upX, upY) = if (intent.phase == LongPressDragPhase.END) x to y else drag.x to drag.y
+                if (drag.isCalc) {
+                    enqueuePointer { postPointer(drag.session, LokEngineGateway.TouchAction.UP, upX, upY) }
                 }
             }
         }
@@ -305,6 +343,7 @@ internal class EditorCanvasInputHandler(
      * Text and cell-range handles move one end of the selection through LOK `setTextSelection`, so the
      * other end stays anchored even when the dragged end crosses it. Shape handles use LOK
      * `setGraphicSelection` (grab on DOWN, drop on UP). The Calc autofill handle is a plain mouse drag.
+     * MOVE events are coalesced with a latest-only rule (#28).
      */
     private fun dragSelectionHandle(intent: EditorIntent.DragSelectionHandle) {
         val session = uiState.value.session ?: return
@@ -318,7 +357,29 @@ internal class EditorCanvasInputHandler(
         }
         when {
             handle == SelectionHandleKind.CELL_AUTO_FILL -> {
-                enqueuePointer { postPointer(session, action, x, y) }
+                when (action) {
+                    LokEngineGateway.TouchAction.DOWN -> {
+                        activeHandleDrag = HandleDragState(session, handle, x, y)
+                        enqueuePointer { postPointer(session, action, x, y) }
+                    }
+                    LokEngineGateway.TouchAction.MOVE -> {
+                        val drag = activeHandleDrag?.takeIf { it.handle == handle }
+                            ?: HandleDragState(session, handle, x, y).also { activeHandleDrag = it }
+                        drag.x = x
+                        drag.y = y
+                        if (drag.isMoveQueued) return
+                        drag.isMoveQueued = true
+                        enqueuePointer {
+                            drag.isMoveQueued = false
+                            postPointer(drag.session, LokEngineGateway.TouchAction.MOVE, drag.x, drag.y)
+                        }
+                    }
+                    LokEngineGateway.TouchAction.UP -> {
+                        val drag = activeHandleDrag
+                        activeHandleDrag = null
+                        enqueuePointer { postPointer(drag?.session ?: session, action, x, y) }
+                    }
+                }
             }
             isGraphicHandle -> {
                 val type = when (action) {
@@ -332,14 +393,36 @@ internal class EditorCanvasInputHandler(
                     }
                 }
             }
-            action != LokEngineGateway.TouchAction.DOWN -> {
+            action == LokEngineGateway.TouchAction.DOWN -> {
+                activeHandleDrag = HandleDragState(session, handle, x, y)
+            }
+            action == LokEngineGateway.TouchAction.MOVE -> {
+                val type = when (handle) {
+                    SelectionHandleKind.START, SelectionHandleKind.CELL_RANGE_TOP_LEFT ->
+                        LokEngineGateway.TextSelectionType.START
+                    else -> LokEngineGateway.TextSelectionType.END
+                }
+                val drag = activeHandleDrag?.takeIf { it.handle == handle }
+                    ?: HandleDragState(session, handle, x, y).also { activeHandleDrag = it }
+                drag.x = x
+                drag.y = y
+                if (drag.isMoveQueued) return
+                drag.isMoveQueued = true
+                enqueuePointer {
+                    drag.isMoveQueued = false
+                    gateway.setTextSelection(drag.session.sessionId, drag.session.primaryViewId, type, drag.x, drag.y)
+                }
+            }
+            action == LokEngineGateway.TouchAction.UP -> {
+                val drag = activeHandleDrag
+                activeHandleDrag = null
                 val type = when (handle) {
                     SelectionHandleKind.START, SelectionHandleKind.CELL_RANGE_TOP_LEFT ->
                         LokEngineGateway.TextSelectionType.START
                     else -> LokEngineGateway.TextSelectionType.END
                 }
                 enqueuePointer {
-                    gateway.setTextSelection(session.sessionId, session.primaryViewId, type, x, y)
+                    gateway.setTextSelection(drag?.session?.sessionId ?: session.sessionId, drag?.session?.primaryViewId ?: session.primaryViewId, type, x, y)
                 }
             }
         }

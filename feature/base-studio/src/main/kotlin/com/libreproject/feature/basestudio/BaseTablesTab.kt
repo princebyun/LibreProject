@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,10 +90,31 @@ internal fun BaseTablesTab(
         }
 
         Text(
-            text = stringResource(R.string.base_engine_label, state.document.summary.databaseEngine),
+            text = stringResource(
+                if ("Desktop" in state.document.summary.databaseEngine) {
+                    R.string.base_engine_desktop_preserved
+                } else {
+                    R.string.base_engine_app
+                },
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (state.document.hasDesktopEmbeddedDatabase) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.base_desktop_embedded_banner),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(LibreSpacing.sm),
+                )
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),

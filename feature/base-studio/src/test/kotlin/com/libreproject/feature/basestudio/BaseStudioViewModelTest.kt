@@ -675,6 +675,50 @@ class BaseStudioViewModelTest {
         }
     }
 
+    @Test
+    fun csvAddedToATable_isRefusedWhenItRepeatsAPrimaryKey() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("CsvKeys")
+        fun loaded() = vm.uiState.value as BaseStudioUiState.Loaded
+        val before = loaded().document.tables.first { it.name == "ITEMS" }
+        val file = File(tempFolder.root, "more.csv").apply { writeText("ID\n77\n1\n") }
+        vm.sideEffects.test {
+            vm.onIntent(BaseStudioIntent.ReadCsv(DocumentUri(file.toURI().toString())))
+            advanceUntilIdle()
+            vm.onIntent(BaseStudioIntent.ConfirmCsvImport(CsvImportTarget.ExistingTable("ITEMS"), hasHeader = true))
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk), awaitItem())
+            assertEquals(before, loaded().document.tables.first { it.name == "ITEMS" })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun duplicatePrimaryKey_duplicateColumn_andSaveAs_workAsExpected() = runTest(testDispatcher) {
+        val (vm, _) = loadedStudio("Constraints")
+        fun loaded() = vm.uiState.value as BaseStudioUiState.Loaded
+        val initialRowCount = loaded().activeTable!!.rows.size
+
+        vm.sideEffects.test {
+            // Duplicate PK "1" already exists in starter ITEMS table (#57).
+            vm.onIntent(BaseStudioIntent.AddTableRow("ITEMS", listOf("1", "Collision", "Cat", "1", "100")))
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk), awaitItem())
+            assertEquals(initialRowCount, loaded().activeTable!!.rows.size)
+
+            // Duplicate column name in CreateTable is rejected instead of silently dropped (#57).
+            vm.onIntent(BaseStudioIntent.CreateTable("NEW_TBL", listOf("ID", "Name", "name")))
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_column, "name"), awaitItem())
+            assertFalse(loaded().document.tables.any { it.name == "NEW_TBL" })
+
+            // SaveDatabaseAs writes a new copy (#40).
+            val saveAsFile = File(tempFolder.root, "saved_as.odb")
+            vm.onIntent(BaseStudioIntent.SaveDatabaseAs(DocumentUri(saveAsFile.toURI().toString())))
+            advanceUntilIdle()
+            assertEquals(BaseStudioSideEffect.ShowMessage(R.string.base_saved_as_notice), awaitItem())
+            assertTrue(saveAsFile.isFile && saveAsFile.length() > 0L)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private lateinit var repoFor: OdbDatabaseRepository
     private lateinit var storeFor: OdbWorkingCopyStore
 

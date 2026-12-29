@@ -124,16 +124,34 @@ internal object PresentationNotesParser {
             val pNodes = shape.getElementsByTagNameNS("*", "p")
             for (p in 0 until pNodes.length) {
                 val pEl = pNodes.item(p) as? Element ?: continue
-                val tNodes = pEl.getElementsByTagNameNS("*", "t")
-                val line = buildString {
-                    for (t in 0 until tNodes.length) {
-                        append(tNodes.item(t).textContent.orEmpty())
-                    }
-                }.trim()
+                val line = extractPptxParagraphText(pEl).trim()
                 if (line.isNotEmpty()) paragraphs += line
             }
         }
         return paragraphs.joinToString("\n").trim()
+    }
+
+    /** Preserves explicit `<a:br/>` line breaks inside PPTX notes paragraphs (#54). */
+    private fun extractPptxParagraphText(pEl: Element): String {
+        val sb = StringBuilder()
+        fun walk(node: org.w3c.dom.Node) {
+            when (node.nodeType) {
+                org.w3c.dom.Node.ELEMENT_NODE -> {
+                    val local = node.localName ?: node.nodeName.substringAfter(':')
+                    when (local) {
+                        "br" -> sb.append('\n')
+                        "tab" -> sb.append('\t')
+                        "t" -> sb.append(node.textContent.orEmpty())
+                        else -> {
+                            val children = node.childNodes
+                            for (i in 0 until children.length) walk(children.item(i))
+                        }
+                    }
+                }
+            }
+        }
+        walk(pEl)
+        return sb.toString()
     }
 
     private fun resolvePptxRelativeTarget(target: String): String {
@@ -155,12 +173,41 @@ internal object PresentationNotesParser {
             val child = children.item(i) as? Element ?: continue
             val local = child.localName ?: child.nodeName.substringAfter(':')
             if (local in localNames) {
-                val text = child.textContent?.trim().orEmpty()
+                val text = extractOdfInlineText(child).trim()
                 if (text.isNotEmpty()) out += text
             } else {
                 collectParagraphs(child, localNames, out)
             }
         }
+    }
+
+    /** Preserves `<text:line-break/>`, `<text:tab/>`, and `<text:s text:c="N"/>` inside ODP notes (#54). */
+    private fun extractOdfInlineText(node: org.w3c.dom.Node): String {
+        val sb = StringBuilder()
+        fun walk(cur: org.w3c.dom.Node) {
+            when (cur.nodeType) {
+                org.w3c.dom.Node.TEXT_NODE, org.w3c.dom.Node.CDATA_SECTION_NODE -> sb.append(cur.nodeValue.orEmpty())
+                org.w3c.dom.Node.ELEMENT_NODE -> {
+                    val local = cur.localName ?: cur.nodeName.substringAfter(':')
+                    when (local) {
+                        "line-break" -> sb.append('\n')
+                        "tab" -> sb.append('\t')
+                        "s" -> {
+                            val count = (cur as? Element)?.let { el ->
+                                el.getAttributeNS("*", "c").ifBlank { el.getAttribute("text:c") }.toIntOrNull()
+                            }?.coerceIn(1, 64) ?: 1
+                            repeat(count) { sb.append(' ') }
+                        }
+                        else -> {
+                            val kids = cur.childNodes
+                            for (i in 0 until kids.length) walk(kids.item(i))
+                        }
+                    }
+                }
+            }
+        }
+        walk(node)
+        return sb.toString()
     }
 
     private fun parseXml(bytes: ByteArray): org.w3c.dom.Document =

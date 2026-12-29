@@ -4,6 +4,10 @@
         <exclude domain="file" path="working_sessions" />
         <exclude domain="file" path="local_documents" />
         <exclude domain="file" path="lo_user_profile" />
+        <exclude domain="root" path="user" />
+        <exclude domain="root" path="program" />
+        <exclude domain="root" path="etc" />
+        <exclude domain="root" path="fontconfig" />
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
     </cloud-backup>
@@ -11,6 +15,10 @@
         <exclude domain="file" path="working_sessions" />
         <exclude domain="file" path="local_documents" />
         <exclude domain="file" path="lo_user_profile" />
+        <exclude domain="root" path="user" />
+        <exclude domain="root" path="program" />
+        <exclude domain="root" path="etc" />
+        <exclude domain="root" path="fontconfig" />
         <exclude domain="database" path="." />
         <exclude domain="sharedpref" path="." />
     </device-transfer>

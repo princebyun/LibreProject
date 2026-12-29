@@ -8,6 +8,7 @@ import android.graphics.Path as AndroidPath
 import android.os.Bundle
 import android.view.Display
 import android.view.View
+import android.view.WindowManager
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
 import com.libreproject.core.designsystem.SlideshowColorTokens
@@ -16,9 +17,7 @@ import com.libreproject.core.model.PresentationLaserPoint
 import com.libreproject.feature.suite.R
 
 internal data class ExternalSlideFrame(
-    val documentTitle: String,
     val slideNumber: Int,
-    val totalSlides: Int,
     val slideName: String,
     val laserPoint: PresentationLaserPoint?,
     val strokes: List<PresentationInkStroke>,
@@ -98,15 +97,28 @@ internal class ExternalSlidePresentation(
     private val onStageSize: (IntSize) -> Unit,
 ) : Presentation(outerContext, display) {
 
+    /** The presenter closed the window with Back; the system closes it by itself when the display goes. */
+    var isClosedByUser = false
+        private set
+
     private var stageView: ExternalSlideStageView? = null
     private var pendingFrame: ExternalSlideFrame? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // The presenter's own window stops counting once the app goes to the background.
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val view = ExternalSlideStageView(context, onStageSize)
         stageView = view
         setContentView(view)
         pendingFrame?.let { view.setFrame(it) }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        isClosedByUser = true
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     fun updateFrame(frame: ExternalSlideFrame) {
@@ -124,11 +136,6 @@ private class ExternalSlideStageView(
         color = SlideshowColorTokens.OnStage.toArgb()
         textAlign = AndroidPaint.Align.CENTER
         textSize = 72f
-    }
-    private val subtitlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-        color = SlideshowColorTokens.SlideBorder.toArgb()
-        textAlign = AndroidPaint.Align.CENTER
-        textSize = 32f
     }
     private val inkPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         style = AndroidPaint.Style.STROKE
@@ -179,18 +186,12 @@ private class ExternalSlideStageView(
         if (bitmap != null) {
             canvas.drawBitmap(bitmap, null, slideRect, bitmapPaint)
         } else {
-            val centerX = bounds.left + bounds.width * 0.5f
+            // The audience never sees the file name.
             canvas.drawText(
                 f.slideName.ifBlank { context.getString(R.string.suite_impress_slide_fallback, f.slideNumber) },
-                centerX,
-                bounds.top + bounds.height * 0.48f,
+                bounds.left + bounds.width * 0.5f,
+                bounds.top + bounds.height * 0.5f,
                 titlePaint,
-            )
-            canvas.drawText(
-                "${f.documentTitle} · ${f.slideNumber} / ${f.totalSlides}",
-                centerX,
-                bounds.top + bounds.height * 0.58f,
-                subtitlePaint,
             )
         }
 

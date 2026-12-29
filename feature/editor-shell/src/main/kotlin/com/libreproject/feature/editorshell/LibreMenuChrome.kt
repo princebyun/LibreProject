@@ -46,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentFamily
@@ -67,10 +68,13 @@ internal fun LibreMenuBar(
     isPrinting: Boolean,
     onAction: (LibreMenuAction) -> Unit,
     modifier: Modifier = Modifier,
+    isPasswordEncrypted: Boolean = false,
     isRibbonVisible: Boolean = true,
     onToggleRibbon: (() -> Unit)? = null,
 ) {
-    val sections = remember(family) { LibreMenuCatalog.sectionsFor(family) }
+    val sections = remember(family, isPasswordEncrypted) {
+        LibreMenuCatalog.sectionsFor(family, isPasswordEncrypted = isPasswordEncrypted)
+    }
     var expandedCategory by remember(family) { mutableStateOf<LibreMenuCategory?>(null) }
 
     Surface(
@@ -200,8 +204,11 @@ internal fun LibreMenuBottomSheet(
     isPrinting: Boolean,
     onAction: (LibreMenuAction) -> Unit,
     onDismiss: () -> Unit,
+    isPasswordEncrypted: Boolean = false,
 ) {
-    val sections = remember(family) { LibreMenuCatalog.sectionsFor(family) }
+    val sections = remember(family, isPasswordEncrypted) {
+        LibreMenuCatalog.sectionsFor(family, isPasswordEncrypted = isPasswordEncrypted)
+    }
     var selectedCategory by remember(family) { mutableStateOf(LibreMenuCategory.FILE) }
     val activeSection = sections.firstOrNull { it.category == selectedCategory } ?: sections.first()
 
@@ -276,9 +283,14 @@ internal fun SaveAsFormatSheet(
     onSelectSaveAs: (ExportFormat) -> Unit,
     onSelectExport: (ExportFormat) -> Unit,
     onDismiss: () -> Unit,
+    isPasswordEncrypted: Boolean = false,
 ) {
     val editableFormats = remember(family) { ExportFormat.saveAsFormatsFor(family) }
     val exportFormats = remember(family) { ExportFormat.exportOnlyFormatsFor(family) }
+    fun dropsPassword(format: ExportFormat): Boolean =
+        isPasswordEncrypted &&
+            format.extension.lowercase() !in OdfFormats.OPEN_DOCUMENT_EXTENSIONS &&
+            format != ExportFormat.PDF
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         LazyColumn(
@@ -303,9 +315,32 @@ internal fun SaveAsFormatSheet(
                     )
                 }
                 items(editableFormats, key = { "saveas_${it.name}" }) { format ->
+                    val lossyNoteRes = when (format) {
+                        ExportFormat.TXT -> R.string.editor_save_as_lossy_txt_note
+                        ExportFormat.CSV -> R.string.editor_save_as_lossy_csv_note
+                        else -> null
+                    }
                     ListItem(
                         headlineContent = { Text(text = stringResource(exportFormatLabelRes(format))) },
-                        supportingContent = { Text(text = format.suggestedFileName(currentDisplayName)) },
+                        supportingContent = {
+                            Column {
+                                Text(text = format.suggestedFileName(currentDisplayName))
+                                if (lossyNoteRes != null) {
+                                    Text(
+                                        text = stringResource(lossyNoteRes),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (dropsPassword(format)) {
+                                    Text(
+                                        text = stringResource(R.string.editor_save_as_unencrypted_note),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = !isExporting) {
@@ -328,7 +363,18 @@ internal fun SaveAsFormatSheet(
                 items(exportFormats, key = { "export_${it.name}" }) { format ->
                     ListItem(
                         headlineContent = { Text(text = stringResource(exportFormatLabelRes(format))) },
-                        supportingContent = { Text(text = format.suggestedFileName(currentDisplayName)) },
+                        supportingContent = {
+                            Column {
+                                Text(text = format.suggestedFileName(currentDisplayName))
+                                if (dropsPassword(format)) {
+                                    Text(
+                                        text = stringResource(R.string.editor_save_as_unencrypted_note),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = !isExporting) {

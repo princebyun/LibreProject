@@ -1,5 +1,6 @@
 package com.libreproject.feature.basestudio
 
+import com.libreproject.core.data.OdbSqlEngine
 import com.libreproject.core.data.OdbWorkingDraft
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbSavedQuery
@@ -90,15 +91,7 @@ internal fun sqlName(name: String): String =
 private val PLAIN_SQL_IDENTIFIER_REGEX = Regex("[\\p{L}_][\\p{L}\\p{N}_]*")
 
 /** An `UPDATE` or `DELETE` without `WHERE`, which changes or removes every row of its table. */
-internal fun changesEveryRow(sql: String): Boolean {
-    // Quoted text can hold the word WHERE, so it goes first.
-    val words = sql.replace(QUOTED_SQL_REGEX, " ").split(NON_WORD_REGEX).filter { it.isNotEmpty() }
-    val isChange = words.firstOrNull()?.let { it.equals("UPDATE", true) || it.equals("DELETE", true) } == true
-    return isChange && words.none { it.equals("WHERE", ignoreCase = true) }
-}
-
-private val QUOTED_SQL_REGEX = Regex("'[^']*'|\"[^\"]*\"")
-private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}_]+")
+internal fun changesEveryRow(sql: String): Boolean = OdbSqlEngine.isUnfilteredMutation(sql)
 
 /**
  * Returns `true` strictly for a single read-only `SELECT` query (ignoring leading whitespace and

@@ -6,11 +6,13 @@ import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.SelectionHandleKind
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.CalcFreezeMode
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.CloudSyncConflict
 import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.ContentControlInput
+import com.libreproject.core.model.CsvExportOptions
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentHeading
@@ -46,6 +48,10 @@ sealed interface ReadingViewState {
     data object Failed : ReadingViewState
     data class Ready(val text: ReadingText) : ReadingViewState
 }
+
+/** What the engine says about a long step: [percent] from 0 to 100, [label] in the engine's words. */
+@Immutable
+data class EngineProgress(val percent: Int, val label: String? = null)
 
 @Immutable
 data class EditorUiState(
@@ -89,8 +95,17 @@ data class EditorUiState(
     val syncStatus: SyncBadgeState = SyncBadgeState.SAVED,
     val isExporting: Boolean = false,
     val isPrinting: Boolean = false,
+    val isSigning: Boolean = false,
+    /** The engine is loading, calculating or writing and reports how far it is; `null` otherwise. */
+    val engineProgress: EngineProgress? = null,
+    /** The engine has not come back from one call for so long that the user is asked what to do. */
+    val isEngineStalled: Boolean = false,
+    /** The user looks at a document that could be edited: `session.isReadOnly` until they choose to. */
+    val isViewMode: Boolean = false,
     /** `true` while Back is saving and closing the session; blocks further edits and shows progress. */
     val isClosing: Boolean = false,
+    /** Prompt shown when leaving an embedded StarMath object with unapplied markup. */
+    val showPendingFormulaDiscardDialog: Boolean = false,
     val searchBarState: SearchBarState? = null,
     val recoveredFromCrash: Boolean = false,
     /** `false` when the place the document came from refuses writes. */
@@ -121,7 +136,8 @@ data class EditorUiState(
         data object Ready : LoadingPhase
         /** Document session has been cleanly closed; the host Activity should finish. */
         data object Closed : LoadingPhase
-        data class FatalError(val reason: String?) : LoadingPhase
+        /** [reasonRes] says why in the user's words, or else [reason] is the technical cause, if any. */
+        data class FatalError(val reason: String?, @StringRes val reasonRes: Int? = null) : LoadingPhase
     }
 }
 
@@ -153,7 +169,12 @@ sealed interface EditorIntent {
      */
     sealed interface PickerResult : EditorIntent
 
-    data class OpenDocument(val uri: DocumentUri) : EditorIntent
+    /** [startsEditing] opens it for editing also when the user prefers to look first: a new document. */
+    data class OpenDocument(val uri: DocumentUri, val startsEditing: Boolean = false) : EditorIntent
+
+    /** Looks at the document without changing it by accident, or goes on editing. */
+    data class SetViewMode(val enabled: Boolean) : EditorIntent
+    data object KeepWaitingForEngine : EditorIntent
     data class SubmitPassword(val password: String) : EditorIntent
     data object OpenReadOnlyWithoutModifyPassword : EditorIntent
     data class SaveEditableCopyAndOpen(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
@@ -187,6 +208,9 @@ sealed interface EditorIntent {
 
     /** How the next PDF is written; asked for before the target is picked. */
     data class ChoosePdfOptions(val options: PdfExportOptions) : EditorIntent
+
+    /** How the next CSV copy is written; asked for before the target is picked. */
+    data class ChooseCsvOptions(val options: CsvExportOptions) : EditorIntent
     data class SharePdf(val options: PdfExportOptions) : EditorIntent
 
     /** Keeps the document, as it is now, under [name] among the templates of the home screen. */
@@ -219,7 +243,10 @@ sealed interface EditorIntent {
     data object CloseReadingView : Writer
     data class FillContentControl(val control: ContentControl, val input: ContentControlInput) : Writer
     data class CompareWithDocument(val compareUri: DocumentUri) : Writer, PickerResult
-    data class UpdateFormulaInput(val text: String) : Calc
+    data class UpdateFormulaInput(val text: String, val cursor: Int = text.length) : Calc
+    data class MoveFormulaCursor(val cursor: Int) : Calc
+    /** A tap on a cell while the formula being typed waits for an address. */
+    data class PickFormulaReference(val cell: CalcCell) : Calc
     data class CommitFormulaBarText(val formula: String) : Calc
     data object CancelFormulaEdit : Calc
     data class NavigateToCellAddress(val address: String) : Calc
@@ -238,7 +265,12 @@ sealed interface EditorIntent {
     /** Only lifting works: setting a protection takes a dialog the engine has no layout for. */
     data class UnprotectCalcSheet(val partIndex: Int) : Calc
     data class DeleteCalcSheet(val partIndex: Int) : Calc
+    data class HideCalcSheet(val partIndex: Int) : Calc
+    data class ShowCalcSheet(val partIndex: Int) : Calc
     data object ExitInPlaceOle : EditorIntent
+    data object ConfirmApplyAndExitFormula : EditorIntent
+    data object DiscardAndExitFormula : EditorIntent
+    data object DismissFormulaExitDialog : EditorIntent
     /** Toggles LibreOffice's native `.uno:ToggleObjectRotateMode` across Writer, Calc, Impress, and Draw. */
     data object ToggleObjectRotateMode : EditorIntent
     // Impress, Draw, Slideshow & StarMath intents
@@ -265,7 +297,7 @@ sealed interface EditorIntent {
     data class SlideshowGoToSlide(val slideIndex: Int) : Slideshow
     data object ToggleSlideshowTimer : Slideshow
     data object ResetSlideshowTimer : Slideshow
-    data object TickSlideshowTimer : Slideshow
+    data class TickSlideshowTimer(val seconds: Long = 1L) : Slideshow
     data object ToggleSlideshowLaser : Slideshow
     data object ToggleSlideshowInk : Slideshow
     data object ToggleSlideshowCover : Slideshow
@@ -283,7 +315,13 @@ sealed interface EditorIntent {
     // Milestone 6: Security, X.509 Signatures, Print & Conflict Compare
     data object PrintDocument : DocumentServices
     data class SaveEncryptedCopy(val password: String) : DocumentServices
+    data object RemovePasswordProtection : DocumentServices
     data class SignDocumentWithX509(val signerCommonName: String) : DocumentServices
+    data class SignDocumentWithPkcs12(val certificateUri: DocumentUri, val password: String) : DocumentServices
+    data class SignDocumentWithKeyChain(
+        val privateKey: java.security.PrivateKey,
+        val certificateChain: List<java.security.cert.X509Certificate>,
+    ) : DocumentServices
     data object ResolveConflictByCompare : DocumentServices
     data object ResolveConflictKeepMine : DocumentServices
     data object ResolveConflictReloadOrigin : DocumentServices
@@ -291,6 +329,16 @@ sealed interface EditorIntent {
     data object DismissConflictDialog : DocumentServices
     // Milestone 7: Cross-Window Drag & Drop & Desktop Shortcut Routing
     data class HandleDroppedText(val text: String, val xTwip: Twip, val yTwip: Twip) : DocumentServices
+    /**
+     * A text file URI dropped from another app (#26). Stream-read off the main thread capped at
+     * 256 KiB while holding [onSourceReleased] until the read completes.
+     */
+    data class HandleDroppedTextUri(
+        val textUri: DocumentUri,
+        val xTwip: Twip,
+        val yTwip: Twip,
+        val onSourceReleased: () -> Unit = {},
+    ) : DocumentServices
     /**
      * [onSourceReleased] is called once the image was copied out of [imageUri] (or was not going to
      * be): the drop's temporary read grant must last until then.
@@ -321,8 +369,13 @@ sealed interface EditorSideEffect {
 
     /** The crash-recovery copy could not be reopened; its unsaved edits were kept at [copyUri]. */
     data class ShowRecoveryQuarantined(val copyUri: DocumentUri) : EditorSideEffect
+
+    /** Moving a broken recovery copy failed (e.g. disk full), so it was left untouched in place. */
+    data object ShowRecoveryQuarantineFailed : EditorSideEffect
     data object ShowSavedToast : EditorSideEffect
     data object ShowEncryptedToast : EditorSideEffect
+    data object ShowEncryptedWithExistingCopiesNotice : EditorSideEffect
+    data object ShowPasswordRemovedToast : EditorSideEffect
     data object ShowSignedToast : EditorSideEffect
     data class ShowSavedAsToast(val format: ExportFormat) : EditorSideEffect
     data class ShowExportedToast(val format: ExportFormat) : EditorSideEffect
@@ -336,6 +389,12 @@ sealed interface EditorSideEffect {
     data class ShowDroppedImageToast(val fileName: String) : EditorSideEffect
     /** The first edit of a signed document: saving it drops the signature. */
     data object ShowSignatureLossNotice : EditorSideEffect
+
+    /** Shown once when saving a CSV/TSV document to remind that formulas/formatting are not stored. */
+    data object ShowCsvLossySaveNotice : EditorSideEffect
+
+    /** The document names fonts the app does not have: lines and pages may break elsewhere. */
+    data class ShowMissingFonts(val families: List<String>) : EditorSideEffect
 
     /** A localized error; [detailRes] says why, or else [detail] is the technical cause, if any. */
     data class ShowError(

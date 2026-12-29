@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
@@ -294,13 +296,38 @@ private fun EditorOverflowMenu(
             )
             if (!isReadOnly) {
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.Visibility, contentDescription = null) },
+                    text = { Text(stringResource(R.string.editor_menu_item_view_mode)) },
+                    onClick = {
+                        showMoreMenu = false
+                        onIntent(EditorIntent.SetViewMode(enabled = true))
+                    },
+                )
+                val encrypted = uiState.securityState.isPasswordEncrypted
+                DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                    text = { Text(stringResource(R.string.editor_action_encrypt)) },
+                    text = {
+                        Text(
+                            stringResource(
+                                if (encrypted) R.string.editor_action_change_password else R.string.editor_action_encrypt,
+                            ),
+                        )
+                    },
                     onClick = {
                         showMoreMenu = false
                         dialogs.showEncryptDialog = true
                     },
                 )
+                if (encrypted) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Outlined.LockOpen, contentDescription = null) },
+                        text = { Text(stringResource(R.string.editor_action_remove_password)) },
+                        onClick = {
+                            showMoreMenu = false
+                            dialogs.showRemovePasswordDialog = true
+                        },
+                    )
+                }
             }
             DropdownMenuItem(
                 leadingIcon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },

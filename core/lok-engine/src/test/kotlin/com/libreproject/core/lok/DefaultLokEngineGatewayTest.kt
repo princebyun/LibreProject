@@ -373,10 +373,15 @@ class DefaultLokEngineGatewayTest {
             val addrEvt = awaitItem() as LokCallbackEvent.CalcFormulaOrAddressChanged
             assertEquals("B12", addrEvt.addressLabel)
 
-            // Header invalidation callback (33)
-            fakeBackend.emitNativeCallback("sess-calc", 0, 33, "column")
-            val hdrEvt = awaitItem() as LokCallbackEvent.CalcHeadersInvalidated
-            assertEquals("column", hdrEvt.axis)
+            // Status indicator callbacks (9, 10, 11) emit throttled StatusIndicatorChanged (G4)
+            fakeBackend.emitNativeCallback("sess-calc", 0, LokCallbackType.STATUS_INDICATOR_START, "Loading")
+            val startEvt = awaitItem() as LokCallbackEvent.StatusIndicatorChanged
+            assertEquals(0, startEvt.percent)
+            assertEquals("Loading", startEvt.label)
+            fakeBackend.emitNativeCallback("sess-calc", 0, LokCallbackType.STATUS_INDICATOR_SET_VALUE, "50")
+            assertEquals(50, (awaitItem() as LokCallbackEvent.StatusIndicatorChanged).percent)
+            fakeBackend.emitNativeCallback("sess-calc", 0, LokCallbackType.STATUS_INDICATOR_FINISH, "")
+            assertEquals(null, (awaitItem() as LokCallbackEvent.StatusIndicatorChanged).percent)
 
             gateway.closeSession(SessionId("sess-calc"))
             cancelAndIgnoreRemainingEvents()
@@ -1335,10 +1340,40 @@ class DefaultLokEngineGatewayTest {
         assertTrue("the engine does not know the tsv extension", fakeBackend.savedTargets.last().endsWith("|csv"))
         assertEquals("이름\t금액\r\n서울\t2\r\n", working.readBytes().toString(cp949))
 
-        // An explicitly chosen export format is the engine's own output.
+        // Explicit CSV export from an existing CSV/TSV preserves its encoding & separator (issue #15).
         val export = java.io.File(tempFolder.root, "copy.csv")
         gateway.saveWorkingCopy(session.sessionId, exportFormatFilter = "csv", targetPath = export.path).getOrThrow()
-        assertEquals("이름,금액\n서울,2\n", export.readText())
+        assertEquals("이름\t금액\r\n서울\t2\r\n", export.readBytes().toString(cp949))
+
+        // Explicit CSV export with user options (G6) applies chosen encoding & separator.
+        val customExport = java.io.File(tempFolder.root, "custom.csv")
+        gateway.exportCsv(
+            session.sessionId,
+            customExport.path,
+            com.libreproject.core.model.CsvExportOptions(
+                encoding = com.libreproject.core.model.CsvExportEncoding.UTF8_BOM,
+                separator = com.libreproject.core.model.CsvExportSeparator.SEMICOLON,
+            ),
+        ).getOrThrow()
+        val bomBytes = customExport.readBytes()
+        assertTrue(bomBytes.size >= 3 && bomBytes[0] == 0xEF.toByte() && bomBytes[1] == 0xBB.toByte() && bomBytes[2] == 0xBF.toByte())
+        assertEquals("이름;금액\n서울;2\n", String(bomBytes, 3, bomBytes.size - 3, Charsets.UTF_8))
+
+        // New CSV export from a non-CSV spreadsheet defaults to UTF-8 with BOM so Excel reads Korean cleanly.
+        val odsWorking = tempFolder.newFile("book.ods").apply { writeText("ods") }
+        val odsSession = gateway.openSession(
+            sessionId = SessionId("ods-csv"),
+            workingFilePath = odsWorking.absolutePath,
+            displayName = "book.ods",
+            mimeType = "application/vnd.oasis.opendocument.spreadsheet",
+            originUriRaw = odsWorking.toURI().toString(),
+        ).getOrThrow()
+        val newCsv = java.io.File(tempFolder.root, "from_ods.csv")
+        gateway.saveWorkingCopy(odsSession.sessionId, exportFormatFilter = "csv", targetPath = newCsv.path).getOrThrow()
+        val newCsvBytes = newCsv.readBytes()
+        assertTrue(newCsvBytes.size >= 3 && newCsvBytes[0] == 0xEF.toByte() && newCsvBytes[1] == 0xBB.toByte() && newCsvBytes[2] == 0xBF.toByte())
+        assertEquals("이름,금액\n서울,2\n", String(newCsvBytes, 3, newCsvBytes.size - 3, Charsets.UTF_8))
+        gateway.closeSession(odsSession.sessionId)
         gateway.closeSession(session.sessionId)
     }
 

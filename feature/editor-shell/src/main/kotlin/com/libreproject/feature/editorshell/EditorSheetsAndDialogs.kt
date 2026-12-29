@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -14,11 +13,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.designsystem.LibrePasswordField
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogModalHost
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.UnoArgValue
 import com.libreproject.core.model.UnoCommand
@@ -42,7 +42,10 @@ internal class EditorDialogState {
         private set
 
     var showEncryptDialog by mutableStateOf(false)
+    var showRemovePasswordDialog by mutableStateOf(false)
     var showSignatureSheet by mutableStateOf(false)
+    var pendingPkcs12Uri by mutableStateOf<DocumentUri?>(null)
+    var pendingUnencryptedExport by mutableStateOf<Pair<ExportFormat, Boolean>?>(null)
     var showSaveAsSheet by mutableStateOf(false)
     var showSaveAsTemplateDialog by mutableStateOf(false)
 
@@ -58,6 +61,8 @@ internal class EditorDialogState {
     var showCalcSortDialog by mutableStateOf(false)
     var showPageSetupDialog by mutableStateOf(false)
     var showShortcutHelp by mutableStateOf(false)
+    var showCsvExportDialog by mutableStateOf(false)
+    var showTxtExportDialog by mutableStateOf(false)
 
     fun openFunctionWizard(formulaCursor: Int? = null) {
         functionWizardCursor = formulaCursor
@@ -79,6 +84,8 @@ internal fun EditorSheetsAndDialogs(
     onSelectSaveAs: (ExportFormat) -> Unit = {},
     onSelectExport: (ExportFormat) -> Unit = {},
     onPickPdfTarget: () -> Unit = {},
+    onPickPkcs12Certificate: () -> Unit = {},
+    onPickKeyChainCertificate: () -> Unit = {},
     onMenuAction: (LibreMenuAction) -> Unit = {},
 ) {
     val activeSession = uiState.session
@@ -163,6 +170,46 @@ internal fun EditorSheetsAndDialogs(
             },
             onDismiss = { dialogs.showEncryptDialog = false },
             isOpenDocument = isOpenDocument,
+            isAlreadyEncrypted = uiState.securityState.isPasswordEncrypted,
+        )
+    }
+
+    if (dialogs.showRemovePasswordDialog) {
+        RemovePasswordDialog(
+            onConfirm = {
+                dialogs.showRemovePasswordDialog = false
+                onIntent(EditorIntent.RemovePasswordProtection)
+            },
+            onDismiss = { dialogs.showRemovePasswordDialog = false },
+        )
+    }
+
+    dialogs.pendingPkcs12Uri?.let { certUri ->
+        Pkcs12PasswordDialog(
+            onConfirmPassword = { pw ->
+                dialogs.pendingPkcs12Uri = null
+                onIntent(EditorIntent.SignDocumentWithPkcs12(certUri, pw))
+            },
+            onDismiss = { dialogs.pendingPkcs12Uri = null },
+        )
+    }
+
+    dialogs.pendingUnencryptedExport?.let { (format, isSaveAs) ->
+        UnencryptedSaveAsConfirmDialog(
+            format = format,
+            onConfirm = {
+                dialogs.pendingUnencryptedExport = null
+                if (isSaveAs) {
+                    when (format) {
+                        ExportFormat.CSV -> dialogs.showCsvExportDialog = true
+                        ExportFormat.TXT -> dialogs.showTxtExportDialog = true
+                        else -> onSelectSaveAs(format)
+                    }
+                } else {
+                    onSelectExport(format)
+                }
+            },
+            onDismiss = { dialogs.pendingUnencryptedExport = null },
         )
     }
 
@@ -191,10 +238,20 @@ internal fun EditorSheetsAndDialogs(
             securityState = uiState.securityState,
             isReadOnly = activeSession?.isReadOnly == true,
             onSignDocument = { signer ->
+                dialogs.showSignatureSheet = false
                 onIntent(EditorIntent.SignDocumentWithX509(signer))
             },
             onDismiss = { dialogs.showSignatureSheet = false },
             isOpenDocument = isOpenDocument,
+            isSigning = uiState.isSigning,
+            onPickPkcs12Certificate = {
+                dialogs.showSignatureSheet = false
+                onPickPkcs12Certificate()
+            },
+            onPickKeyChainCertificate = {
+                dialogs.showSignatureSheet = false
+                onPickKeyChainCertificate()
+            },
         )
     }
 
@@ -210,13 +267,81 @@ internal fun EditorSheetsAndDialogs(
     }
 
     if (dialogs.showSaveAsSheet && activeSession != null) {
+        val encrypted = uiState.securityState.isPasswordEncrypted
+        fun needsUnencryptedConfirm(format: ExportFormat): Boolean =
+            encrypted &&
+                format.extension.lowercase() !in OdfFormats.OPEN_DOCUMENT_EXTENSIONS &&
+                format != ExportFormat.PDF
         SaveAsFormatSheet(
             family = activeSession.family,
             currentDisplayName = activeSession.displayName,
             isExporting = uiState.isExporting,
-            onSelectSaveAs = onSelectSaveAs,
-            onSelectExport = onSelectExport,
+            isPasswordEncrypted = encrypted,
+            onSelectSaveAs = { format ->
+                if (needsUnencryptedConfirm(format)) {
+                    dialogs.pendingUnencryptedExport = format to true
+                } else {
+                    when (format) {
+                        ExportFormat.CSV -> dialogs.showCsvExportDialog = true
+                        ExportFormat.TXT -> dialogs.showTxtExportDialog = true
+                        else -> onSelectSaveAs(format)
+                    }
+                }
+            },
+            onSelectExport = { format ->
+                if (needsUnencryptedConfirm(format)) {
+                    dialogs.pendingUnencryptedExport = format to false
+                } else {
+                    onSelectExport(format)
+                }
+            },
             onDismiss = { dialogs.showSaveAsSheet = false },
+        )
+    }
+
+    if (dialogs.showCsvExportDialog && activeSession != null) {
+        CsvExportDialog(
+            parts = activeSession.parts,
+            currentPartIndex = activeSession.currentPartIndex,
+            onConfirm = { options ->
+                dialogs.showCsvExportDialog = false
+                onIntent(EditorIntent.ChooseCsvOptions(options))
+                onSelectExport(ExportFormat.CSV)
+            },
+            onDismiss = { dialogs.showCsvExportDialog = false },
+        )
+    }
+
+    if (dialogs.showTxtExportDialog && activeSession != null) {
+        TxtExportDialog(
+            onConfirm = {
+                dialogs.showTxtExportDialog = false
+                onSelectExport(ExportFormat.TXT)
+            },
+            onDismiss = { dialogs.showTxtExportDialog = false },
+        )
+    }
+
+    if (uiState.showPendingFormulaDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { onIntent(EditorIntent.DismissFormulaExitDialog) },
+            title = { Text(stringResource(R.string.editor_formula_discard_title)) },
+            text = { Text(stringResource(R.string.editor_formula_discard_message)) },
+            confirmButton = {
+                Button(onClick = { onIntent(EditorIntent.ConfirmApplyAndExitFormula) }) {
+                    Text(stringResource(R.string.editor_formula_discard_apply))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                    TextButton(onClick = { onIntent(EditorIntent.DiscardAndExitFormula) }) {
+                        Text(stringResource(R.string.editor_formula_discard_drop))
+                    }
+                    TextButton(onClick = { onIntent(EditorIntent.DismissFormulaExitDialog) }) {
+                        Text(stringResource(R.string.editor_formula_discard_keep))
+                    }
+                }
+            },
         )
     }
 
@@ -256,6 +381,7 @@ internal fun EditorSheetsAndDialogs(
             isPrinting = uiState.isPrinting,
             onAction = onMenuAction,
             onDismiss = { dialogs.showLibreMenuSheet = false },
+            isPasswordEncrypted = uiState.securityState.isPasswordEncrypted,
         )
     }
 }
@@ -279,12 +405,10 @@ internal fun PasswordPromptDialog(
             )
         },
         text = {
-            OutlinedTextField(
+            LibrePasswordField(
                 value = password,
                 onValueChange = { password = it },
                 placeholder = { Text(text = stringResource(R.string.editor_password_hint)) },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
                 isError = wrongPassword,
                 supportingText = if (wrongPassword) {
                     { Text(text = stringResource(R.string.editor_password_wrong)) }

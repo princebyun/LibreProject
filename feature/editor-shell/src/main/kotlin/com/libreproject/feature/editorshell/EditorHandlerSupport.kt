@@ -1,6 +1,7 @@
 package com.libreproject.feature.editorshell
 
 import androidx.annotation.StringRes
+import com.libreproject.core.common.AppDiagnosticsLog
 import com.libreproject.core.canvas.LokVclKeyCodes
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.lok.LokEngineGateway
@@ -77,7 +78,21 @@ internal class EditorHost(
     }
 
     fun emitError(@StringRes messageRes: Int, failure: Throwable) {
+        AppDiagnosticsLog.recordFailure("EDITOR", diagnosticAction(messageRes), failure)
         sideEffects.trySend(errorFor(messageRes, failure))
+    }
+
+    /** What failed, in a word that says nothing of the document. */
+    private fun diagnosticAction(@StringRes messageRes: Int): String = when (messageRes) {
+        R.string.editor_error_save, R.string.editor_error_close_save -> "save"
+        R.string.editor_error_autosave -> "autosave"
+        R.string.editor_error_export -> "export"
+        R.string.editor_error_share -> "share"
+        R.string.editor_error_print -> "print"
+        R.string.editor_error_encrypt_save, R.string.editor_error_remove_password -> "password"
+        R.string.editor_error_sign, R.string.editor_error_signed_save -> "sign"
+        R.string.editor_error_engine -> "engine"
+        else -> "command"
     }
 }
 

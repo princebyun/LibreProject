@@ -37,6 +37,11 @@ internal data class WebDavLink(
     val contentHash: String,
     val sizeBytes: Long,
     val lastModifiedMillis: Long,
+    /**
+     * SHA-256 of what was sent since, each recorded right before its PUT. Any of them may be on the
+     * server although no answer came, and is then no change by someone else (#24).
+     */
+    val pendingUploadHashes: List<String> = emptyList(),
 )
 
 /**
@@ -63,8 +68,39 @@ internal class WebDavLinkFiles(private val originConnector: DocumentOriginConnec
 
     fun removeAccount(accountId: String) = removeWhere { it.accountId == accountId }
 
+    /** Every link whose document matches [document], whether or not [document] still exists on disk. */
+    fun linksForDocument(document: File): List<WebDavLink> {
+        val canonical = runCatching { document.canonicalPath }.getOrNull()
+        return dir.listFiles().orEmpty().mapNotNull(::read).filter { link ->
+            link.localPath == document.absolutePath ||
+                link.localPath == document.path ||
+                (canonical != null && runCatching { File(link.localPath).canonicalPath }.getOrNull() == canonical)
+        }
+    }
+
+    /** Updates stored local path references when an in-app document is renamed (G10). */
+    fun updateLocalPath(oldDocument: File, newDocument: File) {
+        val oldCanonical = runCatching { oldDocument.canonicalPath }.getOrNull()
+        dir.listFiles().orEmpty().forEach { file ->
+            val link = read(file) ?: return@forEach
+            val matches = link.localPath == oldDocument.absolutePath ||
+                link.localPath == oldDocument.path ||
+                (oldCanonical != null && runCatching { File(link.localPath).canonicalPath }.getOrNull() == oldCanonical)
+            if (matches) {
+                save(link.copy(localPath = newDocument.absolutePath))
+            }
+        }
+    }
+
     /** The document is gone: a later one with the same name must not replace the server file. */
-    fun removeDocument(document: File) = removeWhere { it.localPath == document.absolutePath || it.localPath == document.path }
+    fun removeDocument(document: File) {
+        val canonical = runCatching { document.canonicalPath }.getOrNull()
+        removeWhere { link ->
+            link.localPath == document.absolutePath ||
+                link.localPath == document.path ||
+                (canonical != null && runCatching { File(link.localPath).canonicalPath }.getOrNull() == canonical)
+        }
+    }
 
     private fun removeWhere(matches: (WebDavLink) -> Boolean) {
         dir.listFiles().orEmpty().filter { file -> read(file)?.let(matches) == true }.forEach { it.delete() }

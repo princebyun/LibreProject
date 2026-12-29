@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import com.libreproject.core.designsystem.LibreFormDialog
+import com.libreproject.core.designsystem.LibrePasswordField
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentFamily
@@ -96,7 +97,7 @@ internal fun PdfExportDialog(
                 )
             }
         }
-        OutlinedTextField(
+        LibrePasswordField(
             value = password,
             onValueChange = { password = it },
             enabled = !isArchive,
@@ -106,9 +107,6 @@ internal fun PdfExportDialog(
                 isDocumentEncrypted && password.isEmpty() -> R.string.editor_pdf_password_document_encrypted
                 else -> null
             }?.let { res -> { Text(stringResource(res)) } },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(

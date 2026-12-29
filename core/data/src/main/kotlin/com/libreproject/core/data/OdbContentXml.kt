@@ -77,7 +77,7 @@ internal object OdbContentXml {
         attributeRegex(name).find(tag)?.groupValues?.get(1)?.let(XmlText::unescape)
 
     private fun withAttribute(openTag: String, name: String, value: String): String {
-        val written = """$name="${XmlText.escapeAttr(value)}""""
+        val written = """$name="${escapeQueryAttr(value)}""""
         val existing = attributeRegex(name).find(openTag) ?: return "$openTag $written"
         return openTag.replaceRange(existing.range, written)
     }
@@ -85,7 +85,17 @@ internal object OdbContentXml {
     private fun attributeRegex(name: String) = Regex("""(?<![\w:.-])${Regex.escape(name)}="([^"]*)"""")
 
     private fun queryElement(query: OdbSavedQuery): String =
-        """<db:query db:name="${XmlText.escapeAttr(query.name)}" db:command="${XmlText.escapeAttr(query.sql)}"/>"""
+        """<db:query db:name="${XmlText.escapeAttr(query.name)}" db:command="${escapeQueryAttr(query.sql)}"/>"""
+
+    /**
+     * Escapes XML attribute characters AND preserves newlines (`\n` -> `&#10;`, `\r` -> `&#13;`)
+     * so multiline saved SQL queries survive XML attribute-value normalization (#57), without
+     * altering [XmlText.escapeAttr] which is shared with XMLDSig.
+     */
+    private fun escapeQueryAttr(value: String): String =
+        XmlText.escapeAttr(value)
+            .replace("\r", "&#13;")
+            .replace("\n", "&#10;")
 
     /** [block] with every query element replaced by what [rewrite] returns for it and its folder path. */
     private fun rewriteQueries(block: String, rewrite: (folder: String, element: MatchResult) -> String): String {

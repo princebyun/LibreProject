@@ -9,10 +9,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.libreproject.core.model.DocumentUri
 
-/** Opens the system file pickers for CSV files; each result comes back as a [BaseStudioIntent]. */
+/** Opens the system file pickers for CSV files and `.odb` Save As; each result comes back as a [BaseStudioIntent]. */
 class BaseCsvPickers(
     val pickSource: () -> Unit = {},
     val pickTarget: (tableName: String) -> Unit = {},
+    val pickSaveAsTarget: (suggestedName: String) -> Unit = {},
 )
 
 /** File managers report CSV files under many types, some only as unknown data. */
@@ -25,6 +26,8 @@ private val CSV_SOURCE_TYPES = arrayOf(
     "application/vnd.ms-excel",
     "application/octet-stream",
 )
+
+private const val ODB_MIME = "application/vnd.oasis.opendocument.database"
 
 @Composable
 internal fun rememberBaseCsvPickers(
@@ -45,11 +48,21 @@ internal fun rememberBaseCsvPickers(
             if (isOpenInAnotherWindow(target)) onTargetInUse() else onIntent(BaseStudioIntent.ExportCsv(tableName, target))
         }
     }
+    val saveAsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ODB_MIME)) { picked ->
+        if (picked != null) {
+            val target = DocumentUri(picked.toString())
+            if (isOpenInAnotherWindow(target)) onTargetInUse() else onIntent(BaseStudioIntent.SaveDatabaseAs(target))
+        }
+    }
     return BaseCsvPickers(
         pickSource = { sourceLauncher.launch(CSV_SOURCE_TYPES) },
         pickTarget = { tableName ->
             pendingTable = tableName
             targetLauncher.launch("$tableName.csv")
+        },
+        pickSaveAsTarget = { suggestedName ->
+            val withExt = if (suggestedName.endsWith(".odb", ignoreCase = true)) suggestedName else "$suggestedName.odb"
+            saveAsLauncher.launch(withExt)
         },
     )
 }

@@ -11,4 +11,5 @@ dependencies {
     api(projects.core.model)
     api(libs.androidx.compose.material.icons.extended)
     api(libs.androidx.compose.material3.window.size)
+    testImplementation(libs.junit)
 }

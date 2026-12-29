@@ -1,5 +1,7 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.data.InsufficientStorageException
+import com.libreproject.core.lok.LokEngineOperationException
 import com.libreproject.core.data.OriginNotWritableException
 import com.libreproject.core.data.OriginRestoreFailedException
 import com.libreproject.core.data.UnusableWorkingCopyException
@@ -32,5 +34,13 @@ class EditorFailureReasonTest {
         assertEquals(EditorSideEffect.ShowError(message), errorFor(message, IllegalArgumentException("must not be empty")))
         assertEquals(EditorSideEffect.ShowError(message), errorFor(message, UnsupportedOperationException("needs the full engine")))
         assertEquals(EditorSideEffect.ShowError(message), errorFor(message, UnusableWorkingCopyException("missing: /data/a.odt")))
+    }
+
+    @Test
+    fun engineFailures_sayWhatTheEngineSaid_andFullStorageIsNamed() {
+        assertEquals(EditorSideEffect.ShowError(message, "General I/O error"), errorFor(message, LokEngineOperationException("General I/O error")))
+        for (failure in listOf(InsufficientStorageException(10, 1), LokEngineOperationException("No space left on device"))) {
+            assertEquals(R.string.editor_error_reason_no_space, errorFor(message, failure).detailRes)
+        }
     }
 }

@@ -48,12 +48,17 @@ import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.DocumentVersion
 import com.libreproject.core.model.KeptCopy
 import com.libreproject.core.model.KeptCopyKind
+import com.libreproject.core.model.PendingRecoveryItem
 import java.text.DateFormat
 import java.util.Date
 
-/** Tells that copies wait for a decision; shown only while there are any. */
+/** Tells that kept copies or pending recoveries wait for a decision; shown only while there are any. */
 @Composable
-internal fun KeptCopiesNotice(count: Int, onClick: () -> Unit) {
+internal fun KeptCopiesNotice(
+    count: Int,
+    hasPendingRecovery: Boolean = false,
+    onClick: () -> Unit,
+) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(
@@ -69,7 +74,13 @@ internal fun KeptCopiesNotice(count: Int, onClick: () -> Unit) {
         ) {
             Icon(Icons.Outlined.Inventory2, contentDescription = null)
             Column {
-                Text(stringResource(R.string.home_kept_notice_title, count), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    stringResource(
+                        if (hasPendingRecovery) R.string.home_kept_notice_title_with_recovery else R.string.home_kept_notice_title,
+                        count,
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                )
                 Text(stringResource(R.string.home_kept_notice_message), style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -80,33 +91,90 @@ internal fun KeptCopiesNotice(count: Int, onClick: () -> Unit) {
 @Composable
 internal fun KeptCopiesSheet(
     copies: List<KeptCopy>,
+    pendingRecoveries: List<PendingRecoveryItem> = emptyList(),
     onOpen: (KeptCopy) -> Unit,
     onMoveToDevice: (KeptCopy) -> Unit,
     onDelete: (KeptCopy) -> Unit,
+    onOpenRecovery: (PendingRecoveryItem) -> Unit = {},
+    onExportRecovery: (PendingRecoveryItem) -> Unit = {},
+    onDiscardRecovery: (PendingRecoveryItem) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<KeptCopy?>(null) }
+    var pendingDiscardRecovery by remember { mutableStateOf<PendingRecoveryItem?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SheetColumn(title = stringResource(R.string.home_kept_title)) {
-            if (copies.isEmpty()) {
+            if (copies.isEmpty() && pendingRecoveries.isEmpty()) {
                 SheetNote(stringResource(R.string.home_kept_empty))
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
-                    items(copies, key = { it.uri.raw }) { copy ->
-                        ListItem(
-                            leadingContent = copy.family?.let { { DocumentFamilyBadge(family = it) } },
-                            headlineContent = { Text(copy.originalName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            overlineContent = { Text(stringResource(copy.kind.labelRes)) },
-                            supportingContent = { Text(savedAtAndSize(copy.savedAtEpochMillis, copy.sizeBytes)) },
-                            trailingContent = {
-                                OverflowMenu(stringResource(R.string.home_action_more, copy.originalName)) {
-                                    Item(R.string.home_kept_move) { onMoveToDevice(copy) }
-                                    Item(R.string.home_kept_delete) { pendingDelete = copy }
-                                }
-                            },
-                            modifier = Modifier.clickable(enabled = copy.family != null) { onOpen(copy) },
-                        )
-                        HorizontalDivider()
+                    if (pendingRecoveries.isNotEmpty()) {
+                        item(key = "header_recoveries") {
+                            Text(
+                                text = stringResource(R.string.home_kept_section_recoveries),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(vertical = LibreSpacing.xs),
+                            )
+                        }
+                        items(pendingRecoveries, key = { "recovery_${it.sessionId}" }) { item ->
+                            ListItem(
+                                leadingContent = { DocumentFamilyBadge(family = item.family) },
+                                headlineContent = {
+                                    Text(item.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                },
+                                overlineContent = {
+                                    Text(
+                                        stringResource(
+                                            if (item.isEncrypted) {
+                                                R.string.home_recovery_encrypted_hint
+                                            } else {
+                                                R.string.home_kept_kind_recovery
+                                            },
+                                        ),
+                                    )
+                                },
+                                supportingContent = { Text(savedAtAndSize(item.lastCheckpointMillis, item.sizeBytes)) },
+                                trailingContent = {
+                                    OverflowMenu(stringResource(R.string.home_action_more, item.displayName)) {
+                                        if (item.canExportStandalone) {
+                                            Item(R.string.home_recovery_save_to_device) { onExportRecovery(item) }
+                                        }
+                                        Item(R.string.home_recovery_discard) { pendingDiscardRecovery = item }
+                                    }
+                                },
+                                modifier = Modifier.clickable { onOpenRecovery(item) },
+                            )
+                            HorizontalDivider()
+                        }
+                    }
+                    if (copies.isNotEmpty()) {
+                        if (pendingRecoveries.isNotEmpty()) {
+                            item(key = "header_copies") {
+                                Text(
+                                    text = stringResource(R.string.home_kept_section_copies),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.padding(top = LibreSpacing.sm, bottom = LibreSpacing.xs),
+                                )
+                            }
+                        }
+                        items(copies, key = { it.uri.raw }) { copy ->
+                            ListItem(
+                                leadingContent = copy.family?.let { { DocumentFamilyBadge(family = it) } },
+                                headlineContent = { Text(copy.originalName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                overlineContent = { Text(stringResource(copy.kind.labelRes)) },
+                                supportingContent = { Text(savedAtAndSize(copy.savedAtEpochMillis, copy.sizeBytes)) },
+                                trailingContent = {
+                                    OverflowMenu(stringResource(R.string.home_action_more, copy.originalName)) {
+                                        Item(R.string.home_kept_move) { onMoveToDevice(copy) }
+                                        Item(R.string.home_kept_delete) { pendingDelete = copy }
+                                    }
+                                },
+                                modifier = Modifier.clickable(enabled = copy.family != null) { onOpen(copy) },
+                            )
+                            HorizontalDivider()
+                        }
                     }
                 }
             }
@@ -122,6 +190,18 @@ internal fun KeptCopiesSheet(
                 onDelete(copy)
             },
             onDismiss = { pendingDelete = null },
+        )
+    }
+    pendingDiscardRecovery?.let { item ->
+        ConfirmDialog(
+            title = stringResource(R.string.home_recovery_discard_title),
+            message = stringResource(R.string.home_recovery_discard_message, item.displayName),
+            confirmLabel = stringResource(R.string.home_recovery_discard),
+            onConfirm = {
+                pendingDiscardRecovery = null
+                onDiscardRecovery(item)
+            },
+            onDismiss = { pendingDiscardRecovery = null },
         )
     }
 }
@@ -228,7 +308,7 @@ private fun SheetNote(text: String) {
 }
 
 @Composable
-private fun ConfirmDialog(
+internal fun ConfirmDialog(
     title: String,
     message: String,
     confirmLabel: String,

@@ -319,7 +319,7 @@ internal fun SharedCommentsDeck(
     onResolveComment: (String) -> Unit,
     onDeleteComment: (String) -> Unit,
 ) {
-    var draftComment by remember { mutableStateOf("") }
+    val drafts = LocalCommentDrafts.current
     val rootComments = remember(comments) { comments.filter { it.parentId == null } }
     val repliesByParent = remember(comments) {
         comments.filter { it.parentId != null }.groupBy { it.parentId }
@@ -339,21 +339,21 @@ internal fun SharedCommentsDeck(
                     horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                 ) {
                     OutlinedTextField(
-                        value = draftComment,
-                        onValueChange = { draftComment = it },
+                        value = drafts[null],
+                        onValueChange = { drafts[null] = it },
                         placeholder = { Text(stringResource(R.string.suite_comments_add_hint)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                     FilledTonalButton(
                         onClick = {
-                            val text = draftComment.trim()
+                            val text = drafts[null].trim()
                             if (text.isNotEmpty()) {
                                 onAddComment(text)
-                                draftComment = ""
+                                drafts[null] = ""
                             }
                         },
-                        enabled = draftComment.isNotBlank(),
+                        enabled = drafts[null].isNotBlank(),
                     ) {
                         Text(stringResource(R.string.suite_comments_add_button))
                     }
@@ -373,7 +373,6 @@ internal fun SharedCommentsDeck(
             items(rootComments, key = { it.id }) { comment ->
                 val isSelected = comment.id == selectedCommentId
                 val replies = repliesByParent[comment.id].orEmpty()
-                var replyText by remember(comment.id) { mutableStateOf("") }
 
                 OutlinedCard(
                     border = if (isSelected) {
@@ -444,21 +443,21 @@ internal fun SharedCommentsDeck(
                                 horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
                             ) {
                                 OutlinedTextField(
-                                    value = replyText,
-                                    onValueChange = { replyText = it },
+                                    value = drafts[comment.id],
+                                    onValueChange = { drafts[comment.id] = it },
                                     placeholder = { Text(stringResource(R.string.suite_comments_reply_hint)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
                                     onClick = {
-                                        val clean = replyText.trim()
+                                        val clean = drafts[comment.id].trim()
                                         if (clean.isNotEmpty()) {
                                             onReplyComment(comment.id, clean)
-                                            replyText = ""
+                                            drafts[comment.id] = ""
                                         }
                                     },
-                                    enabled = replyText.isNotBlank(),
+                                    enabled = drafts[comment.id].isNotBlank(),
                                 ) {
                                     Text(stringResource(R.string.suite_comments_reply_send))
                                 }

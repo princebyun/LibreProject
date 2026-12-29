@@ -7,6 +7,7 @@ import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.CsvTooLargeException
 import com.libreproject.core.data.OdbDatabaseRepository
 import com.libreproject.core.data.OdbOriginChangedException
+import com.libreproject.core.data.OdbSqlEngine
 import com.libreproject.core.data.OdbWorkingCopyStore
 import com.libreproject.core.data.OdbWorkingDraft
 import com.libreproject.core.model.DocumentUri
@@ -36,6 +37,7 @@ class BaseStudioViewModel @Inject constructor(
 ) : ViewModel() {
 
     private var sqlJob: Job? = null
+    private var reportSummaryJob: Job? = null
 
     /** The database this ViewModel holds (or is loading); survives Activity recreation with it. */
     private var requestedUri: DocumentUri? = null
@@ -43,7 +45,14 @@ class BaseStudioViewModel @Inject constructor(
     private val _uiState = MutableStateFlow<BaseStudioUiState>(BaseStudioUiState.Loading)
     val uiState: StateFlow<BaseStudioUiState> = _uiState.asStateFlow()
 
-    private val checkpointer = BaseDraftCheckpointer(workingCopyStore, viewModelScope) { _uiState.value }
+    private val checkpointer = BaseDraftCheckpointer(
+        store = workingCopyStore,
+        scope = viewModelScope,
+        currentState = { _uiState.value },
+        onCheckpointStatusChanged = { failed ->
+            updateLoaded { if (it.draftCheckpointFailed == failed) it else it.copy(draftCheckpointFailed = failed) }
+        },
+    )
 
     private val _sideEffects = Channel<BaseStudioSideEffect>(Channel.BUFFERED)
     val sideEffects: Flow<BaseStudioSideEffect> = _sideEffects.receiveAsFlow()
@@ -54,19 +63,40 @@ class BaseStudioViewModel @Inject constructor(
             is BaseStudioIntent.SelectTab -> {
                 // The other tabs (tables, SQL, reports) must show what was typed into the form.
                 editLoaded { it.copy(activeTab = intent.tab) }
+                if (intent.tab == BaseStudioTab.REPORTS) {
+                    recomputeReportSummariesAsync()
+                }
             }
             is BaseStudioIntent.SelectTable -> editLoaded {
                 it.copy(selectedTableName = intent.tableName)
             }
-            is BaseStudioIntent.AddTableRow -> mutateTable(intent.tableName) { table ->
+            is BaseStudioIntent.AddTableRow -> {
+                val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+                val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) } ?: return
                 val padded = normalizeRow(intent.values, table.columns.size)
-                table.copy(rows = table.rows + listOf(padded))
+                if (OdbSqlEngine.hasDuplicatePrimaryKey(table, padded)) {
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk))
+                    return
+                }
+                mutateTable(intent.tableName) { t ->
+                    t.copy(rows = t.rows + listOf(normalizeRow(intent.values, t.columns.size)))
+                }
             }
-            is BaseStudioIntent.UpdateTableRow -> mutateTable(intent.tableName) { table ->
-                if (intent.rowIndex !in table.rows.indices) return@mutateTable table
-                val updated = table.rows.toMutableList()
-                updated[intent.rowIndex] = normalizeRow(intent.values, table.columns.size)
-                table.copy(rows = updated)
+            is BaseStudioIntent.UpdateTableRow -> {
+                val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+                val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) } ?: return
+                if (intent.rowIndex !in table.rows.indices) return
+                val padded = normalizeRow(intent.values, table.columns.size)
+                if (OdbSqlEngine.hasDuplicatePrimaryKey(table, padded, excludeRowIndex = intent.rowIndex)) {
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk))
+                    return
+                }
+                mutateTable(intent.tableName) { t ->
+                    if (intent.rowIndex !in t.rows.indices) return@mutateTable t
+                    val updated = t.rows.toMutableList()
+                    updated[intent.rowIndex] = normalizeRow(intent.values, t.columns.size)
+                    t.copy(rows = updated)
+                }
             }
             is BaseStudioIntent.DeleteTableRow -> mutateTable(intent.tableName) { table ->
                 if (intent.rowIndex !in table.rows.indices) return@mutateTable table
@@ -75,10 +105,13 @@ class BaseStudioViewModel @Inject constructor(
             }
             is BaseStudioIntent.CreateTable -> {
                 val cleanName = sanitizeSqlIdentifier(intent.tableName)
-                val cols = intent.columnNames.map(::sanitizeSqlIdentifier)
-                    .filter { it.isNotEmpty() }
-                    .distinct()
-                if (cleanName.isEmpty() || cols.isEmpty()) return
+                val sanitizedCols = intent.columnNames.map(::sanitizeSqlIdentifier).filter { it.isNotEmpty() }
+                if (cleanName.isEmpty() || sanitizedCols.isEmpty()) return
+                val duplicateCol = sanitizedCols.groupingBy { it.lowercase() }.eachCount().entries.firstOrNull { it.value > 1 }?.key
+                if (duplicateCol != null) {
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_column, duplicateCol))
+                    return
+                }
                 val existing = (_uiState.value as? BaseStudioUiState.Loaded)?.document?.tables.orEmpty()
                 if (existing.any { it.name.equals(cleanName, ignoreCase = true) }) {
                     _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, cleanName))
@@ -87,7 +120,7 @@ class BaseStudioViewModel @Inject constructor(
                 addTable(
                     OdbTableData(
                         name = cleanName,
-                        columns = cols.mapIndexed { idx, col -> OdbColumnSpec(col, "TEXT", isPrimaryKey = idx == 0) },
+                        columns = sanitizedCols.mapIndexed { idx, col -> OdbColumnSpec(col, "TEXT", isPrimaryKey = idx == 0) },
                         rows = emptyList(),
                     ),
                 )
@@ -176,28 +209,46 @@ class BaseStudioViewModel @Inject constructor(
                 checkpointer.syncSchedule()
             }
             is BaseStudioIntent.SaveFormRecord -> {
-                mutateTable(intent.tableName) { table ->
-                    if (intent.recordIndex in table.rows.indices) {
-                        val updated = table.rows.toMutableList()
-                        updated[intent.recordIndex] = normalizeRow(intent.values, table.columns.size)
-                        table.copy(rows = updated)
+                val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+                val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) } ?: return
+                val normalized = normalizeRow(intent.values, table.columns.size)
+                val excludeIdx = if (intent.recordIndex in table.rows.indices) intent.recordIndex else -1
+                if (OdbSqlEngine.hasDuplicatePrimaryKey(table, normalized, excludeRowIndex = excludeIdx)) {
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk))
+                    return
+                }
+                mutateTable(intent.tableName) { t ->
+                    if (intent.recordIndex in t.rows.indices) {
+                        val updated = t.rows.toMutableList()
+                        updated[intent.recordIndex] = normalizeRow(intent.values, t.columns.size)
+                        t.copy(rows = updated)
                     } else {
-                        table.copy(rows = table.rows + listOf(normalizeRow(intent.values, table.columns.size)))
+                        t.copy(rows = t.rows + listOf(normalizeRow(intent.values, t.columns.size)))
                     }
                 }
             }
             is BaseStudioIntent.AppendFormRecord -> {
-                mutateTable(intent.tableName) { table ->
-                    table.copy(rows = table.rows + listOf(normalizeRow(intent.values, table.columns.size)))
+                val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+                val table = loaded.document.tables.firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) } ?: return
+                val normalized = normalizeRow(intent.values, table.columns.size)
+                if (OdbSqlEngine.hasDuplicatePrimaryKey(table, normalized)) {
+                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk))
+                    return
                 }
-                updateLoaded { loaded ->
-                    val rowsCount = loaded.document.tables
+                mutateTable(intent.tableName) { t ->
+                    t.copy(rows = t.rows + listOf(normalizeRow(intent.values, t.columns.size)))
+                }
+                updateLoaded { l ->
+                    val rowsCount = l.document.tables
                         .firstOrNull { it.name.equals(intent.tableName, ignoreCase = true) }
                         ?.rows?.size ?: 1
-                    loaded.copy(activeFormRecordIndex = (rowsCount - 1).coerceAtLeast(0), formFieldDraft = null)
+                    l.copy(activeFormRecordIndex = (rowsCount - 1).coerceAtLeast(0), formFieldDraft = null)
                 }
             }
-            is BaseStudioIntent.SelectReport -> updateLoaded { it.copy(selectedReportId = intent.reportId) }
+            is BaseStudioIntent.SelectReport -> {
+                updateLoaded { it.copy(selectedReportId = intent.reportId) }
+                recomputeReportSummariesAsync()
+            }
             BaseStudioIntent.Undo -> stepThroughHistory { it.history.undo(it) }
             BaseStudioIntent.Redo -> stepThroughHistory { if (it.canRedo) it.history.redo(it) else it }
             is BaseStudioIntent.ReadCsv -> readCsv(intent.source)
@@ -205,6 +256,7 @@ class BaseStudioViewModel @Inject constructor(
             BaseStudioIntent.CancelCsvImport -> updateLoaded { it.copy(csvImport = null) }
             is BaseStudioIntent.ExportCsv -> exportCsv(intent.tableName, intent.target)
             BaseStudioIntent.SaveDatabase -> persistCurrentDatabase(closeOnSuccess = false)
+            is BaseStudioIntent.SaveDatabaseAs -> saveDatabaseAs(intent.target)
             BaseStudioIntent.OnAppBackgrounded -> checkpointer.checkpointInBackground()
             BaseStudioIntent.RequestClose -> requestClose()
             BaseStudioIntent.SaveAndClose -> {
@@ -246,6 +298,9 @@ class BaseStudioViewModel @Inject constructor(
         editLoaded { it }
         _uiState.update { current -> if (current is BaseStudioUiState.Loaded) step(current) else current }
         checkpointer.syncSchedule()
+        if ((_uiState.value as? BaseStudioUiState.Loaded)?.activeTab == BaseStudioTab.REPORTS) {
+            recomputeReportSummariesAsync()
+        }
     }
 
     /** The open database; a file picker can return before it was loaded again after process death. */
@@ -272,22 +327,49 @@ class BaseStudioViewModel @Inject constructor(
     private fun importCsv(target: CsvImportTarget, hasHeader: Boolean) {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
         val content = loaded.csvImport ?: return
-        updateLoaded { it.copy(csvImport = null) }
-        when (target) {
-            is CsvImportTarget.NewTable -> {
-                if (loaded.document.tables.any { it.name.equals(target.name, ignoreCase = true) }) {
-                    _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, target.name))
-                    return
-                }
-                addTable(csvAsNewTable(content, hasHeader, target.name))
-            }
-            is CsvImportTarget.ExistingTable -> {
-                mutateTable(target.name) { csvAppendedTo(it, content, hasHeader) }
-                updateLoaded { it.copy(selectedTableName = target.name) }
-            }
+        if (target is CsvImportTarget.NewTable &&
+            loaded.document.tables.any { it.name.equals(target.name, ignoreCase = true) }
+        ) {
+            updateLoaded { it.copy(csvImport = null) }
+            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, target.name))
+            return
         }
-        val count = csvDataRows(content, hasHeader).size
-        _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_csv_imported, count.toString()))
+        updateLoaded { it.copy(csvImport = null) }
+        viewModelScope.launchReporting(
+            onFailure = { _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_csv_read_error)) },
+        ) {
+            val count = withContext(defaultDispatcher) { csvDataRows(content, hasHeader).size }
+            when (target) {
+                is CsvImportTarget.NewTable -> {
+                    val newTable = withContext(defaultDispatcher) {
+                        csvAsNewTable(content, hasHeader, target.name)
+                    }
+                    val current = _uiState.value as? BaseStudioUiState.Loaded ?: return@launchReporting
+                    if (current.document.tables.any { it.name.equals(target.name, ignoreCase = true) }) {
+                        _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_table_exists, target.name))
+                        return@launchReporting
+                    }
+                    addTable(newTable)
+                }
+                is CsvImportTarget.ExistingTable -> {
+                    val current = _uiState.value as? BaseStudioUiState.Loaded ?: return@launchReporting
+                    val baseTable = current.document.tables
+                        .firstOrNull { it.name.equals(target.name, ignoreCase = true) }
+                        ?: return@launchReporting
+                    val (mergedTable, isKeyTaken) = withContext(defaultDispatcher) {
+                        val merged = csvAppendedTo(baseTable, content, hasHeader)
+                        merged to OdbSqlEngine.addsDuplicatePrimaryKey(baseTable, merged)
+                    }
+                    if (isKeyTaken) {
+                        _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_error_duplicate_pk))
+                        return@launchReporting
+                    }
+                    mutateTable(target.name) { mergedTable }
+                    updateLoaded { it.copy(selectedTableName = target.name) }
+                }
+            }
+            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_csv_imported, count.toString()))
+        }
     }
 
     private fun exportCsv(tableName: String, target: DocumentUri) {
@@ -324,6 +406,7 @@ class BaseStudioViewModel @Inject constructor(
     }
 
     private fun closeSessionCleanAndFinish() {
+        checkpointer.sessionIdValue?.let(repository::forgetSessionWriteHash)
         checkpointer.closeClean()
         _sideEffects.trySend(BaseStudioSideEffect.CloseStudio)
     }
@@ -335,6 +418,7 @@ class BaseStudioViewModel @Inject constructor(
         if (uri == requestedUri && _uiState.value !is BaseStudioUiState.Error) return
         requestedUri = uri
         sqlJob?.cancel()
+        reportSummaryJob?.cancel()
         checkpointer.prepareForOpening()
         _uiState.value = BaseStudioUiState.Loading
         viewModelScope.launchReporting(onFailure = { _uiState.value = BaseStudioUiState.Error(it.message) }) {
@@ -377,6 +461,7 @@ class BaseStudioViewModel @Inject constructor(
             history = BaseEditHistory(saved = originDoc),
         )
         _uiState.value = loadedState
+        recomputeReportSummariesAsync()
         when {
             acquired.recoveredFromCrash -> {
                 _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_recovered_notice))
@@ -393,6 +478,7 @@ class BaseStudioViewModel @Inject constructor(
         val uri = requestedUri ?: return
         if (previous.originConflict == null) return
         sqlJob?.cancel()
+        reportSummaryJob?.cancel()
         checkpointer.cancelIdleCheckpoint()
         _uiState.value = BaseStudioUiState.Loading
         viewModelScope.launchReporting(
@@ -411,6 +497,10 @@ class BaseStudioViewModel @Inject constructor(
     private fun persistCurrentDatabase(closeOnSuccess: Boolean, overwriteChangedOrigin: Boolean = false) {
         val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
         if (loaded.isSaving) return
+        if (loaded.document.isReadOnly) {
+            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_readonly_save_notice))
+            return
+        }
         editLoaded { it }
         val savedDocument = (_uiState.value as? BaseStudioUiState.Loaded ?: return).document
         checkpointer.cancelIdleCheckpoint()
@@ -419,9 +509,15 @@ class BaseStudioViewModel @Inject constructor(
             repository.saveDatabase(
                 document = savedDocument,
                 baselineOriginModifiedMillis = if (overwriteChangedOrigin) 0L else checkpointer.originBaselineModifiedMillis,
+                sessionKey = checkpointer.sessionIdValue,
             ).getOrThrow()
+            val afterWrite = _uiState.value as? BaseStudioUiState.Loaded
+            val editsDuringSave = afterWrite != null && (afterWrite.document != savedDocument || afterWrite.hasUnsavedFormDraft)
+            val remainingDraft = if (editsDuringSave) afterWrite?.toWorkingDraft() else null
+            // Refresh originBaselineModifiedMillis BEFORE clearing isSaving so an immediate second save
+            // never compares against the stale pre-save timestamp (#40).
+            checkpointer.onSavedToOrigin(savedDocument, remainingDraft)
             var stillDirty = false
-            var remainingDraft: OdbWorkingDraft? = null
             updateLoaded { current ->
                 // Edits made while the write was running are not in the file: stay dirty.
                 val docChanged = current.document != savedDocument
@@ -431,10 +527,8 @@ class BaseStudioViewModel @Inject constructor(
                     history = current.history.savedAs(savedDocument),
                 )
                 stillDirty = nextState.hasUnsavedChanges
-                remainingDraft = if (stillDirty) nextState.toWorkingDraft() else null
                 nextState
             }
-            checkpointer.onSavedToOrigin(savedDocument, remainingDraft)
             _sideEffects.trySend(BaseStudioSideEffect.ShowSavedNotice)
             if (closeOnSuccess) {
                 if (stillDirty) {
@@ -443,6 +537,31 @@ class BaseStudioViewModel @Inject constructor(
                     closeSessionCleanAndFinish()
                 }
             }
+        }
+    }
+
+    private fun saveDatabaseAs(targetUri: DocumentUri) {
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+        if (loaded.isSaving) return
+        editLoaded { it }
+        val snapshot = (_uiState.value as? BaseStudioUiState.Loaded ?: return).document
+        updateLoaded { it.copy(isSaving = true) }
+        viewModelScope.launchReporting(
+            onFailure = { failure ->
+                updateLoaded { it.copy(isSaving = false) }
+                val detail = failure.message?.takeIf { it.isNotBlank() }
+                _sideEffects.trySend(
+                    if (detail != null) {
+                        BaseStudioSideEffect.ShowMessage(R.string.base_error_save_detail, detail)
+                    } else {
+                        BaseStudioSideEffect.ShowMessage(R.string.base_error_save)
+                    },
+                )
+            },
+        ) {
+            repository.saveDatabaseAs(snapshot, targetUri).getOrThrow()
+            updateLoaded { it.copy(isSaving = false) }
+            _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_saved_as_notice))
         }
     }
 
@@ -515,6 +634,48 @@ class BaseStudioViewModel @Inject constructor(
                 checkpointer.syncSchedule()
             } else if (mutated) {
                 _sideEffects.trySend(BaseStudioSideEffect.ShowMessage(R.string.base_sql_not_applied_notice))
+            }
+        }
+    }
+
+    private fun recomputeReportSummariesAsync() {
+        val loaded = _uiState.value as? BaseStudioUiState.Loaded ?: return
+        val activeReport = loaded.document.reports.firstOrNull { it.id == loaded.selectedReportId }
+            ?: loaded.document.reports.firstOrNull()
+        val sourceTable = activeReport?.let { rep ->
+            loaded.document.tables.firstOrNull { it.name.equals(rep.sourceTableOrQuery, ignoreCase = true) }
+        } ?: loaded.activeTable
+        if (sourceTable == null) {
+            updateLoaded { it.copy(reportColumnSummaries = emptyList()) }
+            return
+        }
+        val expectedReportId = activeReport?.id
+        reportSummaryJob?.cancel()
+        reportSummaryJob = viewModelScope.launchReporting(onFailure = {}) {
+            val summaries = withContext(defaultDispatcher) {
+                buildList {
+                    sourceTable.columns.forEachIndexed { colIdx, col ->
+                        if (col.isPrimaryKey || !OdbSqlEngine.isNumericColumn(sourceTable, colIdx)) return@forEachIndexed
+                        var count = 0
+                        var sum = 0.0
+                        for (row in sourceTable.rows) {
+                            val parsed = row.getOrNull(colIdx)?.let(OdbSqlEngine::parseExactNumber)?.toDouble()
+                            if (parsed != null && parsed.isFinite()) {
+                                sum += parsed
+                                count++
+                            }
+                        }
+                        if (count > 0) {
+                            add(BaseReportColumnSummary(columnName = col.name, sum = sum, average = sum / count))
+                        }
+                    }
+                }
+            }
+            updateLoaded { current ->
+                val currentReport = current.document.reports.firstOrNull { it.id == current.selectedReportId }
+                    ?: current.document.reports.firstOrNull()
+                if (currentReport?.id != expectedReportId) return@updateLoaded current
+                current.copy(reportColumnSummaries = summaries)
             }
         }
     }

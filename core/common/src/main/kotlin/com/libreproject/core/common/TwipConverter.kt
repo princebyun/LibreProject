@@ -66,15 +66,6 @@ object TwipConverter {
         }
     }
 
-    /** The application that opens files ending in [extension]; `null` when none does. */
-    fun familyForExtension(extension: String): DocumentFamily? =
-        when (extension.lowercase()) {
-            "odt", "ott", "doc", "docx", "rtf", "txt", "md", "html", "htm", "epub" -> DocumentFamily.WRITER
-            "ods", "ots", "xls", "xlsx", "csv", "tsv" -> DocumentFamily.CALC
-            "odp", "otp", "ppt", "pptx" -> DocumentFamily.IMPRESS
-            "odg", "otg", "svg", "pdf", "vsdx" -> DocumentFamily.DRAW
-            "odf", "mml" -> DocumentFamily.MATH
-            "odb" -> DocumentFamily.BASE
-            else -> null
-        }
+    /** The application that opens files ending in [extension]; `null` when none does (#56). */
+    fun familyForExtension(extension: String): DocumentFamily? = OfficeFormats.familyForExtension(extension)
 }

@@ -16,11 +16,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.SecureRandom
+import java.security.PrivateKey
 import java.security.cert.TrustAnchor
+import java.security.cert.X509Certificate
 import java.time.Instant
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,8 +30,10 @@ import javax.net.ssl.X509TrustManager
 /**
  * Inspects and updates OpenDocument security layers:
  * 1. ODF `META-INF/documentsignatures.xml` X.509 XMLDSig / XAdES verification (with Inclusive/Exclusive C14N,
- *    same-document `#id` references, XAdES certificate binding, and package coverage) & local signing
- * 2. Streaming full-package password-based AES-256-GCM ODF encryption (`META-INF/manifest.xml` metadata)
+ *    same-document `#id` references, XAdES certificate binding, KeyUsage/EKU validation, and package coverage)
+ *    & real PKCS#12 / Android KeyChain X.509 signing + honest local integrity digest recording.
+ * 2. Streaming OASIS ODF 1.2 standard encryption (AES-256-CBC + PBKDF2 + sha256-1k) with legacy
+ *    `.enc` (AES-256-GCM) backward-compatible decryption.
  */
 @Singleton
 class DocumentSecurityInspector private constructor(
@@ -50,12 +52,16 @@ class DocumentSecurityInspector private constructor(
         trustAnchors: Set<TrustAnchor>,
     ) : this(ioDispatcher, { trustAnchors })
 
-    /** Derives a fresh salted AES-256 [SealingKeyMaterial] off the main thread. */
+    /** Derives a fresh salted OASIS ODF 1.2 AES-256 [SealingKeyMaterial] off the main thread. */
     internal suspend fun deriveSealingKeyMaterial(password: String): SealingKeyMaterial = withContext(ioDispatcher) {
         OdfArchiveSealer.deriveKeyMaterial(password)
     }
 
-    suspend fun inspectSecurity(workingFilePath: String): DocumentSecurityState = withContext(ioDispatcher) {
+    suspend fun inspectSecurity(
+        workingFilePath: String,
+        overrideEncrypted: Boolean? = null,
+        overrideHasUnencryptedEntries: Boolean? = null,
+    ): DocumentSecurityState = withContext(ioDispatcher) {
         val file = File(workingFilePath)
         if (!file.exists()) return@withContext DocumentSecurityState()
 
@@ -72,14 +78,20 @@ class DocumentSecurityInspector private constructor(
         val manifestXml = metaEntries[OdfPackage.MANIFEST_ENTRY]?.toString(Charsets.UTF_8).orEmpty()
         val signaturesBytes = metaEntries[OdfSignatureVerifier.SIGNATURES_ENTRY]
 
-        val isEncrypted = manifestXml.contains("encryption-data", ignoreCase = true) ||
-            OdfArchiveSealer.ENCRYPTED_CONTENT_ENTRY in entryNames
+        val isEncrypted = overrideEncrypted ?: (
+            manifestXml.contains("encryption-data", ignoreCase = true) ||
+                OdfArchiveSealer.ENCRYPTED_CONTENT_ENTRY in entryNames
+            )
         val hasModifyPw = manifestXml.contains("modify-password", ignoreCase = true)
+        val hasUnencrypted = overrideHasUnencryptedEntries ?: (
+            isEncrypted && OdfArchiveSealer.hasUnencryptedPayloadEntries(file)
+            )
 
         if (signaturesBytes == null || signaturesBytes.all { it <= ' '.code }) {
             return@withContext DocumentSecurityState(
                 isPasswordEncrypted = isEncrypted,
                 hasModifyPassword = hasModifyPw,
+                hasUnencryptedEntries = hasUnencrypted,
                 signatureState = SignatureState.NONE,
                 signatures = emptyList(),
             )
@@ -91,39 +103,40 @@ class DocumentSecurityInspector private constructor(
         DocumentSecurityState(
             isPasswordEncrypted = isEncrypted,
             hasModifyPassword = hasModifyPw,
+            hasUnencryptedEntries = hasUnencrypted,
             signatureState = verdict.state,
             signatures = verdict.signers,
         )
     }
 
     /**
-     * Embeds an ODF `META-INF/documentsignatures.xml` local self-issued integrity record computing
-     * real SHA-256 digests over all document payload entries and a certificate fingerprint.
+     * Records a local hash-only integrity record (`META-INF/documentsignatures.xml`) computing real
+     * SHA-256 digests over document payload entries WITHOUT fabricating a CA issuer or serial.
      *
-     * Because this local summary is not backed by a CA-verified X.509 certificate chain,
-     * [inspectSecurity] classifies it as [SignatureState.UNTRUSTED_CERT] (tamper-evident, not CA-trusted).
+     * Because there is no cryptographic private key or CA certificate chain, [inspectSecurity]
+     * always classifies this as [SignatureState.UNTRUSTED_CERT] (`isLocalIntegrityRecord = true`).
+     * For real cryptographic signatures, use [signDocumentWithPkcs12] or [signDocumentWithKey].
      */
     suspend fun signDocumentArchive(
         workingFilePath: String,
         signerCommonName: String,
-        issuerName: String = "CN=LibreProject Android Local CA",
+        includeManifest: Boolean = true,
     ): Result<DocumentSecurityState> = withContext(ioDispatcher) {
         suspendRunCatching {
             val file = File(workingFilePath)
             require(file.exists()) { "Document working copy not found" }
             val ext = file.extension.lowercase()
             require(ext in OdfFormats.OPEN_DOCUMENT_EXTENSIONS) {
-                "Local X.509 archive signing requires an OpenDocument format (.$ext is not supported)"
+                "OpenDocument integrity signing requires an OpenDocument format (.$ext is not supported)"
             }
-            val cleanSigner = signerCommonName.trim().ifEmpty { "LibreProject Signer" }
+            val cleanSigner = signerCommonName.trim().ifEmpty { "작성자" }
             val digests = ZipFile(file).use { zip ->
                 val entries = BoundedZipReader.listEntries(zip)
                 val targets = entries.filter { OdfSignatureVerifier.isRequiredSignedEntry(it.name) } +
-                    entries.filter { it.name == OdfPackage.MANIFEST_ENTRY }
+                    if (includeManifest) entries.filter { it.name == OdfPackage.MANIFEST_ENTRY } else emptyList()
                 targets.map { it.name to OdfSignatureVerifier.sha256Of(zip, it) }
             }
             require(digests.isNotEmpty()) { "Nothing to sign in ${file.name}" }
-            val primaryDigestB64 = (digests.firstOrNull { it.first == OdfPackage.CONTENT_ENTRY } ?: digests.first()).second
             val referencesXml = digests.joinToString("") { (name, digestB64) ->
                 """      <ds:Reference URI="${XmlText.escapeAttr(OdfSignatureVerifier.encodeUriPath(name))}">
         <ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
@@ -132,32 +145,29 @@ class DocumentSecurityInspector private constructor(
 """
             }
 
-            val now = Instant.now()
-            val until = now.plus(365L, ChronoUnit.DAYS)
-            val iso = DateTimeFormatter.ISO_INSTANT
-            val serialHex = ByteArray(8).also { SecureRandom().nextBytes(it) }
-                .joinToString("") { "%02X".format(it) }
-            val fingerprint = MessageDigest.getInstance("SHA-256")
-                .digest("CN=$cleanSigner|$serialHex|$primaryDigestB64".toByteArray(Charsets.UTF_8))
-                .joinToString(":") { "%02X".format(it) }
+            val nowIso = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
+            val combinedHash = MessageDigest.getInstance("SHA-256").apply {
+                for ((name, digestB64) in digests) {
+                    update(name.toByteArray(Charsets.UTF_8))
+                    update(':'.code.toByte())
+                    update(digestB64.toByteArray(Charsets.UTF_8))
+                    update('\n'.code.toByte())
+                }
+            }.digest().joinToString(":") { "%02X".format(it) }
 
             val signatureXml = buildString {
                 append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
                 append("""<document-signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:digitalsignature:1.0"""").append('\n')
                 append("""    xmlns:ds="http://www.w3.org/2000/09/xmldsig#"""").append('\n')
                 append("""    xmlns:libre="urn:libreproject:xmlsecurity:1.0">""").append('\n')
-                append("""  <ds:Signature Id="ID_$serialHex">""").append('\n')
+                append("""  <ds:Signature Id="ID_INTEGRITY_RECORD">""").append('\n')
                 append("""    <ds:SignedInfo>""").append('\n')
                 append(referencesXml)
                 append("""    </ds:SignedInfo>""").append('\n')
                 append("""    <ds:KeyInfo>""").append('\n')
                 append(
-                    """      <libre:X509Summary subject="CN=${XmlText.escapeAttr(cleanSigner)}" issuer="${XmlText.escapeAttr(issuerName)}"""",
+                    """      <libre:X509Summary libre:kind="integrity-record" subject="CN=${XmlText.escapeAttr(cleanSigner)}" issuer="" serial="" validFrom="$nowIso" validUntil="" sha256="$combinedHash"/>""",
                 ).append('\n')
-                append(
-                    """          serial="$serialHex" validFrom="${iso.format(now)}" validUntil="${iso.format(until)}"""",
-                ).append('\n')
-                append("""          sha256="$fingerprint"/>""").append('\n')
                 append("""    </ds:KeyInfo>""").append('\n')
                 append("""  </ds:Signature>""").append('\n')
                 append("""</document-signatures>""")
@@ -166,6 +176,53 @@ class DocumentSecurityInspector private constructor(
             writeSignature(file, signatureXml.toByteArray(Charsets.UTF_8))
             inspectSecurity(workingFilePath)
         }
+    }
+
+    /**
+     * Signs an OpenDocument archive with a real X.509 private key & certificate chain loaded from a
+     * PKCS#12 (`.p12`/`.pfx`) keystore, producing standard OASIS ODF 1.2 / XAdES-BES XMLDSig.
+     */
+    suspend fun signDocumentWithPkcs12(
+        workingFilePath: String,
+        p12Bytes: ByteArray,
+        p12Password: String,
+        includeManifest: Boolean = true,
+    ): Result<DocumentSecurityState> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            val credentials = OdfXmlDsigSigner.loadPkcs12(p12Bytes, p12Password)
+            signWithCredentials(workingFilePath, credentials, includeManifest)
+        }
+    }
+
+    /**
+     * Signs an OpenDocument archive with an X.509 [privateKey] and [certificateChain] (e.g. obtained
+     * from Android `KeyChain`), producing standard OASIS ODF 1.2 / XAdES-BES XMLDSig.
+     */
+    suspend fun signDocumentWithKey(
+        workingFilePath: String,
+        privateKey: PrivateKey,
+        certificateChain: List<X509Certificate>,
+        includeManifest: Boolean = true,
+    ): Result<DocumentSecurityState> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            signWithCredentials(workingFilePath, SigningCredentials(privateKey, certificateChain), includeManifest)
+        }
+    }
+
+    private suspend fun signWithCredentials(
+        workingFilePath: String,
+        credentials: SigningCredentials,
+        includeManifest: Boolean,
+    ): DocumentSecurityState {
+        val file = File(workingFilePath)
+        require(file.exists()) { "Document working copy not found" }
+        val ext = file.extension.lowercase()
+        require(ext in OdfFormats.OPEN_DOCUMENT_EXTENSIONS) {
+            "X.509 archive signing requires an OpenDocument format (.$ext is not supported)"
+        }
+        val signatureXml = OdfXmlDsigSigner.buildSignatureXml(file, credentials, includeManifest)
+        writeSignature(file, signatureXml)
+        return inspectSecurity(workingFilePath)
     }
 
     /** Replaces the package's signature entry (or adds one), streaming every other entry across as it is. */
@@ -195,9 +252,8 @@ class DocumentSecurityInspector private constructor(
     }
 
     /**
-     * Encrypts ALL non-metadata payload entries (`content.xml`, `styles.xml`, `meta.xml`,
-     * `settings.xml`, `Thumbnails/`, `Pictures/`, `Basic/`, etc.) with PBKDF2-HMAC-SHA256
-     * ([OdfArchiveSealer.PBKDF2_ITERATIONS]) and unique per-entry AES-256-GCM random IVs + entry-path AAD.
+     * Encrypts ALL non-metadata payload entries using standard OASIS ODF 1.2 encryption
+     * (raw-DEFLATE + AES-256-CBC + `sha256-1k` + PBKDF2-HMAC-SHA1(SHA-256(password))).
      */
     suspend fun savePasswordProtectedArchive(
         sourceFile: File,
@@ -211,10 +267,7 @@ class DocumentSecurityInspector private constructor(
         }
     }
 
-    /**
-     * Streaming full-package seal using pre-derived [keyMaterial] and unique per-entry random 12-byte
-     * GCM IVs, avoiding repeated PBKDF2 derivation on autosaves.
-     */
+    /** Streaming standard ODF 1.2 seal using pre-derived [keyMaterial] and unique per-entry random IVs. */
     internal suspend fun savePasswordProtectedArchive(
         sourceFile: File,
         targetFile: File,
@@ -223,35 +276,52 @@ class DocumentSecurityInspector private constructor(
         suspendRunCatching { OdfArchiveSealer.seal(sourceFile, targetFile, keyMaterial) }
     }
 
-    /**
-     * Whether [file] is a package sealed by [savePasswordProtectedArchive] (encrypted stream, no plain content).
-     * Inspects central-directory entry names only without decompressing archive bytes.
-     */
+    /** Whether [file] is an encrypted ODF package handled by [OdfArchiveSealer]. */
     suspend fun isPasswordSealedArchive(file: File): Boolean = withContext(ioDispatcher) {
         OdfArchiveSealer.isSealed(file)
     }
 
-    /**
-     * Decrypts a package sealed by [savePasswordProtectedArchive] in place, giving back the plain
-     * ODF package. Supports both full-package v2 archives and legacy v1 (`content.xml.enc`-only) archives.
-     * Fails with [IncorrectArchivePasswordException] when [password] does not match;
-     * the file is left untouched on any failure.
-     */
+    /** Whether [file] contains any ODF encryption metadata (standard or legacy). */
+    suspend fun isEncryptedArchive(file: File): Boolean = withContext(ioDispatcher) {
+        OdfArchiveSealer.isEncryptedArchive(file)
+    }
+
+    /** Decrypts a sealed ODF archive in place, supporting both standard ODF 1.2 and legacy `.enc`. */
     suspend fun restorePasswordProtectedArchive(
         file: File,
         password: String,
     ): Result<Unit> = restoreAndDeriveKeyMaterial(file, password).map { }
 
     /**
-     * Streaming in-place decryption returning reusable [SealingKeyMaterial] so subsequent saves
-     * during the session skip redundant 600,000-iteration PBKDF2 key derivations. Legacy archives
-     * are automatically upgraded for future saves.
+     * Streaming in-place decryption returning reusable standard ODF 1.2 [SealingKeyMaterial].
+     * Legacy `.enc` archives are automatically upgraded to standard ODF 1.2 key material.
      */
     internal suspend fun restoreAndDeriveKeyMaterial(
         file: File,
         password: String,
     ): Result<SealingKeyMaterial> = withContext(ioDispatcher) {
-        suspendRunCatching { OdfArchiveSealer.unseal(file, password) }
+        suspendRunCatching { OdfArchiveSealer.unseal(file, file, password) }
+    }
+
+    /**
+     * Streaming decryption of [sourceFile] into a separate [targetFile] so [sourceFile] remains
+     * encrypted on disk even if the process is terminated mid-open (#18).
+     */
+    internal suspend fun unsealToFile(
+        sourceFile: File,
+        targetFile: File,
+        password: String,
+    ): Result<SealingKeyMaterial> = withContext(ioDispatcher) {
+        suspendRunCatching { OdfArchiveSealer.unseal(sourceFile, targetFile, password) }
+    }
+
+    /** Streaming decryption using cached session [keyMaterial] (for plaintext signature verification). */
+    internal suspend fun unsealWithKeyMaterial(
+        sourceFile: File,
+        targetFile: File,
+        keyMaterial: SealingKeyMaterial,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        suspendRunCatching { OdfArchiveSealer.unsealWithKeyMaterial(sourceFile, targetFile, keyMaterial) }
     }
 
     /** Verifies password and decrypts `content.xml` from an encrypted ODF archive. */

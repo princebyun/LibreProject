@@ -290,10 +290,105 @@ class WebDavDocumentsTest {
         assertTrue(links.list().isEmpty())
     }
 
+    @Test
+    fun syncAccount_excludesDocumentLinkedToAnotherAccount_andPendingUploadHashPreventsConflict() = runTest {
+        val accountB = WebDavAccount("accB", "Personal", "https://personal.example.com/dav", "bob", "/Docs")
+        server.put(url, "v1")
+        val linkedToA = open()
+        recentDao.upsert(recent(linkedToA, openedAt = 10L))
+
+        val queue = RecordingQueue()
+        val recents = RecentDocumentsStore(recentDao, journalDao, connector, StandardTestDispatcher(testScheduler), queue)
+        val scheduler = WebDavSyncScheduler(recents, documents(), queue, StandardTestDispatcher(testScheduler))
+
+        // Account B must NOT upload a recent document that already belongs to Account A (#16).
+        assertEquals(WebDavSyncPreview(linkedCount = 0, unlinkedRecentName = null), scheduler.previewSyncAccount(accountB))
+        assertEquals(WebDavSyncRequest.NothingToSync, scheduler.syncAccount(accountB))
+        assertTrue(queue.requests.isEmpty())
+
+        // Dropped PUT response (#24): server received v2, client got network error, user edits to v3 -> uploads in place without conflict.
+        linkedToA.writeText("v2")
+        server.afterUploadFailure = java.io.IOException("Connection reset after write")
+        assertTrue(documents().sync("acc", "alice", url, linkedToA).isFailure)
+        assertEquals("v2", server.content(url))
+        server.afterUploadFailure = null
+
+        linkedToA.writeText("v3")
+        assertEquals(WebDavSyncResult.UPLOADED, sync(linkedToA))
+        assertEquals("v3", server.content(url))
+        assertEquals(listOf(url), server.urls)
+
+        // Deleting a linked local document cancels its queued WebDAV upload (#49).
+        recents.deleteAppDocument(uriOf(linkedToA)).getOrThrow()
+        assertEquals(listOf("acc" to url), queue.cancelled)
+    }
+
+    @Test
+    fun aSaveDuringTheUpload_isSentByTheSameSync() = runTest {
+        server.put(url, "v1")
+        val document = open()
+        document.writeText("v2")
+        var saves = 0
+        server.afterUpload = { if (saves++ == 0) document.writeText("v3 saved meanwhile") }
+
+        assertEquals(WebDavSyncResult.UPLOADED, documents().syncUntilSettled("acc", "alice", url, document).getOrThrow())
+        assertEquals("v3 saved meanwhile", server.content(url))
+        assertEquals(listOf(url), server.urls)
+    }
+
+    @Test
+    fun everyUploadWithoutAnAnswer_isRecognizedAsOwn() = runTest {
+        server.put(url, "v1")
+        val document = open()
+        // The first upload arrives and its answer does not; the second does not even arrive.
+        document.writeText("v2")
+        server.afterUploadFailure = java.io.IOException("reset")
+        assertTrue(documents().sync("acc", "alice", url, document).isFailure)
+        server.afterUploadFailure = null
+        document.writeText("v3")
+        server.beforeUpload = { throw java.io.IOException("no route") }
+        assertTrue(documents().sync("acc", "alice", url, document).isFailure)
+        assertEquals("v2", server.content(url))
+        server.beforeUpload = {}
+
+        document.writeText("v4")
+        assertEquals(WebDavSyncResult.UPLOADED, sync(document))
+        assertEquals("v4", server.content(url))
+        assertEquals(listOf(url), server.urls)
+    }
+
+    @Test
+    fun aConflictCopyWithoutAnAnswer_isWrittenAgainInsteadOfTwice() = runTest {
+        server.put(url, "v1")
+        val document = open()
+        document.writeText("mine")
+        server.put(url, "theirs")
+        server.afterUploadFailure = java.io.IOException("reset")
+        repeat(2) { assertTrue(documents().sync("acc", "alice", url, document).isFailure) }
+        server.afterUploadFailure = null
+        assertEquals(1, WebDavLinkFiles(connector).list().size)
+
+        assertEquals(WebDavSyncResult.CONFLICT_COPY, sync(document))
+        assertEquals("theirs", server.content(url))
+        assertEquals(2, server.urls.size)
+        assertEquals(1, WebDavLinkFiles(connector).list().size)
+    }
+
+    @Test
+    fun keystoreTransientIllegalBlockSize_isRetriedInsteadOfErasingCredential() {
+        assertFalse(KeystoreErrorPolicy.isPermanentCiphertextFailure(javax.crypto.IllegalBlockSizeException("TEE busy")))
+        assertFalse(isPermanentWebDavFailure(WebDavSecretTransientException(RuntimeException("TEE busy")), runAttemptCount = 0))
+        assertTrue(isPermanentWebDavFailure(WebDavSecretUnreadableException(RuntimeException("corrupt")), runAttemptCount = 0))
+    }
+
     private class RecordingQueue : WebDavUploadQueue {
         val requests = mutableListOf<Triple<String, String, Boolean>>()
+        val cancelled = mutableListOf<Pair<String, String>>()
         override fun enqueue(account: WebDavAccount, localFilePath: String, remoteUrl: String, restart: Boolean) {
             requests += Triple(localFilePath, remoteUrl, restart)
+        }
+        override fun cancel(accountId: String, remoteUrl: String) {
+            cancelled += accountId to remoteUrl
         }
         override fun observeStatus() = flowOf(emptyMap<String, WebDavUploadStatus>())
     }

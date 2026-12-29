@@ -39,6 +39,7 @@ internal class LibreInputHostView(
     @Volatile private var viewportController: ViewportController,
     private val inputController: LokInputController,
     private val onDroppedText: (String, Twip, Twip) -> Unit,
+    private val onDroppedTextUri: (String, Twip, Twip, () -> Unit) -> Unit = { _, _, _, release -> release() },
     private val onDroppedImageUri: (String, Twip, Twip, () -> Unit) -> Unit,
     private val onWindowVisible: () -> Unit,
     private val onWindowHidden: () -> Unit,
@@ -95,10 +96,16 @@ internal class LibreInputHostView(
                         if (itemUri != null && (hasImageMime || isLikelyImageUri(itemUri.toString()))) {
                             onDroppedImageUri(itemUri.toString(), tx, ty, grant.acquire())
                             handled = true
+                        } else if (itemUri != null && itemUri.scheme?.lowercase() in setOf("content", "file")) {
+                            // Never call item.coerceToText(context) on a content:// URI on the main thread (#26):
+                            // hold the drag permission grant and stream-read with a 256 KiB cap on IO.
+                            onDroppedTextUri(itemUri.toString(), tx, ty, grant.acquire())
+                            handled = true
                         } else {
-                            val text = item.coerceToText(context)?.toString().orEmpty()
+                            // A link from a browser is a URI too, but text to insert and no file to read.
+                            val text = (item.text ?: item.coerceToText(context))?.toString().orEmpty()
                             if (text.isNotBlank()) {
-                                onDroppedText(text, tx, ty)
+                                onDroppedText(text.take(MAX_INLINE_DROPPED_TEXT_CHARS), tx, ty)
                                 handled = true
                             }
                         }
@@ -342,5 +349,9 @@ internal class LibreInputHostView(
         lastReportedAnchorKey = null
         dismissMagnifier()
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        const val MAX_INLINE_DROPPED_TEXT_CHARS = 256 * 1024
     }
 }

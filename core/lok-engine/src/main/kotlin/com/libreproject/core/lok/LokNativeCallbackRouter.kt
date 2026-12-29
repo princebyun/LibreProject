@@ -25,6 +25,7 @@ internal class LokNativeCallbackRouter(
     private val emit: (LokCallbackEvent) -> Unit,
     private val nextInvalidation: () -> Long,
 ) {
+    private val lastStatusPercent = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /** [record] is `null` for a callback that arrives after (or before) its session is known. */
     fun route(
@@ -79,17 +80,44 @@ internal class LokNativeCallbackRouter(
                     emit(record.sizeOrPartsEvent(sessionId, viewId))
                 }
             }
-            LokCallbackType.UNO_COMMAND_RESULT -> {
-                parseUnoCommandResult(sessionId, viewId, payload)?.let(emit)
-            }
-            LokCallbackType.DOCUMENT_PASSWORD, LokCallbackType.DOCUMENT_PASSWORD_TO_MODIFY -> {
+            LokCallbackType.STATUS_INDICATOR_START -> {
+                lastStatusPercent[sessionId.value] = 0
                 emit(
-                    LokCallbackEvent.PasswordRequired(
+                    LokCallbackEvent.StatusIndicatorChanged(
                         sessionId = sessionId,
                         viewId = viewId,
-                        isToModify = callbackType == LokCallbackType.DOCUMENT_PASSWORD_TO_MODIFY,
+                        percent = 0,
+                        label = payload.trim().ifEmpty { null },
                     ),
                 )
+            }
+            LokCallbackType.STATUS_INDICATOR_SET_VALUE -> {
+                val percent = payload.trim().toIntOrNull()?.coerceIn(0, 100) ?: return
+                val prev = lastStatusPercent[sessionId.value] ?: -100
+                // Throttle UI progress updates to >=5% jumps (or boundary 0/100) to avoid chatter (G4).
+                if (percent == 0 || percent == 100 || kotlin.math.abs(percent - prev) >= 5) {
+                    lastStatusPercent[sessionId.value] = percent
+                    emit(
+                        LokCallbackEvent.StatusIndicatorChanged(
+                            sessionId = sessionId,
+                            viewId = viewId,
+                            percent = percent,
+                        ),
+                    )
+                }
+            }
+            LokCallbackType.STATUS_INDICATOR_FINISH -> {
+                lastStatusPercent.remove(sessionId.value)
+                emit(
+                    LokCallbackEvent.StatusIndicatorChanged(
+                        sessionId = sessionId,
+                        viewId = viewId,
+                        percent = null,
+                    ),
+                )
+            }
+            LokCallbackType.UNO_COMMAND_RESULT -> {
+                parseUnoCommandResult(sessionId, viewId, payload)?.let(emit)
             }
             LokCallbackType.CONTEXT_CHANGED -> {
                 emit(LokCallbackEvent.ContextChanged(sessionId, viewId, mapContextName(payload)))
@@ -112,8 +140,7 @@ internal class LokNativeCallbackRouter(
                 emit(LokCallbackEvent.CommentsUpdated(sessionId, viewId, updated))
             }
             LokCallbackType.INVALIDATE_HEADER -> {
-                val axis = payload.trim().ifEmpty { "all" }
-                emit(LokCallbackEvent.CalcHeadersInvalidated(sessionId, viewId, axis))
+                // Handled directly in DefaultLokEngineGateway.scheduleGeometryRefresh (#58).
             }
             LokCallbackType.JSDIALOG -> {
                 JsDialogJsonDecoder.parse(payload).onSuccess { dialogPayload ->

@@ -2,6 +2,9 @@ package com.libreproject.feature.suite.impress
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -25,6 +28,9 @@ internal class ExternalSlideOutput(
 ) {
     private var presentation: ExternalSlidePresentation? = null
 
+    /** The display whose window the presenter closed; it stays closed until the display is plugged in again. */
+    private var closedByUserDisplayId: Int? = null
+
     /** Pixel size of the external stage; zero while nothing is shown there. */
     var stageSize by mutableStateOf(IntSize.Zero)
         private set
@@ -34,9 +40,14 @@ internal class ExternalSlideOutput(
     }
 
     fun sync(context: Context, displayManager: DisplayManager?) {
-        val display = displayManager
-            ?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            ?.firstOrNull()
+        val displays = displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).orEmpty()
+        if (displays.none { it.displayId == closedByUserDisplayId }) closedByUserDisplayId = null
+        val audienceId = audienceDisplayId(
+            displayIds = displays.map { it.displayId },
+            ownDisplayId = context.ownDisplayId(),
+            closedByUserDisplayId = closedByUserDisplayId,
+        )
+        val display = displays.firstOrNull { it.displayId == audienceId }
         val active = presentation
         if (display == null) {
             close()
@@ -51,6 +62,7 @@ internal class ExternalSlideOutput(
                         if (presentation === created) {
                             presentation = null
                             stageSize = IntSize.Zero
+                            if (created.isClosedByUser) closedByUserDisplayId = display.displayId
                             sync(context, displayManager)
                         }
                     }
@@ -68,7 +80,26 @@ internal class ExternalSlideOutput(
         stageSize = IntSize.Zero
         closing?.dismiss()
     }
+
+    companion object {
+        /**
+         * The first presentation display that is not the one the app itself is on: with DeX the presenter
+         * console may be on the monitor, and the audience's window would cover it.
+         */
+        fun audienceDisplayId(displayIds: List<Int>, ownDisplayId: Int?, closedByUserDisplayId: Int?): Int? =
+            displayIds.firstOrNull { it != ownDisplayId && it != closedByUserDisplayId }
+    }
 }
+
+private fun Context.ownDisplayId(): Int? = runCatching {
+    val own: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display
+    } else {
+        @Suppress("DEPRECATION")
+        getSystemService(WindowManager::class.java)?.defaultDisplay
+    }
+    own?.displayId
+}.getOrNull()
 
 @Composable
 internal fun rememberExternalSlideOutput(

@@ -246,10 +246,10 @@ class DocumentSecurityHardeningTest {
     }
 
     @Test
-    fun savePasswordProtectedArchive_encryptsAllPayloadEntriesWithStrongPbkdf2AndAad() = runTest(testDispatcher) {
+    fun savePasswordProtectedArchive_encryptsAllPayloadEntriesWithStandardOdf12Encryption() = runTest(testDispatcher) {
         val inspector = DocumentSecurityInspector(testDispatcher)
         val originalEntries = listOf(
-            OdfPackage.Entry("content.xml", "<office:document-content>Top Secret</office:document-content>".toByteArray()),
+            OdfPackage.Entry("content.xml", "<office:document-content>Top Secret 한글</office:document-content>".toByteArray()),
             OdfPackage.Entry("styles.xml", "<office:document-styles>Private Style</office:document-styles>".toByteArray()),
             OdfPackage.Entry("meta.xml", "<office:document-meta>Author Secret</office:document-meta>".toByteArray()),
             OdfPackage.Entry("Thumbnails/thumbnail.png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4), ZipEntry.STORED),
@@ -265,47 +265,102 @@ class DocumentSecurityHardeningTest {
         inspector.savePasswordProtectedArchive(plainOdt, sealedOdt, "Strong#Pass2026").getOrThrow()
 
         assertTrue(inspector.isPasswordSealedArchive(sealedOdt))
+        assertFalse(OdfArchiveSealer.hasUnencryptedPayloadEntries(sealedOdt))
         val sealedEntries = OdfPackage.readEntries(sealedOdt).associateBy { it.name }
 
-        // ZERO plaintext payload entries remain in the sealed archive
+        // Standard OASIS ODF 1.2 keeps real entry names stored as ciphertext (never plaintext, no .enc suffix).
         for (orig in originalEntries) {
-            assertFalse("Plaintext entry ${orig.name} leaked in sealed archive!", orig.name in sealedEntries)
-            assertTrue("Expected encrypted entry ${orig.name}.enc", "${orig.name}.enc" in sealedEntries)
+            val encEntry = sealedEntries[orig.name]!!
+            assertFalse("Plaintext leaked for ${orig.name}", orig.bytes.contentEquals(encEntry.bytes))
+            assertEquals("Encrypted ODF entries must be STORED", ZipEntry.STORED, encEntry.method)
+            assertFalse("Legacy .enc suffix must not be emitted", "${orig.name}.enc" in sealedEntries)
         }
         assertTrue("mimetype" in sealedEntries)
         assertTrue(OdfPackage.MANIFEST_ENTRY in sealedEntries)
 
-        // Verify PBKDF2 iteration count = 600,000 and unique per-entry IVs
+        // Verify OASIS ODF 1.2 standard encryption metadata and unique per-entry 16-byte IVs.
         val sealedManifest = sealedEntries.getValue(OdfPackage.MANIFEST_ENTRY).bytes.decodeToString()
-        assertTrue(sealedManifest.contains("""manifest:iteration-count="${OdfArchiveSealer.PBKDF2_ITERATIONS}""""))
+        assertTrue(sealedManifest.contains(OdfArchiveSealer.ODF_ALG_AES256_CBC))
+        assertTrue(sealedManifest.contains(OdfArchiveSealer.ODF_CHECKSUM_SHA256_1K))
+        assertTrue(sealedManifest.contains(OdfArchiveSealer.ODF_START_KEY_SHA256))
+        assertTrue(sealedManifest.contains("""manifest:iteration-count="${OdfArchiveSealer.STANDARD_PBKDF2_ITERATIONS}""""))
         val ivs = Regex("""initialisation-vector="([^"]+)"""").findAll(sealedManifest).map { it.groupValues[1] }.toList()
         assertEquals(originalEntries.size, ivs.size)
-        assertEquals("Every encrypted entry must have a unique GCM IV", originalEntries.size, ivs.toSet().size)
+        assertEquals("Every encrypted entry must have a unique 16-byte CBC IV", originalEntries.size, ivs.toSet().size)
 
-        // Swapping ciphertext between two entries must fail GCM AAD authentication
+        // Swapping ciphertext between two entries must fail sha256-1k checksum / inflate verification.
         val swappedOdt = tempFolder.newFile("swapped.odt")
         val swappedEntries = OdfPackage.readEntries(sealedOdt).map { entry ->
             when (entry.name) {
-                "content.xml.enc" -> OdfPackage.Entry("content.xml.enc", sealedEntries.getValue("styles.xml.enc").bytes, ZipEntry.STORED)
-                "styles.xml.enc" -> OdfPackage.Entry("styles.xml.enc", sealedEntries.getValue("content.xml.enc").bytes, ZipEntry.STORED)
+                "content.xml" -> OdfPackage.Entry("content.xml", sealedEntries.getValue("styles.xml").bytes, ZipEntry.STORED)
+                "styles.xml" -> OdfPackage.Entry("styles.xml", sealedEntries.getValue("content.xml").bytes, ZipEntry.STORED)
                 else -> entry
             }
         }
         OdfPackage.writeEntries(swappedOdt, swappedEntries)
         assertTrue(
-            "Swapping encrypted entries must be rejected by GCM AAD",
+            "Swapping encrypted entries must be rejected by ODF checksum",
             inspector.restorePasswordProtectedArchive(swappedOdt, "Strong#Pass2026").exceptionOrNull() is IncorrectArchivePasswordException,
         )
 
-        // Restoring gives back EVERY entry, compression method, and exact original manifest
+        // Restoring gives back EVERY entry's exact plaintext bytes and restores clean manifest.
         inspector.restorePasswordProtectedArchive(sealedOdt, "Strong#Pass2026").getOrThrow()
         val restored = OdfPackage.readEntries(sealedOdt).associateBy { it.name }
         for (orig in originalEntries) {
             val got = restored[orig.name]!!
             assertTrue("Content mismatch for ${orig.name}", orig.bytes.contentEquals(got.bytes))
-            assertEquals("Compression method mismatch for ${orig.name}", orig.method, got.method)
         }
         assertEquals(originalManifest, restored.getValue(OdfPackage.MANIFEST_ENTRY).bytes.decodeToString())
+    }
+
+    @Test
+    fun realPkcs12Signing_encryptSignReopenAndStrictVerification_workEndToEnd() = runTest(testDispatcher) {
+        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
+        val caPair = kpg.generateKeyPair()
+        val leafPair = kpg.generateKeyPair()
+        val caCert = TestCertificates.generate("Bundle3 Root CA", "Bundle3 Root CA", caPair.public, caPair.private, isCa = true)
+        val leafCert = TestCertificates.generate("Bundle3 Signer", "Bundle3 Root CA", leafPair.public, caPair.private, isCa = false)
+
+        // Build real PKCS#12 keystore bytes in memory.
+        val ks = java.security.KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setKeyEntry("signer", leafPair.private, "p12pass".toCharArray(), arrayOf(leafCert, caCert))
+        }
+        val p12Bytes = java.io.ByteArrayOutputStream().also { ks.store(it, "p12pass".toCharArray()) }.toByteArray()
+
+        val odt = writeOdt(
+            "signed_p12.odt",
+            listOf(OdfPackage.Entry("content.xml", "<office:document-content>Contract</office:document-content>".toByteArray())),
+        )
+        val inspector = DocumentSecurityInspector(testDispatcher, trustAnchors = setOf(TrustAnchor(caCert, null)))
+        val signedState = inspector.signDocumentWithPkcs12(odt.absolutePath, p12Bytes, "p12pass", includeManifest = false).getOrThrow()
+        assertEquals(SignatureState.VALID, signedState.signatureState)
+        assertTrue(signedState.signatures.single().isTrusted)
+        assertFalse(signedState.signatures.single().isLocalIntegrityRecord)
+
+        // Encrypt the signed archive, then decrypt into a temp copy and verify signature STILL holds (#22).
+        val sealed = tempFolder.newFile("signed_and_sealed.odt")
+        inspector.savePasswordProtectedArchive(odt, sealed, "DocPass#22").getOrThrow()
+        val unsealedCopy = tempFolder.newFile("signed_and_unsealed.odt")
+        inspector.unsealToFile(sealed, unsealedCopy, "DocPass#22").getOrThrow()
+        val afterReopen = inspector.inspectSecurity(unsealedCopy.absolutePath, overrideEncrypted = true)
+        assertEquals(SignatureState.VALID, afterReopen.signatureState)
+        assertTrue(afterReopen.isPasswordEncrypted)
+
+        // Local integrity record (#21) never fabricates an issuer or serial.
+        val localDoc = writeOdt("local_record.odt", listOf(OdfPackage.Entry("content.xml", "<c/>".toByteArray())))
+        val localState = inspector.signDocumentArchive(localDoc.absolutePath, "홍길동").getOrThrow()
+        assertEquals(SignatureState.UNTRUSTED_CERT, localState.signatureState)
+        val summary = localState.signatures.single()
+        assertTrue(summary.isLocalIntegrityRecord)
+        assertEquals("", summary.issuerDn)
+        assertEquals("", summary.serialHex)
+
+        // Unencrypted payload entry mixed into an encrypted ODF triggers warning (#44).
+        val mixedEntries = OdfPackage.readEntries(sealed) + OdfPackage.Entry("leaked.txt", "plain".toByteArray())
+        val mixedFile = tempFolder.newFile("mixed_encrypted.odt")
+        OdfPackage.writeEntries(mixedFile, mixedEntries)
+        assertTrue(inspector.inspectSecurity(mixedFile.absolutePath).hasUnencryptedEntries)
     }
 
     @Test

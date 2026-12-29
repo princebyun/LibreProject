@@ -36,6 +36,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -43,6 +44,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreSpacing
@@ -90,7 +93,13 @@ internal fun InteractiveSlideStage(
     onStep: (Int) -> Unit,
     onLiveAnnotationChanged: () -> Unit,
     onFinishStroke: (List<PresentationStrokePoint>) -> Unit,
+    /** `false` where the slide fills the screen: no rounded corners or border around it. */
+    isFramed: Boolean = true,
+    /** Taken by a tap instead of changing the slide; swipes still do. */
+    onTap: (() -> Unit)? = null,
 ) {
+    val tapLabel = stringResource(R.string.suite_slideshow_show_controls)
+    val latestOnTap by rememberUpdatedState(onTap)
     val latestIsLaser by rememberUpdatedState(isLaserActive)
     val latestIsInk by rememberUpdatedState(isInkActive)
     val latestOnStep by rememberUpdatedState(onStep)
@@ -98,9 +107,9 @@ internal fun InteractiveSlideStage(
     val latestOnLiveChanged by rememberUpdatedState(onLiveAnnotationChanged)
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = if (isFramed) RoundedCornerShape(12.dp) else RectangleShape,
         color = SlideshowColorTokens.Stage,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = if (isFramed) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         // Largest slide-shaped box that fits: letterboxed rather than cropped or overflowing.
         modifier = Modifier
             .aspectRatio(aspectRatio)
@@ -139,6 +148,14 @@ internal fun InteractiveSlideStage(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .semantics {
+                        if (onTap != null) {
+                            onClick(label = tapLabel) {
+                                onTap()
+                                true
+                            }
+                        }
+                    }
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -153,6 +170,11 @@ internal fun InteractiveSlideStage(
                                         moved = true
                                     }
                                     if (!change.pressed) {
+                                        val tap = latestOnTap
+                                        if (!moved && tap != null) {
+                                            tap()
+                                            break
+                                        }
                                         val step = SlideGestureMath.stageGestureStep(
                                             moved = moved,
                                             totalDx = last.x - down.position.x,
@@ -257,6 +279,8 @@ internal fun InteractiveSlideStage(
 @Composable
 internal fun PresenterConsole(
     nextSlide: DocumentPart?,
+    /** Counts the slides of the show, like the slide buttons: hidden ones have no number. */
+    nextSlideNumber: Int,
     nextImage: ImageBitmap?,
     aspectRatio: Float,
     isStacked: Boolean,
@@ -295,7 +319,7 @@ internal fun PresenterConsole(
                 }
                 val label: @Composable () -> Unit = {
                     Text(
-                        text = nextSlide?.let { "#${it.index + 1} · ${it.name}" }
+                        text = nextSlide?.let { "#$nextSlideNumber · ${it.name}" }
                             ?: stringResource(R.string.suite_slideshow_last_slide),
                         style = MaterialTheme.typography.bodyMedium,
                     )

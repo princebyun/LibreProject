@@ -209,6 +209,17 @@ class ViewportController(
         )
     }
 
+    /** Scrolls vertically to [fraction] in `0f..1f` of the scrollable height (used by fast scrollbar, G14). */
+    fun scrollToVerticalFraction(fraction: Float): ViewportSnapshot {
+        val current = snapshot
+        val docHeightPx = TwipConverter.twipToPx(current.documentSizeTwips.height, current.dpi, current.zoomMilli)
+        val contentHeight = (current.viewportHeightPx - current.contentInsetTopPx).coerceAtLeast(0f)
+        val maxScrollY = (docHeightPx - contentHeight).coerceAtLeast(0f)
+        if (maxScrollY <= 0f) return current
+        val targetY = fraction.coerceIn(0f, 1f) * maxScrollY
+        return updateSnapshot(current.copy(scrollYPx = targetY).clamped())
+    }
+
     fun zoomAt(scaleFactor: Float, focalXPx: Float, focalYPx: Float): ViewportSnapshot {
         if (scaleFactor <= 0f || scaleFactor.isNaN()) return snapshot
         val current = snapshot

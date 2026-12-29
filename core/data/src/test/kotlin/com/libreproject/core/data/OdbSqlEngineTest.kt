@@ -2,6 +2,7 @@ package com.libreproject.core.data
 
 import com.libreproject.core.model.OdbColumnSpec
 import com.libreproject.core.model.OdbSqlQueryResult
+import com.libreproject.core.model.OdbSqlNoticeKind
 import com.libreproject.core.model.OdbTableData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +46,47 @@ class OdbSqlEngineTest {
         assertFalse(result.isError)
         assertEquals(1, result.affectedRows)
         assertEquals(listOf("1", "2", "3", "5"), next.single().rows.map { it.first() })
+    }
+
+    @Test
+    fun `text columns holding numbers compare and sort as numbers, codes stay text`() {
+        val imported = OdbTableData(
+            name = "CSV",
+            columns = listOf(OdbColumnSpec("NAME", "TEXT", isPrimaryKey = true), OdbColumnSpec("QTY", "TEXT"), OdbColumnSpec("CODE", "TEXT")),
+            rows = listOf(listOf("a", "10", "010"), listOf("b", "9", "10"), listOf("c", "", "9")),
+        )
+        fun names(sql: String) = OdbSqlEngine.execute(listOf(imported), sql).second.rows.map { it.first() }
+        assertEquals(listOf("a", "b"), names("SELECT NAME FROM CSV WHERE QTY > 5"))
+        assertEquals(listOf("b"), names("SELECT NAME FROM CSV WHERE CODE = '10'"))
+        assertEquals(listOf("b", "a", "c"), names("SELECT NAME FROM CSV ORDER BY QTY"))
+        assertTrue(OdbSqlEngine.isNumericColumn(imported, 1))
+        assertFalse(OdbSqlEngine.isNumericColumn(imported, 2))
+    }
+
+    @Test
+    fun `UPDATE is refused for a new duplicate key only, and is not slow on a large table`() {
+        val keyed = OdbTableData(
+            name = "T",
+            columns = listOf(OdbColumnSpec("ID", "INTEGER", isPrimaryKey = true), OdbColumnSpec("V", "TEXT")),
+            rows = listOf(listOf("1", "x"), listOf("1.0", "y"), listOf("2", "z")),
+        )
+        assertFalse(OdbSqlEngine.execute(listOf(keyed), "UPDATE T SET V = 'w' WHERE ID = 1").second.isError)
+        assertTrue(OdbSqlEngine.execute(listOf(keyed), "UPDATE T SET ID = 1 WHERE ID = 2").second.isError)
+
+        val large = keyed.copy(rows = List(50_000) { listOf("$it", "v") })
+        val startedAt = System.nanoTime()
+        assertEquals(50_000, OdbSqlEngine.execute(listOf(large), "UPDATE T SET V = 'w' WHERE ID >= 0").second.affectedRows)
+        assertTrue(System.nanoTime() - startedAt < 10_000_000_000L)
+    }
+
+    @Test
+    fun `an empty number matches no comparison with a number`() {
+        val withEmpty = listOf(items.copy(rows = items.rows + listOf(listOf("6", "Unknown", ""))))
+        val (next, result) = OdbSqlEngine.execute(withEmpty, "DELETE FROM ITEMS WHERE QTY < 5")
+        assertFalse(result.isError)
+        assertEquals(listOf("1", "2", "3", "5", "6"), next.single().rows.map { it.first() })
+        val (_, empty) = OdbSqlEngine.execute(withEmpty, "SELECT ID FROM ITEMS WHERE QTY = ''")
+        assertEquals(listOf("6"), empty.rows.map { it.first() })
     }
 
     @Test
@@ -154,7 +196,7 @@ class OdbSqlEngineTest {
     }
 
     @Test
-    fun `ORDER BY on 64 mixed numeric and text rows uses total order without TimSort crash`() {
+    fun `ORDER BY on 64 mixed numeric and text rows in numeric column uses total order without TimSort crash`() {
         // Classic non-transitive cycle under naive numeric/text comparison: "9" < "10" < "5a" < "9".
         // TimSort checks transitivity once row count >= 32 (MIN_MERGE).
         val cycle = listOf("9", "10", "5a", "2", "100", "-3.5", "alpha", "Beta", "", "0")
@@ -163,7 +205,7 @@ class OdbSqlEngineTest {
             name = "MIXED",
             columns = listOf(
                 OdbColumnSpec("ID", "INTEGER", isPrimaryKey = true),
-                OdbColumnSpec("VAL", "TEXT"),
+                OdbColumnSpec("VAL", "REAL"),
             ),
             rows = mixedRows,
         )
@@ -189,7 +231,7 @@ class OdbSqlEngineTest {
     private fun idsOrderedByValue(direction: String, vararg values: String?): List<Int> {
         val table = OdbTableData(
             name = "T",
-            columns = listOf(OdbColumnSpec("ID", "INTEGER", isPrimaryKey = true), OdbColumnSpec("VAL", "TEXT")),
+            columns = listOf(OdbColumnSpec("ID", "INTEGER", isPrimaryKey = true), OdbColumnSpec("VAL", "REAL")),
             rows = values.mapIndexed { index, value -> listOfNotNull("${index + 1}", value) },
         )
         val (_, result) = OdbSqlEngine.execute(listOf(table), "SELECT ID FROM T ORDER BY VAL $direction")
@@ -207,8 +249,9 @@ class OdbSqlEngineTest {
 
     @Test
     fun `ORDER BY takes every number format for a number`() {
+        // Finite SQL numbers (0, -0, 7, 1e3) sort numerically first; non-SQL tokens (Infinity, NaN) sort as text after.
         assertEquals(
-            listOf(3, 2, 6, 5, 4, 1),
+            listOf(2, 3, 6, 5, 4, 1),
             idsOrderedByValue("ASC", "NaN", "0", "-0", "Infinity", "1e3", " 7 "),
         )
     }
@@ -272,5 +315,106 @@ class OdbSqlEngineTest {
             assertTrue(sql, result.isError)
             assertSame(sql, tables, next)
         }
+    }
+
+    @Test
+    fun `UPDATE and INSERT reject unsupported expressions and chained statements while accepting NULL and WHERE without space`() {
+        // Expressions and chained statements must be rejected without modifying any row.
+        for (sql in listOf(
+            "UPDATE ITEMS SET QTY = QTY + 1 WHERE ID = 1",
+            "UPDATE ITEMS SET NAME = \"ID\" WHERE ID = 1",
+            "INSERT INTO ITEMS VALUES (9, 'New', QTY + 1)",
+            "UPDATE ITEMS SET QTY = 1; DELETE FROM ITEMS",
+            "SELECT * FROM ITEMS; SELECT * FROM ITEMS",
+        )) {
+            val (next, result) = OdbSqlEngine.execute(tables, sql)
+            assertTrue("Expected error for: $sql", result.isError)
+            assertSame("Expected no change for: $sql", tables, next)
+        }
+
+        // NULL is stored as empty string rather than literal "NULL".
+        val (afterNullInsert, nullInsert) = OdbSqlEngine.execute(tables, "INSERT INTO ITEMS VALUES (6, NULL, +10)")
+        assertFalse(nullInsert.message, nullInsert.isError)
+        assertEquals(listOf("6", "", "10"), afterNullInsert.single().rows.last())
+
+        val (afterNullUpdate, nullUpdate) = OdbSqlEngine.execute(afterNullInsert, "UPDATE ITEMS SET QTY = NULL WHERE(ID=6)")
+        assertFalse(nullUpdate.message, nullUpdate.isError)
+        assertEquals(1, nullUpdate.affectedRows)
+        assertEquals(listOf("6", "", ""), afterNullUpdate.single().rows.last())
+
+        // WHERE without a space before '(' filters SELECT, UPDATE, and DELETE properly.
+        assertEquals(listOf("3"), ids("SELECT ID FROM ITEMS WHERE(ID=3)"))
+        val (afterParenDelete, parenDelete) = OdbSqlEngine.execute(afterNullUpdate, "DELETE FROM ITEMS WHERE(ID=6)")
+        assertFalse(parenDelete.message, parenDelete.isError)
+        assertEquals(1, parenDelete.affectedRows)
+        assertEquals(tables.single().rows.size, afterParenDelete.single().rows.size)
+
+        // isUnfilteredMutation matches the SQL engine's WHERE parsing.
+        assertFalse(OdbSqlEngine.isUnfilteredMutation("UPDATE ITEMS SET QTY = 0 WHERE(ID=3)"))
+        assertFalse(OdbSqlEngine.isUnfilteredMutation("DELETE FROM ITEMS WHERE(ID=3)"))
+        assertTrue(OdbSqlEngine.isUnfilteredMutation("UPDATE ITEMS SET NAME = 'WHERE ID = 3'"))
+        assertTrue(OdbSqlEngine.isUnfilteredMutation("DELETE FROM ITEMS"))
+        assertFalse(OdbSqlEngine.isUnfilteredMutation("SELECT * FROM ITEMS"))
+    }
+
+    @Test
+    fun `TEXT columns never coerce to numbers and BIGINT keeps 17-digit precision`() {
+        val codes = OdbTableData(
+            name = "CODES",
+            columns = listOf(
+                OdbColumnSpec("CODE", "TEXT", isPrimaryKey = true),
+                OdbColumnSpec("BIG_ID", "BIGINT"),
+            ),
+            rows = listOf(
+                listOf("010", "90071992547409921"),
+                listOf("10", "90071992547409922"),
+                listOf("10D", "10"),
+                listOf("2", "2"),
+            ),
+        )
+
+        // TEXT equality must NOT conflate '010', '10', and '10D' (#37).
+        val (_, eq10) = OdbSqlEngine.execute(listOf(codes), "SELECT CODE FROM CODES WHERE CODE = '10'")
+        assertFalse(eq10.isError)
+        assertEquals(listOf(listOf("10")), eq10.rows)
+
+        // TEXT ORDER BY is lexicographical: "010" < "10" < "10D" < "2".
+        val (_, orderedText) = OdbSqlEngine.execute(listOf(codes), "SELECT CODE FROM CODES ORDER BY CODE ASC")
+        assertFalse(orderedText.isError)
+        assertEquals(listOf("010", "10", "10D", "2"), orderedText.rows.map { it.single() })
+
+        // Numeric column compares with BigDecimal precision so 17-digit IDs stay distinct (#37).
+        val (_, bigMatch) = OdbSqlEngine.execute(listOf(codes), "SELECT CODE FROM CODES WHERE BIG_ID = 90071992547409922")
+        assertFalse(bigMatch.isError)
+        assertEquals(listOf(listOf("10")), bigMatch.rows)
+    }
+
+    @Test
+    fun `primary key uniqueness, duplicate columns, and unsupported constraints are reported`() {
+        // Duplicate PK on INSERT is rejected (#57).
+        val (afterDupInsert, dupInsert) = OdbSqlEngine.execute(tables, "INSERT INTO ITEMS VALUES (1, 'Dup', 5)")
+        assertTrue(dupInsert.isError)
+        assertSame(tables, afterDupInsert)
+
+        // Duplicate PK on UPDATE is rejected (#57).
+        val (afterDupUpdate, dupUpdate) = OdbSqlEngine.execute(tables, "UPDATE ITEMS SET ID = 1 WHERE ID = 2")
+        assertTrue(dupUpdate.isError)
+        assertSame(tables, afterDupUpdate)
+
+        // Duplicate column names in CREATE TABLE are rejected (#57).
+        val (_, dupCol) = OdbSqlEngine.execute(tables, "CREATE TABLE BAD (ID INTEGER, id TEXT)")
+        assertTrue(dupCol.isError)
+
+        // Unsupported constraints are explicitly noted in the result message (#57).
+        val (withConstraints, createRes) = OdbSqlEngine.execute(
+            tables,
+            "CREATE TABLE ORDERS (ID INTEGER PRIMARY KEY, ITEM_ID INTEGER REFERENCES ITEMS(ID), CODE TEXT UNIQUE, CHECK (ITEM_ID > 0))",
+        )
+        assertFalse(createRes.message, createRes.isError)
+        assertEquals(2, withConstraints.size)
+        assertTrue(createRes.message!!.contains("FOREIGN KEY"))
+        assertTrue(createRes.message!!.contains("UNIQUE"))
+        assertTrue(createRes.message!!.contains("CHECK"))
+        assertEquals(OdbSqlNoticeKind.TABLE_CREATED_WITHOUT_CONSTRAINTS, createRes.notice!!.kind)
     }
 }

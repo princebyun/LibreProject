@@ -25,6 +25,9 @@ object LibreTrace {
     const val TILE_WAIT_VISIBLE = "LibreTileWaitVisible"
     const val TILE_WAIT_PREFETCH = "LibreTileWaitPrefetch"
 
+    /** From posting a key stroke until the native engine thread finishes it (G19). */
+    const val KEY_INPUT_WAIT = "LibreKeyInputWait"
+
     @PublishedApi
     internal val asyncCookies = AtomicInteger()
 

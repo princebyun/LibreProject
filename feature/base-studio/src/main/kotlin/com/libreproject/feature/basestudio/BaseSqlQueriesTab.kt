@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
+import com.libreproject.core.model.OdbSavedQuery
 
 @Composable
 internal fun BaseSqlQueriesTab(
@@ -42,8 +43,15 @@ internal fun BaseSqlQueriesTab(
 ) {
     var showSaveQueryDialog by remember { mutableStateOf(false) }
     var confirmsWholeTable by remember { mutableStateOf(false) }
+    var pendingSavedQuery by remember { mutableStateOf<OdbSavedQuery?>(null) }
     val quickTemplates = remember(state.activeTable?.name, state.activeTable?.columns) {
         sqlTemplatesFor(state.activeTable)
+    }
+    val hasUnsavedSqlDraft = remember(state.sqlDraft, state.document.savedQueries, quickTemplates) {
+        val trimmed = state.sqlDraft.trim()
+        trimmed.isNotEmpty() &&
+            state.document.savedQueries.none { it.sql.trim() == trimmed } &&
+            quickTemplates.none { it.second.trim() == trimmed }
     }
     val resultScroll = rememberScrollState()
 
@@ -63,7 +71,13 @@ internal fun BaseSqlQueriesTab(
             ) {
                 items(state.document.savedQueries) { saved ->
                     AssistChip(
-                        onClick = { onIntent(BaseStudioIntent.LoadSavedQuery(saved)) },
+                        onClick = {
+                            if (hasUnsavedSqlDraft && state.sqlDraft.trim() != saved.sql.trim()) {
+                                pendingSavedQuery = saved
+                            } else {
+                                onIntent(BaseStudioIntent.LoadSavedQuery(saved))
+                            }
+                        },
                         label = { Text(saved.path) },
                     )
                 }
@@ -124,7 +138,7 @@ internal fun BaseSqlQueriesTab(
         state.lastQueryResult?.let { res ->
             item {
                 Text(
-                    text = stringResource(R.string.base_sql_result_label, res.message.orEmpty()),
+                    text = stringResource(R.string.base_sql_result_label, res.noticeText()),
                     style = MaterialTheme.typography.titleSmall,
                     color = if (res.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(vertical = LibreSpacing.sm),
@@ -149,6 +163,27 @@ internal fun BaseSqlQueriesTab(
             },
             dismissButton = {
                 TextButton(onClick = { confirmsWholeTable = false }) {
+                    Text(stringResource(R.string.base_dialog_cancel))
+                }
+            },
+        )
+    }
+
+    pendingSavedQuery?.let { targetQuery ->
+        AlertDialog(
+            onDismissRequest = { pendingSavedQuery = null },
+            title = { Text(stringResource(R.string.base_sql_replace_draft_title)) },
+            text = { Text(stringResource(R.string.base_sql_replace_draft_message, targetQuery.path)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingSavedQuery = null
+                        onIntent(BaseStudioIntent.LoadSavedQuery(targetQuery))
+                    },
+                ) { Text(stringResource(R.string.base_dialog_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSavedQuery = null }) {
                     Text(stringResource(R.string.base_dialog_cancel))
                 }
             },

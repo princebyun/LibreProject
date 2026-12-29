@@ -58,6 +58,7 @@ data class UserPreferences(
     val authorName: String = "",
     // Not the earlier `defaultZoomMilli`: that was stored without ever being chosen or used.
     val openZoomMilli: Int? = null,
+    val openInReadOnlyMode: Boolean = false,
     val customFontPaths: List<String> = emptyList(),
     val webDavAccounts: List<StoredWebDavAccount> = emptyList(),
     val defaultFormatPreferenceName: String = DocumentFormatPreference.OFFICE_OPEN_XML.name,
@@ -67,6 +68,7 @@ data class UserPreferences(
         darkTheme = preferDarkTheme,
         autoSaveSeconds = autoSaveIntervalSeconds,
         openZoomMilli = openZoomMilli,
+        openInReadOnlyMode = openInReadOnlyMode,
     )
 
     fun resolvedDefaultFormatPreference(): DocumentFormatPreference =
@@ -115,6 +117,7 @@ class UserPreferencesStore @Inject constructor(
                 preferDarkTheme = settings.darkTheme,
                 autoSaveIntervalSeconds = settings.autoSaveSeconds.coerceIn(5, 300),
                 openZoomMilli = settings.openZoomMilli,
+                openInReadOnlyMode = settings.openInReadOnlyMode,
             )
         }
     }

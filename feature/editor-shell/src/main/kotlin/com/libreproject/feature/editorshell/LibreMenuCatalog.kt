@@ -34,6 +34,7 @@ internal sealed interface LibreMenuAction {
     data object OpenSharePdfDialog : LibreMenuAction
     data object Print : LibreMenuAction
     data object OpenEncryptDialog : LibreMenuAction
+    data object OpenRemovePasswordDialog : LibreMenuAction
     data object OpenSignatureSheet : LibreMenuAction
     data object ToggleSearchBar : LibreMenuAction
     data object CompareDocument : LibreMenuAction
@@ -63,6 +64,7 @@ internal sealed interface LibreMenuAction {
     data object OpenPageSetupDialog : LibreMenuAction
     data object OpenShortcutHelp : LibreMenuAction
     data object OpenReadingView : LibreMenuAction
+    data object StartViewMode : LibreMenuAction
 }
 
 internal data class LibreMenuItem(
@@ -90,8 +92,11 @@ internal data class LibreMenuSection(
  */
 internal object LibreMenuCatalog {
 
-    fun sectionsFor(family: DocumentFamily): List<LibreMenuSection> = buildList {
-        add(fileSection(family))
+    fun sectionsFor(
+        family: DocumentFamily,
+        isPasswordEncrypted: Boolean = false,
+    ): List<LibreMenuSection> = buildList {
+        add(fileSection(family, isPasswordEncrypted))
         add(editSection(family))
         add(viewSection(family))
         add(insertSection(family))
@@ -100,7 +105,7 @@ internal object LibreMenuCatalog {
         add(toolsSection(family))
     }.filter { it.items.isNotEmpty() }
 
-    private fun fileSection(family: DocumentFamily): LibreMenuSection = LibreMenuSection(
+    private fun fileSection(family: DocumentFamily, isPasswordEncrypted: Boolean): LibreMenuSection = LibreMenuSection(
         category = LibreMenuCategory.FILE,
         titleRes = R.string.editor_menu_file,
         items = listOfNotNull(
@@ -112,7 +117,17 @@ internal object LibreMenuCatalog {
             LibreMenuItem(R.string.editor_menu_item_share_document, LibreMenuAction.ShareDocument, dividerBefore = true),
             LibreMenuItem(R.string.editor_menu_item_share_pdf, LibreMenuAction.OpenSharePdfDialog),
             LibreMenuItem(R.string.editor_action_print, LibreMenuAction.Print, dividerBefore = true),
-            LibreMenuItem(R.string.editor_action_encrypt, LibreMenuAction.OpenEncryptDialog, requiresWritable = true, dividerBefore = true),
+            LibreMenuItem(
+                if (isPasswordEncrypted) R.string.editor_action_change_password else R.string.editor_action_encrypt,
+                LibreMenuAction.OpenEncryptDialog,
+                requiresWritable = true,
+                dividerBefore = true,
+            ),
+            LibreMenuItem(
+                R.string.editor_action_remove_password,
+                LibreMenuAction.OpenRemovePasswordDialog,
+                requiresWritable = true,
+            ).takeIf { isPasswordEncrypted },
             LibreMenuItem(R.string.editor_action_signature, LibreMenuAction.OpenSignatureSheet),
         ),
     )
@@ -145,6 +160,7 @@ internal object LibreMenuCatalog {
         category = LibreMenuCategory.VIEW,
         titleRes = R.string.editor_menu_view,
         items = buildList {
+            add(LibreMenuItem(R.string.editor_menu_item_view_mode, LibreMenuAction.StartViewMode, requiresWritable = true))
             add(LibreMenuItem(R.string.editor_menu_item_zoom_in, LibreMenuAction.ZoomDelta(200)))
             add(LibreMenuItem(R.string.editor_menu_item_zoom_out, LibreMenuAction.ZoomDelta(-200)))
             add(LibreMenuItem(R.string.editor_menu_item_zoom_100, LibreMenuAction.ZoomReset))

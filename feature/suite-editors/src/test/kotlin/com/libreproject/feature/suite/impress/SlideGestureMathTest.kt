@@ -84,6 +84,25 @@ class SlideGestureMathTest {
     }
 
     @Test
+    fun audienceDisplay_isNeitherTheAppsOwnNorOneThePresenterClosed() {
+        assertEquals(2, ExternalSlideOutput.audienceDisplayId(listOf(2, 3), ownDisplayId = 0, closedByUserDisplayId = null))
+        // DeX: the presenter console itself is on the monitor.
+        assertNull(ExternalSlideOutput.audienceDisplayId(listOf(2), ownDisplayId = 2, closedByUserDisplayId = null))
+        assertEquals(3, ExternalSlideOutput.audienceDisplayId(listOf(2, 3), ownDisplayId = 2, closedByUserDisplayId = null))
+        assertNull(ExternalSlideOutput.audienceDisplayId(listOf(2), ownDisplayId = 0, closedByUserDisplayId = 2))
+        assertNull(ExternalSlideOutput.audienceDisplayId(emptyList(), ownDisplayId = 0, closedByUserDisplayId = null))
+    }
+
+    @Test
+    fun thumbnails_areRenderedForTheCardWithinLimits() {
+        assertEquals(0, SlideThumbnailCache.renderWidthPx(0))
+        assertEquals(240, SlideThumbnailCache.renderWidthPx(100))
+        assertEquals(480, SlideThumbnailCache.renderWidthPx(401))
+        assertEquals(480, SlideThumbnailCache.renderWidthPx(480))
+        assertEquals(640, SlideThumbnailCache.renderWidthPx(1400))
+    }
+
+    @Test
     fun annotationScale_keepsInkAsWideOnTheExternalDisplayAsOnTheStage() {
         // A 3dp line on a 360dp wide stage covers 1/120 of the slide, whatever the display.
         assertEquals(16f, 3f * annotationPxPerDp(1920f, 360f), 0.01f)

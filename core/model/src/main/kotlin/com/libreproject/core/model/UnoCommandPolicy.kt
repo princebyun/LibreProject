@@ -138,6 +138,7 @@ object UnoCommandPolicy {
             ".uno:Name",
             ".uno:Move",
             ".uno:RenamePage",
+            ".uno:Show",
         )
         rule(
             UnoCommandRule(UnoEffect.NONE, UnoDialogUse.WITHOUT_ARGS, allowedReadOnly = true),
@@ -147,6 +148,7 @@ object UnoCommandPolicy {
         rule(
             UnoCommandRule(UnoEffect.EDIT_PARTS),
             ".uno:Remove",
+            ".uno:Hide",
             ".uno:InsertPage",
             ".uno:DeletePage",
             ".uno:DuplicatePage",

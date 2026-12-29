@@ -144,7 +144,7 @@ internal object WebDavPropfind {
     }
 
     private fun InputStream.copyExactly(length: Long, body: ByteArrayOutputStream) {
-        if (length < 0 || body.size() + length > MAX_BODY_BYTES) throw IOException("Folder listing too large")
+        if (length < 0 || length > MAX_BODY_BYTES - body.size()) throw IOException("Folder listing too large")
         val buffer = ByteArray(16 * 1024)
         var remaining = length
         while (remaining > 0) {
@@ -160,7 +160,7 @@ internal object WebDavPropfind {
         while (true) {
             val read = read(buffer)
             if (read < 0) return
-            if (body.size() + read > MAX_BODY_BYTES) throw IOException("Folder listing too large")
+            if (read > MAX_BODY_BYTES - body.size()) throw IOException("Folder listing too large")
             body.write(buffer, 0, read)
         }
     }

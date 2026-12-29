@@ -102,17 +102,17 @@ internal class AndroidTileRenderExecutor(
         isPrefetch: Boolean,
         canCommit: (paintedAt: Long) -> Boolean,
     ): TileRenderOutcome {
-        val bitmap = tileCache.acquireSoftwareBitmap(key.pixelSize)
+        // Defer bitmap allocation until the native queue starts painting so cancelled tiles allocate nothing (#53).
         val rendered = lokEngineGateway.renderTileToBitmap(
             sessionId = sessionId,
             key = key,
-            bitmap = bitmap,
+            bitmapProvider = { tileCache.acquireSoftwareBitmap(key.pixelSize) },
             isSpeculativePrefetch = isPrefetch,
         )
         // Never call bitmap.recycle() on cancellation, failure, or staleness: LokNativeCommandThread
         // may still hold locked pixels on coroutine cancellation, and ART NativeAllocationRegistry
         // reclaims native pixel memory deterministically once all references are dropped.
-        val paintedAt = rendered.getOrElse { return TileRenderOutcome.FAILED }
+        val (bitmap, paintedAt) = rendered.getOrElse { return TileRenderOutcome.FAILED }
         if (!canCommit(paintedAt)) return TileRenderOutcome.STALE
         tileCache.putBitmap(key, bitmap, paintedAt)
         return TileRenderOutcome.COMMITTED
@@ -185,9 +185,6 @@ internal class TileRenderScheduler(
     private var zoomGestureActive = false
     private var deferredWhileZooming = false
     private var zoomSettleJob: Job? = null
-
-    val isZoomGestureActive: Boolean
-        get() = zoomGestureActive
 
     /** The fingers started changing the zoom: hold tile requests until [endZoomGesture] or a pause. */
     fun beginZoomGesture() {

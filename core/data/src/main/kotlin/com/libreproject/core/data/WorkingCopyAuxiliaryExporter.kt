@@ -4,6 +4,7 @@ import com.libreproject.core.common.AtomicFiles
 import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CsvExportOptions
 import com.libreproject.core.model.DocumentHeading
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
@@ -63,6 +64,7 @@ internal class WorkingCopyAuxiliaryExporter(
         targetUri: DocumentUri,
         formatFilter: String?,
         pdfOptions: PdfExportOptions,
+        csvOptions: CsvExportOptions? = null,
     ): Result<Unit> = suspendRunCatching {
         val safeExt = formatFilter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "odt"
         val exportTemp = File(
@@ -70,14 +72,22 @@ internal class WorkingCopyAuxiliaryExporter(
             "export_${System.nanoTime()}.$safeExt",
         )
         try {
-            if (safeExt == "pdf") {
-                exportPdf(session, exportTemp, pdfOptions)
-            } else {
-                lokEngineGateway.saveWorkingCopy(
-                    sessionId = session.sessionId,
-                    exportFormatFilter = formatFilter,
-                    targetPath = exportTemp.absolutePath,
-                ).getOrThrow()
+            // Once the engine starts writing exportTemp, wait for it to finish before deleting
+            // exportTemp so cancellation never leaves a plaintext file written after cleanup (#45).
+            withContext(NonCancellable) {
+                when {
+                    safeExt == "pdf" -> exportPdf(session, exportTemp, pdfOptions)
+                    safeExt == "csv" && csvOptions != null -> lokEngineGateway.exportCsv(
+                        sessionId = session.sessionId,
+                        targetPath = exportTemp.absolutePath,
+                        options = csvOptions,
+                    ).getOrThrow()
+                    else -> lokEngineGateway.saveWorkingCopy(
+                        sessionId = session.sessionId,
+                        exportFormatFilter = formatFilter,
+                        targetPath = exportTemp.absolutePath,
+                    ).getOrThrow()
+                }
             }
             sealingStore.sealExportIfNeeded(session.sessionId, exportTemp, safeExt)
             // Never substitute the working copy: it has another format and may be sealed.

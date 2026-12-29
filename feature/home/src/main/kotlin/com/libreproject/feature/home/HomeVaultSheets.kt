@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -28,6 +30,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,14 +39,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.data.WebDavDocumentSyncItem
+import com.libreproject.core.data.WebDavLinkedDocument
+import com.libreproject.core.data.WebDavSyncPreview
 import com.libreproject.core.data.WebDavSyncResult
 import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreFormDialog
+import com.libreproject.core.designsystem.LibrePasswordField
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.CustomFontEntry
@@ -61,6 +66,8 @@ fun TemplatesGallerySheet(
     onRequestImportTemplate: () -> Unit,
     onDeleteTemplate: (String) -> Unit,
     onDismiss: () -> Unit,
+    pendingRemovals: Set<String> = emptySet(),
+    onUndoRemoval: (String) -> Unit = {},
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -95,6 +102,10 @@ fun TemplatesGallerySheet(
                     .heightIn(max = 380.dp),
             ) {
                 items(templates, key = { it.id }) { tpl ->
+                    if (tpl.id in pendingRemovals) {
+                        PendingRemovalRow(name = tpl.displayName, onUndo = { onUndoRemoval(tpl.id) })
+                        return@items
+                    }
                     ListItem(
                         leadingContent = { DocumentFamilyBadge(family = tpl.family) },
                         headlineContent = { Text(tpl.displayName) },
@@ -130,6 +141,17 @@ fun TemplatesGallerySheet(
     }
 }
 
+/** Stands for a template or font that is deleted once the sheet is closed. */
+@Composable
+private fun PendingRemovalRow(name: String, onUndo: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(text = name, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        supportingContent = { Text(stringResource(R.string.home_vault_pending_removal)) },
+        trailingContent = { TextButton(onClick = onUndo) { Text(stringResource(R.string.home_undo)) } },
+    )
+    HorizontalDivider()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomFontVaultSheet(
@@ -137,6 +159,8 @@ fun CustomFontVaultSheet(
     onRequestImportFont: () -> Unit,
     onRemoveFont: (String) -> Unit,
     onDismiss: () -> Unit,
+    pendingRemovals: Set<String> = emptySet(),
+    onUndoRemoval: (String) -> Unit = {},
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -183,6 +207,10 @@ fun CustomFontVaultSheet(
                         .heightIn(max = 320.dp),
                 ) {
                     items(fonts, key = { it.id }) { font ->
+                        if (font.id in pendingRemovals) {
+                            PendingRemovalRow(name = font.familyName, onUndo = { onUndoRemoval(font.id) })
+                            return@items
+                        }
                         ListItem(
                             headlineContent = { Text(font.familyName) },
                             supportingContent = {
@@ -217,6 +245,10 @@ fun WebDavAccountsSheet(
     onScheduleSync: (WebDavAccount) -> Unit,
     onBrowse: (WebDavAccount) -> Unit,
     onDismiss: () -> Unit,
+    documentStatuses: Map<String, List<WebDavDocumentSyncItem>> = emptyMap(),
+    linkedDocuments: Map<String, List<WebDavLinkedDocument>> = emptyMap(),
+    onCancelSync: (accountId: String, remoteUrl: String) -> Unit = { _, _ -> },
+    onUnlinkDocument: (accountId: String, remoteUrl: String) -> Unit = { _, _ -> },
 ) {
     var displayName by remember { mutableStateOf("") }
     var serverUrl by remember { mutableStateOf("https://") }
@@ -224,6 +256,7 @@ fun WebDavAccountsSheet(
     var remoteRoot by remember { mutableStateOf("/Documents") }
     var secret by remember { mutableStateOf("") }
     var secretTarget by remember { mutableStateOf<WebDavAccount?>(null) }
+    var removalTarget by remember { mutableStateOf<WebDavAccount?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         // One list for the form and the accounts: with the keyboard up the form alone fills a phone.
@@ -293,6 +326,11 @@ fun WebDavAccountsSheet(
                                 enabled = displayName.isNotBlank() && isWebDavServerUrl(serverUrl),
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(stringResource(R.string.home_cloud_add_account)) }
+                            Text(
+                                text = stringResource(R.string.home_cloud_notify_rationale),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
 
@@ -348,7 +386,7 @@ fun WebDavAccountsSheet(
                                             contentDescription = stringResource(R.string.home_cloud_sync_now),
                                         )
                                     }
-                                    IconButton(onClick = { onRemoveAccount(account.id) }) {
+                                    IconButton(onClick = { removalTarget = account }) {
                                         Icon(
                                             Icons.Outlined.DeleteOutline,
                                             contentDescription = stringResource(R.string.home_cloud_remove_account),
@@ -361,10 +399,93 @@ fun WebDavAccountsSheet(
                             onClick = { onBrowse(account) },
                             modifier = Modifier.padding(start = LibreSpacing.md, bottom = LibreSpacing.sm),
                         ) { Text(stringResource(R.string.home_cloud_browse)) }
+                        val docs = linkedDocuments[account.id].orEmpty()
+                        val docStatusByUrl = documentStatuses[account.id].orEmpty().associateBy { it.remoteUrl }
+                        if (docs.isNotEmpty() || docStatusByUrl.isNotEmpty()) {
+                            HorizontalDivider()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = LibreSpacing.md, vertical = LibreSpacing.xs),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.home_cloud_linked_docs_title, maxOf(docs.size, docStatusByUrl.size)),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                val mergedRows = linkedMapOf<String, Pair<String, WebDavUploadStatus?>>()
+                                docs.forEach { d -> mergedRows[d.remoteUrl] = d.displayName to docStatusByUrl[d.remoteUrl]?.status }
+                                docStatusByUrl.forEach { (url, item) ->
+                                    mergedRows.putIfAbsent(url, item.documentName to item.status)
+                                }
+                                mergedRows.forEach { (remoteUrl, pair) ->
+                                    val (docName, docStatus) = pair
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(text = docName, style = MaterialTheme.typography.bodySmall)
+                                            docStatus?.let { st ->
+                                                Text(
+                                                    text = when (st) {
+                                                        WebDavUploadStatus.Pending -> stringResource(R.string.home_cloud_doc_status_pending)
+                                                        is WebDavUploadStatus.Failed -> stringResource(R.string.home_cloud_doc_status_failed)
+                                                        is WebDavUploadStatus.Done -> if (st.result == WebDavSyncResult.CONFLICT_COPY) {
+                                                            stringResource(R.string.home_cloud_doc_status_conflict)
+                                                        } else {
+                                                            stringResource(R.string.home_cloud_doc_status_done)
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (st is WebDavUploadStatus.Failed) {
+                                                        MaterialTheme.colorScheme.error
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        if (docStatus is WebDavUploadStatus.Pending) {
+                                            IconButton(onClick = { onCancelSync(account.id, remoteUrl) }) {
+                                                Icon(
+                                                    Icons.Outlined.Cancel,
+                                                    contentDescription = stringResource(R.string.home_cloud_cancel_sync),
+                                                )
+                                            }
+                                        }
+                                        IconButton(onClick = { onUnlinkDocument(account.id, remoteUrl) }) {
+                                            Icon(
+                                                Icons.Outlined.LinkOff,
+                                                contentDescription = stringResource(R.string.home_cloud_unlink_doc),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    removalTarget?.let { target ->
+        ConfirmDialog(
+            title = stringResource(R.string.home_cloud_remove_title),
+            message = stringResource(
+                R.string.home_cloud_remove_message,
+                target.displayName,
+                linkedDocuments[target.id].orEmpty().size,
+            ),
+            confirmLabel = stringResource(R.string.home_cloud_remove_account),
+            onConfirm = {
+                removalTarget = null
+                onRemoveAccount(target.id)
+            },
+            onDismiss = { removalTarget = null },
+        )
     }
 
     secretTarget?.let { target ->
@@ -373,6 +494,8 @@ fun WebDavAccountsSheet(
             title = stringResource(R.string.home_cloud_secret_dialog_title, target.displayName),
             confirmLabel = stringResource(R.string.home_cloud_secret_save),
             dismissLabel = stringResource(R.string.home_cloud_secret_cancel),
+            // Prevent blank submit from accidentally deleting an existing stored password (#49).
+            confirmEnabled = newSecret.isNotBlank(),
             onConfirm = {
                 onSetSecret(target.id, newSecret)
                 secretTarget = null
@@ -382,6 +505,46 @@ fun WebDavAccountsSheet(
             SecretField(value = newSecret, onValueChange = { newSecret = it })
         }
     }
+}
+
+@Composable
+internal fun WebDavConfirmNewUploadDialog(
+    account: WebDavAccount,
+    preview: WebDavSyncPreview,
+    onUploadWithNew: () -> Unit,
+    onUploadLinkedOnly: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.home_cloud_confirm_new_upload_title)) },
+        text = {
+            Text(
+                stringResource(
+                    R.string.home_cloud_confirm_new_upload_message,
+                    preview.unlinkedRecentName.orEmpty(),
+                    account.displayName,
+                ),
+            )
+        },
+        confirmButton = {
+            Button(onClick = onUploadWithNew) {
+                Text(stringResource(R.string.home_cloud_confirm_upload_with_new))
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) {
+                if (preview.linkedCount > 0) {
+                    TextButton(onClick = onUploadLinkedOnly) {
+                        Text(stringResource(R.string.home_cloud_confirm_upload_linked_only))
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.home_cloud_secret_cancel))
+                }
+            }
+        },
+    )
 }
 
 /** How the last sync with [account] went; its last success when the system no longer knows. */
@@ -425,16 +588,13 @@ private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?
 
 private fun withDocumentName(name: String?, text: String) = if (name == null) text else "$name — $text"
 
-/** Password / app-token input: masked, password keyboard, never suggested or autocorrected. */
+/** Password / app-token input: masked, password keyboard, visibility toggle, never autocorrected. */
 @Composable
 private fun SecretField(value: String, onValueChange: (String) -> Unit) {
-    OutlinedTextField(
+    LibrePasswordField(
         value = value,
         onValueChange = onValueChange,
         placeholder = { Text(stringResource(R.string.home_cloud_secret_hint)) },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth(),
     )
 }

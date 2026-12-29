@@ -35,6 +35,7 @@ LibreOfficeKit* gLokOffice = nullptr;
 bool gUsingFullLok = false;
 bool gAndroidBootstrapDone = false;
 std::string gLastInitError;
+std::string gLastNativeError;
 std::atomic<int64_t> gNextDocHandle{1};
 
 // nativeOpenDocument results other than a handle (> 0). Mirrored in NativeLokBridge.kt.
@@ -341,7 +342,8 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
     jstring jCacheDir,
     jstring jApkFile,
     jobject jAssetManager,
-    jstring jUserProfileDir) {
+    jstring jUserProfileDir,
+    jstring jTempDir) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
 
     if (!gBridgeGlobalRef) {
@@ -364,6 +366,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
     const std::string dataDir = jstringToStdString(env, jDataDir);
     const std::string apkFile = jstringToStdString(env, jApkFile);
     const std::string profileDir = jstringToStdString(env, jUserProfileDir);
+    const std::string tempDir = jstringToStdString(env, jTempDir);
     const std::string candidatePath = libDir.empty()
         ? "liblo-native-code.so"
         : (libDir + "/liblo-native-code.so");
@@ -402,7 +405,28 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
                     gAssetManagerGlobalRef = env->NewGlobalRef(jAssetManager);
                 }
                 setenv("SAL_LOK_OPTIONS", "compact_fonts", 0);
+                // Restrict LOK external document/image references to the app's working/cache directories
+                // and block unsolicited remote host fetches triggered by document content.
+                const std::string cacheDir = jstringToStdString(env, jCacheDir);
+                std::string allowedPaths = dataDir;
+                if (!cacheDir.empty()) {
+                    allowedPaths += ":" + cacheDir;
+                }
+                if (!tempDir.empty()) {
+                    allowedPaths += ":" + tempDir;
+                }
+                setenv("LOK_ALLOWED_EXTREF_PATHS", allowedPaths.c_str(), 1);
+                setenv("LOK_HOST_ALLOWLIST", "", 1);
+                // Keep engine temp files under noBackupFilesDir instead of cacheDir (#48).
+                if (!tempDir.empty()) {
+                    setenv("TMPDIR", tempDir.c_str(), 1);
+                    setenv("TEMP", tempDir.c_str(), 1);
+                }
                 jboolean ok = androidInit(env, jDataDir, jCacheDir, jApkFile, gAssetManagerGlobalRef);
+                // It points TMPDIR back at the cache folder, which Android may empty at any time.
+                if (!tempDir.empty()) {
+                    setenv("TMPDIR", tempDir.c_str(), 1);
+                }
                 if (ok != JNI_TRUE) {
                     gLastInitError = "libreofficekit_initialize returned false (dataDir=" + dataDir + ", apk=" + apkFile + ")";
                     LOGE("%s", gLastInitError.c_str());
@@ -493,6 +517,16 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeGetLastInitError(
     return newJavaString(env, gLastInitError.c_str());
 }
 
+/** Last native engine error reported by LibreOfficeKit::getError() during load/save (#47). */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetLastNativeError(
+    JNIEnv* env,
+    jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(gRuntimeMutex);
+    if (gLastNativeError.empty()) return nullptr;
+    return newJavaString(env, gLastNativeError.c_str());
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
     JNIEnv* env,
@@ -548,13 +582,16 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeOpenDocument(
             }
             if (LIBREOFFICEKIT_HAS(gLokOffice, getError)) {
                 char* err = gLokOffice->pClass->getError(gLokOffice);
-                LOGE("LOK documentLoad failed for %s: %s", filePath.c_str(), err ? err : "(null)");
+                gLastNativeError = err ? std::string(err) : "documentLoad failed";
+                LOGE("LOK documentLoad failed for %s: %s", filePath.c_str(), gLastNativeError.c_str());
                 freeLokString(err);
             } else {
+                gLastNativeError = "documentLoad failed";
                 LOGE("LOK documentLoad failed for %s", filePath.c_str());
             }
             return kOpenFailed;
         }
+        gLastNativeError.clear();
         // When LOK asks for PASSWORD_TO_MODIFY and receives nullptr (no password or rejected),
         // LibreOffice still loads the document in read-only mode; reflect that accurately to Kotlin.
         if (request.toModify && request.timesAsked > 0 && (!request.hasPassword || request.timesAsked > 1)) {
@@ -593,6 +630,36 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeIsDocumentReadOnly(
     jlong docHandle) {
     return withSession<jboolean>(docHandle, JNI_FALSE, [](NativeSessionHolder* holder) {
         return holder->openedReadOnly ? JNI_TRUE : JNI_FALSE;
+    });
+}
+
+/** Toggles view read-only mode on an already open session via LOK setViewReadOnly (G9). */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeSetViewReadOnly(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong docHandle,
+    jboolean jReadOnly) {
+    return withSession<jboolean>(docHandle, JNI_FALSE, [&](NativeSessionHolder* holder) -> jboolean {
+        if (!holder || !holder->lokDoc || holder->lokViewId < 0) return JNI_FALSE;
+        if (!LIBREOFFICEKIT_DOCUMENT_HAS(holder->lokDoc, setViewReadOnly)) return JNI_FALSE;
+        activateView(holder);
+        const bool ro = (jReadOnly == JNI_TRUE);
+        holder->lokDoc->pClass->setViewReadOnly(holder->lokDoc, holder->lokViewId, ro);
+        holder->openedReadOnly = ro;
+        return JNI_TRUE;
+    });
+}
+
+/** Returns Writer page rectangles ("x, y, w, h; ...") from LOK getPartPageRectangles (G14). */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_libreproject_core_lok_NativeLokBridge_nativeGetPartPageRectangles(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong docHandle) {
+    return withDoc<jstring>(docHandle, nullptr, [&](LibreOfficeKitDocument* doc) -> jstring {
+        if (!LIBREOFFICEKIT_DOCUMENT_HAS(doc, getPartPageRectangles)) return nullptr;
+        return returnLokOwnedString(env, doc->pClass->getPartPageRectangles(doc));
     });
 }
 
@@ -1137,10 +1204,17 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeSaveAs(
             target.c_str(),
             fmt.empty() ? nullptr : fmt.c_str(),
             options.empty() ? nullptr : options.c_str());
-        if (ok == 0 && LIBREOFFICEKIT_HAS(gLokOffice, getError)) {
-            char* err = gLokOffice->pClass->getError(gLokOffice);
-            LOGE("LOK saveAs failed for %s (fmt=%s): %s", target.c_str(), fmt.c_str(), err ? err : "(null)");
-            freeLokString(err);
+        if (ok == 0) {
+            if (LIBREOFFICEKIT_HAS(gLokOffice, getError)) {
+                char* err = gLokOffice->pClass->getError(gLokOffice);
+                gLastNativeError = err ? std::string(err) : "saveAs failed";
+                LOGE("LOK saveAs failed for %s (fmt=%s): %s", target.c_str(), fmt.c_str(), gLastNativeError.c_str());
+                freeLokString(err);
+            } else {
+                gLastNativeError = "saveAs failed";
+            }
+        } else {
+            gLastNativeError.clear();
         }
         return ok != 0 ? JNI_TRUE : JNI_FALSE;
     });

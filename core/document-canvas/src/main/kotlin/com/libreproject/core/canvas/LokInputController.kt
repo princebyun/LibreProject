@@ -34,6 +34,8 @@ class LokInputController(
     deadCharCombiner: (accent: Int, c: Int) -> Int = KeyCharacterMap::getDeadChar,
     /** Invoked on the calling thread whenever active IME preedit composition changes. */
     private val onCompositionStateChanged: (composingText: String, isComposing: Boolean) -> Unit = { _, _ -> },
+    /** Invoked on typing or keyboard navigation so the canvas can auto-scroll to keep the caret visible (#25). */
+    private val onInputActivity: () -> Unit = {},
 ) {
     private sealed interface InputOperation {
         data class ExtText(
@@ -43,12 +45,13 @@ class LokInputController(
             val text: String,
         ) : InputOperation
 
-        data class Key(
+        /** Single merged PRESS+RELEASE keystroke taking one native lock (#51, G19). */
+        data class KeyStroke(
             val sessionId: SessionId,
             val viewId: ViewId,
-            val action: LokEngineGateway.KeyAction,
             val charCode: Int,
             val keyCode: Int,
+            val isRepeat: Boolean = false,
         ) : InputOperation
 
         data class Uno(
@@ -57,12 +60,16 @@ class LokInputController(
             val command: UnoCommand,
         ) : InputOperation
 
+        /** Fires after all earlier key/IME operations have reached the gateway (e.g. Ctrl+S waits for typed text). */
+        data class ShortcutCallback(val command: UnoCommand) : InputOperation
+
         /** Completes once every operation queued before it has reached the gateway. */
         class Barrier(val reached: CompletableDeferred<Unit>) : InputOperation
     }
 
     private val queue = Channel<InputOperation>(Channel.UNLIMITED)
     private val pendingOperations = AtomicInteger(0)
+    private val pendingRepeatKeys = AtomicInteger(0)
     private val deadKeys = DeadKeyStateMachine(deadCharCombiner)
 
     private val consumerJob: Job = scope.launch {
@@ -75,6 +82,9 @@ class LokInputController(
                 // Keep the input queue alive after an isolated engine error (e.g. session closed).
                 if (op is InputOperation.Barrier) op.reached.complete(Unit)
             } finally {
+                if (op is InputOperation.KeyStroke && op.isRepeat) {
+                    pendingRepeatKeys.decrementAndGet()
+                }
                 pendingOperations.decrementAndGet()
             }
         }
@@ -88,10 +98,9 @@ class LokInputController(
                 phase = op.phase,
                 text = op.text,
             )
-            is InputOperation.Key -> lokEngineGateway.postKeyEvent(
+            is InputOperation.KeyStroke -> lokEngineGateway.postKeyStroke(
                 sessionId = op.sessionId,
                 viewId = op.viewId,
-                type = op.action,
                 charCode = op.charCode,
                 keyCode = op.keyCode,
             )
@@ -100,6 +109,7 @@ class LokInputController(
                 viewId = op.viewId,
                 command = op.command,
             )
+            is InputOperation.ShortcutCallback -> onHardwareShortcut(op.command)
             is InputOperation.Barrier -> op.reached.complete(Unit)
         }
     }
@@ -285,6 +295,7 @@ class LokInputController(
                 unicodeChar = event.unicodeChar,
                 unicodeCharWithoutAlt = event.getUnicodeChar(event.metaState and KeyEvent.META_ALT_MASK.inv()),
             ),
+            isRepeat = event.repeatCount > 0,
         )
     }
 
@@ -307,7 +318,8 @@ class LokInputController(
         if (!LokKeyMapping.isReadOnlyAllowedShortcut(command) && isReadOnlyProvider()) return false
         onFinishComposingText()
         if (!LokKeyMapping.isShellOrchestratedOnly(command)) enqueueUno(command)
-        onHardwareShortcut(command)
+        // Queue the callback behind earlier text/key operations so Ctrl+S waits for typed characters.
+        send(InputOperation.ShortcutCallback(command))
         if (!LokKeyMapping.isNonMutatingShortcut(command)) onDocumentEdited()
         return true
     }
@@ -324,6 +336,7 @@ class LokInputController(
         isShiftPressed: Boolean,
         isAltPressed: Boolean,
         altSelectsCharacter: Boolean = false,
+        isRepeat: Boolean = false,
     ): Boolean {
         if (LokKeyMapping.isSystemNavigationKey(androidKeyCode)) return false
         val typesCharacter = unicodeChar != 0 &&
@@ -346,7 +359,7 @@ class LokInputController(
             if (isReadOnlyProvider()) return false
             onFinishComposingText()
             // Only opens the comments panel: the engine would insert an empty comment right away.
-            onHardwareShortcut(UnoCommand.INSERT_ANNOTATION)
+            send(InputOperation.ShortcutCallback(UnoCommand.INSERT_ANNOTATION))
             return true
         }
 
@@ -359,12 +372,12 @@ class LokInputController(
         // 3. Special desktop function, backspace & navigation keys
         if (androidKeyCode == KeyEvent.KEYCODE_F5 && !isCtrlPressed && !isAltPressed && !isShiftPressed) {
             onFinishComposingText()
-            onHardwareShortcut(UnoCommand.IMPRESS_PRESENTATION)
+            send(InputOperation.ShortcutCallback(UnoCommand.IMPRESS_PRESENTATION))
             return true
         }
         if (androidKeyCode == KeyEvent.KEYCODE_F11 && !isCtrlPressed && !isAltPressed && !isShiftPressed) {
             onFinishComposingText()
-            onHardwareShortcut(UnoCommand.DESIGNER_DIALOG)
+            send(InputOperation.ShortcutCallback(UnoCommand.DESIGNER_DIALOG))
             return true
         }
 
@@ -374,7 +387,7 @@ class LokInputController(
             if (isComposing && composingText.isNotEmpty()) {
                 onSetComposingText(composingText.dropLast(1))
             } else {
-                enqueueBackspace(vclMod)
+                enqueueBackspace(vclMod, isRepeat = isRepeat)
                 onDocumentEdited()
             }
             return true
@@ -384,7 +397,7 @@ class LokInputController(
             if (spec.requiresWritable && isReadOnlyProvider()) return false
             if (LokKeyMapping.opensUnbundledUi(spec.vclKeyCode, vclMod, familyProvider())) return true
             onFinishComposingText()
-            enqueueKeyPressAndRelease(charCode = spec.charCode, keyCode = spec.vclKeyCode or vclMod)
+            enqueueKeyPressAndRelease(charCode = spec.charCode, keyCode = spec.vclKeyCode or vclMod, isRepeat = isRepeat)
             if (spec.marksEdited) onDocumentEdited()
             return true
         }
@@ -396,7 +409,7 @@ class LokInputController(
                 return false
             }
             onFinishComposingText()
-            deadKeys.acceptCharacter(unicodeChar, ::typeCodePoint)
+            deadKeys.acceptCharacter(unicodeChar) { cp -> typeCodePoint(cp, isRepeat = isRepeat) }
             return true
         }
 
@@ -404,11 +417,11 @@ class LokInputController(
     }
 
     /** Types one character: ASCII as a key press like the desktop, anything else as committed text. */
-    private fun typeCodePoint(codePoint: Int) {
+    private fun typeCodePoint(codePoint: Int, isRepeat: Boolean = false) {
         when {
             codePoint in 32..126 -> {
                 val vclKey = if (codePoint == 32) LokVclKeyCodes.KEY_SPACE else 0
-                enqueueKeyPressAndRelease(charCode = codePoint, keyCode = vclKey)
+                enqueueKeyPressAndRelease(charCode = codePoint, keyCode = vclKey, isRepeat = isRepeat)
                 onDocumentEdited()
             }
             Character.isValidCodePoint(codePoint) -> commitText(String(Character.toChars(codePoint)))
@@ -422,9 +435,18 @@ class LokInputController(
     }
 
     private fun send(op: InputOperation): Boolean {
+        if (op is InputOperation.KeyStroke && op.isRepeat) {
+            // Coalesce/shed excess repeat keys when the engine queue backs up so releasing a held
+            // arrow/backspace key stops promptly (#51, G19).
+            if (pendingRepeatKeys.get() >= MAX_QUEUED_REPEAT_KEYS) return true
+            pendingRepeatKeys.incrementAndGet()
+        }
         pendingOperations.incrementAndGet()
         val sent = queue.trySend(op).isSuccess
-        if (!sent) pendingOperations.decrementAndGet()
+        if (!sent) {
+            if (op is InputOperation.KeyStroke && op.isRepeat) pendingRepeatKeys.decrementAndGet()
+            pendingOperations.decrementAndGet()
+        }
         return sent
     }
 
@@ -434,17 +456,18 @@ class LokInputController(
      * edited, Backspace with Shift deletes a character just the same, and should the edit have ended
      * meanwhile it only undoes the selection of a range.
      */
-    private fun enqueueBackspace(vclModifiers: Int) {
+    private fun enqueueBackspace(vclModifiers: Int, isRepeat: Boolean = false) {
         val keyCode = when {
             vclModifiers != 0 || familyProvider() != DocumentFamily.CALC -> LokVclKeyCodes.KEY_BACKSPACE or vclModifiers
             isTextCursorVisible || hasTypedSinceReport -> LokVclKeyCodes.KEY_BACKSPACE or LokVclKeyCodes.MOD_SHIFT
             else -> LokVclKeyCodes.KEY_DELETE
         }
-        enqueueKeyPressAndRelease(charCode = 0, keyCode = keyCode)
+        enqueueKeyPressAndRelease(charCode = 0, keyCode = keyCode, isRepeat = isRepeat)
     }
 
     private fun enqueueExtText(phase: LokEngineGateway.ImeCompositionPhase, text: String) {
         hasTypedSinceReport = true
+        onInputActivity()
         send(
             InputOperation.ExtText(
                 sessionId = sessionIdProvider(),
@@ -455,7 +478,7 @@ class LokInputController(
         )
     }
 
-    private fun enqueueKeyPressAndRelease(charCode: Int, keyCode: Int) {
+    private fun enqueueKeyPressAndRelease(charCode: Int, keyCode: Int, isRepeat: Boolean = false) {
         val key = keyCode and LokVclKeyCodes.MODIFIER_MASK.inv()
         when {
             charCode >= ' '.code || key == LokVclKeyCodes.KEY_F2 -> hasTypedSinceReport = true
@@ -465,10 +488,10 @@ class LokInputController(
                 hasTypedSinceReport = false
             }
         }
+        onInputActivity()
         val sid = sessionIdProvider()
         val vid = viewIdProvider()
-        send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.PRESS, charCode, keyCode))
-        send(InputOperation.Key(sid, vid, LokEngineGateway.KeyAction.RELEASE, charCode, keyCode))
+        send(InputOperation.KeyStroke(sid, vid, charCode, keyCode, isRepeat = isRepeat))
     }
 
     private fun enqueueUno(command: UnoCommand) {
@@ -479,5 +502,9 @@ class LokInputController(
                 command = command,
             ),
         )
+    }
+
+    internal companion object {
+        const val MAX_QUEUED_REPEAT_KEYS = 3
     }
 }

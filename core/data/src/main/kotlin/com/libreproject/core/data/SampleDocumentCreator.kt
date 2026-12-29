@@ -3,6 +3,7 @@ package com.libreproject.core.data
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.OdfPackage
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentFormatPreference
@@ -34,23 +35,25 @@ class SampleDocumentCreator @Inject constructor(
         suspendRunCatching {
             val docsDir = originConnector.appDocumentsDir().apply { mkdirs() }
             val resolvedExt = resolveCreationExtension(family, format, preference)
-            val stamp = System.currentTimeMillis()
-            val sanitizedBase = titleBase
-                ?.trim()
-                ?.substringBeforeLast('.', titleBase.trim())
-                ?.replace(Regex("[^A-Za-z0-9가-힣._ -]"), "_")
-                ?.takeIf { it.isNotBlank() }
-            val fileName = if (sanitizedBase != null) {
-                val direct = File(docsDir, "$sanitizedBase.$resolvedExt")
-                if (!direct.exists()) "$sanitizedBase.$resolvedExt" else "${sanitizedBase}_$stamp.$resolvedExt"
+            val defaultPrefix = family.name.lowercase().replaceFirstChar { it.uppercase() }
+            // Unified NFC sanitizer stripping only known office extensions (#36) + sequential numbering (#56).
+            val baseName = if (titleBase.isNullOrBlank()) {
+                defaultPrefix
             } else {
-                val prefix = family.name.lowercase().replaceFirstChar { it.uppercase() }
-                "${prefix}_$stamp.$resolvedExt"
+                OfficeFormats.sanitizeDocumentBaseName(titleBase, fallback = defaultPrefix)
             }
-            val targetFile = File(docsDir, fileName)
+            val targetFile = uniqueSequentialFile(docsDir, baseName, resolvedExt)
             writeBlankDocumentFile(family, resolvedExt, targetFile)
             DocumentUri(targetFile.toURI().toString())
         }
+    }
+
+    private fun uniqueSequentialFile(dir: File, baseName: String, ext: String): File {
+        val direct = File(dir, "$baseName.$ext")
+        if (!direct.exists()) return direct
+        return generateSequence(2) { it + 1 }
+            .map { n -> File(dir, "$baseName ($n).$ext") }
+            .first { !it.exists() }
     }
 
     /**

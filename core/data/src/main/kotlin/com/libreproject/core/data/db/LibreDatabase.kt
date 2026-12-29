@@ -29,7 +29,7 @@ data class SessionJournalEntity(
     val workingFilePath: String,
     val displayName: String,
     val mimeType: String,
-    val state: String, // OPENING_IN_PROGRESS, ACTIVE, CLOSED_CLEAN
+    val state: String, // WorkingCopyCoordinator.STATE_*
     val originLastModifiedMillis: Long,
     val lastCheckpointMillis: Long,
     val hasUnflushedChanges: Boolean,
@@ -67,11 +67,19 @@ interface SessionJournalDao {
     @Query("SELECT * FROM session_journals WHERE originUriRaw = :originUriRaw AND state != 'CLOSED_CLEAN' ORDER BY lastCheckpointMillis DESC LIMIT 1")
     suspend fun findRecoverableByOrigin(originUriRaw: String): SessionJournalEntity?
 
-    @Query("SELECT originUriRaw FROM session_journals WHERE state != 'CLOSED_CLEAN' AND hasUnflushedChanges = 1")
+    /** Not those of closed windows whose edits are still on their way to the origin. */
+    @Query("SELECT originUriRaw FROM session_journals WHERE state NOT IN ('CLOSED_CLEAN', 'CLOSED_WRITING') AND hasUnflushedChanges = 1")
     fun observePendingRecoveryUris(): Flow<List<String>>
 
     @Query("SELECT sessionId FROM session_journals WHERE state != 'CLOSED_CLEAN' AND hasUnflushedChanges = 1")
     suspend fun findRecoverableSessionIds(): List<String>
+
+    /** The same sessions as [observePendingRecoveryUris]. */
+    @Query("SELECT * FROM session_journals WHERE state NOT IN ('CLOSED_CLEAN', 'CLOSED_WRITING') AND hasUnflushedChanges = 1 ORDER BY lastCheckpointMillis DESC")
+    suspend fun listPendingRecoveries(): List<SessionJournalEntity>
+
+    @Query("SELECT * FROM session_journals WHERE sessionId = :sessionId LIMIT 1")
+    suspend fun findBySessionId(sessionId: String): SessionJournalEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: SessionJournalEntity)
@@ -100,7 +108,7 @@ interface SessionJournalDao {
 @Database(
     entities = [RecentDocumentEntity::class, SessionJournalEntity::class],
     version = 1,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class LibreDatabase : RoomDatabase() {
     abstract fun recentDocumentDao(): RecentDocumentDao

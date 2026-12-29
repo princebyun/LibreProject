@@ -106,6 +106,9 @@ internal fun EditorBottomChrome(
                     onSetTabColor = { idx, hex -> onIntent(EditorIntent.SetCalcSheetTabColor(idx, hex)) },
                     onUnprotectSheet = { idx -> onIntent(EditorIntent.UnprotectCalcSheet(idx)) },
                     onDeleteSheet = { idx -> onIntent(EditorIntent.DeleteCalcSheet(idx)) },
+                    onHideSheet = { idx -> onIntent(EditorIntent.HideCalcSheet(idx)) },
+                    onShowSheet = { idx -> onIntent(EditorIntent.ShowCalcSheet(idx)) },
+                    allowMultipleSheets = !session.isDelimitedText,
                     tabColors = uiState.calcState.sheetTabColors,
                     // A single cell already shows its value in the formula bar.
                     selectionSummary = uiState.calcState.selectionSummary

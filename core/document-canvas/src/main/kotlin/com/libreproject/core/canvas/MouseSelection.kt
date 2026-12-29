@@ -60,6 +60,11 @@ internal object MouseSelection {
         overlay.textSelectionRects.any { it.contains(xTwip, yTwip) } ||
             overlay.cellSelectionArea?.contains(xTwip, yTwip) == true
 
+    /** Whether ([xTwip], [yTwip]) lies inside any active text, cell-range, or graphic selection (#29). */
+    fun isInsideAnySelection(overlay: SelectionOverlayState, xTwip: Twip, yTwip: Twip): Boolean =
+        startsInsideSelection(overlay, xTwip, yTwip) ||
+            overlay.graphicSelection?.bounds?.takeUnless { it.isEmpty }?.contains(xTwip, yTwip) == true
+
     private fun TwipRect.contains(xTwip: Twip, yTwip: Twip): Boolean =
         xTwip.value in x.value..right.value && yTwip.value in y.value..bottom.value
 

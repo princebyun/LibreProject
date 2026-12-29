@@ -5,12 +5,10 @@ import android.view.ViewConfiguration
 import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,9 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -42,7 +42,47 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+
+/** Pure decision outcome while waiting for or dragging a single-finger long-press (#27, G20). */
+internal enum class LongPressDragStepDecision {
+    CONTINUE,
+    END_LIFTED,
+    CANCEL_ABORTED,
+}
+
+/**
+ * Pure multi-touch-safe decision rule for an active long-press drag (#27):
+ * - Putting a second finger down (pinch zoom) or an already-consumed event immediately cancels the drag.
+ * - Lifting the tracked finger cleanly ends the drag.
+ */
+internal fun evaluateActiveLongPressDragStep(
+    pointerPresent: Boolean,
+    pointerPressed: Boolean,
+    activePointerCount: Int,
+    eventConsumed: Boolean,
+): LongPressDragStepDecision = when {
+    !pointerPresent || eventConsumed || activePointerCount > 1 -> LongPressDragStepDecision.CANCEL_ABORTED
+    !pointerPressed -> LongPressDragStepDecision.END_LIFTED
+    else -> LongPressDragStepDecision.CONTINUE
+}
+
+/**
+ * Pure multi-touch-safe rule while waiting for a single finger to hold past `longPressTimeoutMillis` (#27).
+ * Returns `false` as soon as the finger lifts, moves beyond [touchSlopPx], is consumed, or a second finger lands.
+ */
+internal fun canContinueLongPressWait(
+    downPosition: Offset,
+    currentPosition: Offset,
+    touchSlopPx: Float,
+    pointerPressed: Boolean,
+    activePointerCount: Int,
+    eventConsumed: Boolean,
+): Boolean = pointerPressed &&
+    !eventConsumed &&
+    activePointerCount == 1 &&
+    (currentPosition - downPosition).getDistance() <= touchSlopPx
 
 /** What a gesture on the document asks the screen to do. Read on every call, so never a stale lambda. */
 internal interface DocumentGestureCallbacks {
@@ -54,6 +94,12 @@ internal interface DocumentGestureCallbacks {
     /** The primary mouse button; [modifiers] are the VCL bits of the keys held at the press. */
     fun onMouse(action: LokEngineGateway.TouchAction, xTwip: Twip, yTwip: Twip, clickCount: Int, modifiers: Int)
     fun onSecondaryContextClick(screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip)
+
+    /**
+     * A click on a cell while a formula waits for an address. `true` when it was taken for that: the
+     * engine does not see it, and the formula keeps the focus.
+     */
+    fun onPickCell(xTwip: Twip, yTwip: Twip): Boolean
 }
 
 /**
@@ -74,11 +120,13 @@ internal class DocumentPointerGestures(
     /** Where to press for a press at a point of the document, `null` for nowhere; see [CalcCellButtons]. */
     private val pressPoint: (Twip, Twip) -> Pair<Twip, Twip>?,
     private val callbacks: DocumentGestureCallbacks,
+    private val onUserViewportInteraction: () -> Unit = {},
 ) {
     private val tapHistory = TapHistoryTracker()
     private val mouseClicks = MouseClickCounter()
     private var mouseDrag: MouseDrag? = null
     private var edgeScroll: Job? = null
+    private var touchLongPressEdgeScroll: Job? = null
 
     var hoverIcon by mutableStateOf(PointerIcon.Default)
         private set
@@ -225,6 +273,7 @@ internal class DocumentPointerGestures(
                                 if (zoomed) zoomChangedDuringGesture = true
                             }
                             if (panChange != Offset.Zero) {
+                                onUserViewportInteraction()
                                 viewport().panBy(panChange.x, panChange.y)
                             }
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
@@ -300,6 +349,10 @@ internal class DocumentPointerGestures(
                 }
             }
             if (!liftedCleanly) return@awaitEachGesture
+            if (pickCell(upEventPos)) {
+                tapHistory.reset()
+                return@awaitEachGesture
+            }
 
             val isDoubleTap = isDoubleTapMatch(
                 previousTimeMs = tapHistory.lastTapTimeMs,
@@ -352,7 +405,14 @@ internal class DocumentPointerGestures(
     // it: a word selection in Writer, and in Calc a mouse press released on the first move,
     // which cuts the AutoFill or range drag short.
     suspend fun PointerInputScope.handleLongPressDrag() {
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+        val edgePx = TOUCH_EDGE_SCROLL_DP.dp.toPx()
+        val scrollPxPerS = MouseSelection.SCROLL_DP_PER_S.dp.toPx()
         var lastPoint = Offset.Zero
+        var pressOrigin = Offset.Zero
+        var activeTouchDrag = false
+
         fun sendLongPress(phase: LongPressDragPhase, point: Offset) {
             if (phase == LongPressDragPhase.START) {
                 // Without a start, what follows is ignored.
@@ -363,33 +423,126 @@ internal class DocumentPointerGestures(
                 inputSequencer.submit { callbacks.onLongPressDrag(phase, tx, ty) }
             }
         }
+
+        fun updateTouchEdgeScroll() {
+            fun velocity(): Offset {
+                if (!activeTouchDrag) return Offset.Zero
+                return MouseSelection.scrollVelocity(
+                    viewport = viewport().currentSnapshot(),
+                    press = pressOrigin,
+                    point = lastPoint,
+                    edgePx = edgePx,
+                    slopPx = touchSlop,
+                    pxPerS = scrollPxPerS,
+                )
+            }
+            if (velocity() == Offset.Zero || touchLongPressEdgeScroll?.isActive == true) return
+            touchLongPressEdgeScroll = scope.launch {
+                var lastFrameNanos = withFrameNanos { it }
+                while (activeTouchDrag) {
+                    val frameNanos = withFrameNanos { it }
+                    val seconds = ((frameNanos - lastFrameNanos) / 1e9f).coerceAtMost(MAX_SCROLL_STEP_S)
+                    lastFrameNanos = frameNanos
+                    val step = velocity() * seconds
+                    if (step == Offset.Zero) break
+                    val vp = viewport()
+                    val before = vp.currentSnapshot()
+                    if (vp.panBy(step.x, step.y) == before) break
+                    sendLongPress(LongPressDragPhase.MOVE, lastPoint)
+                }
+            }
+        }
+
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (down.isConsumed || currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
-            val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            val longPress = awaitSingleFingerLongPress(down, touchSlop, longPressTimeoutMs) ?: return@awaitEachGesture
             tapHistory.reset()
+            pressOrigin = longPress.position
             lastPoint = longPress.position
+            activeTouchDrag = true
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
             sendLongPress(LongPressDragPhase.START, lastPoint)
             inputHostView.showMagnifier(lastPoint.x, lastPoint.y)
             var lifted = false
             try {
-                lifted = drag(longPress.id) { change ->
-                    lastPoint = change.position
-                    sendLongPress(LongPressDragPhase.MOVE, change.position)
-                    inputHostView.showMagnifier(change.position.x, change.position.y)
-                    change.consume()
-                }
-                if (lifted) {
-                    currentEvent.changes.forEach { if (it.changedToUp()) it.consume() }
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == longPress.id }
+                    val decision = evaluateActiveLongPressDragStep(
+                        pointerPresent = change != null,
+                        pointerPressed = change?.pressed == true,
+                        activePointerCount = event.changes.count { it.pressed },
+                        eventConsumed = change?.isConsumed == true,
+                    )
+                    when (decision) {
+                        LongPressDragStepDecision.CANCEL_ABORTED -> {
+                            lifted = false
+                            break
+                        }
+                        LongPressDragStepDecision.END_LIFTED -> {
+                            change?.consume()
+                            lastPoint = change?.position ?: lastPoint
+                            lifted = true
+                            break
+                        }
+                        LongPressDragStepDecision.CONTINUE -> {
+                            if (change != null) {
+                                lastPoint = change.position
+                                change.consume()
+                                sendLongPress(LongPressDragPhase.MOVE, lastPoint)
+                                inputHostView.showMagnifier(lastPoint.x, lastPoint.y)
+                                updateTouchEdgeScroll()
+                            }
+                        }
+                    }
                 }
             } finally {
-                // Lifted: END. Taken over by another detector, or the gesture scope cancelled
-                // (new session, canvas leaving): CANCEL, so the engine still gets its release.
+                // Lifted: END. Second finger down for pinch, taken over, or cancelled: CANCEL (#27).
+                activeTouchDrag = false
+                touchLongPressEdgeScroll?.cancel()
+                touchLongPressEdgeScroll = null
                 inputHostView.dismissMagnifier()
                 sendLongPress(if (lifted) LongPressDragPhase.END else LongPressDragPhase.CANCEL, lastPoint)
             }
         }
+    }
+
+    /**
+     * Waits for [longPressTimeoutMs] while a single finger stays within [touchSlopPx]. Cancels
+     * immediately if a second finger touches down (pinch zoom) so long-press never fires mid-pinch (#27).
+     */
+    private suspend fun AwaitPointerEventScope.awaitSingleFingerLongPress(
+        down: PointerInputChange,
+        touchSlopPx: Float,
+        longPressTimeoutMs: Long,
+    ): PointerInputChange? {
+        var latest = down
+        var cancelled = false
+        withTimeoutOrNull(longPressTimeoutMs) {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null) {
+                    cancelled = true
+                    break
+                }
+                latest = change
+                if (!canContinueLongPressWait(
+                        downPosition = down.position,
+                        currentPosition = change.position,
+                        touchSlopPx = touchSlopPx,
+                        pointerPressed = change.pressed,
+                        activePointerCount = event.changes.count { it.pressed },
+                        eventConsumed = change.isConsumed,
+                    )
+                ) {
+                    cancelled = true
+                    break
+                }
+            }
+        }
+        return if (cancelled) null else latest
     }
 
     /**
@@ -457,7 +610,7 @@ internal class DocumentPointerGestures(
                 mouseDrag = null
             }
             // A press that only stopped an inertial glide is not a click either.
-            if (clicked && !flingState.isFlingStoppingDown(down.uptimeMillis)) {
+            if (clicked && !flingState.isFlingStoppingDown(down.uptimeMillis) && !pickCell(down.position)) {
                 val clickCount = MouseSelection.clickCount(clicks, session())
                 val opensKeyboard = clickCount > 1 || opensKeyboard(press.first, press.second)
                 sendMouse(LokEngineGateway.TouchAction.DOWN, press, clickCount, modifiers)
@@ -465,6 +618,11 @@ internal class DocumentPointerGestures(
                 focusDocument(opensKeyboard)
             }
         }
+    }
+
+    private fun pickCell(position: Offset): Boolean {
+        val (tx, ty) = viewport().screenPointToDocumentTwips(position.x, position.y)
+        return callbacks.onPickCell(tx, ty)
     }
 
     private fun pressPointAt(position: Offset): Pair<Twip, Twip>? {
@@ -582,6 +740,9 @@ internal class DocumentPointerGestures(
     private companion object {
         /** A frame that comes late must not make the page jump. */
         const val MAX_SCROLL_STEP_S = 0.05f
+
+        /** Finger-sized edge strip for touch long-press selection auto-scroll (G14). */
+        const val TOUCH_EDGE_SCROLL_DP = 36f
     }
 }
 

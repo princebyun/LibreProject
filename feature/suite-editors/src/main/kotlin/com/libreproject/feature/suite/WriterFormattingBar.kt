@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.outlined.ArrowDropDown
@@ -17,6 +18,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,9 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.model.FormattingToolbarState
@@ -118,6 +122,13 @@ internal fun FontFamilyAndSizeSelectors(
 ) {
     var showFontMenu by remember { mutableStateOf(false) }
     var showSizeMenu by remember { mutableStateOf(false) }
+    var showSizeInput by remember { mutableStateOf(false) }
+    val applySize: (Double) -> Unit = { size ->
+        onExecuteUno(UnoCommand.FONT_HEIGHT, mapOf("FontHeight.Height" to UnoArgValue.Float64(size)))
+    }
+    if (showSizeInput) {
+        FontSizeDialog(initialPt = fontSizePt, onConfirm = applySize, onDismiss = { showSizeInput = false })
+    }
 
     Box {
         OutlinedButton(
@@ -194,6 +205,14 @@ internal fun FontFamilyAndSizeSelectors(
             expanded = showSizeMenu,
             onDismissRequest = { showSizeMenu = false },
         ) {
+            DropdownMenuItem(
+                text = { Text(text = stringResource(R.string.suite_fmt_font_size_custom)) },
+                onClick = {
+                    showSizeMenu = false
+                    showSizeInput = true
+                },
+            )
+            HorizontalDivider()
             STANDARD_FONT_SIZES_PT.forEach { sizePt ->
                 DropdownMenuItem(
                     text = {
@@ -201,16 +220,48 @@ internal fun FontFamilyAndSizeSelectors(
                     },
                     onClick = {
                         showSizeMenu = false
-                        onExecuteUno(
-                            UnoCommand.FONT_HEIGHT,
-                            mapOf("FontHeight.Height" to UnoArgValue.Float64(sizePt.toDouble())),
-                        )
+                        applySize(sizePt.toDouble())
                     },
                 )
             }
         }
     }
 }
+
+@Composable
+private fun FontSizeDialog(initialPt: Float, onConfirm: (Double) -> Unit, onDismiss: () -> Unit) {
+    var input by remember { mutableStateOf(formatFontSize(initialPt)) }
+    val size = parseFontSize(input)
+    LibreFormDialog(
+        title = stringResource(R.string.suite_fmt_font_size),
+        confirmLabel = stringResource(R.string.suite_calc_dialog_confirm),
+        dismissLabel = stringResource(R.string.suite_calc_dialog_cancel),
+        confirmEnabled = size != null,
+        onConfirm = {
+            size?.let(onConfirm)
+            onDismiss()
+        },
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = input,
+            onValueChange = { input = it },
+            label = { Text(stringResource(R.string.suite_fmt_font_size_hint)) },
+            isError = input.isNotBlank() && size == null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+    }
+}
+
+/** A size the engine can use, in its steps of a tenth of a point; `null` for anything else. */
+internal fun parseFontSize(input: String): Double? {
+    val points = input.trim().replace(',', '.').toDoubleOrNull() ?: return null
+    if (points.isNaN()) return null
+    return ((points * 10).roundToInt() / 10.0).takeIf { it in FONT_SIZE_RANGE_PT }
+}
+
+private val FONT_SIZE_RANGE_PT = 1.0..999.9
 
 private fun formatFontSize(pt: Float): String {
     val rounded = pt.roundToInt()

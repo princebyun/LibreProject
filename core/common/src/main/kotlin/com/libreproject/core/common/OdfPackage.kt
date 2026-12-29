@@ -116,6 +116,34 @@ object OdfPackage {
             zip.closeEntry()
         }
 
+        /**
+         * Streams an entry named [name] into the package without holding its payload in memory.
+         * For [ZipEntry.STORED], [size] and [crc] must be provided up front.
+         */
+        fun putStream(
+            name: String,
+            method: Int = ZipEntry.DEFLATED,
+            size: Long = -1L,
+            crc: Long = -1L,
+            writeBytes: (OutputStream) -> Unit,
+        ) {
+            if (name == MIMETYPE_ENTRY) return
+            requireNewName(name)
+            val entry = ZipEntry(name)
+            if (method == ZipEntry.STORED) {
+                require(size >= 0L && crc >= 0L) { "STORED entry '$name' requires size and crc" }
+                entry.method = ZipEntry.STORED
+                entry.size = size
+                entry.compressedSize = size
+                entry.crc = crc
+            } else {
+                entry.method = ZipEntry.DEFLATED
+            }
+            zip.putNextEntry(entry)
+            writeBytes(zip)
+            zip.closeEntry()
+        }
+
         private fun requireNewName(name: String) {
             if (!names.add(name)) throw IOException("Duplicate package entry: $name")
         }

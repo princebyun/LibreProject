@@ -13,7 +13,7 @@
 | **Q1** | **투입 개발 인원 규모 및 C++/NDK 전담 인력 유무는 어떠한가?** *(요청서 내 인원 수치 미기재)* | Gradle 멀티 모듈 세분화 수준, C++ 코어 직접 빌드 vs 프리빌트 AAR 소비 파이프라인 | **안드로이드 엔지니어 4~6명(또는 병렬 코딩 에이전트) + NDK 빌드 파이프라인 관리 1명** 규모를 기준으로 설계한다. 일상적인 Kotlin/Compose 빌드 속도를 해치지 않도록 C++ 코어는 프리빌트 네이티브 아티팩트(`liblo-native-code.so`)로 분리 캐싱하고, 전체 모듈은 실익이 입증된 **12개 모듈(+ `build-logic`)**로 제한한다. |
 | **Q2** | **오픈소스 라이선스(MPL 2.0) 공개 범위 정책은 무엇인가?** | 네이티브 브릿지 모듈과 상용/독자 UI·클라우드 모듈의 물리적 분리 구조 | `LibreOffice/core`는 파일 단위 카피레프트인 **MPLv2**를 따른다. C++/JNI 연동 계층(`:core:lok-engine`)과 코어 패치 소스는 MPLv2 공개가 용이하도록 격리하고, 순수 Kotlin UI·클라우드 동기화 모듈은 독립 라이선스 유지가 가능하도록 헤더/소스 경계를 분리한다. |
 | **Q3** | **Google Play 배포 시 AAB 용량 제한(기본 200MB) 및 지원 ABI 정책은?** | 번들 폰트, 다국어 리소스, Base 내장 DB 엔진의 동적 모듈 분리 여부 | **64비트 전용(`arm64-v8a` 필수, 에뮬레이터·크롬북용 `x86_64` ABI Split)**으로 빌드한다. 핵심 5대 편집기(Writer/Calc/Impress/Draw/Math)는 기본 설치에 포함하고, **Base(Firebird 엔진), 확장 호환 폰트 팩, 오프라인 도움말**은 **Play Asset Delivery(On-Demand/Install-Time)**로 분리 로드할 수 있게 에셋 경로를 추상화한다. |
-| **Q4** | **LibreOffice Base(`.odb`)의 외부 DB 드라이버 및 레거시 HSQLDB 지원 정책은?** | Android 런타임(ART) 내 Desktop JRE 의존성 제거 및 DB 커넥터 설계 | Desktop JRE(`java.awt`/Desktop JDBC)에 의존하는 레거시 Embedded HSQLDB 대신 LibreOffice 모던 표준인 **NDK 컴파일 Embedded Firebird 엔진**을 기본 구동하며, 레거시 HSQLDB `.odb` 열람 시 내장 마이그레이션 필터로 자동 변환한다. 외부 원격 DB는 Android 네트워크 기반 PostgreSQL/MySQL/MariaDB 및 로컬 SQLite 연결로 지원한다. |
+| **Q4** | **LibreOffice Base(`.odb`)의 외부 DB 드라이버 및 레거시 HSQLDB 지원 정책은?** | `.odb` 테이블/쿼리 편집 및 데스크톱 호환성 범위 | 현행 `:feature:base-studio` + `:core:data`는 순수 Kotlin SQL 엔진(`OdbSqlEngine`)과 `.odb` 패키지 내 `database/tables_data.json`·`content.xml` 직접 병합 방식을 사용하며, 데스크톱 `.odb`에 포함된 Embedded Firebird/HSQLDB 엔트리는 손상시키지 않고 바이트 단위로 보존한다. |
 | **Q5** | **문서 내 매크로(StarBasic, Python 등) 및 확장 기능(`.oxt`) 실행 보안 정책은?** | 샌드박스 권한 제어, 스크립트 런타임 번들링 범위 | **매크로를 실행하지 않는다.** 번들 엔진에 문서 매크로 실행에 필요한 `ScriptProtocolHandler`·`SfxMacroLoader`가 없어 실행 경로가 없고, 앱에도 매크로 화면을 두지 않는다(2026-12-22 결정, `PROGRESS.md` R10-19). 문서 안의 매크로(`Basic/`)는 지우지 않고 그대로 보존한다. |
 | **Q6** | **클라우드/원격 저장소 연동 인증 및 오프라인 편집 충돌(Conflict) 해결 기준은?** | 백그라운드 동기화 큐, 토큰 갱신 및 파일 병합 UX | OS에 설치된 타 클라우드 앱(Google Drive, OneDrive, Dropbox 등)은 **Android SAF(`Storage Access Framework`)**를 1차 표준으로 위임한다. 직접 연결하는 **WebDAV / Nextcloud(OAuth2·App Password)**는 Android Keystore 암호화 저장소로 토큰을 관리하며, 오프라인 편집 후 원격 `ETag` 불일치 발생 시 **자동 덮어쓰기를 금지하고 `충돌 사본(Conflict Copy)` 별도 생성 후 `.uno:CompareDocuments`(문서 비교) 화면으로 연결**한다. |
 
@@ -42,7 +42,7 @@
 
 | `LibreOffice/core` 레퍼런스 요소 | 데스크톱 동작 특성 | 안드로이드 네이티브 대응 컴포넌트 / 패턴 | 전환 설계 근거 |
 | :--- | :--- | :--- | :--- |
-| **`desktop` (`soffice.bin` 단일 데몬 + 다중 창)** | 단일 프로세스가 모든 열린 문서 창과 생명주기를 독점 관리 | `MainActivity`(허브) + 멀티 태스크 지원 `DocumentActivity`(`FLAG_ACTIVITY_NEW_DOCUMENT` + `MULTIPLE_TASK`) + 프로세스 내 싱글톤 `LokEngineSessionManager` | 태블릿/폴더블/DeX에서 **안드로이드 순정 분할 화면(Split-Screen)으로 두 문서를 나란히 동시 편집**할 수 있으면서, 단일 프로세스 제약이 있는 `lok::Office` C++ 인스턴스를 안전하게 공유 |
+| **`desktop` (`soffice.bin` 단일 데몬 + 다중 창)** | 단일 프로세스가 모든 열린 문서 창과 생명주기를 독점 관리 | `MainActivity`(허브) + 멀티 태스크 지원 `DocumentActivity`(`FLAG_ACTIVITY_NEW_DOCUMENT` + `MULTIPLE_TASK`) + 프로세스 내 싱글톤 `LokEngineGateway` | 태블릿/폴더블/DeX에서 **안드로이드 순정 분할 화면(Split-Screen)으로 두 문서를 나란히 동시 편집**할 수 있으면서, 단일 프로세스 제약이 있는 `lok::Office` C++ 인스턴스를 안전하게 공유 |
 | **`vcl` 오프스크린 렌더링 & 뷰포트** | OS 네이티브 창 DC에 직접 전체 화면 드로잉 | **순수 Jetpack Compose Draw-Phase `Canvas`(`Modifier.clipToBounds()`, 불변 네이티브 힙 `ARGB_8888` `256x256` 타일 `ImageBitmap` 컴포지터)** + **무드로잉(`setWillNotDraw(true)`) `LibreInputHostView`**(한글 IME·하드웨어 키·D&D·Magnifier 전담) + 상단 **Compose 투명 오버레이**(커서, 물방울 핸들, 셀 포커스, 주석 핀) | 120Hz 스크롤/핀치 줌 중 Compose Recomposition을 0회로 유지하면서 `AndroidView` 드로잉 인터롭·클리핑 누수·오버레이 1프레임 지연·OEM HWUI 검은 화면 깨짐을 원천 차단 |
 | **메뉴바 + 리본(`NotebookBar`) + 우측 `Sidebar`** | 상단 고정 다단 툴바와 상시 노출 도킹 사이드바 | **`WindowSizeClass` 기반 적응형 크롬**:<br>• **Compact(폰)**: 하단 컨텍스트 바 + `ModalBottomSheet` 인스펙터 + 키보드 상단 보조 스트립<br>• **Expanded(태블릿)**: 상단 `Tabbed Compact` 바 + 우측 도킹 `SidePane` | 스마트폰 한 손 조작성 확보 및 태블릿/외장 모니터 연결 시 데스크톱급 생산성 즉시 전환 |
 | **500+ 고급 VCL 대화상자 (`.ui` 파일)** | 마우스 클릭 전제의 다중 탭 모달 윈도우 | **2-Track 하이브리드 UI**:<br>1) **상위 20% 고빈도 기능**: 전용 네이티브 Compose 시트/바<br>2) **하위 80% 전문 설정**: `LOK_CALLBACK_JSDIALOG` JSON을 해석하는 **Compose 동적 `JSDialogRenderer`** | 수백 개 고급 대화상자를 수동 재구현할 때 발생하는 기능 누락을 방지하여 **100% 기능 동등성**을 달성하면서도 픽셀 스트리밍 대신 Material 3 네이티브 터치 위젯으로 렌더링 |
@@ -159,17 +159,21 @@ flowchart TD
     APP[":app"] --> HOME[":feature:home"]
     APP --> SHELL[":feature:editor-shell"]
     APP --> BASE[":feature:base-studio"]
+    APP --> SUITE[":feature:suite-editors"]
 
     BASE --> SHELL
-    SHELL --> SUITE[":feature:suite-editors"]
+    BASE --> DATA[":core:data"]
+    BASE --> LOK[":core:lok-engine"]
+    BASE --> DS[":core:designsystem"]
+    SHELL --> SUITE
 
-    HOME --> DATA[":core:data"]
-    HOME --> DS[":core:designsystem"]
+    HOME --> DATA
+    HOME --> DS
 
     SHELL --> CANVAS[":core:document-canvas"]
     SHELL --> JSD[":core:jsdialog-compose"]
     SHELL --> DATA
-    SHELL --> LOK[":core:lok-engine"]
+    SHELL --> LOK
 
     SUITE --> CANVAS
     SUITE --> JSD
@@ -184,9 +188,10 @@ flowchart TD
     LOK --> COMMON[":core:common"]
     COMMON --> MODEL[":core:model"]
     DS --> MODEL
+    BENCH[":benchmark"] --> COMMON
 ```
 
-**필수 참조 금지 규칙 (Lint / Detekt 강제 사항)**:
+**필수 참조 금지 규칙 (Gradle `verifyModuleDependencies` 강제 사항)**:
 1. **네이티브 포인터 유출 금지**: C++ 메모리 주소(`Long` 타입 `lokDocumentPtr`, `lokViewPtr`)는 `:core:lok-engine` 패키지 내부(`internal`)로 철저히 은닉하며, 상위 모듈에는 오직 불변 식별자인 `SessionId`와 `ViewId`만 노출한다.
 2. **역방향 및 순환 참조 금지**: `:core:*` 모듈은 어떤 경우에도 `:feature:*`나 `:app`을 참조할 수 없으며, `:feature:home`과 편집기 피처(`:feature:editor-shell`, `:feature:base-studio`) 간 직접 참조를 금지한다(화면 이동은 `:app`의 타입 안전 네비게이션 계약으로 연결).
 3. **UI 계층의 직접 파일/네이티브 스레드 접근 금지**: `:feature:*`의 ViewModel이나 Composable에서 `ContentResolver` 스트림을 직접 열거나 JNI 함수를 직접 호출하는 것을 금지한다.
@@ -602,7 +607,7 @@ sequenceDiagram
     Coord->>LOK: saveWorkingCopy()
     Coord->>Origin: 원본 ETag/Timestamp 비교 검증
     alt 원본 변경 없음
-        Coord->>Origin: 원자적 스트림 쓰기 (백그라운드 시 WorkManager Expedited 위임)
+        Coord->>Origin: 원자적 스트림 쓰기 (뒤로 가기로 닫을 때 쓰기 권한이 계속 유지되는 원본이면 OriginWriteWorker가 이어서 씀)
         Coord->>Room: 세션 정리 및 최근 문서 목록 갱신
     else 오프라인 편집 중 외부에서 원본 변경됨 (충돌 감지)
         Coord->>Origin: 충돌 사본(Conflict Copy) 별도 파일로 안전 저장
@@ -616,7 +621,7 @@ sequenceDiagram
 
 ### 6.1 UDF(단방향 데이터 흐름) 표준 규약
 
-모든 피처 화면은 **`UiState`(불변 데이터 클래스) + `UiIntent`(사용자 액션) + `SideEffect`(일회성 이벤트)** 3요소 계약을 준수합니다. 단, 60/120fps 제스처 프레임마다 변하는 뷰포트 변환 행렬(`Zoom/Pan Matrix`)은 Compose 리컴포지션 방지를 위해 `DocumentCanvasController` 내부에서 직접 `RenderThread`와 동기화합니다.
+모든 피처 화면은 **`UiState`(불변 데이터 클래스) + `UiIntent`(사용자 액션) + `SideEffect`(일회성 이벤트)** 3요소 계약을 준수합니다. 단, 60/120fps 제스처 프레임마다 변하는 뷰포트 변환 행렬(`Zoom/Pan Matrix`)은 Compose 리컴포지션 방지를 위해 `ViewportController`가 들고 있고, `Canvas`의 draw 단계에서만 읽습니다.
 
 ```kotlin
 package com.libreproject.feature.editorshell
@@ -687,8 +692,8 @@ sealed interface EditorSideEffect {
 ### 6.3 네비게이션 및 시스템 백스택(Predictive Back) 규약
 
 1. **2-Activity 멀티윈도우 아키텍처**
-   - `MainActivity`: 홈 허브(`HomeRoute`), 템플릿 갤러리(`TemplatesRoute`), 스토리지 관리(`StorageAccountsRoute`), 전역 설정(`SettingsRoute`)을 담당하는 Compose Navigation 호스트.
-   - `DocumentActivity`: 개별 문서를 호스팅하는 전용 워크스페이스(`EditorShell` 또는 `.odb`일 경우 `BaseStudio`). `Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK`로 실행되어 태블릿 최근 앱 목록에서 문서별 카드로 분리되고, **화면 분할(Split-Screen)로 Writer와 Calc를 동시에 띄워 텍스트/표를 복사·붙여넣기**할 수 있습니다.
+   - `MainActivity`: 홈 허브(`HomeRoute`)를 호스팅하고, 템플릿 갤러리·커스텀 폰트·WebDAV 계정·보관된 사본·전역 설정은 홈 내부 바텀시트(`HomeVaultSheet`)로 제공한다.
+   - `DocumentActivity`: 개별 문서를 호스팅하는 전용 워크스페이스(`EditorRoute` 또는 `.odb`일 경우 `BaseStudioRoute`). `Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK`로 실행되어 태블릿 최근 앱 목록에서 문서별 카드로 분리되고, **화면 분할(Split-Screen)로 Writer와 Calc를 동시에 띄워 텍스트/표를 복사·붙여넣기**할 수 있습니다.
 2. **편집기 내부 다단계 뒤로가기(`BackHandler`) 우선순위 체인**
    안드로이드 제스처 네비게이션(좌우 스와이프 뒤로가기) 시 실수로 문서가 닫히지 않도록 아래 순서로 인터셉트합니다.
    1. 열려 있는 팝업/컨텍스트 메뉴/컬러피커 닫기 (슬라이드쇼 중에는 슬라이드 고르기 화면을 먼저 닫고, 그다음 슬라이드쇼 종료)
@@ -712,12 +717,12 @@ sealed interface EditorSideEffect {
   - **타일 요청 병합 및 즉시 폐기(Cancellation)**: 사용자가 빠르게 핀치 줌이나 플링 스크롤을 수행하면, 이전 줌 배율이나 화면 밖으로 벗어난 대기 중 `P0/P2` 타일 요청을 큐에서 즉시 제거(`cancelPendingTiles`)하여 최신 프레임 응답 지연을 16ms 이내로 유지합니다.
 
 ### 7.2 대용량 문서 렌더링 시 OOM(메모리 초과) 및 GC 스터터링 방어
-- **병목 원인**: 고해상도 태블릿에서 거대 문서를 `android.graphics.Bitmap` 배열로 주고받으면 JNI 바이트 복사와 JVM 힙 압박으로 심각한 버벅임 및 OOM이 발생합니다.
+- **병목 원인**: 고해상도 태블릿에서 거대 문서를 매 프레임 재생성하거나 Compose 리컴포지션과 결합하면 메모리 압박과 프레임 드랍이 발생합니다.
 - **해결 아키텍처**:
-  - **2-Tier 피라미드 타일 캐시 + Zero-Copy `AHardwareBuffer`**:
-    - 문서를 `256x256 px` 타일 단위로 분할하고, 고정 크기의 재사용 `HardwareBuffer` 링 버퍼 풀(예: 최대 96~128개 타일 = 약 32MB VRAM 상한)을 운영합니다.
-    - C++ `paintPartTile`이 NDK `AHardwareBuffer_lock`으로 획득한 GPU 공유 메모리 주소에 직접 BGRA/RGBA 픽셀을 기록하고, OpenGL ES 스레드가 `EGLImageKHR` 텍스처로 복사 없이 즉시 바인딩합니다(JVM Heap 점유 0바이트).
-    - 급격한 고속 스크롤 중 아직 고해상도 타일이 도착하지 않은 구역은 페이지 단위 초저해상도 백업 텍스처를 먼저 깔아 백색 깜빡임(White Flash)을 제거합니다.
+  - **Compose Draw-Phase `Canvas` + 불변 `ARGB_8888` `256x256` 타일 캐시 (ADR-04)**:
+    - 문서를 `256x256 px` 타일 단위로 분할하고, 용량 상한이 있는 LRU 타일 캐시(`TileCache`)에서 불변 네이티브 힙 `ARGB_8888` `Bitmap`을 O(1) 무복사 `ImageBitmap`으로 래핑해 재사용합니다.
+    - C++ `paintPartTile`이 `AndroidBitmap_lockPixels`로 네이티브 픽셀 버퍼에 직접 기록하고, Compose `Canvas`의 draw 단계에서만 `viewportRevision`·`tileRevision`을 읽어 리컴포지션 0회로 합성합니다.
+    - 고속 스크롤/줌 중 아직 새 배율 타일이 도착하지 않은 구역은 이전 배율의 캐시 타일을 폴백으로 먼저 그려 백색 깜빡임(White Flash)을 줄입니다.
   - **시스템 메모리 압박 연동**: `ComponentCallbacks2.onTrimMemory()` 수신 시 비가시 프리페치 타일 풀을 즉시 비우고 `lok::Office::trimMemory()`를 호출해 C++ 내부 캐시를 반환합니다.
 
 ### 7.3 한글(Hangul)·CJK 조합형 키보드 입력 무결성 확보
@@ -749,7 +754,7 @@ sealed interface EditorSideEffect {
   - `build-logic` Convention Plugins 및 12개 Gradle 모듈 스켈레톤 구성 (의존성 규칙 검증 포함).
   - `:core:lok-engine` JNI 브릿지, 16KB 정렬 네이티브 로더, `LokCommandDispatcher` 우선순위 큐 구축.
   - `:core:data` SAF 파일 열기 → 내부 `WorkingCopy` 복사 파이프라인 및 `:feature:home` 기본 파일 열기 허브.
-  - `:core:document-canvas` OpenGL ES + `HardwareBuffer` `256x256` 타일 렌더러, 60fps 핀치 줌/패닝, 페이지/시트/슬라이드 전환 구현.
+  - `:core:document-canvas` 순수 Compose Draw-Phase `Canvas` + 불변 `ARGB_8888` `256x256` 타일 컴포지터, 60fps 핀치 줌/패닝, 페이지/시트/슬라이드 전환 구현.
 - **완료 조건 (DoD)**:
   - 스마트폰 및 태블릿 에뮬레이터에서 실제 `.odt`, `.docx`, `.xlsx`, `.pptx`, `.pdf` 대용량 문서를 열어 깨짐 없이 열람하고, 줌/스크롤 시 ANR 및 메모리 누수 없이 60fps 이상 유지됨을 확인.
 
@@ -758,7 +763,7 @@ sealed interface EditorSideEffect {
   - 화면 Pixel ↔ 문서 Twip 정밀 역변환, 깜빡이는 텍스트 커서, 물방울 선택 핸들, 돋보기 루페 Compose 오버레이 구현.
   - `LokInputConnection` 한글/다국어 조합 입력 및 하드웨어 키보드 기본 단축키 연동.
   - `LOK_CALLBACK_STATE_CHANGED` 기반 반응형 서식 바(글꼴, 크기, 굵게/기울임, 정렬, 목록, 실행취소/다시실행) 및 `WindowSizeClass` 적응형 스캐폴드(`:feature:editor-shell`).
-  - Room `SessionJournal` 기반 유휴(기본 15초, 설정에서 5~60초)/백그라운드 자동 저장, 프로세스 강제 종료 복구, SAF 원본 저장 및 다른 형식(ODF/OOXML/PDF) 내보내기.
+  - Room `SessionJournal` 기반 유휴(기본 15초, 설정에서 5~60초; 연속 입력 시에도 최대 대기 상한 도달 시 저장)/백그라운드 자동 저장, 프로세스 강제 종료 복구, SAF 원본 저장 및 다른 형식(ODF/OOXML/PDF) 내보내기.
 - **완료 조건 (DoD)**:
   - 안드로이드 한글 키보드로 자소 분리 없이 문서를 작성·서식 편집 후 앱 프로세스를 강제 종료(`adb shell am kill`)해도 재실행 시 마지막 글자까지 완벽 복구되며, 수정본이 원본 SAF 파일 및 PDF로 정상 저장됨을 검증.
 
@@ -788,7 +793,7 @@ sealed interface EditorSideEffect {
 
 ### Milestone 6: LibreOffice Base 스튜디오, 보안(암호화·전자서명) 및 인쇄/클라우드 통합
 - **구현 범위**:
-  - `:feature:base-studio` 및 내장 Firebird 엔진 연동: `.odb` 파일 열기/생성, 테이블 데이터 그리드 편집, SQL 쿼리 빌더/실행기, 내장 폼(Form) 및 리포트(Report) 문서 구동.
+  - `:feature:base-studio`와 Kotlin SQL 엔진(`OdbSqlEngine`): `.odb` 파일 열기/생성, 테이블 데이터 그리드 편집, SQL 쿼리 빌더/실행기, 내장 폼(Form) 및 리포트(Report) 문서 구동.
   - 비밀번호 암호화 문서 열람/저장(`PasswordRequired` 플로우) 및 X.509 인증서 기반 전자서명 검증·서명(`xmlsecurity`).
   - 템플릿(`.ott`/`.ots`/`.otp`)·커스텀 폰트 보관함 관리.
   - Android `PrintManager` 시스템 인쇄 연동 및 WebDAV/Nextcloud 백그라운드 동기화(`WorkManager`) + 오프라인 충돌 사본 비교 플로우 완성.

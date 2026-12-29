@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.launchReporting
+import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.CustomFontCatalog
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.TemplateStore
@@ -11,6 +12,7 @@ import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.data.prefs.AppSettingsSource
 import com.libreproject.core.lok.LokEngineGateway
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.EditingContext
 import com.libreproject.core.model.InspectorDeckType
 import com.libreproject.core.model.SearchBarState
 import com.libreproject.core.model.UnoCommand
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import javax.inject.Inject
@@ -39,7 +42,7 @@ class EditorViewModel @Inject constructor(
     val lokEngineGateway: LokEngineGateway,
     securityInspector: DocumentSecurityInspector,
     private val customFontCatalog: CustomFontCatalog = CustomFontCatalog.NONE,
-    appSettings: AppSettingsSource = AppSettingsSource.DEFAULTS,
+    private val appSettings: AppSettingsSource = AppSettingsSource.DEFAULTS,
     templateStore: TemplateStore = TemplateStore.NONE,
 ) : ViewModel() {
 
@@ -51,7 +54,13 @@ class EditorViewModel @Inject constructor(
 
     private val host = EditorHost(viewModelScope, lokEngineGateway, _uiState, _sideEffects)
 
-    private val persistence = EditorPersistence(host, workingCopyCoordinator, securityInspector, templateStore)
+    private val persistence: EditorPersistence = EditorPersistence(
+        host = host,
+        workingCopyCoordinator = workingCopyCoordinator,
+        securityInspector = securityInspector,
+        templateStore = templateStore,
+        commitPendingFormula = { calc.commitPendingFormulaEdit() },
+    )
     private val sessionController = EditorSessionController(
         host = host,
         persistence = persistence,
@@ -60,14 +69,27 @@ class EditorViewModel @Inject constructor(
         onCurrentCellReported = { calc.onCurrentCellReported() },
         onSearchFinished = { success -> writer.onSearchFinished(success) },
         onDocumentOpened = ::runAwaitingPickerResults,
+        // Unreadable settings must not keep a document from opening.
+        prefersViewMode = { suspendRunCatching { appSettings.settings.first().openInReadOnlyMode }.getOrDefault(false) },
+        customFontFamilies = { customFontCatalog.familyNames() },
     )
 
     private val awaitingPickerResults = ArrayDeque<EditorIntent.PickerResult>()
 
     private val markModified: () -> Unit = persistence::markModifiedAndScheduleCheckpoint
-    private val canvas = EditorCanvasInputHandler(host, markModified)
+    private val canvas = EditorCanvasInputHandler(
+        host = host,
+        markModified = markModified,
+        commitPendingFormula = { calc.commitPendingFormulaEdit() },
+    )
     private val writer = EditorWriterHandler(host, markModified, workingCopyCoordinator)
-    private val calc = EditorCalcHandler(host, markModified, workingCopyCoordinator, persistence::checkpointSoon)
+    private val calc: EditorCalcHandler = EditorCalcHandler(
+        host = host,
+        markModified = markModified,
+        workingCopyCoordinator = workingCopyCoordinator,
+        checkpointSoon = { persistence.checkpointSoon() },
+        onFormulaDraftChanged = { persistence.onFormulaDraftChanged(it) },
+    )
     private val presentation = EditorPresentationHandler(host, markModified)
     private val slideshow = EditorSlideshowHandler(
         host = host,
@@ -82,6 +104,7 @@ class EditorViewModel @Inject constructor(
         workingCopyCoordinator = workingCopyCoordinator,
         compareWithDocument = writer::compareWithSecondaryDocument,
         reloadOriginDocument = sessionController::reloadDocument,
+        commitPendingFormula = { calc.commitPendingFormulaEdit() },
     )
 
     init {
@@ -93,6 +116,11 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launchReporting(host::reportEngineError) { writer.keepTrackedChangesCurrent() }
         viewModelScope.launchReporting(host::reportEngineError) { writer.readOutlineWhenShown() }
         viewModelScope.launchReporting(host::reportEngineError) { host.readStyleNamesWhenShown() }
+        viewModelScope.launchReporting(onFailure = {}) {
+            lokEngineGateway.watchdogStalls.collect { stall ->
+                _uiState.update { it.copy(isEngineStalled = !stall.recovered) }
+            }
+        }
         // Without them the defaults stay.
         viewModelScope.launchReporting(onFailure = {}) {
             appSettings.settings.collect { settings ->
@@ -123,9 +151,14 @@ class EditorViewModel @Inject constructor(
 
     fun onIntent(intent: EditorIntent) {
         val state = _uiState.value
-        if ((state.isClosing || state.loadingPhase == EditorUiState.LoadingPhase.Closed) &&
+        if (state.loadingPhase == EditorUiState.LoadingPhase.Closed &&
             intent !is EditorIntent.OpenDocument
         ) {
+            return
+        }
+        if (state.isClosing && intent !is EditorIntent.OpenDocument && intent != EditorIntent.KeepWaitingForEngine) {
+            // Keep tracking edits already in flight so Save As re-exports if any landed mid-export.
+            if (intent == EditorIntent.MarkDocumentModified) persistence.recordEditDuringClose()
             return
         }
         if (intent is EditorIntent.PickerResult && state.session == null) {
@@ -134,6 +167,11 @@ class EditorViewModel @Inject constructor(
         }
         when (intent) {
             is EditorIntent.Canvas -> {
+                // A press beside the open formula closes it, and what was not applied is gone.
+                if (state.hasUnappliedEmbeddedFormula) {
+                    _uiState.update { it.copy(showPendingFormulaDiscardDialog = true) }
+                    return
+                }
                 canvas.handle(intent)
                 persistence.onUnrecordedInput()
             }
@@ -143,7 +181,9 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.Slideshow -> slideshow.handle(intent)
             is EditorIntent.Formula -> formula.handle(intent)
             is EditorIntent.DocumentServices -> services.handle(intent)
-            is EditorIntent.OpenDocument -> sessionController.openDocument(intent.uri)
+            is EditorIntent.OpenDocument -> sessionController.openDocument(intent.uri, intent.startsEditing)
+            is EditorIntent.SetViewMode -> persistence.setViewMode(intent.enabled)
+            EditorIntent.KeepWaitingForEngine -> _uiState.update { it.copy(isEngineStalled = false) }
             EditorIntent.RetryOpen -> sessionController.retryOpen()
             is EditorIntent.SubmitPassword -> sessionController.submitPassword(intent.password)
             EditorIntent.OpenReadOnlyWithoutModifyPassword -> sessionController.openReadOnlyWithoutModifyPassword()
@@ -154,6 +194,14 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.SelectPart -> {
                 val session = _uiState.value.session ?: return
                 host.launchEngine {
+                    if (session.family == DocumentFamily.CALC &&
+                        _uiState.value.calcState.isFormulaEditing &&
+                        // Going to another sheet for the address the formula waits for.
+                        !_uiState.value.calcState.canPickReference &&
+                        !calc.commitPendingFormulaEdit()
+                    ) {
+                        return@launchEngine
+                    }
                     host.selectPart(session.sessionId, intent.partIndex)
                     // The pages of a text are one canvas: choosing one only moves the cursor to it.
                     if (session.family == DocumentFamily.WRITER) host.revealCaret()
@@ -170,11 +218,12 @@ class EditorViewModel @Inject constructor(
             is EditorIntent.SaveAsDocument -> {
                 persistence.saveAs(intent.format, intent.targetUri, sessionController::reloadDocument)
             }
-            is EditorIntent.ExportDocument -> persistence.export(intent.format, intent.targetUri)
-            is EditorIntent.ChoosePdfOptions -> persistence.choosePdfOptions(intent.options)
-            is EditorIntent.SaveAsTemplate -> persistence.saveAsTemplate(intent.name)
-            is EditorIntent.SharePdf -> persistence.sharePdf(intent.options)
-            EditorIntent.ShareDocument -> persistence.shareDocument()
+            is EditorIntent.ExportDocument -> persistence.copies.export(intent.format, intent.targetUri)
+            is EditorIntent.ChoosePdfOptions -> persistence.copies.choosePdfOptions(intent.options)
+            is EditorIntent.ChooseCsvOptions -> persistence.copies.chooseCsvOptions(intent.options)
+            is EditorIntent.SaveAsTemplate -> persistence.copies.saveAsTemplate(intent.name)
+            is EditorIntent.SharePdf -> persistence.copies.sharePdf(intent.options)
+            EditorIntent.ShareDocument -> persistence.copies.shareDocument()
             EditorIntent.OnAppBackgrounded -> persistence.checkpointNow()
             is EditorIntent.ToggleInspectorDeck -> {
                 _uiState.update { current ->
@@ -188,7 +237,25 @@ class EditorViewModel @Inject constructor(
                     current.copy(activeInspectorSheet = normalizeInspectorDeck(intent.deck, current.session?.family))
                 }
             }
-            EditorIntent.ExitInPlaceOle -> exitActiveOleObject()
+            EditorIntent.ExitInPlaceOle -> requestExitActiveOleObject()
+            EditorIntent.ConfirmApplyAndExitFormula -> {
+                val markup = _uiState.value.starMathState.markupText
+                _uiState.update { it.copy(showPendingFormulaDiscardDialog = false) }
+                if (markup.isNotBlank()) formula.handle(EditorIntent.CommitStarMathMarkup(markup))
+                exitActiveOleObject()
+            }
+            EditorIntent.DiscardAndExitFormula -> {
+                _uiState.update {
+                    it.copy(
+                        showPendingFormulaDiscardDialog = false,
+                        starMathState = it.starMathState.copy(isDirty = false),
+                    )
+                }
+                exitActiveOleObject()
+            }
+            EditorIntent.DismissFormulaExitDialog -> {
+                _uiState.update { it.copy(showPendingFormulaDiscardDialog = false) }
+            }
             EditorIntent.ToggleObjectRotateMode -> toggleObjectRotateMode()
             is EditorIntent.HandleDesktopShortcut -> handleDesktopShortcut(intent.command)
             is EditorIntent.DispatchJsDialogEvent -> {
@@ -223,6 +290,7 @@ class EditorViewModel @Inject constructor(
         host.launchEngine {
             lokEngineGateway.postUnoCall(session, intent.command, intent.args)
         }
+        if (rule.effect == UnoEffect.UNDO_REDO) persistence.onUndoOrRedo()
         if (!session.isReadOnly && rule.effect != UnoEffect.NONE) {
             persistence.markModifiedAndScheduleCheckpoint()
         }
@@ -312,11 +380,18 @@ class EditorViewModel @Inject constructor(
                     )
                 }
             }
+            state.showPendingFormulaDiscardDialog -> {
+                _uiState.update { it.copy(showPendingFormulaDiscardDialog = false) }
+            }
             state.calcState.isFormulaEditing -> {
-                calc.cancelFormulaEdit()
+                if (state.calcState.formulaInputText != state.calcState.engineFormulaText) {
+                    host.launchEngine { calc.commitPendingFormulaEdit() }
+                } else {
+                    calc.cancelFormulaEdit()
+                }
             }
             state.isInPlaceOleActive -> {
-                exitActiveOleObject()
+                requestExitActiveOleObject()
             }
             state.selectionOverlay.textSelectionRects.isNotEmpty() ||
                 state.selectionOverlay.cellSelectionArea != null ||
@@ -405,6 +480,22 @@ class EditorViewModel @Inject constructor(
                     current.selectionOverlay
                 },
             )
+        }
+    }
+
+    private val EditorUiState.hasUnappliedEmbeddedFormula: Boolean
+        get() = isInPlaceOleActive &&
+            activeContext == EditingContext.EMBEDDED_MATH &&
+            session?.family != DocumentFamily.MATH &&
+            session?.isReadOnly == false &&
+            starMathState.isDirty &&
+            starMathState.markupText.isNotBlank()
+
+    private fun requestExitActiveOleObject() {
+        if (_uiState.value.hasUnappliedEmbeddedFormula) {
+            _uiState.update { it.copy(showPendingFormulaDiscardDialog = true) }
+        } else {
+            exitActiveOleObject()
         }
     }
 

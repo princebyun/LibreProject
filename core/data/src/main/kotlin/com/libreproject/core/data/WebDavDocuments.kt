@@ -21,8 +21,19 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** The stored password cannot be read (the device's key store refused it). */
+/** The stored password cannot be read (permanently unusable). */
 class WebDavSecretUnreadableException(cause: Throwable) : IOException("The stored password cannot be read", cause)
+
+/** Temporary Android Keystore / TEE error while reading the stored password; safe to retry (#49). */
+class WebDavSecretTransientException(cause: Throwable) : IOException("Temporary keystore error reading password", cause)
+
+/** Public summary of one local document linked to a WebDAV server file (G12). */
+data class WebDavLinkedDocument(
+    val accountId: String,
+    val remoteUrl: String,
+    val localPath: String,
+    val displayName: String,
+)
 
 /** The file on the server does not fit on the device. */
 class DeviceStorageFullException : IOException("Not enough free space for the file")
@@ -112,6 +123,34 @@ class WebDavDocuments @Inject constructor(
         }
     }
 
+    /**
+     * [sync], again for as long as the document was saved while it went on (#24). A request queued by
+     * such a save is dropped, for this one still runs under its name.
+     */
+    suspend fun syncUntilSettled(
+        accountId: String,
+        username: String,
+        remoteUrl: String,
+        localFile: File,
+    ): Result<WebDavSyncResult> {
+        var madeConflictCopy = false
+        repeat(MAX_SYNC_PASSES) { pass ->
+            val before = contentHashOf(localFile)
+            val result = sync(accountId, username, remoteUrl, localFile).getOrElse { return Result.failure(it) }
+            if (result == WebDavSyncResult.CONFLICT_COPY) madeConflictCopy = true
+            val sentLocalContent = result == WebDavSyncResult.UPLOADED || result == WebDavSyncResult.UP_TO_DATE ||
+                result == WebDavSyncResult.CONFLICT_COPY
+            if (!sentLocalContent || pass == MAX_SYNC_PASSES - 1 || contentHashOf(localFile) == before) {
+                return Result.success(if (madeConflictCopy) WebDavSyncResult.CONFLICT_COPY else result)
+            }
+        }
+        error("The last pass returns")
+    }
+
+    private suspend fun contentHashOf(file: File): String? = withContext(ioDispatcher) {
+        runCatching { LocalFileState.of(file).contentHash }.getOrNull()
+    }
+
     /** Makes [localFile] and the file at [remoteUrl] the same, whichever of them changed. */
     suspend fun sync(
         accountId: String,
@@ -157,7 +196,9 @@ class WebDavDocuments @Inject constructor(
                     remember(accountId, remoteUrl, localFile, remote.etag ?: head.etag, local)
                     WebDavSyncResult.UP_TO_DATE
                 }
-                link != null && remote.contentHash == link.contentHash -> uploadInPlace(target, remote.etag ?: head.etag)
+                link != null && (
+                    remote.contentHash == link.contentHash || remote.contentHash in link.pendingUploadHashes
+                    ) -> uploadInPlace(target, remote.etag ?: head.etag)
                 link == null || changedHere -> uploadCopy(target)
                 else -> replaceDocument(link, localFile, remote)
             }
@@ -183,17 +224,51 @@ class WebDavDocuments @Inject constructor(
 
     /** Puts the document beside the server file. It belongs to that copy from now on, so further saves update it. */
     private suspend fun uploadCopy(target: UploadTarget): WebDavSyncResult {
-        upload(target, WebDavSyncEngine.buildConflictRemoteUrl(target.remoteUrl, System.currentTimeMillis()), null).getOrThrow()
+        // Named after the save it holds: when the answer got lost, the next try writes the same copy again.
+        val savedAt = target.local.lastModifiedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val url = WebDavSyncEngine.buildConflictRemoteUrl(target.remoteUrl, savedAt)
+        upload(target, url, null).onFailure {
+            // The document still belongs to the file it had. A second link would leave it with two.
+            if (links.find(target.accountId, url)?.contentHash == "") links.remove(target.accountId, url)
+        }.getOrThrow()
         if (links.find(target.accountId, target.remoteUrl)?.localPath == target.localFile.absolutePath) {
             links.remove(target.accountId, target.remoteUrl)
         }
         return WebDavSyncResult.CONFLICT_COPY
     }
 
-    /** Sent and remembered in one go: a sync stopped in between would take its own upload for someone else's. */
+    /**
+     * Records the content in [WebDavLink.pendingUploadHashes] BEFORE sending PUT so a dropped response does not mistake our own
+     * upload for someone else's on retry (#24), and checks that the local file still exists before
+     * re-saving the link (#49).
+     */
     private suspend fun upload(target: UploadTarget, url: String, ifMatch: String?): Result<Unit> = withContext(NonCancellable) {
         val login = target.login
+        val existing = links.find(target.accountId, url)
+        if (existing != null && existing.localPath == target.localFile.absolutePath) {
+            val pending = (existing.pendingUploadHashes - target.local.contentHash + target.local.contentHash)
+                .takeLast(MAX_PENDING_HASHES)
+            links.save(existing.copy(pendingUploadHashes = pending))
+        } else if (existing == null) {
+            links.save(
+                WebDavLink(
+                    accountId = target.accountId,
+                    remoteUrl = url,
+                    localPath = target.localFile.absolutePath,
+                    etag = null,
+                    contentHash = "",
+                    sizeBytes = 0L,
+                    lastModifiedMillis = 0L,
+                    pendingUploadHashes = listOf(target.local.contentHash),
+                ),
+            )
+        }
         httpClient.uploadFile(url, login.username, login.password, target.localFile, ifMatch).map { newEtag ->
+            // If the document was deleted while the PUT was in flight, do not recreate a stale link (#49).
+            if (!target.localFile.isFile) {
+                links.remove(target.accountId, url)
+                return@map
+            }
             // Servers may omit the ETag on PUT.
             val etag = newEtag ?: httpClient.headMetadata(url, login.username, login.password).getOrNull()?.etag
             remember(target.accountId, url, target.localFile, etag, target.local)
@@ -228,6 +303,34 @@ class WebDavDocuments @Inject constructor(
     internal suspend fun linksOf(accountId: String): List<WebDavLink> =
         withContext(ioDispatcher) { links.list().filter { it.accountId == accountId } }
 
+    internal suspend fun allLinks(): List<WebDavLink> =
+        withContext(ioDispatcher) { links.list() }
+
+    internal suspend fun linksForLocalFile(file: File): List<WebDavLink> = withContext(ioDispatcher) {
+        val path = file.absolutePath
+        links.list().filter { it.localPath == path || it.localPath == file.path }
+    }
+
+    /** Public list of local documents linked to [accountId] (G12). */
+    suspend fun linkedDocumentsOf(accountId: String): List<WebDavLinkedDocument> = withContext(ioDispatcher) {
+        links.list()
+            .filter { it.accountId == accountId }
+            .map { link ->
+                WebDavLinkedDocument(
+                    accountId = link.accountId,
+                    remoteUrl = link.remoteUrl,
+                    localPath = link.localPath,
+                    displayName = File(link.localPath).name,
+                )
+            }
+            .sortedBy { it.displayName.lowercase() }
+    }
+
+    /** Unlinks one document from its server file without deleting either copy (G12). */
+    suspend fun unlinkDocument(accountId: String, remoteUrl: String) = withContext(ioDispatcher) {
+        links.remove(accountId, remoteUrl)
+    }
+
     /** The documents of a removed account stay in the app, on their own. */
     suspend fun forgetAccount(accountId: String) = withContext(ioDispatcher) { links.removeAccount(accountId) }
 
@@ -235,7 +338,13 @@ class WebDavDocuments @Inject constructor(
         locks.computeIfAbsent(webDavWorkName(accountId, remoteUrl)) { Mutex() }.withLock { action() }
 
     private suspend fun login(accountId: String, username: String): Login {
-        val password = suspendRunCatching { credentialStore.load(accountId) }.getOrElse { throw WebDavSecretUnreadableException(it) }
+        val password = suspendRunCatching { credentialStore.load(accountId) }.getOrElse { err ->
+            if (KeystoreErrorPolicy.isPermanentCiphertextFailure(err)) {
+                throw WebDavSecretUnreadableException(err)
+            } else {
+                throw WebDavSecretTransientException(err)
+            }
+        }
         return Login(username, password.orEmpty())
     }
 
@@ -281,6 +390,10 @@ class WebDavDocuments @Inject constructor(
     private fun uriOf(document: File) = DocumentUri(document.toURI().toString())
 
     internal companion object {
+        /** Enough for someone who saves again and again; what comes later waits for the next sync. */
+        private const val MAX_SYNC_PASSES = 5
+        private const val MAX_PENDING_HASHES = 8
+
         /** Whether both name the same version; servers send some ETags as weak right after a change. */
         fun isSameVersion(first: String?, second: String?): Boolean {
             fun normalized(etag: String?) = etag?.trim()?.removePrefix("W/")?.trim('"')?.takeIf { it.isNotEmpty() }

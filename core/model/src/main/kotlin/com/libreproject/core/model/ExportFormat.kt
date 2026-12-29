@@ -18,13 +18,19 @@ enum class ExportFormat(
     val lokFilterFormat: String,
     /** `true` when the saved file can be reopened and edited directly in LibreProject ("Save As"). */
     val isEditableDocument: Boolean = true,
+    /**
+     * `true` when this format keeps the whole document (all sheets, formulas, formatting, images) so
+     * Save As may close the current session and switch to the new file. Lossy text formats (TXT, CSV)
+     * stay `false` so Save As writes a copy while keeping the current document and its recovery data.
+     */
+    val preservesFullDocument: Boolean = isEditableDocument,
 ) {
     // Writer
     DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx", true),
     ODT("odt", "application/vnd.oasis.opendocument.text", "odt", true),
     DOC("doc", "application/msword", "doc", true),
     RTF("rtf", "application/rtf", "rtf", true),
-    TXT("txt", "text/plain", "txt", true),
+    TXT("txt", "text/plain", "txt", isEditableDocument = true, preservesFullDocument = false),
     HTML("html", "text/html", "html", false),
     EPUB("epub", "application/epub+zip", "epub", false),
     MD("md", "text/markdown", "md", false),
@@ -33,7 +39,7 @@ enum class ExportFormat(
     XLSX("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx", true),
     ODS("ods", "application/vnd.oasis.opendocument.spreadsheet", "ods", true),
     XLS("xls", "application/vnd.ms-excel", "xls", true),
-    CSV("csv", "text/csv", "csv", true),
+    CSV("csv", "text/csv", "csv", isEditableDocument = true, preservesFullDocument = false),
 
     // Impress
     PPTX("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx", true),

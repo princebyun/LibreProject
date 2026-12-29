@@ -74,6 +74,10 @@ class ExportFormatTest {
         assertTrue(ExportFormat.XLSX.isEditableDocument)
         assertTrue(ExportFormat.PPTX.isEditableDocument)
         assertTrue(ExportFormat.PPT.isEditableDocument)
+        assertTrue(ExportFormat.DOCX.preservesFullDocument)
+        assertTrue(ExportFormat.XLSX.preservesFullDocument)
+        assertFalse(ExportFormat.TXT.preservesFullDocument)
+        assertFalse(ExportFormat.CSV.preservesFullDocument)
         assertFalse(ExportFormat.PDF.isEditableDocument)
         assertFalse(ExportFormat.PNG.isEditableDocument)
     }

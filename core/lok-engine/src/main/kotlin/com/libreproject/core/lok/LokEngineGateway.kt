@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.libreproject.core.model.CalcSheetGeometry
 import com.libreproject.core.model.ContentControl
 import com.libreproject.core.model.ContentControlInput
+import com.libreproject.core.model.CsvExportOptions
 import com.libreproject.core.model.DocumentComment
 import com.libreproject.core.model.DocumentPart
 import com.libreproject.core.model.DocumentSession
@@ -100,10 +101,12 @@ sealed interface LokCallbackEvent {
         val formulaText: String? = null,
     ) : LokCallbackEvent
 
-    data class CalcHeadersInvalidated(
+    /** Throttled engine progress callback (`LOK_CALLBACK_STATUS_INDICATOR_*`, G4); `null` percent = finished. */
+    data class StatusIndicatorChanged(
         override val sessionId: SessionId,
         override val viewId: ViewId,
-        val axis: String,
+        val percent: Int?,
+        val label: String? = null,
     ) : LokCallbackEvent
 
     data class DocumentSizeOrPartsChanged(
@@ -133,19 +136,6 @@ sealed interface LokCallbackEvent {
         }
     }
 
-    data class PasswordRequired(
-        override val sessionId: SessionId,
-        override val viewId: ViewId,
-        val isToModify: Boolean,
-    ) : LokCallbackEvent
-
-    data class ErrorOccurred(
-        override val sessionId: SessionId,
-        override val viewId: ViewId,
-        val code: String,
-        val message: String,
-    ) : LokCallbackEvent
-
     /** Asynchronous completion notification for a `.uno:*` command (`LOK_CALLBACK_UNO_COMMAND_RESULT = 16`). */
     data class UnoCommandResult(
         override val sessionId: SessionId,
@@ -155,6 +145,12 @@ sealed interface LokCallbackEvent {
         val resultJson: String = "",
     ) : LokCallbackEvent
 }
+
+/** Dedicated native engine failure preserving the message from `LibreOfficeKit::getError()` (#47). */
+class LokEngineOperationException(
+    val nativeMessage: String,
+    cause: Throwable? = null,
+) : IllegalStateException(nativeMessage, cause)
 
 /**
  * The engine needs a password to open the document. [wrongPassword] is true when one was given
@@ -172,6 +168,10 @@ class DocumentPasswordRequiredException(
 interface LokEngineGateway {
     val events: Flow<LokCallbackEvent>
 
+    /** Emitted when the single native engine thread stalls past the watchdog threshold (G25). */
+    val watchdogStalls: Flow<EngineWatchdogStall>
+        get() = kotlinx.coroutines.flow.emptyFlow()
+
     suspend fun openSession(
         sessionId: SessionId,
         workingFilePath: String,
@@ -181,6 +181,29 @@ interface LokEngineGateway {
         password: String? = null,
         readOnly: Boolean = false,
     ): Result<DocumentSession>
+
+    /**
+     * Loads the engine document from [loadFilePath] while keeping [workingFilePath] as the session's
+     * persistent working-copy path (used when opening a sealed document decrypted into a temp file).
+     */
+    suspend fun openSessionFromSource(
+        sessionId: SessionId,
+        workingFilePath: String,
+        loadFilePath: String,
+        displayName: String,
+        mimeType: String,
+        originUriRaw: String,
+        password: String? = null,
+        readOnly: Boolean = false,
+    ): Result<DocumentSession> = openSession(
+        sessionId = sessionId,
+        workingFilePath = loadFilePath,
+        displayName = displayName,
+        mimeType = mimeType,
+        originUriRaw = originUriRaw,
+        password = password,
+        readOnly = readOnly,
+    ).map { it.copy(workingFilePath = workingFilePath) }
 
     /** The StarMath text of an open `.odf`; `null` for other documents and for a file without one. */
     suspend fun formulaMarkup(sessionId: SessionId): String? = null
@@ -192,9 +215,25 @@ interface LokEngineGateway {
     suspend fun setFormulaMarkup(sessionId: SessionId, markup: String, redraw: Boolean): Result<Unit> =
         Result.failure(UnsupportedOperationException("Not a formula document"))
 
-    suspend fun createSecondaryView(sessionId: SessionId): Result<ViewId>
-    suspend fun closeView(sessionId: SessionId, viewId: ViewId)
     suspend fun closeSession(sessionId: SessionId)
+
+    /** Dynamically switches an open session between view-only and editable modes (G9). */
+    suspend fun setReadOnly(sessionId: SessionId, readOnly: Boolean): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("setReadOnly not supported"))
+
+    /** Writer page bounding boxes in twips from `getPartPageRectangles` (G14). */
+    suspend fun getPartPageRectangles(sessionId: SessionId): List<TwipRect> = emptyList()
+
+    /** Sends a single merged PRESS + RELEASE key stroke in one engine-thread hop (G19, #51). */
+    suspend fun postKeyStroke(
+        sessionId: SessionId,
+        viewId: ViewId,
+        charCode: Int,
+        keyCode: Int,
+    ) {
+        postKeyEvent(sessionId, viewId, KeyAction.PRESS, charCode, keyCode)
+        postKeyEvent(sessionId, viewId, KeyAction.RELEASE, charCode, keyCode)
+    }
 
     suspend fun selectPart(sessionId: SessionId, partIndex: Int): Result<Unit>
 
@@ -235,6 +274,20 @@ interface LokEngineGateway {
         bitmap: Bitmap,
         isSpeculativePrefetch: Boolean = false,
     ): Result<Long> = Result.failure(UnsupportedOperationException("Software bitmap tile rendering not supported"))
+
+    /**
+     * Deferred-allocation variant: invokes [bitmapProvider] only after the command reaches the head of
+     * the native queue so cancelled tiles allocate zero pixel buffers (#53).
+     */
+    suspend fun renderTileToBitmap(
+        sessionId: SessionId,
+        key: TileKey,
+        bitmapProvider: () -> Bitmap,
+        isSpeculativePrefetch: Boolean = false,
+    ): Result<Pair<Bitmap, Long>> {
+        val bitmap = bitmapProvider()
+        return renderTileToBitmap(sessionId, key, bitmap, isSpeculativePrefetch).map { bitmap to it }
+    }
 
     /** Drops queued tiles of another zoom and those outside every one of [visibleBounds]. */
     fun cancelPendingTiles(sessionId: SessionId, keepZoomMilli: Int, visibleBounds: List<TwipRect>)
@@ -361,6 +414,10 @@ interface LokEngineGateway {
     suspend fun exportPdf(sessionId: SessionId, targetPath: String, options: PdfExportOptions): Result<Unit> =
         saveWorkingCopy(sessionId, exportFormatFilter = "pdf", targetPath = targetPath)
 
+    /** Exports one Calc sheet as CSV with the chosen encoding, delimiter and sheet index. */
+    suspend fun exportCsv(sessionId: SessionId, targetPath: String, options: CsvExportOptions): Result<Unit> =
+        saveWorkingCopy(sessionId, exportFormatFilter = "csv", targetPath = targetPath)
+
     suspend fun trimNativeMemory(level: Int)
 
     enum class TouchAction { DOWN, MOVE, UP }
@@ -382,3 +439,10 @@ interface LokEngineGateway {
         const val PASTED_IMAGE_PREFIX = ".pasted_"
     }
 }
+
+/**
+ * Thrown when saving a CSV/TSV session that now holds more than one sheet: delimited text can only
+ * represent a single sheet, so saving in place would silently drop the others.
+ */
+class DelimitedTextMultipleSheetsException :
+    IllegalStateException("CSV/TSV documents can save only one sheet")

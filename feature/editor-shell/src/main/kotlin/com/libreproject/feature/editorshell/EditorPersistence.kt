@@ -1,18 +1,15 @@
 package com.libreproject.feature.editorshell
 
 import com.libreproject.core.common.launchReporting
-import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.DocumentSecurityInspector
 import com.libreproject.core.data.OriginChangedExternallyException
 import com.libreproject.core.data.SaveOriginOutcome
-import com.libreproject.core.data.SharedFile
 import com.libreproject.core.data.TemplateStore
 import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
-import com.libreproject.core.model.PdfExportOptions
 import com.libreproject.core.model.SignatureState
 import com.libreproject.core.model.SyncBadgeState
 import com.libreproject.core.model.UnoCommand
@@ -34,7 +31,8 @@ internal class EditorPersistence(
     private val host: EditorHost,
     private val workingCopyCoordinator: WorkingCopyCoordinator,
     private val securityInspector: DocumentSecurityInspector,
-    private val templateStore: TemplateStore,
+    templateStore: TemplateStore,
+    private val commitPendingFormula: suspend () -> Boolean = { true },
 ) {
     private val uiState = host.uiState
     private val scope = host.scope
@@ -42,9 +40,15 @@ internal class EditorPersistence(
 
     private var originBaselineModifiedMillis: Long = 0L
     private var idleCheckpointJob: Job? = null
+    private var maxWaitCheckpointJob: Job? = null
     private val persistenceMutex = Mutex()
 
     private val editTracker = EditSequenceTracker()
+
+    /** Exports, templates and shared files: written by the same lock as everything else here. */
+    val copies = EditorCopies(host, workingCopyCoordinator, templateStore, commitPendingFormula, { checkpointEdits(it) }) { block ->
+        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false, block = block)
+    }
 
     /** `true` once the native session was closed (Back) or handed to background release (onCleared). */
     private var sessionReleased: Boolean = false
@@ -52,14 +56,20 @@ internal class EditorPersistence(
     /** How long editing has to pause before a checkpoint. */
     var autoSaveDelayMillis: Long = EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS
 
-    /** What the user chose for the PDF whose target is being picked. */
-    private var chosenPdfOptions: PdfExportOptions? = null
+    /** How long the last working-copy checkpoint took, so slow documents widen their max wait. */
+    private var lastCheckpointDurationMillis: Long = 0L
 
     /** Edit snapshot at which a Back-flush failed; a second Back without newer edits leaves, keeping recovery data. */
     private var failedExitFlushSequence: Long? = null
 
+    /** The edits the last conflict copy holds, `null` when there is none. */
+    private var conflictCopySnapshot: Long? = null
+
     /** Whether the user was told that editing this signed document costs it its signature. */
     private var signatureLossNoticed: Boolean = false
+
+    /** Whether the user was reminded once that CSV/TSV only saves plain cell values of one sheet. */
+    private var csvLossySaveNoticed: Boolean = false
 
     /** The engine's undo list when it last wrote the working copy; see [recordUnreportedEdits]. */
     private var savedUndoList: String? = null
@@ -73,18 +83,59 @@ internal class EditorPersistence(
 
     private var isCheckpointSoon = false
 
+    /** See [refreshFromWorkingCopy]. */
+    private var isShownFileStateStale = false
+    private var sheetNamesWhenRead: List<String> = emptyList()
+
     /** Forgets the previous document's write state before a (re)open. */
     fun resetForNewSession() {
         signatureLossNoticed = false
+        csvLossySaveNoticed = false
+        lastCheckpointDurationMillis = 0L
+        copies.forgetChoices()
         savedUndoList = null
         isUndoListUnknown = false
         unreportedEditsJob?.cancel()
         tabColorJob?.cancel()
+        isShownFileStateStale = false
+        sheetNamesWhenRead = emptyList()
         idleCheckpointJob?.cancel()
+        maxWaitCheckpointJob?.cancel()
         editTracker.reset(workingCopyAheadOfOrigin = false)
         sessionReleased = false
         failedExitFlushSequence = null
-        uiState.update { it.copy(isClosing = false) }
+        conflictCopySnapshot = null
+        uiState.update { it.copy(isClosing = false, isSigning = false) }
+    }
+
+    /**
+     * Locks the open document against accidental changes, or gives it back for editing. What was edited
+     * before goes to the working copy first: a read-only session takes no checkpoints.
+     */
+    fun setViewMode(enabled: Boolean) {
+        runExclusiveWrite(cancelCheckpoint = false, requireWritable = enabled) { session ->
+            if (enabled == session.isReadOnly || (!enabled && !uiState.value.isViewMode)) return@runExclusiveWrite
+            if (enabled) {
+                endShapeTextEdit(session)
+                checkpointEdits(session).onFailure { err ->
+                    host.emitError(R.string.editor_error_autosave, err)
+                    return@runExclusiveWrite
+                }
+            }
+            switchViewMode(session, enabled)
+        }
+    }
+
+    private suspend fun switchViewMode(session: DocumentSession, enabled: Boolean) {
+        val isLocked = host.gateway.setReadOnly(session.sessionId, enabled).getOrElse { err ->
+            host.reportEngineError(err)
+            return
+        }
+        if (isLocked != enabled) {
+            host.emitError(R.string.editor_error_view_mode)
+            return
+        }
+        uiState.update { it.copy(session = it.session?.copy(isReadOnly = enabled), isViewMode = enabled) }
     }
 
     /** A session was opened; a crash-recovered working copy starts ahead of its origin. */
@@ -110,6 +161,14 @@ internal class EditorPersistence(
 
     fun cancelIdleCheckpoint() {
         idleCheckpointJob?.cancel()
+        maxWaitCheckpointJob?.cancel()
+    }
+
+    /** Records an edit event arriving while `isClosing` is true so Save As re-exports if needed. */
+    fun recordEditDuringClose() {
+        val session = uiState.value.session ?: return
+        if (session.isReadOnly) return
+        editTracker.recordEdit()
     }
 
     fun markModifiedAndScheduleCheckpoint() {
@@ -201,7 +260,7 @@ internal class EditorPersistence(
     /** The working copy was written: the signature shown must be the one in it. */
     private suspend fun refreshSignature(session: DocumentSession) {
         if (!isSigned) return
-        val inFile = securityInspector.inspectSecurity(session.workingFilePath)
+        val inFile = workingCopyCoordinator.inspectSessionSecurity(session)
         uiState.update {
             it.copy(
                 session = it.session?.copy(signatureState = inFile.signatureState),
@@ -209,6 +268,7 @@ internal class EditorPersistence(
                 securityState = it.securityState.copy(
                     signatureState = inFile.signatureState,
                     signatures = inFile.signatures,
+                    hasUnencryptedEntries = inFile.hasUnencryptedEntries,
                 ),
             )
         }
@@ -218,6 +278,7 @@ internal class EditorPersistence(
     fun readSheetTabColors(session: DocumentSession) {
         if (session.family != DocumentFamily.CALC) return
         tabColorJob?.cancel()
+        sheetNamesWhenRead = uiState.value.session?.parts.orEmpty().map { it.name }
         tabColorJob = host.launchEngine {
             val colors = workingCopyCoordinator.readSheetTabColors(session) ?: return@launchEngine
             uiState.update { current ->
@@ -228,23 +289,58 @@ internal class EditorPersistence(
     }
 
     /** A change that only shows once the working copy was written: checkpoint without the long wait. */
-    fun checkpointSoon() = scheduleIdleCheckpoint(SOON_MILLIS)
+    fun checkpointSoon() {
+        isShownFileStateStale = true
+        scheduleIdleCheckpoint(SOON_MILLIS)
+    }
+
+    /** Undo and redo also change what the engine does not report: sheet tab colors and layers. */
+    fun onUndoOrRedo() {
+        isShownFileStateStale = true
+    }
+
+    /**
+     * After the engine wrote the working copy: reads what only the file tells, when it may have changed.
+     * Reading it with every autosave would unpack the whole document each time.
+     */
+    private fun refreshFromWorkingCopy(session: DocumentSession) {
+        val sheetNames = uiState.value.session?.parts.orEmpty().map { it.name }
+        if (!isShownFileStateStale && sheetNames == sheetNamesWhenRead) return
+        when (session.family) {
+            DocumentFamily.CALC -> readSheetTabColors(session)
+            DocumentFamily.DRAW -> if (isShownFileStateStale) readDrawLayers(session)
+            else -> Unit
+        }
+        isShownFileStateStale = false
+    }
+
+    /** Shows the layers the working copy of [session] has; without them the standard ones stay. */
+    fun readDrawLayers(session: DocumentSession) {
+        if (session.family != DocumentFamily.DRAW) return
+        host.launchEngine {
+            val layers = workingCopyCoordinator.readDrawLayers(session) ?: return@launchEngine
+            uiState.update { current ->
+                if (current.session?.sessionId != session.sessionId) return@update current
+                current.copy(impressDrawState = current.impressDrawState.withLayers(layers))
+            }
+        }
+    }
 
     /** The app left the foreground: checkpoint now instead of waiting for the idle delay. */
     fun checkpointNow() {
-        idleCheckpointJob?.cancel()
+        cancelIdleCheckpoint()
         launchCheckpoint()
     }
 
-    private fun launchCheckpoint() {
+    private fun launchCheckpoint(isTimed: Boolean = false) {
         scope.launchReporting(onFailure = { host.emitError(R.string.editor_error_autosave, it) }) {
-            checkpointIfNeeded()
+            checkpointIfNeeded(isTimed)
         }
     }
 
     /**
-     * Debounced checkpoint. Only the delay belongs to [idleCheckpointJob]: a new edit restarts the
-     * countdown without cancelling a checkpoint whose native save is already in flight.
+     * Debounced checkpoint paired with an unresettable max-wait cap so continuous typing without a
+     * pause still checkpoints periodically (widened proportionally if a document is slow to save).
      */
     private fun scheduleIdleCheckpoint(delayMillis: Long = autoSaveDelayMillis) {
         val isSoon = delayMillis <= SOON_MILLIS
@@ -254,7 +350,18 @@ internal class EditorPersistence(
         idleCheckpointJob?.cancel()
         idleCheckpointJob = scope.launch {
             delay(delayMillis)
-            launchCheckpoint()
+            launchCheckpoint(isTimed = true)
+        }
+        if (!isSoon && maxWaitCheckpointJob?.isActive != true) {
+            val maxWait = maxOf(
+                MAX_AUTO_SAVE_WAIT_MILLIS,
+                autoSaveDelayMillis * 2L,
+                lastCheckpointDurationMillis * 4L,
+            )
+            maxWaitCheckpointJob = scope.launch {
+                delay(maxWait)
+                launchCheckpoint(isTimed = true)
+            }
         }
     }
 
@@ -273,26 +380,61 @@ internal class EditorPersistence(
         if (editTracker.hasUncheckpointedEdits) scheduleIdleCheckpoint()
     }
 
-    /** Writes edits made since the last checkpoint to the working copy; a failure is shown to the user. */
-    suspend fun checkpointIfNeeded() {
+    /**
+     * Writes edits made since the last checkpoint to the working copy; a failure is shown to the user.
+     * One the clock started ([isTimed]) leaves a formula alone that is still being written.
+     */
+    suspend fun checkpointIfNeeded(isTimed: Boolean = false) {
         persistenceMutex.withLock {
             val session = uiState.value.session ?: return
             if (sessionReleased) return
-            checkpointEdits(session).onFailure { err ->
+            checkpointEdits(session, keepsFormulaDraft = isTimed).onFailure { err ->
                 host.emitError(R.string.editor_error_autosave, err)
             }
         }
     }
 
+    /** Shows modified state while a Calc formula-bar edit is unsaved, or restores tracked state on cancel. */
+    fun onFormulaDraftChanged(hasUnsavedDraft: Boolean) {
+        val session = uiState.value.session ?: return
+        if (session.isReadOnly) return
+        if (hasUnsavedDraft) {
+            uiState.update { current ->
+                current.copy(
+                    session = current.session?.copy(isModified = true),
+                    syncStatus = SyncBadgeState.MODIFIED_LOCAL,
+                )
+            }
+            scheduleIdleCheckpoint()
+        } else {
+            publishPersistenceState()
+        }
+    }
+
+    private fun noticeCsvLossySaveIfNeeded(session: DocumentSession) {
+        if (!session.isDelimitedText || csvLossySaveNoticed) return
+        csvLossySaveNoticed = true
+        sideEffects.trySend(EditorSideEffect.ShowCsvLossySaveNotice)
+    }
+
     /** Requires [persistenceMutex]. */
-    private suspend fun checkpointEdits(session: DocumentSession): Result<Unit> {
+    private suspend fun checkpointEdits(session: DocumentSession, keepsFormulaDraft: Boolean = false): Result<Unit> {
+        val calc = uiState.value.calcState
+        // Half a formula in the cell is an error there, and the engine would complete it under the user's hands.
+        val isWritingFormula = calc.isFormulaEditing && calc.formulaInputText.trimStart().startsWith("=")
+        if (!session.isReadOnly && !(keepsFormulaDraft && isWritingFormula) && !commitPendingFormula()) {
+            return Result.failure(IllegalStateException("Pending formula edit could not be committed"))
+        }
         recordUnreportedEdits(session)
         if (session.isReadOnly || !editTracker.hasUncheckpointedEdits) return Result.success(Unit)
         val snapshot = editTracker.snapshot()
+        val startedAt = System.nanoTime()
         return writeByEngine(session) { workingCopyCoordinator.checkpointWorkingCopy(session) }.onSuccess {
+            lastCheckpointDurationMillis = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
             editTracker.markCheckpointed(snapshot)
+            if (!editTracker.hasUncheckpointedEdits) maxWaitCheckpointJob?.cancel()
             refreshSignature(session)
-            readSheetTabColors(session)
+            refreshFromWorkingCopy(session)
         }
     }
 
@@ -324,12 +466,14 @@ internal class EditorPersistence(
     /** The origin now holds every edit up to [snapshot]; callers publish the state and notify the user. */
     private fun acknowledgeOriginSave(snapshot: Long, originModifiedMillis: Long) {
         editTracker.markOriginSaved(snapshot)
+        if (!editTracker.hasUncheckpointedEdits) maxWaitCheckpointJob?.cancel()
         originBaselineModifiedMillis = originModifiedMillis
         uiState.update { it.copy(activeConflict = null, latestConflict = null) }
     }
 
     fun saveToOrigin() {
         runExclusiveWrite { activeSession ->
+            if (!commitPendingFormula()) return@runExclusiveWrite
             uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
             recordUnreportedEdits(activeSession)
             // Edits arriving after this point are not acknowledged by this save.
@@ -339,7 +483,7 @@ internal class EditorPersistence(
             } else {
                 writeByEngine(activeSession) {
                     workingCopyCoordinator.saveToOriginWithConflictCheck(activeSession, originBaselineModifiedMillis)
-                }.onSuccess { readSheetTabColors(activeSession) }
+                }.onSuccess { refreshFromWorkingCopy(activeSession) }
             }
             saved
                 .onSuccess { outcome ->
@@ -349,6 +493,7 @@ internal class EditorPersistence(
                             acknowledgeOriginSave(snapshot, outcome.originModifiedMillis)
                             publishPersistenceState()
                             sideEffects.trySend(EditorSideEffect.ShowSavedToast)
+                            noticeCsvLossySaveIfNeeded(activeSession)
                         }
                         is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
                     }
@@ -367,6 +512,7 @@ internal class EditorPersistence(
      */
     fun resolveConflictKeepMine() {
         runExclusiveWrite { activeSession ->
+            if (!commitPendingFormula()) return@runExclusiveWrite
             uiState.update { it.copy(activeConflict = null, syncStatus = SyncBadgeState.SYNCING) }
             recordUnreportedEdits(activeSession)
             val snapshot = editTracker.snapshot()
@@ -374,7 +520,7 @@ internal class EditorPersistence(
                 workingCopyCoordinator.overwriteOriginWithWorkingCopy(activeSession)
             } else {
                 writeByEngine(activeSession) { workingCopyCoordinator.saveToOrigin(activeSession) }
-                    .onSuccess { readSheetTabColors(activeSession) }
+                    .onSuccess { refreshFromWorkingCopy(activeSession) }
             }
             saved
                 .onSuccess { newOriginModifiedMillis ->
@@ -397,6 +543,19 @@ internal class EditorPersistence(
     fun resolveConflictReloadOrigin(onReloadOrigin: (DocumentUri) -> Unit) {
         runExclusiveWrite(requireWritable = false) { activeSession ->
             uiState.update { it.copy(activeConflict = null, latestConflict = null, syncStatus = SyncBadgeState.SYNCING) }
+            // Edits typed while the conflict save ran are not in the earlier conflict copy: keep them before closing.
+            if (!activeSession.isReadOnly) {
+                commitPendingFormula()
+                recordUnreportedEdits(activeSession)
+                // Not "uncheckpointed" ones: the autosave may have run since, into the working copy that goes now.
+                if (editTracker.snapshot() != conflictCopySnapshot) {
+                    workingCopyCoordinator.preserveAdditionalConflictEdits(activeSession).onFailure { err ->
+                        uiState.update { it.copy(syncStatus = SyncBadgeState.CONFLICT) }
+                        host.emitError(R.string.editor_error_save, err)
+                        return@runExclusiveWrite
+                    }
+                }
+            }
             workingCopyCoordinator.flushAndCloseSession(
                 session = activeSession,
                 flushToOrigin = false,
@@ -420,6 +579,7 @@ internal class EditorPersistence(
     fun encryptAndSave(password: String) {
         if (password.isBlank()) return
         runExclusiveWrite { active ->
+            if (!commitPendingFormula()) return@runExclusiveWrite
             uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
             recordUnreportedEdits(active)
             val snapshot = editTracker.snapshot()
@@ -428,19 +588,26 @@ internal class EditorPersistence(
             }
                 .onSuccess { outcome ->
                     // Either way the working copy is now sealed with the password.
-                    val refreshedSecurity = securityInspector.inspectSecurity(active.workingFilePath)
+                    val refreshedSecurity = workingCopyCoordinator.inspectSessionSecurity(active)
                     uiState.update { current ->
                         current.copy(
                             session = current.session?.copy(signatureState = refreshedSecurity.signatureState),
                             securityState = refreshedSecurity,
                         )
                     }
-                    readSheetTabColors(active)
+                    refreshFromWorkingCopy(active)
                     when (outcome) {
                         is SaveOriginOutcome.Saved -> {
                             acknowledgeOriginSave(snapshot, outcome.originModifiedMillis)
                             publishPersistenceState()
-                            sideEffects.trySend(EditorSideEffect.ShowEncryptedToast)
+                            val hasKept = workingCopyCoordinator.hasExistingKeptCopies(active.displayName)
+                            sideEffects.trySend(
+                                if (hasKept) {
+                                    EditorSideEffect.ShowEncryptedWithExistingCopiesNotice
+                                } else {
+                                    EditorSideEffect.ShowEncryptedToast
+                                },
+                            )
                         }
                         is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
                     }
@@ -453,61 +620,138 @@ internal class EditorPersistence(
         }
     }
 
+    /** Removes password protection from the open ODF document and saves plaintext to the origin (G16). */
+    fun removePasswordAndSave() {
+        runExclusiveWrite { active ->
+            if (!commitPendingFormula()) return@runExclusiveWrite
+            uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+            recordUnreportedEdits(active)
+            val snapshot = editTracker.snapshot()
+            writeByEngine(active) {
+                workingCopyCoordinator.removePasswordProtectionAndSave(active, originBaselineModifiedMillis)
+            }
+                .onSuccess { outcome ->
+                    val refreshedSecurity = workingCopyCoordinator.inspectSessionSecurity(active)
+                    uiState.update { current ->
+                        current.copy(
+                            session = current.session?.copy(signatureState = refreshedSecurity.signatureState),
+                            securityState = refreshedSecurity,
+                        )
+                    }
+                    refreshFromWorkingCopy(active)
+                    when (outcome) {
+                        is SaveOriginOutcome.Saved -> {
+                            acknowledgeOriginSave(snapshot, outcome.originModifiedMillis)
+                            publishPersistenceState()
+                            sideEffects.trySend(EditorSideEffect.ShowPasswordRemovedToast)
+                        }
+                        is SaveOriginOutcome.ConflictPreserved -> onConflictPreserved(snapshot, outcome)
+                    }
+                }
+                .onFailure { err ->
+                    publishPersistenceState()
+                    host.emitError(R.string.editor_error_remove_password, err)
+                }
+        }
+    }
+
     /**
-     * Signs the saved document. The signature is added to the package after the engine's save and
-     * written to the origin as is: another engine save would drop it again (as any later edit,
-     * which invalidates the signature, does).
+     * Records a local hash-only integrity record (without a cryptographic certificate) over
+     * decrypted plaintext payload entries and saves it to the origin (#21, #22).
      */
     fun signWithX509(signerCommonName: String) {
-        runExclusiveWrite { active ->
-            endShapeTextEdit(active)
-            recordUnreportedEdits(active)
-            // The signature is a change the origin lacks until written. Recorded before the engine
-            // saves, so that an edit made from here on counts as one the signed file lacks.
-            val signedSnapshot = editTracker.recordEdit()
-            writeByEngine(active) { workingCopyCoordinator.checkpointWorkingCopy(active) }.onFailure { err ->
-                editTracker.withdrawEdit(signedSnapshot)
-                publishPersistenceState()
-                host.emitError(R.string.editor_error_sign, err)
-                return@runExclusiveWrite
-            }
-            editTracker.markCheckpointed(signedSnapshot)
+        signDocumentInternal { plainFile, includeManifest ->
             securityInspector.signDocumentArchive(
-                workingFilePath = active.workingFilePath,
+                workingFilePath = plainFile.absolutePath,
                 signerCommonName = signerCommonName,
-            ).onSuccess { updatedSecurity ->
-                signatureLossNoticed = false
-                uiState.update { current ->
-                    current.copy(
-                        session = current.session?.copy(signatureState = updatedSecurity.signatureState),
-                        securityState = updatedSecurity,
-                    )
+                includeManifest = includeManifest,
+            ).getOrThrow()
+        }
+    }
+
+    /** Signs the document with a real X.509 certificate & private key from a `.p12`/`.pfx` file (G24). */
+    fun signWithPkcs12(certificateUri: DocumentUri, password: String) {
+        signDocumentInternal { plainFile, includeManifest ->
+            val p12Bytes = workingCopyCoordinator.readAuxiliaryBytes(certificateUri).getOrThrow()
+            securityInspector.signDocumentWithPkcs12(
+                workingFilePath = plainFile.absolutePath,
+                p12Bytes = p12Bytes,
+                p12Password = password,
+                includeManifest = includeManifest,
+            ).getOrThrow()
+        }
+    }
+
+    /** Signs the document with a real X.509 certificate & private key from Android `KeyChain` (G24). */
+    fun signWithKeyChain(
+        privateKey: java.security.PrivateKey,
+        certificateChain: List<java.security.cert.X509Certificate>,
+    ) {
+        signDocumentInternal { plainFile, includeManifest ->
+            securityInspector.signDocumentWithKey(
+                workingFilePath = plainFile.absolutePath,
+                privateKey = privateKey,
+                certificateChain = certificateChain,
+                includeManifest = includeManifest,
+            ).getOrThrow()
+        }
+    }
+
+    /**
+     * Signs the saved document over plaintext payload entries (keeping encrypted documents sealed
+     * on disk so signatures remain valid across reopens, #22) and writes the package to the origin.
+     */
+    private fun signDocumentInternal(
+        signPlainFile: suspend (plainFile: java.io.File, includeManifest: Boolean) -> com.libreproject.core.model.DocumentSecurityState,
+    ) {
+        if (uiState.value.isSigning) return
+        uiState.update { it.copy(isSigning = true) }
+        runExclusiveWrite { active ->
+            try {
+                if (!commitPendingFormula()) return@runExclusiveWrite
+                endShapeTextEdit(active)
+                recordUnreportedEdits(active)
+                val signedSnapshot = editTracker.recordEdit()
+                val signedResult = writeByEngine(active) {
+                    workingCopyCoordinator.signWorkingCopy(active, signPlainFile)
                 }
-                uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
-                var conflict: SaveOriginOutcome.ConflictPreserved? = null
-                workingCopyCoordinator.writeWorkingCopyToOrigin(active, originBaselineModifiedMillis)
-                    .onSuccess { outcome ->
-                        when (outcome) {
-                            is SaveOriginOutcome.Saved -> {
-                                acknowledgeOriginSave(signedSnapshot, outcome.originModifiedMillis)
-                                sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                signedResult.onSuccess { updatedSecurity ->
+                    editTracker.markCheckpointed(signedSnapshot)
+                    signatureLossNoticed = false
+                    uiState.update { current ->
+                        current.copy(
+                            session = current.session?.copy(signatureState = updatedSecurity.signatureState),
+                            securityState = updatedSecurity,
+                        )
+                    }
+                    uiState.update { it.copy(syncStatus = SyncBadgeState.SYNCING) }
+                    var conflict: SaveOriginOutcome.ConflictPreserved? = null
+                    workingCopyCoordinator.writeWorkingCopyToOrigin(active, originBaselineModifiedMillis)
+                        .onSuccess { outcome ->
+                            when (outcome) {
+                                is SaveOriginOutcome.Saved -> {
+                                    acknowledgeOriginSave(signedSnapshot, outcome.originModifiedMillis)
+                                    sideEffects.trySend(EditorSideEffect.ShowSignedToast)
+                                }
+                                is SaveOriginOutcome.ConflictPreserved -> conflict = outcome
                             }
-                            is SaveOriginOutcome.ConflictPreserved -> conflict = outcome
                         }
-                    }
-                    .onFailure { err ->
-                        host.emitError(R.string.editor_error_signed_save, err)
-                    }
-                // After the badge refresh, so the conflict badge is the one that stays.
-                publishPersistenceState()
-                conflict?.let { onConflictPreserved(signedSnapshot, it) }
-                // Typed while the file was being signed: the next save ends the signature again.
-                if (editTracker.hasUncheckpointedEdits) noticeSignatureLoss()
-            }.onFailure { err ->
-                editTracker.withdrawEdit(signedSnapshot)
-                refreshSignature(active)
-                publishPersistenceState()
-                host.emitError(R.string.editor_error_sign, err)
+                        .onFailure { err ->
+                            host.emitError(R.string.editor_error_signed_save, err)
+                        }
+                    // After the badge refresh, so the conflict badge is the one that stays.
+                    publishPersistenceState()
+                    conflict?.let { onConflictPreserved(signedSnapshot, it) }
+                    // Typed while the file was being signed: the next save ends the signature again.
+                    if (editTracker.hasUncheckpointedEdits) noticeSignatureLoss()
+                }.onFailure { err ->
+                    editTracker.withdrawEdit(signedSnapshot)
+                    refreshSignature(active)
+                    publishPersistenceState()
+                    host.emitError(R.string.editor_error_sign, err)
+                }
+            } finally {
+                uiState.update { it.copy(isSigning = false) }
             }
         }
     }
@@ -529,6 +773,7 @@ internal class EditorPersistence(
      */
     private fun onConflictPreserved(snapshot: Long, outcome: SaveOriginOutcome.ConflictPreserved) {
         editTracker.markCheckpointed(snapshot)
+        conflictCopySnapshot = snapshot
         uiState.update { current ->
             current.copy(
                 syncStatus = SyncBadgeState.CONFLICT,
@@ -544,75 +789,6 @@ internal class EditorPersistence(
         )
     }
 
-    fun choosePdfOptions(options: PdfExportOptions) {
-        chosenPdfOptions = options
-    }
-
-    fun export(format: ExportFormat, targetUri: DocumentUri) {
-        val chosen = chosenPdfOptions
-        chosenPdfOptions = null
-        if (format == ExportFormat.PDF && chosen == null) {
-            // The app was restarted while the target was picked. The choice may have been a password,
-            // so the document must not be written without asking again.
-            host.emitError(R.string.editor_error_pdf_options_lost)
-            return
-        }
-        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
-            uiState.update { it.copy(isExporting = true) }
-            workingCopyCoordinator.exportWorkingCopy(
-                session = activeSession,
-                targetUri = targetUri,
-                formatFilter = format.lokFilterFormat,
-                pdfOptions = chosen ?: PdfExportOptions(),
-            ).onSuccess {
-                uiState.update { it.copy(isExporting = false) }
-                sideEffects.trySend(EditorSideEffect.ShowExportedToast(format))
-            }.onFailure { err ->
-                uiState.update { it.copy(isExporting = false) }
-                host.emitError(R.string.editor_error_export, err)
-            }
-        }
-    }
-
-    fun saveAsTemplate(name: String) {
-        if (name.isBlank() || uiState.value.session?.family?.templateExtension == null) return
-        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
-            // Neither the template nor the documents made from it would ask for the password.
-            if (uiState.value.securityState.isPasswordEncrypted) {
-                host.emitError(R.string.editor_error_template_encrypted)
-                return@runExclusiveWrite
-            }
-            uiState.update { it.copy(isExporting = true) }
-            val saved = templateStore.addTemplate(name, activeSession.family) { target ->
-                workingCopyCoordinator.writeTemplate(activeSession, target).getOrThrow()
-            }
-            uiState.update { it.copy(isExporting = false) }
-            saved
-                .onSuccess { sideEffects.trySend(EditorSideEffect.ShowTemplateSavedToast(it.displayName)) }
-                .onFailure { host.emitError(R.string.editor_error_template, it) }
-        }
-    }
-
-    fun sharePdf(options: PdfExportOptions) = share { session ->
-        workingCopyCoordinator.prepareSharedPdf(session, options)
-    }
-
-    fun shareDocument() = share { session ->
-        checkpointEdits(session).getOrThrow()
-        workingCopyCoordinator.prepareSharedDocument(session)
-    }
-
-    private fun share(prepare: suspend (DocumentSession) -> Result<SharedFile>) {
-        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
-            uiState.update { it.copy(isExporting = true) }
-            val prepared = suspendRunCatching { prepare(activeSession).getOrThrow() }
-            uiState.update { it.copy(isExporting = false) }
-            prepared
-                .onSuccess { sideEffects.trySend(EditorSideEffect.ShareFile(it.file.path, it.needsPassword)) }
-                .onFailure { host.emitError(R.string.editor_error_share, it) }
-        }
-    }
-
     /**
      * Desktop LibreOffice "File -> Save As": writes the open document to [targetUri] in [format]
      * (e.g. `.docx`, `.xlsx`, `.pptx`, `.doc`, `.xls`, `.ppt`, `.odt`, `.ods`, `.odp`).
@@ -624,8 +800,8 @@ internal class EditorPersistence(
         targetUri: DocumentUri,
         onOpenSaved: (DocumentUri) -> Unit,
     ) {
-        if (!format.isEditableDocument) {
-            export(format, targetUri)
+        if (!format.isEditableDocument || !format.preservesFullDocument) {
+            copies.export(format, targetUri)
             return
         }
         exportThenSwitch(format, targetUri, EditorSideEffect.ShowSavedAsToast(format), onOpenSaved)
@@ -656,6 +832,7 @@ internal class EditorPersistence(
         onOpenSaved: (DocumentUri) -> Unit,
     ) {
         runExclusiveWrite(cancelCheckpoint = true, requireWritable = false) { activeSession ->
+            if (!activeSession.isReadOnly && !commitPendingFormula()) return@runExclusiveWrite
             uiState.update { it.copy(isExporting = true, isClosing = true) }
             suspend fun exportDocument() = workingCopyCoordinator.exportWorkingCopy(
                 session = activeSession,
@@ -708,8 +885,14 @@ internal class EditorPersistence(
         }
         scope.launchReporting(onFailure = ::onCloseFailed) {
             val closeResult = persistenceMutex.withLock {
-                val session = uiState.value.session
-                if (session == null || sessionReleased) return@withLock Result.success(Unit)
+                val opened = uiState.value.session
+                if (opened == null || sessionReleased) return@withLock Result.success(Unit)
+                // View mode only locked the screen: what was edited before belongs in the origin.
+                if (uiState.value.isViewMode && editTracker.hasUnsavedOriginChanges) switchViewMode(opened, enabled = false)
+                val session = uiState.value.session ?: opened
+                if (!session.isReadOnly && !commitPendingFormula()) {
+                    return@withLock Result.failure(IllegalStateException("Pending formula edit could not be committed"))
+                }
                 recordUnreportedEdits(session)
                 val snapshot = editTracker.snapshot()
                 // Read-only sessions only carry "unsaved" state when recovered; they keep it as a journal.
@@ -731,6 +914,8 @@ internal class EditorPersistence(
                     hasUnsavedChanges = unsaved,
                     // Same external-change check as Save: Back must not overwrite someone else's edit.
                     baselineOriginModifiedMillis = originBaselineModifiedMillis,
+                    // The window need not stay for a slow cloud storage.
+                    mayWriteLater = true,
                 )
                     .onSuccess {
                         sessionReleased = true
@@ -797,6 +982,7 @@ internal class EditorPersistence(
 
     private companion object {
         const val SOON_MILLIS = 1_000L
+        const val MAX_AUTO_SAVE_WAIT_MILLIS = 60_000L
 
         const val UNREPORTED_EDITS_DELAY_MILLIS = 500L
 

@@ -157,6 +157,9 @@ cleanup_runtime() {
     if [[ -n "$DIST_TMP_FILE" ]]; then
         rm -f "$DIST_TMP_FILE" 2>/dev/null || true
     fi
+    if [[ -n "${UNSTRIPPED_SYM_DIR:-}" && -d "${UNSTRIPPED_SYM_DIR:-}" ]]; then
+        rm -rf "$UNSTRIPPED_SYM_DIR" 2>/dev/null || true
+    fi
 
     if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
         if (( TEMP_KEYSTORE_PROPS == 1 )); then
@@ -346,24 +349,52 @@ NDK_PREBUILT="$(resolve_ndk_prebuilt "$NDK_HOME")"
 export JAVA_HOME ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME" NDK_HOME ANDROID_NDK_HOME="$NDK_HOME"
 
 # Auto-stage to native ext4 on Linux shared mounts (/mnt/shared, virtiofs/9p/fuse) or when LIBRE_BUILD_DIR is set
+# WORK_DIR stays empty until the folder is accepted: the exit trap deletes build folders inside it.
 NEED_STAGING=0
+STAGING_DIR=""
 if [[ -n "${LIBRE_BUILD_DIR:-}" ]]; then
     NEED_STAGING=1
-    WORK_DIR="$LIBRE_BUILD_DIR"
+    STAGING_DIR="$LIBRE_BUILD_DIR"
 elif [[ "$UNAME_S" == "Linux" ]]; then
     FS_TYPE="$(df -T "$REPO_ROOT" 2>/dev/null | awk 'NR==2 {print $2}' || true)"
     if [[ "$REPO_ROOT" == /mnt/shared/* || "$FS_TYPE" =~ ^(virtiofs|9p|fuse|fuseblk)$ ]]; then
         NEED_STAGING=1
         if [[ -d "/home/droid" && -w "/home/droid" ]]; then
-            WORK_DIR="/home/droid/libre-build"
+            STAGING_DIR="/home/droid/libre-build"
         else
-            WORK_DIR="${TMPDIR:-/tmp}/libre-build"
+            STAGING_DIR="${TMPDIR:-/tmp}/libre-build"
         fi
     fi
 fi
 
 if (( NEED_STAGING == 1 )); then
-    mkdir -p "$WORK_DIR"
+    # Refuse dangerous staging targets so LIBRE_BUILD_DIR can never wipe $HOME, /, or the repo itself (#42).
+    WORK_DIR_NORM="${STAGING_DIR%/}"
+    if [[ -z "$WORK_DIR_NORM" || "$WORK_DIR_NORM" == "/" || "$WORK_DIR_NORM" == "$HOME" || "$WORK_DIR_NORM" == "$REPO_ROOT" ]]; then
+        echo "ERROR: Unsafe LIBRE_BUILD_DIR staging target: '$STAGING_DIR'" >&2
+        exit 1
+    fi
+    if [[ "$WORK_DIR_NORM" == "$REPO_ROOT/"* || "$REPO_ROOT" == "$WORK_DIR_NORM/"* ]]; then
+        echo "ERROR: LIBRE_BUILD_DIR ('$STAGING_DIR') must not overlap with repository root ('$REPO_ROOT')." >&2
+        exit 1
+    fi
+    STAGING_MARKER="$WORK_DIR_NORM/.libre_build_staging.marker"
+    if [[ -d "$WORK_DIR_NORM" ]]; then
+        EXISTING_ENTRY="$(find "$WORK_DIR_NORM" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1 || true)"
+        # The script's own default folder, filled before there was a marker.
+        IS_OLD_DEFAULT=0
+        if [[ -z "${LIBRE_BUILD_DIR:-}" ]] && grep -q 'rootProject.name = "LibreProject"' "$WORK_DIR_NORM/settings.gradle.kts" 2>/dev/null; then
+            IS_OLD_DEFAULT=1
+        fi
+        if [[ -n "$EXISTING_ENTRY" && ! -f "$STAGING_MARKER" ]] && (( IS_OLD_DEFAULT == 0 )); then
+            echo "ERROR: Refusing to overwrite non-empty directory '$WORK_DIR_NORM' without staging marker (.libre_build_staging.marker)." >&2
+            exit 1
+        fi
+    fi
+    mkdir -p "$WORK_DIR_NORM"
+    # Before copying, so that an interrupted copy is recognized next time.
+    printf 'staged-from=%s\n' "$REPO_ROOT" > "$STAGING_MARKER"
+    WORK_DIR="$WORK_DIR_NORM"
     if command -v rsync >/dev/null 2>&1; then
         rsync -a --delete \
             --exclude='.git' \
@@ -381,9 +412,10 @@ if (( NEED_STAGING == 1 )); then
             --exclude='*.jks' \
             --exclude='keystore.properties' \
             --exclude='local.properties' \
+            --exclude='.libre_build_staging.marker' \
             "$REPO_ROOT/" "$WORK_DIR/"
     else
-        find "$WORK_DIR" -mindepth 1 -maxdepth 1 ! -name 'local.properties' -exec rm -rf {} + 2>/dev/null || true
+        find "$WORK_DIR" -mindepth 1 -maxdepth 1 ! -name 'local.properties' ! -name '.libre_build_staging.marker' -exec rm -rf {} + 2>/dev/null || true
         (cd "$REPO_ROOT" && tar \
             --exclude='./.git' \
             --exclude='./dist-apk' \
@@ -435,6 +467,7 @@ STRIP_BIN="$NDK_BIN/llvm-strip"
 
 CPP_DIR="$WORK_DIR/core/lok-engine/src/main/cpp"
 JNI_LIBS_DIR="$WORK_DIR/core/lok-engine/src/main/jniLibs"
+UNSTRIPPED_SYM_DIR="$(mktemp -d)"
 
 IFS=',' read -r -a TARGET_ABIS <<< "$ABI_LIST"
 for raw_abi in "${TARGET_ABIS[@]}"; do
@@ -466,9 +499,9 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
     fi
 
     abi_out="$JNI_LIBS_DIR/$abi"
-    mkdir -p "$abi_out"
+    mkdir -p "$abi_out" "$UNSTRIPPED_SYM_DIR/$abi"
     "$clang_bin" \
-        -shared -fPIC -std=c++20 -fvisibility=hidden -O2 \
+        -shared -fPIC -std=c++20 -fvisibility=hidden -O2 -g \
         -Wall -Wextra -Wno-unused-parameter \
         -Wl,-soname,liblok_bridge.so \
         -Wl,-z,max-page-size=16384 \
@@ -478,6 +511,7 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
         "$CPP_DIR/lok_bridge_jni.cpp" \
         -landroid -ljnigraphics -llog -ldl \
         -o "$abi_out/liblok_bridge.so"
+    cp "$abi_out/liblok_bridge.so" "$UNSTRIPPED_SYM_DIR/$abi/liblok_bridge.so"
     "$STRIP_BIN" --strip-unneeded "$abi_out/liblok_bridge.so"
     cp "$sysroot_cpp" "$abi_out/libc++_shared.so"
 
@@ -515,10 +549,17 @@ if (( BUILD_AAB == 1 )); then
     GRADLE_TASKS+=(":app:bundleRelease")
 fi
 
+GIT_VERSION_CODE="$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null | tr -d '\r\n[:space:]' || true)"
+[[ -n "$GIT_VERSION_CODE" ]] || GIT_VERSION_CODE="1"
+GIT_COMMIT_SHORT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null | tr -d '\r\n[:space:]' || true)"
+[[ -n "$GIT_COMMIT_SHORT" ]] || GIT_COMMIT_SHORT="local"
+
 declare -a GRADLE_ARGS=(
     "${GRADLE_TASKS[@]}"
     "-PskipExternalNativeBuild=true"
     "-PabiList=$ABI_LIST"
+    "-PappVersionCode=$GIT_VERSION_CODE"
+    "-PappGitCommit=$GIT_COMMIT_SHORT"
     "-Dkotlin.compiler.execution.strategy=in-process"
     "--no-daemon"
     "--console=plain"
@@ -659,10 +700,37 @@ publish_dist_artifact "$BUILT_APK" "$DIST_DIR" "$APK_VARIANT_PREFIX" "apk" "$FIN
 
 FINAL_AAB=""
 if (( BUILD_AAB == 1 )); then
-    AAB_VARIANT_PREFIX="LibreProject-*-android${ABI_TAG}-release${PREVIEW_TAG}"
-    FINAL_AAB="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-release${PREVIEW_TAG}-${BUILD_TAG}.aab"
+    AAB_SIGN_SUFFIX=""
+    (( APK_UNSIGNED == 1 )) && AAB_SIGN_SUFFIX="-unsigned"
+    AAB_VARIANT_PREFIX="LibreProject-*-android${ABI_TAG}-release${PREVIEW_TAG}${AAB_SIGN_SUFFIX}"
+    FINAL_AAB="$DIST_DIR/LibreProject-${APP_VERSION}-android${ABI_TAG}-release${PREVIEW_TAG}${AAB_SIGN_SUFFIX}-${BUILD_TAG}.aab"
     publish_dist_artifact "$BUILT_AAB" "$DIST_DIR" "$AAB_VARIANT_PREFIX" "aab" "$FINAL_AAB"
 fi
+
+# Preserve R8 mapping.txt and unstripped native symbols before wiping build caches (G3).
+SYMBOLS_OUT_DIR=""
+if [[ "$MODE" == "release" ]]; then
+    SYMBOLS_OUT_DIR="$DIST_DIR/symbols/${APP_VERSION}-${BUILD_TAG}"
+    mkdir -p "$SYMBOLS_OUT_DIR"
+    R8_MAPPING="$WORK_DIR/app/build/outputs/mapping/release/mapping.txt"
+    if [[ -f "$R8_MAPPING" ]]; then
+        dd if="$R8_MAPPING" of="$SYMBOLS_OUT_DIR/mapping.txt" bs=4M status=none
+    fi
+    if [[ -d "${UNSTRIPPED_SYM_DIR:-}" ]]; then
+        for sym_abi_dir in "$UNSTRIPPED_SYM_DIR"/*; do
+            [[ -d "$sym_abi_dir" ]] || continue
+            abi_name="$(basename "$sym_abi_dir")"
+            mkdir -p "$SYMBOLS_OUT_DIR/$abi_name"
+            if [[ -f "$sym_abi_dir/liblok_bridge.so" ]]; then
+                dd if="$sym_abi_dir/liblok_bridge.so" of="$SYMBOLS_OUT_DIR/$abi_name/liblok_bridge.so" bs=4M status=none
+            fi
+        done
+    fi
+    printf 'versionName=%s\nversionCode=%s\ngitCommit=%s\nabis=%s\n' \
+        "$APP_VERSION" "$GIT_VERSION_CODE" "$GIT_COMMIT_SHORT" "$ABI_LIST" \
+        > "$SYMBOLS_OUT_DIR/build-info.properties"
+fi
+[[ -n "${UNSTRIPPED_SYM_DIR:-}" && -d "${UNSTRIPPED_SYM_DIR:-}" ]] && rm -rf "$UNSTRIPPED_SYM_DIR" 2>/dev/null || true
 
 APK_BYTES="$(wc -c < "$FINAL_APK" | tr -d '[:space:]')"
 APK_MB="$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')"
@@ -696,5 +764,6 @@ if [[ -n "$FINAL_AAB" ]]; then
     AAB_MB="$(awk -v b="$AAB_BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')"
     echo "  AAB        : $FINAL_AAB ($AAB_MB MB / $AAB_BYTES bytes)"
 fi
+[[ -n "${SYMBOLS_OUT_DIR:-}" ]] && echo "  Symbols    : $SYMBOLS_OUT_DIR"
 echo "  Cache Clean: $( (( KEEP_CACHE == 0 )) && echo "freed ${FREED_MB} MB (work dir now ${AFTER_MB} MB)" || echo "skipped (--keep-cache)" )"
 echo "  Disk Space : $DISK_FREE"

@@ -108,7 +108,7 @@ class EmbeddedDocumentParser @Inject constructor() {
         if (parsedParts.isEmpty()) {
             parsedParts += ParsedEmbeddedPart(
                 part = DocumentPart(index = 0, name = "Sheet1", hash = "ods-0"),
-                lines = listOf("Item\tQ1\tQ2\tTotal"),
+                lines = listOf("(Empty Sheet)"),
             )
         }
         return ParsedEmbeddedDocument(
@@ -159,9 +159,9 @@ class EmbeddedDocumentParser @Inject constructor() {
             val doc = XmlText.parseDocument(withoutExternalDoctype(xmlBytes))
             val collected = mutableListOf<String>()
             collectElementText(doc.documentElement, setOf("annotation", "mi", "mo", "mn"), collected)
-            collected.ifEmpty { listOf("E = mc^2") }
+            collected.ifEmpty { listOf("(Empty Formula)") }
         } else {
-            file.readLines().take(20).ifEmpty { listOf("f(x) = sum from {i=1} to {n} x_i") }
+            file.readLines().take(20).ifEmpty { listOf("(Empty Formula)") }
         }
         return ParsedEmbeddedDocument(
             title = displayName,

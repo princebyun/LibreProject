@@ -81,12 +81,13 @@ internal fun EditorAdaptiveWorkspace(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        EditorLayout.readOnlyReason(session, uiState.isOriginWritable)?.let { reason ->
+        EditorLayout.readOnlyReason(session, uiState.isOriginWritable, uiState.isViewMode)?.let { reason ->
             ReadOnlyNotice(
                 reason = reason,
                 engineFailure = uiState.engineFailure,
                 isExporting = uiState.isExporting,
                 onRequestEditAsCopy = onRequestEditAsCopy,
+                onStartEditing = { onIntent(EditorIntent.SetViewMode(enabled = false)) },
             )
         }
         // The desktop menu bar lives in the Scaffold top bar (EditorScreen); below it, on tablets,
@@ -360,6 +361,7 @@ private fun ReadOnlyNotice(
     engineFailure: String?,
     isExporting: Boolean,
     onRequestEditAsCopy: () -> Unit,
+    onStartEditing: () -> Unit,
 ) {
     val shownFailure = engineFailure?.takeIf { reason == EditorLayout.ReadOnlyReason.PREVIEW_ENGINE }
     var showsFailure by rememberSaveable { mutableStateOf(false) }
@@ -373,6 +375,7 @@ private fun ReadOnlyNotice(
                 Text(
                     text = stringResource(
                         when (reason) {
+                            EditorLayout.ReadOnlyReason.VIEW_MODE -> R.string.editor_view_mode_notice
                             EditorLayout.ReadOnlyReason.PREVIEW_ENGINE ->
                                 if (shownFailure != null) {
                                     R.string.editor_read_only_engine_failed
@@ -387,7 +390,11 @@ private fun ReadOnlyNotice(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.weight(1f),
                 )
-                if (reason != EditorLayout.ReadOnlyReason.PREVIEW_ENGINE) {
+                if (reason == EditorLayout.ReadOnlyReason.VIEW_MODE) {
+                    FilledTonalButton(onClick = onStartEditing) {
+                        Text(text = stringResource(R.string.editor_view_mode_edit))
+                    }
+                } else if (reason != EditorLayout.ReadOnlyReason.PREVIEW_ENGINE) {
                     FilledTonalButton(
                         onClick = onRequestEditAsCopy,
                         enabled = !isExporting,

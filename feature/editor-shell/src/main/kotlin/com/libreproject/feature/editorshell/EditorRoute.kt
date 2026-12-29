@@ -1,5 +1,8 @@
 package com.libreproject.feature.editorshell
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.security.KeyChain
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.windowsizeclass.WindowHeightSizeClass
@@ -8,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -22,8 +26,10 @@ import com.libreproject.core.data.showShareSheet
 import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun EditorRoute(
@@ -33,6 +39,10 @@ fun EditorRoute(
     heightSizeClass: WindowHeightSizeClass = WindowHeightSizeClass.Medium,
     onActiveDocumentChanged: (DocumentUri, String) -> Unit = { _, _ -> },
     isOpenInAnotherWindow: (DocumentUri) -> Boolean = { false },
+    onSecureScreenRequiredChanged: (Boolean) -> Unit = {},
+    /** The document was just made: it opens for editing, whatever the setting. */
+    startsEditing: Boolean = false,
+    onRestartApp: () -> Unit = {},
     viewModel: EditorViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -65,6 +75,7 @@ fun EditorRoute(
     }
 
     val noticeScope = rememberCoroutineScope()
+    var pendingPkcs12Uri by remember { mutableStateOf<DocumentUri?>(null) }
     val pickers = rememberEditorDocumentPickers(
         isOpenInAnotherWindow = isOpenInAnotherWindow,
         onTargetInUse = {
@@ -73,10 +84,17 @@ fun EditorRoute(
             }
         },
         onIntent = viewModel::onIntent,
+        onPkcs12Picked = { uri -> pendingPkcs12Uri = uri },
     )
 
+    LaunchedEffect(uiState.securityState.isPasswordEncrypted, uiState.impressDrawState.slideshow.isActive) {
+        // Keep FLAG_SECURE active on encrypted documents except when presenting to an external display (#46).
+        val secure = uiState.securityState.isPasswordEncrypted && !uiState.impressDrawState.slideshow.isActive
+        onSecureScreenRequiredChanged(secure)
+    }
+
     LaunchedEffect(documentUri) {
-        viewModel.onIntent(EditorIntent.OpenDocument(documentUri))
+        viewModel.onIntent(EditorIntent.OpenDocument(documentUri, startsEditing))
     }
 
     LaunchedEffect(uiState.session?.originUri, uiState.session?.displayName) {
@@ -114,17 +132,29 @@ fun EditorRoute(
             is EditorSideEffect.ShowRecoveryQuarantined -> {
                 show(context.getString(R.string.editor_recovery_quarantined_notice))
             }
+            EditorSideEffect.ShowRecoveryQuarantineFailed -> {
+                show(context.getString(R.string.editor_recovery_quarantine_failed))
+            }
             EditorSideEffect.ShowSavedToast -> {
                 show(context.getString(R.string.editor_saved_notice))
             }
             EditorSideEffect.ShowEncryptedToast -> {
                 show(context.getString(R.string.editor_encrypted_notice))
             }
+            EditorSideEffect.ShowEncryptedWithExistingCopiesNotice -> {
+                show(context.getString(R.string.editor_encrypted_existing_copies_notice))
+            }
+            EditorSideEffect.ShowPasswordRemovedToast -> {
+                show(context.getString(R.string.editor_password_removed_notice))
+            }
             EditorSideEffect.ShowSignedToast -> {
                 show(context.getString(R.string.editor_signed_notice))
             }
             EditorSideEffect.ShowSignatureLossNotice -> {
                 show(context.getString(R.string.editor_signature_loss_notice))
+            }
+            EditorSideEffect.ShowCsvLossySaveNotice -> {
+                show(context.getString(R.string.editor_csv_lossy_save_notice))
             }
             is EditorSideEffect.ShowSavedAsToast -> {
                 show(context.getString(R.string.editor_saved_as_notice, effect.format.extension.uppercase()))
@@ -157,6 +187,9 @@ fun EditorRoute(
             is EditorSideEffect.ShowDroppedImageToast -> {
                 show(context.getString(R.string.editor_dropped_image_notice, effect.fileName))
             }
+            is EditorSideEffect.ShowMissingFonts -> {
+                show(context.getString(R.string.editor_missing_fonts_notice, effect.families.joinToString(", ")))
+            }
             is EditorSideEffect.ShowError -> {
                 val message = context.getString(effect.messageRes)
                 val detail = effect.detailRes?.let(context::getString) ?: effect.detail?.takeIf { it.isNotBlank() }
@@ -184,6 +217,7 @@ fun EditorRoute(
         widthSizeClass = EditorLayout.effectiveWidthClass(widthSizeClass, heightSizeClass),
         presenterSideBySide = EditorLayout.presenterSideBySide(widthSizeClass, heightSizeClass),
         snackbarHostState = snackbarHostState,
+        onRestartApp = onRestartApp,
         onIntent = sendChromeIntent,
         onRequestExport = { format ->
             val session = uiState.session ?: return@EditorScreen
@@ -194,6 +228,42 @@ fun EditorRoute(
             pickers.saveAsDocument(format, session.displayName)
         },
         onRequestInsertImage = pickers.insertImage,
+        onRequestPickPkcs12Certificate = pickers.pickPkcs12Certificate,
+        onRequestPickKeyChainCertificate = {
+            val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+            if (activity != null) {
+                KeyChain.choosePrivateKeyAlias(
+                    activity,
+                    { alias ->
+                        if (alias != null) {
+                            noticeScope.launch {
+                                val creds = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val key = KeyChain.getPrivateKey(context, alias)
+                                        val chain = KeyChain.getCertificateChain(context, alias)?.toList()
+                                        if (key != null && !chain.isNullOrEmpty()) key to chain else null
+                                    }.getOrNull()
+                                }
+                                if (creds != null) {
+                                    viewModel.onIntent(EditorIntent.SignDocumentWithKeyChain(creds.first, creds.second))
+                                } else {
+                                    snackbarHostState.showSnackbar(context.getString(R.string.editor_error_sign))
+                                }
+                            }
+                        }
+                    },
+                    arrayOf("RSA", "EC"),
+                    null,
+                    null,
+                    -1,
+                    null,
+                )
+            }
+        },
+        pendingPkcs12CertificateUri = pendingPkcs12Uri,
+        onConsumePendingPkcs12Uri = { pendingPkcs12Uri = null },
         onZoomReset = {
             val updated = viewportController.setZoomMilli(1000)
             viewModel.onIntent(EditorIntent.UpdateZoomMilli(updated.zoomMilli))

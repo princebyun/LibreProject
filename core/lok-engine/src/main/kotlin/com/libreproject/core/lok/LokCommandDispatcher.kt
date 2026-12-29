@@ -1,15 +1,26 @@
 package com.libreproject.core.lok
 
+import com.libreproject.core.common.AppDiagnosticsLog
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.TileKey
 import com.libreproject.core.model.TwipRect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Emitted when the single native engine thread exceeds its watchdog threshold without returning (G25). */
+data class EngineWatchdogStall(
+    val taskKind: String,
+    val elapsedMillis: Long,
+    val recovered: Boolean = false,
+)
 
 enum class LokCommandPriority(val rank: Int) {
     /**
@@ -31,11 +42,25 @@ enum class LokCommandPriority(val rank: Int) {
  * Supports 3-tier priority ordering and instant cancellation of obsolete offscreen/zoom tiles.
  */
 @Singleton
-class LokCommandDispatcher @Inject constructor() {
+class LokCommandDispatcher internal constructor(
+    private val watchdogPollIntervalMs: Long,
+) {
+    @Inject
+    constructor() : this(WATCHDOG_POLL_MS)
 
     private val sequenceGen = AtomicLong(0L)
     private val queue = PriorityBlockingQueue<QueuedTask<*>>()
     private val running = AtomicBoolean(true)
+
+    @Volatile
+    private var activeTaskKind: String? = null
+    private val activeTaskStartedAtMs = AtomicLong(0L)
+    @Volatile
+    private var activeTaskThresholdMs: Long = DEFAULT_STALL_THRESHOLD_MS
+    private val activeTaskStalled = AtomicBoolean(false)
+
+    private val _stalls = MutableSharedFlow<EngineWatchdogStall>(extraBufferCapacity = 8)
+    val stalls: SharedFlow<EngineWatchdogStall> = _stalls.asSharedFlow()
 
     private val workerThread = Thread({
         while (running.get() || !queue.isEmpty()) {
@@ -47,7 +72,23 @@ class LokCommandDispatcher @Inject constructor() {
             if (task.cancelled.get()) {
                 continue
             }
-            task.execute()
+            activeTaskKind = task.kind
+            activeTaskThresholdMs = task.stallThresholdMs
+            activeTaskStalled.set(false)
+            activeTaskStartedAtMs.set(System.currentTimeMillis())
+            try {
+                task.execute()
+            } finally {
+                val startedAt = activeTaskStartedAtMs.getAndSet(0L)
+                val wasStalled = activeTaskStalled.getAndSet(false)
+                val finishedKind = activeTaskKind ?: task.kind
+                activeTaskKind = null
+                if (wasStalled && startedAt > 0L) {
+                    val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                    AppDiagnosticsLog.record("WATCHDOG", "recovered kind=$finishedKind elapsedMs=$elapsed")
+                    _stalls.tryEmit(EngineWatchdogStall(finishedKind, elapsed, recovered = true))
+                }
+            }
         }
     }, "LokNativeCommandThread").apply {
         isDaemon = true
@@ -55,9 +96,33 @@ class LokCommandDispatcher @Inject constructor() {
         start()
     }
 
+    private val watchdogThread = Thread({
+        while (running.get()) {
+            try {
+                Thread.sleep(watchdogPollIntervalMs)
+            } catch (_: InterruptedException) {
+                if (!running.get()) break else continue
+            }
+            val started = activeTaskStartedAtMs.get()
+            if (started <= 0L) continue
+            val elapsed = System.currentTimeMillis() - started
+            val threshold = activeTaskThresholdMs
+            if (elapsed >= threshold && activeTaskStalled.compareAndSet(false, true)) {
+                val kind = activeTaskKind ?: "engine"
+                AppDiagnosticsLog.record("WATCHDOG", "stalled kind=$kind elapsedMs=$elapsed pending=${queue.size}")
+                _stalls.tryEmit(EngineWatchdogStall(kind, elapsed, recovered = false))
+            }
+        }
+    }, "LokEngineWatchdog").apply {
+        isDaemon = true
+        start()
+    }
+
     suspend fun <T> execute(
         priority: LokCommandPriority,
         tileTag: TileTaskTag? = null,
+        taskKind: String = if (tileTag != null) "tile" else "command",
+        stallThresholdMs: Long = DEFAULT_STALL_THRESHOLD_MS,
         block: () -> T,
     ): T {
         val deferred = CompletableDeferred<T>()
@@ -65,6 +130,8 @@ class LokCommandDispatcher @Inject constructor() {
             priority = priority,
             sequence = sequenceGen.getAndIncrement(),
             tileTag = tileTag,
+            kind = taskKind,
+            stallThresholdMs = stallThresholdMs,
             deferred = deferred,
             block = block,
         )
@@ -89,12 +156,14 @@ class LokCommandDispatcher @Inject constructor() {
      * Queues [block] without waiting for it: for engine work started from a native callback thread,
      * which must never block on the engine thread. A failure is logged by nobody; [block] handles it.
      */
-    fun submit(priority: LokCommandPriority, block: () -> Unit) {
+    fun submit(priority: LokCommandPriority, taskKind: String = "async", block: () -> Unit) {
         queue.offer(
             QueuedTask(
                 priority = priority,
                 sequence = sequenceGen.getAndIncrement(),
                 tileTag = null,
+                kind = taskKind,
+                stallThresholdMs = DEFAULT_STALL_THRESHOLD_MS,
                 deferred = CompletableDeferred<Unit>(),
                 block = block,
             ),
@@ -150,6 +219,7 @@ class LokCommandDispatcher @Inject constructor() {
     fun shutdown() {
         running.set(false)
         workerThread.interrupt()
+        watchdogThread.interrupt()
     }
 
     data class TileTaskTag(
@@ -161,6 +231,8 @@ class LokCommandDispatcher @Inject constructor() {
         @Volatile var priority: LokCommandPriority,
         val sequence: Long,
         val tileTag: TileTaskTag?,
+        val kind: String,
+        val stallThresholdMs: Long,
         val deferred: CompletableDeferred<T>,
         val block: () -> T,
     ) : Comparable<QueuedTask<*>> {
@@ -180,5 +252,11 @@ class LokCommandDispatcher @Inject constructor() {
                 deferred.completeExceptionally(t)
             }
         }
+    }
+
+    companion object {
+        const val DEFAULT_STALL_THRESHOLD_MS = 15_000L
+        const val HEAVY_OP_STALL_THRESHOLD_MS = 45_000L
+        private const val WATCHDOG_POLL_MS = 1_000L
     }
 }

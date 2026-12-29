@@ -14,6 +14,9 @@ internal object LokCallbackType {
     const val CURSOR_VISIBLE = 5
     const val GRAPHIC_SELECTION = 6
     const val STATE_CHANGED = 8
+    const val STATUS_INDICATOR_START = 9
+    const val STATUS_INDICATOR_SET_VALUE = 10
+    const val STATUS_INDICATOR_FINISH = 11
     const val SEARCH_NOT_FOUND = 12
     const val DOCUMENT_SIZE_CHANGED = 13
     const val SET_PART = 14

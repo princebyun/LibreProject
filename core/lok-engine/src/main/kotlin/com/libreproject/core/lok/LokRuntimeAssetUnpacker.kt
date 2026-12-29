@@ -31,6 +31,7 @@ internal object LokRuntimeAssetUnpacker {
     const val VERSION_ASSET_PATH = "program/versionrc"
     const val FONTS_CONF_REL_PATH = "etc/fonts/fonts.conf"
     const val STAMP_FILE_NAME = ".lok_assets_stamp"
+    const val MANIFEST_FILE_NAME = ".lok_unpacked_files"
 
     private const val METRIC_ALIAS_MARKER = "<!-- LibreProject metric & CJK aliases -->"
     private const val TEMP_SUFFIX = ".unpack-tmp"
@@ -108,16 +109,23 @@ internal object LokRuntimeAssetUnpacker {
         userFontsDir.mkdirs()
 
         val stampFile = File(targetRoot, STAMP_FILE_NAME)
+        val manifestFile = File(targetRoot, MANIFEST_FILE_NAME)
         val alreadyCurrent = stampFile.isFile &&
             runCatching { stampFile.readText(Charsets.UTF_8) }.getOrNull() == stampContent &&
             REQUIRED_UNPACKED_FILES.all { File(targetRoot, it).isFile }
         if (alreadyCurrent) {
             return true
         }
+        val previousFiles = if (manifestFile.isFile) {
+            runCatching { manifestFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }.toSet() }.getOrDefault(emptySet())
+        } else {
+            emptySet()
+        }
         // Re-unpacking: drop the old stamp first so a crash midway is redone on the next start.
         stampFile.delete()
 
         val bundledFontsDir = File(targetRoot, "user/fonts").apply { mkdirs() }
+        val unpackedFiles = LinkedHashSet<String>()
 
         fun copyRecursive(assetPath: String, relPath: String): Boolean {
             val children = listAssets(assetPath)
@@ -151,6 +159,7 @@ internal object LokRuntimeAssetUnpacker {
                         writeAtomically(outFile) { output -> input.copyTo(output) }
                     }
                 }
+                unpackedFiles += relPath
                 true
             }.getOrElse { err ->
                 runCatching { Log.e(TAG, "Failed to unpack asset $assetPath -> $outFile", err) }
@@ -161,7 +170,22 @@ internal object LokRuntimeAssetUnpacker {
         val copied = copyRecursive(UNPACK_ASSET_ROOT, "")
         if (!copied) return false
 
-        runCatching { writeAtomically(stampFile) { it.write(stampContent.toByteArray(Charsets.UTF_8)) } }
+        // Prune obsolete unpacked files left over from an older engine version (#48).
+        val rootCanonical = runCatching { targetRoot.canonicalFile }.getOrNull()
+        if (rootCanonical != null) {
+            (previousFiles - unpackedFiles).forEach { obsoleteRel ->
+                val target = File(targetRoot, obsoleteRel)
+                val canonical = runCatching { target.canonicalFile }.getOrNull()
+                if (canonical != null && canonical.path.startsWith(rootCanonical.path + File.separator)) {
+                    runCatching { target.delete() }
+                }
+            }
+        }
+
+        runCatching {
+            writeAtomically(manifestFile) { it.write(unpackedFiles.joinToString("\n").toByteArray(Charsets.UTF_8)) }
+            writeAtomically(stampFile) { it.write(stampContent.toByteArray(Charsets.UTF_8)) }
+        }
         return true
     }
 

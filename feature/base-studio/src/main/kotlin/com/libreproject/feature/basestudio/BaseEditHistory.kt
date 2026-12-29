@@ -19,8 +19,18 @@ class BaseEditHistory private constructor(
     val canUndo: Boolean get() = earlier.isNotEmpty()
     val canRedo: Boolean get() = undone.isNotEmpty()
 
-    fun recorded(previous: OdbDatabaseDocument) =
-        BaseEditHistory((earlier + previous).takeLast(MAX_STEPS), emptyList(), saved)
+    /**
+     * Records [previous] while capping retained undo states by both step count ([MAX_STEPS]) and
+     * approximate heap footprint ([MAX_ESTIMATED_BYTES]) so large tables do not cause OOM (#39).
+     */
+    fun recorded(previous: OdbDatabaseDocument): BaseEditHistory {
+        val next = (earlier + previous).takeLast(MAX_STEPS).toMutableList()
+        var totalBytes = next.sumOf(::estimateDocumentBytes)
+        while (next.size > 1 && totalBytes > MAX_ESTIMATED_BYTES) {
+            totalBytes -= estimateDocumentBytes(next.removeAt(0))
+        }
+        return BaseEditHistory(next, emptyList(), saved)
+    }
 
     fun savedAs(document: OdbDatabaseDocument) = BaseEditHistory(earlier, undone, document)
 
@@ -56,5 +66,18 @@ class BaseEditHistory private constructor(
 
     private companion object {
         const val MAX_STEPS = 50
+        const val MAX_ESTIMATED_BYTES = 16L * 1024L * 1024L
+
+        fun estimateDocumentBytes(doc: OdbDatabaseDocument): Long {
+            var bytes = 256L
+            for (table in doc.tables) {
+                bytes += 64L + table.name.length * 2L
+                for (row in table.rows) {
+                    bytes += 32L
+                    for (cell in row) bytes += 24L + cell.length * 2L
+                }
+            }
+            return bytes
+        }
     }
 }

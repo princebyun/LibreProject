@@ -24,7 +24,9 @@ import com.libreproject.core.canvas.CanvasInputBridge
 import com.libreproject.core.canvas.DocumentTiledSurface
 import com.libreproject.core.canvas.LongPressDragPhase
 import com.libreproject.core.canvas.ViewportController
+import com.libreproject.core.canvas.isPointInsideActiveSelection
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.designsystem.displayLabel
 import com.libreproject.core.model.DocumentFamily
 import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
@@ -62,7 +64,7 @@ internal fun EditorCanvasHost(
     val canvasA11yDesc = stringResource(
         R.string.editor_canvas_a11y_desc,
         session.displayName,
-        session.family.name,
+        session.family.displayLabel(),
     )
     val canvasA11yState = if (session.family == DocumentFamily.CALC) {
         val cellText = spokenCellText(settledCellText(session, uiState)) ?: stringResource(R.string.editor_canvas_a11y_empty_cell)
@@ -97,8 +99,12 @@ internal fun EditorCanvasHost(
 
     Box(modifier = Modifier.fillMaxSize()) {
         DocumentTiledSurface(
-            // The page of an `.odf` only shows the formula; it is edited in the formula panel.
-            session = if (session.family == DocumentFamily.MATH) session.copy(isReadOnly = true) else session,
+            // The page of an `.odf` only shows the formula; during Save As / close, key input is also blocked.
+            session = if (session.family == DocumentFamily.MATH || uiState.isClosing) {
+                session.copy(isReadOnly = true)
+            } else {
+                session
+            },
             lokEngineGateway = lokEngineGateway,
             viewportController = viewportController,
             openZoomMilli = uiState.openZoomMilli,
@@ -122,6 +128,11 @@ internal fun EditorCanvasHost(
             },
             onCalcSelectAll = {
                 onCanvasIntent(EditorIntent.SelectAllCalcCells)
+            },
+            onCalcCellPick = if (uiState.calcState.canPickReference) {
+                { cell -> onCanvasIntent(EditorIntent.PickFormulaReference(cell)) }
+            } else {
+                null
             },
             onZoomChanged = { zoomMilli ->
                 onCanvasIntent(EditorIntent.UpdateZoomMilli(zoomMilli))
@@ -180,13 +191,21 @@ internal fun EditorCanvasHost(
                 onCanvasIntent(EditorIntent.MarkDocumentModified)
             },
             onSecondaryContextClick = { screenX, screenY, tx, ty ->
-                onCanvasIntent(EditorIntent.SendDocumentTap(tx, ty))
+                // Preserve an existing text/cell/graphic selection when right-clicking inside it (#29).
+                if (!isPointInsideActiveSelection(uiState.selectionOverlay, tx, ty)) {
+                    onCanvasIntent(EditorIntent.SendDocumentTap(tx, ty))
+                }
                 contextMenuAnchor = with(density) {
                     DpOffset(x = screenX.toDp(), y = screenY.toDp())
                 }
             },
             onDroppedText = { text, tx, ty ->
                 onCanvasIntent(EditorIntent.HandleDroppedText(text, tx, ty))
+            },
+            onDroppedTextUri = { uriRaw, tx, ty, onSourceReleased ->
+                onCanvasIntent(
+                    EditorIntent.HandleDroppedTextUri(DocumentUri(uriRaw), tx, ty, onSourceReleased),
+                )
             },
             onDroppedImageUri = { uriRaw, tx, ty, onSourceReleased ->
                 onCanvasIntent(
@@ -274,7 +293,7 @@ private fun CanvasContextMenu(
                     },
                 )
             }
-            if (!isReadOnly) {
+            if (!isReadOnly && !isMath) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.editor_context_insert_comment)) },
                     onClick = {
@@ -291,13 +310,15 @@ private fun CanvasContextMenu(
                 )
             }
             HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.editor_context_find)) },
-                onClick = {
-                    onDismiss()
-                    onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
-                },
-            )
+            if (!isMath) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.editor_context_find)) },
+                    onClick = {
+                        onDismiss()
+                        onIntent(EditorIntent.HandleDesktopShortcut(UnoCommand.SEARCH_DIALOG))
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.editor_context_print)) },
                 onClick = {

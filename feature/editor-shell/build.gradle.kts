@@ -25,6 +25,7 @@ dependencies {
 
     testImplementation(testFixtures(projects.core.model))
     testImplementation(testFixtures(projects.core.data))
+    testImplementation(testFixtures(projects.core.lokEngine))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)

@@ -59,7 +59,7 @@ internal fun SlideJumpGrid(
             LaunchedEffect(slide.hash) {
                 if (image != null) return@LaunchedEffect
                 image = loadSlideImage(slide.index, THUMBNAIL_WIDTH_PX)?.also {
-                    thumbnails.put(slide.hash, SlideViewMode.NORMAL, SlideThumbnailCache.Thumbnail(it, revision = 0))
+                    thumbnails.put(slide.hash, SlideViewMode.NORMAL, SlideThumbnailCache.Thumbnail(it, revision = 0, THUMBNAIL_WIDTH_PX))
                 }
             }
             val name = slide.name.ifBlank { stringResource(R.string.suite_impress_slide_fallback, index + 1) }

@@ -165,6 +165,35 @@ class OdfSignatureVerifierTest {
         val verdict = verify(signed(listOf(content), signature))
         assertEquals(SignatureState.UNTRUSTED_CERT, verdict.state)
         assertFalse(verdict.signers.single().isTrusted)
+        assertTrue(verdict.signers.single().isWeakAlgorithm)
+    }
+
+    @Test
+    fun sha1ReferenceDigest_isFlaggedAsWeakAndNeverTrusted_andPartialFlagPreserved() {
+        val sha1Digest = MessageDigest.getInstance("SHA-1").digest(
+            referenceCanonicalForm(content.bytes.toString(Charsets.UTF_8), XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0).toByteArray(),
+        )
+        val ref = """<Reference URI="content.xml"><Transforms><Transform Algorithm="${XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0}"/></Transforms>""" +
+            """<DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"/><DigestValue>${encode(sha1Digest)}</DigestValue></Reference>"""
+        val signedInfo = "<SignedInfo><CanonicalizationMethod Algorithm=\"${XmlDsigCanonicalizer.INCLUSIVE_C14N_1_0}\"/>" +
+            "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>$ref</SignedInfo>"
+        val open = """<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">"""
+        val element = XmlText.parseDocument("$open$signedInfo</Signature>".toByteArray()).documentElement.firstChild as Element
+        val sigVal = Signature.getInstance("SHA256withRSA").run {
+            initSign(leafKeys.private)
+            update(XmlDsigCanonicalizer.canonicalize(element))
+            sign()
+        }
+        val sig = "$open$signedInfo<SignatureValue>${encode(sigVal)}</SignatureValue>" +
+            "<KeyInfo><X509Data><X509Certificate>${encode(leaf.encoded)}</X509Certificate><X509Certificate>${encode(intermediate.encoded)}</X509Certificate></X509Data></KeyInfo></Signature>"
+        // Sign only content.xml of a two-entry document using SHA-1 digest.
+        // "Untrusted" reads as "the content is unchanged", which nobody vouches for in styles.xml.
+        val verdict = verify(signed(listOf(content, styles), sig))
+        assertEquals(SignatureState.PARTIAL, verdict.state)
+        val signer = verdict.signers.single()
+        assertFalse(signer.isTrusted)
+        assertTrue("SHA-1 reference digest must be marked weak", signer.isWeakAlgorithm)
+        assertTrue("Partial coverage must still be flagged even when untrusted", signer.isPartialCoverage)
     }
 
     // --- Helpers ---

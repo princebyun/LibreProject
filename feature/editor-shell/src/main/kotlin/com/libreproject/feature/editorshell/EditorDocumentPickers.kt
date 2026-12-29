@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +44,13 @@ internal class EditorDocumentPickers(
     val saveEditableCopy: (ExportFormat, displayName: String) -> Unit,
     val insertImage: () -> Unit,
     val compareDocument: () -> Unit,
+    val pickPkcs12Certificate: () -> Unit = {},
+)
+
+private val PKCS12_MIME_TYPES = arrayOf(
+    "application/x-pkcs12",
+    "application/pkcs12",
+    "*/*",
 )
 
 private val COMPARABLE_MIME_TYPES = arrayOf(
@@ -67,34 +76,47 @@ internal fun rememberEditorDocumentPickers(
     isOpenInAnotherWindow: (DocumentUri) -> Boolean,
     onTargetInUse: () -> Unit,
     onIntent: (EditorIntent) -> Unit,
+    onPkcs12Picked: (DocumentUri) -> Unit = {},
 ): EditorDocumentPickers {
-    val acceptsTarget: (DocumentUri) -> Boolean = { target ->
-        val inUse = isOpenInAnotherWindow(target)
-        if (inUse) onTargetInUse()
-        !inUse
+    val latestIsOpen by rememberUpdatedState(isOpenInAnotherWindow)
+    val latestOnTargetInUse by rememberUpdatedState(onTargetInUse)
+    val latestOnIntent by rememberUpdatedState(onIntent)
+    val latestOnPkcs12Picked by rememberUpdatedState(onPkcs12Picked)
+    val acceptsTarget: (DocumentUri) -> Boolean = remember {
+        { target ->
+            val inUse = latestIsOpen(target)
+            if (inUse) latestOnTargetInUse()
+            !inUse
+        }
     }
     val exportDocument = rememberTargetPicker(persistAccess = false, acceptsTarget) { format, target ->
-        onIntent(EditorIntent.ExportDocument(format, target))
+        latestOnIntent(EditorIntent.ExportDocument(format, target))
     }
     val saveAsDocument = rememberTargetPicker(persistAccess = true, acceptsTarget) { format, target ->
-        onIntent(EditorIntent.SaveAsDocument(format, target))
+        latestOnIntent(EditorIntent.SaveAsDocument(format, target))
     }
     val saveEditableCopy = rememberTargetPicker(persistAccess = true, acceptsTarget) { format, target ->
-        onIntent(EditorIntent.SaveEditableCopyAndOpen(format, target))
+        latestOnIntent(EditorIntent.SaveEditableCopyAndOpen(format, target))
     }
     val insertImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
-        if (selected != null) onIntent(EditorIntent.InsertImageFromUri(DocumentUri(selected.toString())))
+        if (selected != null) latestOnIntent(EditorIntent.InsertImageFromUri(DocumentUri(selected.toString())))
     }
     val compareDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
-        if (selected != null) onIntent(EditorIntent.CompareWithDocument(DocumentUri(selected.toString())))
+        if (selected != null) latestOnIntent(EditorIntent.CompareWithDocument(DocumentUri(selected.toString())))
     }
-    return EditorDocumentPickers(
-        exportDocument = exportDocument,
-        saveAsDocument = saveAsDocument,
-        saveEditableCopy = saveEditableCopy,
-        insertImage = { insertImageLauncher.launch(arrayOf("image/*")) },
-        compareDocument = { compareDocumentLauncher.launch(COMPARABLE_MIME_TYPES) },
-    )
+    val pkcs12Launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
+        if (selected != null) latestOnPkcs12Picked(DocumentUri(selected.toString()))
+    }
+    return remember(exportDocument, saveAsDocument, saveEditableCopy, insertImageLauncher, compareDocumentLauncher, pkcs12Launcher) {
+        EditorDocumentPickers(
+            exportDocument = exportDocument,
+            saveAsDocument = saveAsDocument,
+            saveEditableCopy = saveEditableCopy,
+            insertImage = { insertImageLauncher.launch(arrayOf("image/*")) },
+            compareDocument = { compareDocumentLauncher.launch(COMPARABLE_MIME_TYPES) },
+            pickPkcs12Certificate = { pkcs12Launcher.launch(PKCS12_MIME_TYPES) },
+        )
+    }
 }
 
 /**

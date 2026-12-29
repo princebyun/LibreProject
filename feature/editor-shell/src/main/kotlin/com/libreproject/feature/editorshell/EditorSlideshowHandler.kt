@@ -28,9 +28,9 @@ internal class EditorSlideshowHandler(
             is EditorIntent.SlideshowGoToSlide -> slideshowGoToSlide(intent.slideIndex)
             EditorIntent.ToggleSlideshowTimer -> updateSlideshow { it.copy(isTimerRunning = !it.isTimerRunning) }
             EditorIntent.ResetSlideshowTimer -> updateSlideshow { it.copy(elapsedSeconds = 0L) }
-            EditorIntent.TickSlideshowTimer -> {
+            is EditorIntent.TickSlideshowTimer -> {
                 updateSlideshow { show ->
-                    if (!show.isActive || !show.isTimerRunning) show else show.copy(elapsedSeconds = show.elapsedSeconds + 1L)
+                    if (!show.isActive || !show.isTimerRunning) show else show.copy(elapsedSeconds = show.elapsedSeconds + intent.seconds)
                 }
             }
             EditorIntent.ToggleSlideshowLaser -> {

@@ -58,8 +58,15 @@ tasks.register("verifyModuleDependencies") {
 
     doLast {
         val violations = mutableListOf<String>()
+        var verifiedCount = 0
         subprojects.forEach { sub ->
-            val allowed = allowedDependencies[sub.path] ?: return@forEach
+            if (sub.path == ":app" || sub.subprojects.isNotEmpty()) return@forEach
+            val allowed = allowedDependencies[sub.path]
+            if (allowed == null) {
+                violations += "${sub.path} is not listed in verifyModuleDependencies.allowedDependencies"
+                return@forEach
+            }
+            verifiedCount++
             val actual = sub.configurations
                 .filter { it.name in setOf("api", "implementation", "compileOnly", "runtimeOnly") }
                 .flatMap { it.dependencies.withType(org.gradle.api.artifacts.ProjectDependency::class.java) }
@@ -76,7 +83,7 @@ tasks.register("verifyModuleDependencies") {
                 "Architecture module boundary violations detected:\n" + violations.joinToString("\n"),
             )
         }
-        logger.lifecycle("All 13 module boundaries verified cleanly against ARCHITECTURE.md Section 4.3.")
+        logger.lifecycle("All $verifiedCount module boundaries verified cleanly against ARCHITECTURE.md Section 4.3.")
     }
 }
 

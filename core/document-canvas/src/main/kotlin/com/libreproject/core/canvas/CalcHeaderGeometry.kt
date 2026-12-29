@@ -252,6 +252,13 @@ internal class CalcSheetLayout(private val geometry: CalcSheetGeometry?) {
         ).also { scaled = it }
     }
 
+    /** The cell at a point of the document, `null` outside the sheet. */
+    fun cellAt(xTwip: Twip, yTwip: Twip, viewportController: ViewportController): CalcCell? {
+        if (xTwip.value < 0L || yTwip.value < 0L) return null
+        val layout = at(viewportController)
+        return CalcCell(layout.columns.firstVisibleIndex(xTwip.value), layout.rows.firstVisibleIndex(yTwip.value))
+    }
+
     fun cellRect(cell: CalcCell, viewportController: ViewportController): TwipRect {
         val layout = at(viewportController)
         val x = layout.columns.startTwipOf(cell.column)
@@ -308,7 +315,7 @@ internal fun computeVisibleCalcHeaders(
     axis: CalcHeaderAxis,
     layoutIndex: CalcAxisLayoutIndex,
     viewportController: ViewportController,
-    maxVisibleCount: Int = 160,
+    maxVisibleCount: Int = 2048,
 ): List<CalcHeaderEntry> {
     val snapshot = viewportController.currentSnapshot()
     val visibleRect = viewportController.visibleDocumentTwipRect()

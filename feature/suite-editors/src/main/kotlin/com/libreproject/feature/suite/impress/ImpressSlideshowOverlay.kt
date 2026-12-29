@@ -1,5 +1,6 @@
 package com.libreproject.feature.suite.impress
 
+import android.os.SystemClock
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,11 +26,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -70,7 +74,8 @@ fun ImpressSlideshowOverlay(
     onGoToSlide: (Int) -> Unit,
     onToggleTimer: () -> Unit,
     onResetTimer: () -> Unit,
-    onTickTimer: () -> Unit,
+    /** How many seconds passed since the last call. */
+    onTickTimer: (Long) -> Unit,
     onToggleLaser: () -> Unit,
     onToggleInk: () -> Unit,
     onSelectInkColor: (String) -> Unit,
@@ -95,6 +100,7 @@ fun ImpressSlideshowOverlay(
     val slideIdx = state.currentSlideIndex.coerceIn(0, lastSlideIndex)
     val currentSlide = visibleSlides.getOrNull(slideIdx)
     val nextSlide = visibleSlides.getOrNull(slideIdx + 1)
+    val previousSlide = visibleSlides.getOrNull(slideIdx - 1)
     val slideHash = currentSlide?.hash.orEmpty()
     val currentStrokes = state.strokesBySlide[slideHash].orEmpty()
 
@@ -115,6 +121,9 @@ fun ImpressSlideshowOverlay(
     val currentImage = stageImages[currentSlide]
     // Until its own picture is ready, the external display enlarges the presenter's.
     val externalImage = externalImages[currentSlide] ?: currentImage
+    // While a slide further away is being rendered, the audience keeps the one before.
+    val lastExternalImage = remember { mutableStateOf<ImageBitmap?>(null) }
+    SideEffect { if (externalImage != null) lastExternalImage.value = externalImage }
 
     val externalOutput = rememberExternalSlideOutput(
         buildFrame = {
@@ -122,13 +131,16 @@ fun ImpressSlideshowOverlay(
                 .takeIf { it.size >= 2 }
                 ?.let { PresentationInkStroke(points = it.toList(), colorHex = state.activeInkColorHex) }
             ExternalSlideFrame(
-                documentTitle = documentTitle,
                 slideNumber = slideIdx + 1,
-                totalSlides = visibleSlides.size.coerceAtLeast(1),
                 slideName = currentSlide?.name.orEmpty(),
                 laserPoint = if (state.isLaserActive) liveAnnotations.laserPoint else null,
-                strokes = currentStrokes + listOfNotNull(draftStroke),
-                slideBitmap = externalImage?.asAndroidBitmap(),
+                // Ink belongs to the new slide, not to the picture still standing in for it.
+                strokes = if (externalImage == null && lastExternalImage.value != null) {
+                    emptyList()
+                } else {
+                    currentStrokes + listOfNotNull(draftStroke)
+                },
+                slideBitmap = (externalImage ?: lastExternalImage.value)?.asAndroidBitmap(),
                 slideAspectRatio = aspectRatio,
                 presenterStageWidthDp = stageWidthPx / density,
                 isCovered = state.isScreenCovered,
@@ -144,10 +156,10 @@ fun ImpressSlideshowOverlay(
         }
     }
 
-    // The slide on show first, then the next one, so stepping is instant.
+    // The slide on show first, then its neighbours, so stepping is instant both ways.
     val latestLoadSlideImage by rememberUpdatedState(loadSlideImage)
-    LaunchedEffect(currentSlide, nextSlide, stageWidthPx, externalSlideWidthPx) {
-        val wanted = listOfNotNull(currentSlide, nextSlide)
+    LaunchedEffect(currentSlide, nextSlide, previousSlide, stageWidthPx, externalSlideWidthPx) {
+        val wanted = listOfNotNull(currentSlide, nextSlide, previousSlide)
         stageImages.keepOnly(wanted)
         externalImages.keepOnly(if (externalSlideWidthPx > 0) wanted else emptyList())
         for (slide in wanted) {
@@ -158,10 +170,8 @@ fun ImpressSlideshowOverlay(
 
     // Everything but a running drag, which pushes its own frames.
     LaunchedEffect(
-        documentTitle,
         currentSlide,
         slideIdx,
-        visibleSlides.size,
         state.isLaserActive,
         state.activeInkColorHex,
         currentStrokes,
@@ -175,11 +185,17 @@ fun ImpressSlideshowOverlay(
 
     SlideshowFullscreenEffect()
 
+    val latestOnTickTimer by rememberUpdatedState(onTickTimer)
     LaunchedEffect(state.isActive, state.isTimerRunning) {
         if (!state.isActive || !state.isTimerRunning) return@LaunchedEffect
+        // Measured from the start: every single delay is a little longer than asked for.
+        val startedAt = SystemClock.elapsedRealtime()
+        var countedSeconds = 0L
         while (true) {
-            delay(1_000L)
-            onTickTimer()
+            delay(1_000L - (SystemClock.elapsedRealtime() - startedAt) % 1_000L)
+            val passedSeconds = (SystemClock.elapsedRealtime() - startedAt) / 1_000L
+            if (passedSeconds > countedSeconds) latestOnTickTimer(passedSeconds - countedSeconds)
+            countedSeconds = passedSeconds
         }
     }
 
@@ -197,6 +213,25 @@ fun ImpressSlideshowOverlay(
             // The first press only brings back what was on show.
             state.isScreenCovered -> onToggleCover()
             target != slideIdx -> onGoToSlide(target)
+        }
+    }
+
+    // Without a second screen the audience looks at this one: the slide alone, until the presenter asks for more.
+    var prefersSlideOnly by rememberSaveable { mutableStateOf(true) }
+    val isSlideOnly = prefersSlideOnly && state.externalDisplayName == null && !state.isSlidePickerOpen
+    var areControlsShown by remember { mutableStateOf(false) }
+    // The stage takes every touch for the laser or the pen: the way to switch them off has to stay.
+    val isToolActive = state.isLaserActive || state.isInkModeActive
+    val controlsTimeoutMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        originalTimeoutMillis = CONTROLS_TIMEOUT_MS,
+        containsIcons = true,
+        containsText = true,
+        containsControls = true,
+    ) ?: CONTROLS_TIMEOUT_MS
+    LaunchedEffect(areControlsShown, isToolActive, state, controlsTimeoutMs) {
+        if (areControlsShown && !isToolActive) {
+            delay(controlsTimeoutMs)
+            areControlsShown = false
         }
     }
 
@@ -223,11 +258,14 @@ fun ImpressSlideshowOverlay(
                     onAppendInkStroke(slideHash, PresentationInkStroke(points, state.activeInkColorHex))
                 }
             },
+            isFramed = !isSlideOnly,
+            onTap = if (isSlideOnly) ({ areControlsShown = !areControlsShown }) else null,
         )
     }
     val console: @Composable (Modifier) -> Unit = { consoleModifier ->
         PresenterConsole(
             nextSlide = nextSlide,
+            nextSlideNumber = slideIdx + 2,
             nextImage = stageImages[nextSlide],
             aspectRatio = aspectRatio,
             isStacked = !isExpanded,
@@ -261,16 +299,50 @@ fun ImpressSlideshowOverlay(
                 }
                 true
             },
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isSlideOnly) Color.Black else MaterialTheme.colorScheme.surface,
     ) {
-        // Fullscreen over the status/navigation bars and any cutout: controls stay reachable.
-        Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val topBar: @Composable () -> Unit = {
             SlideshowTopBar(
                 state = state,
                 onToggleTimer = onToggleTimer,
                 onResetTimer = onResetTimer,
                 onExitSlideshow = onExitSlideshow,
+                isSlideOnly = isSlideOnly,
+                onToggleSlideOnly = { prefersSlideOnly = !isSlideOnly }
+                    .takeIf { state.externalDisplayName == null && !state.isSlidePickerOpen },
             )
+        }
+        val bottomBar: @Composable () -> Unit = {
+            SlideshowBottomBar(
+                state = state,
+                slideIndex = slideIdx,
+                slideCount = visibleSlides.size,
+                canClearInk = currentStrokes.isNotEmpty(),
+                onToggleLaser = onToggleLaser,
+                onToggleInk = onToggleInk,
+                onSelectInkColor = onSelectInkColor,
+                onClearInk = { onClearInk(slideHash) },
+                onToggleCover = onToggleCover,
+                onTogglePicker = onTogglePicker,
+                onStep = onStep,
+            )
+        }
+        if (isSlideOnly) {
+            Box(
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                contentAlignment = Alignment.Center,
+            ) {
+                stage()
+                if (areControlsShown || isToolActive) {
+                    Box(modifier = Modifier.align(Alignment.TopCenter)) { topBar() }
+                    Box(modifier = Modifier.align(Alignment.BottomCenter)) { bottomBar() }
+                }
+            }
+            return@Surface
+        }
+        // Fullscreen over the status/navigation bars and any cutout: controls stay reachable.
+        Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            topBar()
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -309,22 +381,13 @@ fun ImpressSlideshowOverlay(
                 }
             }
             HorizontalDivider()
-            SlideshowBottomBar(
-                state = state,
-                slideIndex = slideIdx,
-                slideCount = visibleSlides.size,
-                canClearInk = currentStrokes.isNotEmpty(),
-                onToggleLaser = onToggleLaser,
-                onToggleInk = onToggleInk,
-                onSelectInkColor = onSelectInkColor,
-                onClearInk = { onClearInk(slideHash) },
-                onToggleCover = onToggleCover,
-                onTogglePicker = onTogglePicker,
-                onStep = onStep,
-            )
+            bottomBar()
         }
     }
 }
+
+/** How long the controls stay over a slide shown alone. */
+private const val CONTROLS_TIMEOUT_MS = 4_000L
 
 /** Stands where the slide was while the audience sees black. */
 @Composable

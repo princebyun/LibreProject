@@ -162,7 +162,7 @@ class EditorLokEventReducerTest {
         val state = EditorUiState()
         val reduced = EditorLokEventReducer.reduce(
             state,
-            LokCallbackEvent.CalcHeadersInvalidated(sessionId, viewId, axis = "row"),
+            LokCallbackEvent.UnoCommandResult(sessionId, viewId, commandName = ".uno:Bold", success = true),
         )
         assertSame(state, reduced)
     }

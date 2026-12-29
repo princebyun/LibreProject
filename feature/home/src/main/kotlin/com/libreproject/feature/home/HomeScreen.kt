@@ -1,12 +1,16 @@
 package com.libreproject.feature.home
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,11 +82,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.libreproject.core.common.AppDiagnosticsLog
 import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.data.showShareSheet
 import com.libreproject.core.designsystem.CollectSideEffects
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.DocumentFamilyTokens
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.designsystem.LibreTheme
 import com.libreproject.core.designsystem.displayLabel
@@ -92,6 +98,7 @@ import com.libreproject.core.model.DocumentFormatPreference
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.KeptCopy
+import com.libreproject.core.model.PendingRecoveryItem
 import com.libreproject.core.model.RecentDocument
 import kotlinx.coroutines.launch
 
@@ -127,7 +134,7 @@ private class CreateNewSafDocumentContract : ActivityResultContract<CreateSafDoc
 @Composable
 fun HomeRoute(
     widthSizeClass: WindowWidthSizeClass,
-    onOpenDocument: (DocumentUri, DocumentFamily?) -> Unit,
+    onOpenDocument: (uri: DocumentUri, family: DocumentFamily?, isNew: Boolean) -> Unit,
     isDocumentOpen: (DocumentUri) -> Boolean = { false },
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
@@ -217,13 +224,67 @@ fun HomeRoute(
         }
     }
 
+    var pendingRecoveryExportSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingRecoveryExportOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* Granted or denied: background notifications degrade gracefully to in-app status. */ }
+    val exportRecoveryLauncher = rememberLauncherForActivityResult(
+        contract = CreateNewSafDocumentContract(),
+    ) { target ->
+        val sessionId = pendingRecoveryExportSessionId
+        val originUri = pendingRecoveryExportOrigin?.let(::DocumentUri)
+        pendingRecoveryExportSessionId = null
+        pendingRecoveryExportOrigin = null
+        if (target != null && sessionId != null && originUri != null) {
+            val targetUri = DocumentUri(target.toString())
+            unlessOpen(originUri) {
+                unlessOpen(targetUri) {
+                    viewModel.onIntent(HomeIntent.ExportPendingRecovery(sessionId, targetUri))
+                }
+            }
+        }
+    }
+
+    val exportAllDocsTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.onIntent(HomeIntent.ExportAllAppDocuments(DocumentUri(treeUri.toString())))
+        }
+    }
+
+    val exportDiagnosticsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { targetUri ->
+        if (targetUri != null) {
+            val report = AppDiagnosticsLog.exportText(
+                headerLines = listOf(
+                    "appVersion=${resolveAppVersionSummary(context)}",
+                    "androidSdk=${Build.VERSION.SDK_INT}",
+                    "abi=${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
+                ),
+            )
+            viewModel.onIntent(HomeIntent.ExportDiagnostics(DocumentUri(targetUri.toString()), report))
+        }
+    }
+
     CollectSideEffects(viewModel.sideEffects, snackbarHostState) { effect ->
         when (effect) {
             HomeSideEffect.LaunchSystemFilePicker -> {
                 openDocumentLauncher.launch(arrayOf("*/*"))
             }
             is HomeSideEffect.NavigateToDocument -> {
-                onOpenDocument(effect.uri, effect.family)
+                onOpenDocument(effect.uri, effect.family, effect.isNew)
+            }
+            is HomeSideEffect.DocumentAccessLost -> {
+                show(context.getString(R.string.home_document_access_lost, effect.displayName.ifBlank { "문서" }))
+            }
+            HomeSideEffect.PendingRecoveryExported -> {
+                show(context.getString(R.string.home_recovery_exported))
+            }
+            HomeSideEffect.PendingRecoveryDiscarded -> {
+                show(context.getString(R.string.home_recovery_discarded))
             }
             is HomeSideEffect.WebDavSyncScheduled -> {
                 show(
@@ -240,6 +301,17 @@ fun HomeRoute(
             HomeSideEffect.AppDocumentDeleted -> {
                 show(context.getString(R.string.home_app_document_deleted))
             }
+            is HomeSideEffect.AppDocumentRenamed -> {
+                show(context.getString(R.string.home_app_document_renamed, effect.displayName))
+            }
+            is HomeSideEffect.RecentRemoved -> showWithAction(
+                message = context.getString(R.string.home_recent_removed, effect.displayName),
+                actionLabel = context.getString(R.string.home_undo),
+            ) { undone ->
+                viewModel.onIntent(
+                    if (undone) HomeIntent.UndoRemoveRecent(effect.uri) else HomeIntent.ConfirmRemoveRecent(effect.uri),
+                )
+            }
             HomeSideEffect.AppDocumentMoved -> {
                 show(context.getString(R.string.home_app_document_moved))
             }
@@ -247,7 +319,7 @@ fun HomeRoute(
                 show(context.getString(R.string.home_document_in_use))
             }
             is HomeSideEffect.AppDocumentRemovalFailed -> {
-                show(context.getString(R.string.home_app_document_removal_failed, effect.detail))
+                show(context.failureText(R.string.home_app_document_removal_failed, effect.reason))
             }
             is HomeSideEffect.ShareFile -> context.showShareSheet(effect.path, effect.needsPassword)
             is HomeSideEffect.VersionRestored -> {
@@ -257,10 +329,25 @@ fun HomeRoute(
                 show(context.getString(R.string.home_vault_notice_imported, effect.label))
             }
             is HomeSideEffect.DocumentCreationFailed -> {
-                show(context.getString(R.string.home_error_create_failed, effect.detail))
+                show(context.failureText(R.string.home_error_create_failed, effect.reason))
             }
             is HomeSideEffect.ShowErrorMessage -> {
-                show(context.getString(R.string.home_error_generic, effect.detail))
+                show(context.failureText(R.string.home_error_generic, effect.reason))
+            }
+            is HomeSideEffect.BulkExportFinished -> {
+                show(
+                    when {
+                        effect.exportedCount == 0 && effect.failedCount == 0 ->
+                            context.getString(R.string.home_bulk_export_empty)
+                        effect.failedCount > 0 ->
+                            context.getString(R.string.home_bulk_export_partial, effect.exportedCount, effect.failedCount)
+                        else ->
+                            context.getString(R.string.home_bulk_export_done, effect.exportedCount)
+                    },
+                )
+            }
+            HomeSideEffect.DiagnosticsExported -> {
+                show(context.getString(R.string.home_diagnostics_exported))
             }
         }
     }
@@ -283,11 +370,22 @@ fun HomeRoute(
         widthSizeClass = widthSizeClass,
         snackbarHostState = snackbarHostState,
         onIntent = { intent ->
-            // An open window would save its own content over the restored version.
-            if (intent is HomeIntent.RestoreVersion) {
-                unlessOpen(intent.document.uri) { viewModel.onIntent(intent) }
-            } else {
-                viewModel.onIntent(intent)
+            // An open window would save over the restored version or hold unsaved edits missing from Share.
+            when (intent) {
+                is HomeIntent.RestoreVersion -> unlessOpen(intent.document.uri) { viewModel.onIntent(intent) }
+                is HomeIntent.RenameAppDocument -> unlessOpen(intent.uri) { viewModel.onIntent(intent) }
+                is HomeIntent.ShareDocument -> unlessOpen(intent.document.uri) { viewModel.onIntent(intent) }
+                // Also with accounts from before notifications existed. Android stops asking after two refusals.
+                is HomeIntent.AddWebDavAccount, is HomeIntent.RequestWebDavSync -> {
+                    viewModel.onIntent(intent)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                else -> viewModel.onIntent(intent)
             }
         },
         onRequestImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
@@ -296,7 +394,7 @@ fun HomeRoute(
             val resolvedFormat = format ?: ExportFormat.defaultCreateFormatFor(family, uiState.defaultFormatPreference)
             val ext = if (family == DocumentFamily.BASE) "odb" else resolvedFormat.extension
             val mime = if (family == DocumentFamily.BASE) MIME_ODB else resolvedFormat.mimeType
-            val cleanBase = titleBase.trim().substringBeforeLast('.', titleBase.trim()).ifBlank { "document" }
+            val cleanBase = OfficeFormats.sanitizeDocumentBaseName(titleBase)
             val request = CreateSafDocumentRequest(
                 family = family,
                 format = format,
@@ -320,6 +418,29 @@ fun HomeRoute(
                 family = copy.family ?: DocumentFamily.BASE,
             )
         },
+        onRequestExportRecovery = { item ->
+            unlessOpen(item.originUri) {
+                pendingRecoveryExportSessionId = item.sessionId
+                pendingRecoveryExportOrigin = item.originUri.raw
+                exportRecoveryLauncher.launch(
+                    CreateSafDocumentRequest(
+                        family = item.family,
+                        format = null,
+                        mimeType = item.mimeType.ifBlank {
+                            OfficeFormats.mimeTypeForExtension(item.displayName.substringAfterLast('.', ""))
+                        },
+                        suggestedFileName = item.displayName,
+                    ),
+                )
+            }
+        },
+        onRequestDiscardRecovery = { item ->
+            unlessOpen(item.originUri) {
+                viewModel.onIntent(HomeIntent.DiscardPendingRecovery(item.sessionId))
+            }
+        },
+        onRequestExportAllAppDocuments = { exportAllDocsTreeLauncher.launch(null) },
+        onRequestExportDiagnostics = { exportDiagnosticsLauncher.launch("libreproject-diagnostics.txt") },
     )
 }
 
@@ -336,10 +457,16 @@ fun HomeScreen(
     onRequestMoveAppDocument: (RecentDocument) -> Unit = {},
     onRequestDeleteAppDocument: (DocumentUri) -> Unit = {},
     onRequestMoveKeptCopy: (KeptCopy) -> Unit = {},
+    onRequestExportRecovery: (PendingRecoveryItem) -> Unit = {},
+    onRequestDiscardRecovery: (PendingRecoveryItem) -> Unit = {},
+    onRequestExportAllAppDocuments: () -> Unit = {},
+    onRequestExportDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pendingCreateFamily by remember { mutableStateOf<DocumentFamily?>(null) }
+    var pendingRename by remember { mutableStateOf<RecentDocument?>(null) }
     var pendingRemoval by remember { mutableStateOf<RecentDocument?>(null) }
+    var pendingRecoveryRemoval by remember { mutableStateOf<RecentDocument?>(null) }
     val gridColumns = when (widthSizeClass) {
         WindowWidthSizeClass.Compact -> 1
         WindowWidthSizeClass.Medium -> 2
@@ -509,10 +636,11 @@ fun HomeScreen(
                         }
                     }
 
-                    if (uiState.keptCopies.isNotEmpty()) {
+                    if (uiState.keptCopies.isNotEmpty() || uiState.pendingRecoveries.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             KeptCopiesNotice(
-                                count = uiState.keptCopies.size,
+                                count = uiState.keptCopies.size + uiState.pendingRecoveries.size,
+                                hasPendingRecovery = uiState.pendingRecoveries.isNotEmpty(),
                                 onClick = { onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.KEPT_COPIES)) },
                             )
                         }
@@ -538,21 +666,33 @@ fun HomeScreen(
 
                     if (uiState.recentDocuments.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            EmptyRecentPlaceholder()
+                            EmptyRecentPlaceholder(
+                                isFiltered = uiState.searchQuery.isNotBlank() || uiState.selectedFamilyFilter != null,
+                            )
                         }
                     } else {
                         items(uiState.recentDocuments, key = { it.uri.raw }) { doc ->
                             RecentDocumentCard(
                                 document = doc,
-                                onClick = { onIntent(HomeIntent.OpenDocument(doc.uri, doc.family)) },
+                                onClick = {
+                                    onIntent(
+                                        HomeIntent.OpenDocument(
+                                            uri = doc.uri,
+                                            family = doc.family,
+                                            displayName = doc.displayName,
+                                            checkAccess = !doc.isStoredInApp,
+                                        ),
+                                    )
+                                },
                                 onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
                                 onShowHistory = { onIntent(HomeIntent.OpenHistory(doc)) },
                                 onShare = { onIntent(HomeIntent.ShareDocument(doc)) },
+                                onRename = if (doc.isStoredInApp) ({ pendingRename = doc }) else null,
                                 onRemove = {
-                                    if (doc.isStoredInApp) {
-                                        pendingRemoval = doc
-                                    } else {
-                                        onIntent(HomeIntent.RemoveRecent(doc.uri))
+                                    when {
+                                        doc.isStoredInApp -> pendingRemoval = doc
+                                        doc.hasPendingRecovery -> pendingRecoveryRemoval = doc
+                                        else -> onIntent(HomeIntent.RemoveRecent(doc.uri, doc.displayName))
                                     }
                                 },
                             )
@@ -566,6 +706,8 @@ fun HomeScreen(
     when (uiState.activeVaultSheet) {
         HomeVaultSheet.TEMPLATES -> TemplatesGallerySheet(
             templates = uiState.templates,
+            pendingRemovals = uiState.pendingVaultRemovals,
+            onUndoRemoval = { onIntent(HomeIntent.UndoVaultRemoval(it)) },
             onCreateFromTemplate = { onIntent(HomeIntent.CreateFromTemplate(it)) },
             onRequestImportTemplate = onRequestImportTemplate,
             onDeleteTemplate = { onIntent(HomeIntent.DeleteTemplate(it)) },
@@ -573,6 +715,8 @@ fun HomeScreen(
         )
         HomeVaultSheet.FONTS -> CustomFontVaultSheet(
             fonts = uiState.customFonts,
+            pendingRemovals = uiState.pendingVaultRemovals,
+            onUndoRemoval = { onIntent(HomeIntent.UndoVaultRemoval(it)) },
             onRequestImportFont = onRequestImportFont,
             onRemoveFont = { onIntent(HomeIntent.RemoveCustomFont(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
@@ -589,29 +733,45 @@ fun HomeScreen(
             accounts = uiState.webDavAccounts,
             accountsWithSecret = uiState.webDavAccountsWithSecret,
             uploads = uiState.webDavUploads,
+            documentStatuses = uiState.webDavDocumentStatuses,
+            linkedDocuments = uiState.webDavLinkedDocuments,
             onAddAccount = { name, url, user, root, secret ->
                 onIntent(HomeIntent.AddWebDavAccount(name, url, user, root, secret))
             },
             onSetSecret = { id, secret -> onIntent(HomeIntent.SetWebDavSecret(id, secret)) },
             onRemoveAccount = { onIntent(HomeIntent.RemoveWebDavAccount(it)) },
-            onScheduleSync = { onIntent(HomeIntent.TriggerWebDavSync(it)) },
+            onScheduleSync = { onIntent(HomeIntent.RequestWebDavSync(it)) },
             onBrowse = { onIntent(HomeIntent.BrowseWebDav(it)) },
+            onCancelSync = { accountId, remoteUrl -> onIntent(HomeIntent.CancelWebDavSync(accountId, remoteUrl)) },
+            onUnlinkDocument = { accountId, remoteUrl -> onIntent(HomeIntent.UnlinkWebDavDocument(accountId, remoteUrl)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
         )
         HomeVaultSheet.KEPT_COPIES -> KeptCopiesSheet(
             copies = uiState.keptCopies,
+            pendingRecoveries = uiState.pendingRecoveries,
             onOpen = { copy ->
                 onIntent(HomeIntent.OpenVaultSheet(null))
                 onIntent(HomeIntent.OpenDocument(copy.uri, copy.family))
             },
             onMoveToDevice = onRequestMoveKeptCopy,
             onDelete = { onRequestDeleteAppDocument(it.uri) },
+            onOpenRecovery = { item ->
+                onIntent(HomeIntent.OpenVaultSheet(null))
+                onIntent(HomeIntent.OpenDocument(item.originUri, item.family, displayName = item.displayName))
+            },
+            onExportRecovery = onRequestExportRecovery,
+            onDiscardRecovery = onRequestDiscardRecovery,
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
         )
         HomeVaultSheet.SETTINGS -> SettingsSheet(
             settings = uiState.settings,
+            storage = uiState.storage,
+            onClearVersions = { onIntent(HomeIntent.ClearVersionHistory) },
+            onClearTempFiles = { onIntent(HomeIntent.ClearTempFiles) },
             onChange = { onIntent(HomeIntent.UpdateSettings(it)) },
             onDismiss = { onIntent(HomeIntent.OpenVaultSheet(null)) },
+            onExportAllAppDocuments = onRequestExportAllAppDocuments,
+            onExportDiagnostics = onRequestExportDiagnostics,
         )
         null -> Unit
     }
@@ -641,6 +801,17 @@ fun HomeScreen(
         )
     }
 
+    pendingRename?.let { document ->
+        RenameDocumentDialog(
+            displayName = document.displayName,
+            onRename = { newBaseName ->
+                pendingRename = null
+                onIntent(HomeIntent.RenameAppDocument(document.uri, newBaseName))
+            },
+            onDismiss = { pendingRename = null },
+        )
+    }
+
     pendingRemoval?.let { document ->
         RemoveAppDocumentDialog(
             displayName = document.displayName,
@@ -655,6 +826,94 @@ fun HomeScreen(
             onDismiss = { pendingRemoval = null },
         )
     }
+
+    pendingRecoveryRemoval?.let { document ->
+        RemovePendingRecoveryDialog(
+            displayName = document.displayName,
+            onOpenRecovery = {
+                pendingRecoveryRemoval = null
+                onIntent(HomeIntent.OpenDocument(document.uri, document.family, displayName = document.displayName))
+            },
+            onRemoveFromListOnly = {
+                pendingRecoveryRemoval = null
+                onIntent(HomeIntent.RemoveRecent(document.uri, document.displayName))
+            },
+            onDismiss = { pendingRecoveryRemoval = null },
+        )
+    }
+
+    uiState.pendingWebDavSyncConfirm?.let { (account, preview) ->
+        WebDavConfirmNewUploadDialog(
+            account = account,
+            preview = preview,
+            onUploadWithNew = { onIntent(HomeIntent.TriggerWebDavSync(account, includeUnlinkedRecent = true)) },
+            onUploadLinkedOnly = { onIntent(HomeIntent.TriggerWebDavSync(account, includeUnlinkedRecent = false)) },
+            onDismiss = { onIntent(HomeIntent.DismissWebDavSyncConfirm) },
+        )
+    }
+}
+
+@Composable
+private fun RenameDocumentDialog(
+    displayName: String,
+    onRename: (newBaseName: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val currentBaseName = displayName.substringBeforeLast('.')
+    var baseName by rememberSaveable(displayName) { mutableStateOf(currentBaseName) }
+    LibreFormDialog(
+        title = stringResource(R.string.home_rename_title),
+        confirmLabel = stringResource(R.string.home_rename_confirm),
+        dismissLabel = stringResource(R.string.home_new_doc_cancel),
+        confirmEnabled = baseName.isNotBlank() && baseName.trim() != currentBaseName,
+        onConfirm = { onRename(baseName.trim()) },
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = baseName,
+            onValueChange = { baseName = it },
+            label = { Text(text = stringResource(R.string.home_new_doc_name_label)) },
+            suffix = { Text(text = displayName.removePrefix(currentBaseName)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun RemovePendingRecoveryDialog(
+    displayName: String,
+    onOpenRecovery: () -> Unit,
+    onRemoveFromListOnly: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(R.string.home_remove_pending_recovery_title)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.home_remove_pending_recovery_message, displayName),
+                    modifier = Modifier.padding(bottom = LibreSpacing.xs),
+                )
+                Button(onClick = onOpenRecovery, modifier = Modifier.fillMaxWidth()) {
+                    Text(text = stringResource(R.string.home_remove_pending_recovery_open))
+                }
+                OutlinedButton(onClick = onRemoveFromListOnly, modifier = Modifier.fillMaxWidth()) {
+                    Text(text = stringResource(R.string.home_remove_pending_recovery_remove_only))
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.home_new_doc_cancel))
+            }
+        },
+    )
 }
 
 /** A document created in the app exists nowhere else: keep it on the device or delete it knowingly. */
@@ -817,7 +1076,7 @@ private fun QuickCreateSuiteCard(
     defaultExtension: String,
     onClick: () -> Unit,
 ) {
-    val accent = DocumentFamilyTokens.accentColor(family)
+    val accent = DocumentFamilyTokens.readableAccent(family, MaterialTheme.colorScheme.surface)
     ElevatedCard(
         onClick = onClick,
         colors = CardDefaults.elevatedCardColors(
@@ -857,6 +1116,8 @@ private fun RecentDocumentCard(
     onTogglePin: () -> Unit,
     onShowHistory: () -> Unit,
     onShare: () -> Unit,
+    /** `null` for a document this app cannot rename. */
+    onRename: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
     OutlinedCard(
@@ -925,6 +1186,7 @@ private fun RecentDocumentCard(
             OverflowMenu(contentDescription = stringResource(R.string.home_action_more, document.displayName)) {
                 Item(R.string.home_action_share, onShare)
                 Item(R.string.home_action_history, onShowHistory)
+                if (onRename != null) Item(R.string.home_action_rename, onRename)
                 Item(R.string.home_action_remove_recent, onRemove)
             }
         }
@@ -932,7 +1194,7 @@ private fun RecentDocumentCard(
 }
 
 @Composable
-private fun EmptyRecentPlaceholder() {
+private fun EmptyRecentPlaceholder(isFiltered: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -944,11 +1206,11 @@ private fun EmptyRecentPlaceholder() {
             verticalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
         ) {
             Text(
-                text = stringResource(R.string.home_empty_recent_title),
+                text = stringResource(if (isFiltered) R.string.home_empty_filtered_title else R.string.home_empty_recent_title),
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = stringResource(R.string.home_empty_recent_subtitle),
+                text = stringResource(if (isFiltered) R.string.home_empty_filtered_subtitle else R.string.home_empty_recent_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

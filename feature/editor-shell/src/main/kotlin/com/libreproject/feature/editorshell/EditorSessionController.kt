@@ -1,5 +1,6 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.common.AppDiagnosticsLog
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.data.AcquiredDocumentSession
 import com.libreproject.core.data.DocumentSecurityInspector
@@ -7,7 +8,9 @@ import com.libreproject.core.data.WorkingCopyCoordinator
 import com.libreproject.core.lok.DocumentPasswordRequiredException
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.model.DocumentFamily
+import com.libreproject.core.model.DocumentSession
 import com.libreproject.core.model.DocumentUri
+import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.StarMathState
 import com.libreproject.core.model.SyncBadgeState
@@ -35,6 +38,9 @@ internal class EditorSessionController(
     private val onCurrentCellReported: () -> Unit,
     private val onSearchFinished: (success: Boolean) -> Unit,
     private val onDocumentOpened: () -> Unit,
+    /** The user's setting: documents open to be looked at first. */
+    private val prefersViewMode: suspend () -> Boolean,
+    private val customFontFamilies: suspend () -> List<String>,
 ) {
     private val uiState = host.uiState
     private val scope = host.scope
@@ -45,6 +51,9 @@ internal class EditorSessionController(
     private var callbackCollectorJob: Job? = null
     private var openJob: Job? = null
 
+    /** The document being opened was made or asked for to edit it, whatever [prefersViewMode] says. */
+    private var startsEditing = false
+
     private var boundSessionId: SessionId? = null
     private val bufferedOpenEvents = ArrayDeque<LokCallbackEvent>()
 
@@ -53,17 +62,19 @@ internal class EditorSessionController(
     private var thumbnailRefreshJob: Job? = null
 
     /** Opens [uri] unless it is the document already open. */
-    fun openDocument(uri: DocumentUri) {
+    fun openDocument(uri: DocumentUri, startsEditing: Boolean) {
         if (currentUri != uri ||
             uiState.value.session == null ||
             uiState.value.loadingPhase == EditorUiState.LoadingPhase.Closed
         ) {
+            this.startsEditing = startsEditing
             open(uri, password = null, readOnly = false)
         }
     }
 
     /** Unconditionally reopens [uri] (e.g. after resolving a sync conflict or creating an editable copy). */
     fun reloadDocument(uri: DocumentUri) {
+        startsEditing = true
         open(uri, password = null, readOnly = false)
     }
 
@@ -152,8 +163,11 @@ internal class EditorSessionController(
                         wrongPassword = error.wrongPassword,
                     )
                 } else {
-                    EditorUiState.LoadingPhase.FatalError(reason = error.message)
+                    AppDiagnosticsLog.recordFailure("EDITOR", "open", error)
+                    val shown = errorFor(R.string.editor_error_unknown, error)
+                    EditorUiState.LoadingPhase.FatalError(reason = shown.detail, reasonRes = shown.detailRes)
                 },
+                engineProgress = null,
             )
         }
     }
@@ -164,13 +178,21 @@ internal class EditorSessionController(
             recoveredFromCrash = acquired.recoveredFromCrash,
         )
         val session = acquired.session.copy(isModified = acquired.recoveredFromCrash)
-        val security = securityInspector.inspectSecurity(session.workingFilePath)
-        val enrichedSession = session.copy(signatureState = security.signatureState)
+        val security = acquired.initialSecurityState ?: securityInspector.inspectSecurity(session.workingFilePath)
+        // Edits brought back after a crash are to be seen to and saved.
+        val isViewMode = !session.isReadOnly && !startsEditing && !acquired.recoveredFromCrash &&
+            prefersViewMode() && gateway.setReadOnly(session.sessionId, true).getOrDefault(false)
+        val enrichedSession = session.copy(
+            signatureState = security.signatureState,
+            isReadOnly = session.isReadOnly || isViewMode,
+        )
         val formula = gateway.formulaMarkup(session.sessionId).orEmpty()
         uiState.update {
             it.copy(
                 loadingPhase = EditorUiState.LoadingPhase.Ready,
                 session = enrichedSession,
+                isViewMode = isViewMode,
+                engineProgress = null,
                 recoveredFromCrash = acquired.recoveredFromCrash,
                 isOriginWritable = acquired.isOriginWritable,
                 engineFailure = gateway.lastInitDiagnostic,
@@ -189,8 +211,25 @@ internal class EditorSessionController(
         acquired.quarantinedRecoveryCopy?.let { copy ->
             sideEffects.trySend(EditorSideEffect.ShowRecoveryQuarantined(copy))
         }
+        if (acquired.recoveryQuarantineFailed) {
+            sideEffects.trySend(EditorSideEffect.ShowRecoveryQuarantineFailed)
+        }
         bindCallbackCollection(enrichedSession.sessionId)
         persistence.readSheetTabColors(enrichedSession)
+        persistence.readDrawLayers(enrichedSession)
+        noticeMissingFonts(enrichedSession)
+    }
+
+    private fun noticeMissingFonts(session: DocumentSession) {
+        // The preview draws every text with the system font.
+        if (session.runtimeMode != EngineRuntimeMode.FULL_LIBREOFFICE_KIT) return
+        // Only a notice: whatever goes wrong here is no reason to report an error.
+        scope.launchReporting(onFailure = {}) {
+            val missing = workingCopyCoordinator.findMissingDocumentFonts(session, customFontFamilies())
+            if (missing.isNotEmpty() && uiState.value.session?.sessionId == session.sessionId) {
+                sideEffects.trySend(EditorSideEffect.ShowMissingFonts(missing))
+            }
+        }
     }
 
     private fun startCallbackCollection() {
@@ -198,7 +237,10 @@ internal class EditorSessionController(
         callbackCollectorJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             gateway.events.collect { event ->
                 val activeId = boundSessionId
-                if (activeId == null) {
+                if (activeId == null && event is LokCallbackEvent.StatusIndicatorChanged) {
+                    // The one thing to show while the document loads.
+                    uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
+                } else if (activeId == null) {
                     if (bufferedOpenEvents.size >= MAX_BUFFERED_OPEN_EVENTS) {
                         bufferedOpenEvents.removeFirst()
                     }
@@ -264,8 +306,6 @@ internal class EditorSessionController(
                 persistence.onEngineModifiedStatus(event.rawStateValue)
             event is LokCallbackEvent.UnoCommandResult && event.commandName == UnoCommand.EXECUTE_SEARCH.command ->
                 onSearchFinished(event.success)
-            event is LokCallbackEvent.ErrorOccurred ->
-                sideEffects.trySend(EditorSideEffect.ShowError(R.string.editor_error_engine, event.message))
             else -> {
                 if (event is LokCallbackEvent.InvalidateTiles) markThumbnailDirty(event.partIndex)
                 uiState.update { current -> EditorLokEventReducer.reduce(current, event) }
@@ -301,6 +341,7 @@ internal class EditorSessionController(
             // Mirrors the viewport, which outlives the document.
             zoomPercent = previous.zoomPercent,
             openZoomMilli = previous.openZoomMilli,
+            isEngineStalled = previous.isEngineStalled,
         )
     }
 }

@@ -124,6 +124,41 @@ class OdbWorkingCopyStoreTest {
     }
 
     @Test
+    fun aCheckpointCutShort_leavesThePreviousDraftWhole() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val workDir = tempFolder.newFolder("base_cut", "working_sessions")
+        val connector = FileOriginConnector(workDir)
+        val uri = SampleDocumentCreator(connector, dispatcher).createNewDocument(DocumentFamily.BASE, "Cut").getOrThrow()
+        val repo = OdbDatabaseRepository(connector, dispatcher)
+        val recentDao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
+        val store = OdbWorkingCopyStore(connector, recentDao, journalDao, dispatcher)
+        val origin = repo.openDatabase(uri).getOrThrow()
+        val session = store.openOrRecoverSession(uri, origin)
+        val first = origin.tables.first()
+        suspend fun checkpoint(row: String) = store.checkpointDraft(
+            session.sessionId, uri, "Cut.odb", session.originBaselineModifiedMillis,
+            OdbWorkingDraft(tables = listOf(first.copy(rows = listOf(first.columns.map { row }))), savedQueries = emptyList()),
+        ).getOrThrow()
+
+        checkpoint("old")
+        val manifest = File(File(workDir, session.sessionId.value), OdbWorkingCopyStore.DRAFT_FILE_NAME)
+        val oldTables = manifest.parentFile!!.listFiles()!!.filter { it.name.startsWith("table_") }.associate { it.name to it.readBytes() }
+        val oldManifest = manifest.readBytes()
+        checkpoint("new")
+        val newTables = manifest.parentFile!!.listFiles()!!.filter { it.name.startsWith("table_") }
+        assertEquals("the replaced table files are gone", 1, newTables.size)
+        assertTrue("a table file is never written over", newTables.none { it.name in oldTables })
+
+        // As if the process had died after the tables and before the manifest.
+        oldTables.forEach { (name, bytes) -> File(manifest.parentFile, name).writeBytes(bytes) }
+        manifest.writeBytes(oldManifest)
+        val recovered = OdbWorkingCopyStore(connector, recentDao, journalDao, dispatcher).openOrRecoverSession(uri, origin)
+        assertTrue(recovered.recoveredFromCrash)
+        assertEquals("old", recovered.document.tables.first().rows.single().first())
+    }
+
+    @Test
     fun corruptDraftOnDisk_quarantinesAndFallsBackCleanlyToOrigin() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val workDir = tempFolder.newFolder("base_corrupt", "working_sessions")

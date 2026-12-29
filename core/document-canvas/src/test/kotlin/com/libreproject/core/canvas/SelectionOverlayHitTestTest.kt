@@ -65,14 +65,14 @@ class SelectionOverlayHitTestTest {
 
         assertEquals(
             SelectionHandleKind.START,
-            hitTestWaterdropHandle(startGeom.centerXPx, startGeom.centerYPx, overlay, controller, radius, padding),
+            hitTestWaterdropHandleTarget(startGeom.centerXPx, startGeom.centerYPx, overlay, controller, radius, padding)?.kind,
         )
         assertEquals(
             SelectionHandleKind.END,
-            hitTestWaterdropHandle(endGeom.centerXPx, endGeom.centerYPx, overlay, controller, radius, padding),
+            hitTestWaterdropHandleTarget(endGeom.centerXPx, endGeom.centerYPx, overlay, controller, radius, padding)?.kind,
         )
         assertNull(
-            hitTestWaterdropHandle(0f, 0f, overlay, controller, radius, padding),
+            hitTestWaterdropHandleTarget(0f, 0f, overlay, controller, radius, padding),
         )
 
         // When handles are very close together, closer handle wins
@@ -85,7 +85,7 @@ class SelectionOverlayHitTestTest {
         val narrowEndGeom = computeWaterdropGeometry(narrowResolved.endAnchor!!, SelectionHandleKind.END, radius)
         assertEquals(
             SelectionHandleKind.END,
-            hitTestWaterdropHandle(narrowEndGeom.centerXPx + 2f, narrowEndGeom.centerYPx, narrowOverlay, controller, radius, padding),
+            hitTestWaterdropHandleTarget(narrowEndGeom.centerXPx + 2f, narrowEndGeom.centerYPx, narrowOverlay, controller, radius, padding)?.kind,
         )
     }
 
@@ -132,13 +132,13 @@ class SelectionOverlayHitTestTest {
 
         assertEquals(
             SelectionHandleKind.CELL_AUTO_FILL,
-            hitTestCalcHandle(handles!!.autoFillKnobCenter.x, handles.autoFillKnobCenter.y, overlay, controller, 24f),
+            hitTestCalcHandleTarget(handles!!.autoFillKnobCenter.x, handles.autoFillKnobCenter.y, overlay, controller, 24f)?.kind,
         )
         assertEquals(
             SelectionHandleKind.CELL_RANGE_TOP_LEFT,
-            hitTestCalcHandle(handles.topLeftKnobCenter.x, handles.topLeftKnobCenter.y, overlay, controller, 24f),
+            hitTestCalcHandleTarget(handles.topLeftKnobCenter.x, handles.topLeftKnobCenter.y, overlay, controller, 24f)?.kind,
         )
-        assertNull(hitTestCalcHandle(950f, 1350f, overlay, controller, 24f))
+        assertNull(hitTestCalcHandleTarget(950f, 1350f, overlay, controller, 24f))
     }
 
     @Test
@@ -201,17 +201,17 @@ class SelectionOverlayHitTestTest {
 
         assertEquals(
             SelectionHandleKind.GRAPHIC_NW,
-            hitTestGraphicHandle(nw.x, nw.y, overlay, controller, 20f),
+            hitTestGraphicHandleTarget(nw.x, nw.y, overlay, controller, 20f)?.kind,
         )
         assertEquals(
             SelectionHandleKind.GRAPHIC_SE,
-            hitTestGraphicHandle(se.x, se.y, overlay, controller, 20f),
+            hitTestGraphicHandleTarget(se.x, se.y, overlay, controller, 20f)?.kind,
         )
         // No synthetic stem handle exists above the shape's top edge (clicking there would deselect).
         assertNull(
-            hitTestGraphicHandle(resolved.bounds.centerX, resolved.bounds.top - 48f, overlay, controller, 20f),
+            hitTestGraphicHandleTarget(resolved.bounds.centerX, resolved.bounds.top - 48f, overlay, controller, 20f),
         )
-        assertNull(hitTestGraphicHandle(950f, 1350f, overlay, controller, 20f))
+        assertNull(hitTestGraphicHandleTarget(950f, 1350f, overlay, controller, 20f))
     }
 
     @Test

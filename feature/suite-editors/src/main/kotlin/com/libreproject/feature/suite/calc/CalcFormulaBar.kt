@@ -56,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
@@ -158,6 +160,8 @@ internal val FORMULA_FUNCTION_PREFIX_CHARS = setOf(
 internal fun reconcileFormulaFieldValue(
     current: TextFieldValue,
     stateText: String,
+    /** Where a tapped address ends; the texts alone do not tell when it replaced another. */
+    pickedEnd: Int? = null,
 ): TextFieldValue = if (current.text == stateText) {
     current
 } else {
@@ -165,7 +169,8 @@ internal fun reconcileFormulaFieldValue(
     val prefix = kept.commonPrefixWith(stateText).length
     val suffix = kept.drop(prefix).commonSuffixWith(stateText.drop(prefix)).length
     val isInsertion = kept.isNotEmpty() && prefix + suffix == kept.length
-    TextFieldValue(text = stateText, selection = TextRange(if (isInsertion) stateText.length - suffix else stateText.length))
+    val caret = pickedEnd ?: if (isInsertion) stateText.length - suffix else stateText.length
+    TextFieldValue(text = stateText, selection = TextRange(caret.coerceIn(0, stateText.length)))
 }
 
 /**
@@ -180,7 +185,8 @@ fun CalcFormulaBar(
     isCompact: Boolean,
     isExpanded: Boolean,
     isReadOnly: Boolean,
-    onFormulaInputChange: (String) -> Unit,
+    onFormulaInputChange: (text: String, cursor: Int) -> Unit,
+    onFormulaCursorChange: (Int) -> Unit,
     onCommitFormula: (String) -> Unit,
     onCancelFormula: () -> Unit,
     onNavigateAddress: (String) -> Unit,
@@ -188,7 +194,7 @@ fun CalcFormulaBar(
     onAutoSum: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var multilineExpanded by remember { mutableStateOf(false) }
+    var multilineExpanded by rememberSaveable { mutableStateOf(false) }
     var nameBoxMenuExpanded by remember { mutableStateOf(false) }
     var showGoTo by rememberSaveable { mutableStateOf(false) }
     if (showGoTo) {
@@ -206,7 +212,11 @@ fun CalcFormulaBar(
         )
     }
     LaunchedEffect(calcState.formulaInputText) {
-        formulaFieldValue = reconcileFormulaFieldValue(formulaFieldValue, calcState.formulaInputText)
+        formulaFieldValue = reconcileFormulaFieldValue(
+            current = formulaFieldValue,
+            stateText = calcState.formulaInputText,
+            pickedEnd = calcState.formulaCursor.takeIf { calcState.isFormulaEditing && calcState.pickedReferenceStart != null },
+        )
     }
 
     // Tablets use 40dp touch targets here so the bar stays one slim row under the toolbar; phones
@@ -230,7 +240,7 @@ fun CalcFormulaBar(
                     CalcFunctionSuggestionRow(suggestions) { function ->
                         val completed = CalcFunctionSuggestions.complete(formulaFieldValue, function)
                         formulaFieldValue = completed
-                        onFormulaInputChange(completed.text)
+                        onFormulaInputChange(completed.text, completed.selection.end)
                     }
                 }
                 Row(
@@ -328,6 +338,20 @@ fun CalcFormulaBar(
                                             showGoTo = true
                                         },
                                     )
+                                    // No room for the button the wide bar has.
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(
+                                                    if (multilineExpanded) R.string.suite_calc_formula_collapse_item else R.string.suite_calc_formula_expand_item,
+                                                ),
+                                            )
+                                        },
+                                        onClick = {
+                                            nameBoxMenuExpanded = false
+                                            multilineExpanded = !multilineExpanded
+                                        },
+                                    )
                                     calcState.namedRanges.forEach { rangeName ->
                                         DropdownMenuItem(
                                             text = { Text(text = rangeName, fontFamily = FontFamily.Monospace) },
@@ -360,8 +384,10 @@ fun CalcFormulaBar(
                         }
                     }
 
-                    val multiline = isExpanded && multilineExpanded
+                    val multiline = multilineExpanded
                     val formulaInteraction = remember { MutableInteractionSource() }
+                    val focusManager = LocalFocusManager.current
+                    val keyboardController = LocalSoftwareKeyboardController.current
                     val formulaStyle = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -369,9 +395,12 @@ fun CalcFormulaBar(
                     BasicTextField(
                         value = formulaFieldValue,
                         onValueChange = { next ->
-                            val textChanged = next.text != formulaFieldValue.text
+                            val previous = formulaFieldValue
                             formulaFieldValue = next
-                            if (textChanged) onFormulaInputChange(next.text)
+                            when {
+                                next.text != previous.text -> onFormulaInputChange(next.text, next.selection.end)
+                                next.selection != previous.selection -> onFormulaCursorChange(next.selection.end)
+                            }
                         },
                         readOnly = isReadOnly,
                         textStyle = formulaStyle,
@@ -383,7 +412,11 @@ fun CalcFormulaBar(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(
                             onDone = {
-                                if (!isReadOnly) onCommitFormula(formulaFieldValue.text)
+                                if (!isReadOnly && (calcState.isFormulaEditing || formulaFieldValue.text != calcState.engineFormulaText)) {
+                                    onCommitFormula(formulaFieldValue.text)
+                                }
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             },
                         ),
                         modifier = Modifier
@@ -625,7 +658,8 @@ private fun CalcFormulaBarCompactPreview() {
             isCompact = true,
             isExpanded = false,
             isReadOnly = false,
-            onFormulaInputChange = {},
+            onFormulaInputChange = { _, _ -> },
+            onFormulaCursorChange = {},
             onCommitFormula = {},
             onCancelFormula = {},
             onNavigateAddress = {},
@@ -650,7 +684,8 @@ private fun CalcFormulaBarExpandedPreview() {
             isCompact = false,
             isExpanded = true,
             isReadOnly = false,
-            onFormulaInputChange = {},
+            onFormulaInputChange = { _, _ -> },
+            onFormulaCursorChange = {},
             onCommitFormula = {},
             onCancelFormula = {},
             onNavigateAddress = {},

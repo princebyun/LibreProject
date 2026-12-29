@@ -125,7 +125,9 @@ try {
     foreach ($abi in $targetAbis) {
         $srcInfo = $ABI_SOURCES[$abi]
         $jniAbiDir = Join-Path $OutDir "jniLibs\$abi"
-        $alreadyPresent = (-not $Force) -and ($REQUIRED_SO_NAMES | ForEach-Object { Test-Path (Join-Path $jniAbiDir $_) } | Where-Object { -not $_ }).Count -eq 0 -and (Test-Path (Join-Path $assetsDir "program\fundamentalrc"))
+        $versionRcPath = Join-Path $assetsDir "program\versionrc"
+        $buildIdMatches = (Test-Path $versionRcPath) -and ((Get-Content -Path $versionRcPath -Raw -ErrorAction SilentlyContinue) -match ("buildid=" + [Regex]::Escape($LOK_BUILD_ID)))
+        $alreadyPresent = (-not $Force) -and $buildIdMatches -and ($REQUIRED_SO_NAMES | ForEach-Object { Test-Path (Join-Path $jniAbiDir $_) } | Where-Object { -not $_ }).Count -eq 0 -and (Test-Path (Join-Path $assetsDir "program\fundamentalrc"))
 
         if ($alreadyPresent) {
             Write-Output "==> [$abi] Already cached at $jniAbiDir (verifying 16KB ELF alignment)..."

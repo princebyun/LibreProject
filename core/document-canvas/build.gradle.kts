@@ -14,6 +14,7 @@ dependencies {
     implementation(projects.core.lokEngine)
     implementation(libs.androidx.core.ktx)
 
+    testImplementation(testFixtures(projects.core.lokEngine))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

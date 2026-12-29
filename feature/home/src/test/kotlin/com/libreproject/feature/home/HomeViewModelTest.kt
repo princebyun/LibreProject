@@ -8,6 +8,7 @@ import com.libreproject.core.data.OriginFileMetadata
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.ShareOutbox
+import com.libreproject.core.data.StorageMaintenanceStore
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavDocuments
@@ -33,6 +34,7 @@ import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -301,8 +303,10 @@ class HomeViewModelTest {
         viewModel.sideEffects.test {
             viewModel.onIntent(HomeIntent.TogglePin(DocumentUri("content://a"), pinned = true))
             viewModel.onIntent(HomeIntent.RemoveRecent(DocumentUri("content://a")))
+            assertTrue(awaitItem() is HomeSideEffect.RecentRemoved)
+            viewModel.onIntent(HomeIntent.ConfirmRemoveRecent(DocumentUri("content://a")))
             advanceUntilIdle()
-            repeat(2) { assertEquals(HomeSideEffect.ShowErrorMessage("disk I/O error"), awaitItem()) }
+            repeat(2) { assertEquals(HomeSideEffect.ShowErrorMessage(HomeFailure.UNKNOWN), awaitItem()) }
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -346,6 +350,7 @@ class HomeViewModelTest {
         )
         val viewModel = buildViewModel(recentDao, releasedUris = releasedUris)
         viewModel.onIntent(HomeIntent.RemoveRecent(safUri))
+        viewModel.onIntent(HomeIntent.ConfirmRemoveRecent(safUri))
         advanceUntilIdle()
 
         assertEquals(listOf(safUri), releasedUris)
@@ -408,8 +413,7 @@ class HomeViewModelTest {
             )
             advanceUntilIdle()
             val err = awaitItem()
-            assertTrue(err is HomeSideEffect.ShowErrorMessage)
-            assertTrue((err as HomeSideEffect.ShowErrorMessage).detail.contains("Keystore unavailable"))
+            assertEquals(HomeSideEffect.ShowErrorMessage(HomeFailure.CREDENTIALS), err)
 
             viewModel.onIntent(HomeIntent.SetWebDavSecret("acc-1", "new-secret"))
             advanceUntilIdle()
@@ -562,12 +566,168 @@ class HomeViewModelTest {
         }
     }
 
+    @Test
+    fun externalContentDocument_checksAccessAndOpensRecoveryInboxItems() = runTest(testDispatcher) {
+        val journalDao = InMemorySessionJournalDao()
+        lateinit var sessionsRoot: File
+        val viewModel = buildViewModel(
+            InMemoryRecentDocumentDao(),
+            journalDao = journalDao,
+            prepareStorage = { filesDir ->
+                sessionsRoot = File(filesDir, "working_sessions").apply { mkdirs() }
+            },
+        )
+        val lostUri = DocumentUri("content://com.messenger/attachments/lost.docx")
+        val recoverableUri = DocumentUri("content://com.messenger/attachments/draft.odt")
+        val recoveryDir = File(sessionsRoot, "rec-session-1").apply { mkdirs() }
+        val recoveryFile = File(recoveryDir, "document-rec.odt").apply { writeText("unsaved edits") }
+        journalDao.upsert(
+            com.libreproject.core.data.db.SessionJournalEntity(
+                sessionId = "rec-session-1",
+                originUriRaw = recoverableUri.raw,
+                workingFilePath = recoveryFile.absolutePath,
+                displayName = "draft.odt",
+                mimeType = "application/vnd.oasis.opendocument.text",
+                state = com.libreproject.core.data.WorkingCopyCoordinator.STATE_CLOSED_UNFLUSHED,
+                originLastModifiedMillis = 100L,
+                lastCheckpointMillis = 200L,
+                hasUnflushedChanges = true,
+            ),
+        )
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.RefreshKeptCopies)
+            advanceUntilIdle()
+            val pending = expectMostRecentItem().pendingRecoveries.single()
+            assertEquals("rec-session-1", pending.sessionId)
+            assertEquals("draft.odt", pending.displayName)
+            assertTrue(pending.canExportStandalone)
+
+            viewModel.sideEffects.test {
+                // Lost permission without recovery copy -> notifies and opens picker.
+                viewModel.onIntent(HomeIntent.OpenDocument(lostUri, DocumentFamily.WRITER, "lost.docx", checkAccess = true))
+                advanceUntilIdle()
+                assertEquals(HomeSideEffect.DocumentAccessLost("lost.docx"), awaitItem())
+                assertEquals(HomeSideEffect.LaunchSystemFilePicker, awaitItem())
+
+                // Lost permission WITH recovery copy -> navigates directly to reopen recovery copy.
+                viewModel.onIntent(HomeIntent.OpenDocument(recoverableUri, DocumentFamily.WRITER, "draft.odt", checkAccess = true))
+                advanceUntilIdle()
+                assertEquals(HomeSideEffect.NavigateToDocument(recoverableUri, DocumentFamily.WRITER), awaitItem())
+
+                // Discard clears both the journal and the recovery file.
+                viewModel.onIntent(HomeIntent.DiscardPendingRecovery("rec-session-1"))
+                advanceUntilIdle()
+                assertEquals(HomeSideEffect.PendingRecoveryDiscarded, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertTrue(expectMostRecentItem().pendingRecoveries.isEmpty())
+            assertFalse(recoveryFile.exists())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun removedRecent_comesBackWhenUndone_andGoesWhenNot() = runTest(testDispatcher) {
+        val uri = DocumentUri("content://provider/a")
+        val dao = InMemoryRecentDocumentDao(
+            listOf(RecentDocumentEntity(uri.raw, "a.odt", "application/odt", DocumentFamily.WRITER.name, 1L, 1L)),
+        )
+        val viewModel = buildViewModel(dao)
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.RemoveRecent(uri, "a.odt"))
+            advanceUntilIdle()
+            assertTrue(expectMostRecentItem().recentDocuments.isEmpty())
+            assertEquals("nothing is lost yet", 1, dao.observeAll().first().size)
+
+            viewModel.onIntent(HomeIntent.UndoRemoveRecent(uri))
+            viewModel.onIntent(HomeIntent.ConfirmRemoveRecent(uri))
+            advanceUntilIdle()
+            assertEquals(1, expectMostRecentItem().recentDocuments.size)
+
+            viewModel.onIntent(HomeIntent.RemoveRecent(uri, "a.odt"))
+            viewModel.onIntent(HomeIntent.ConfirmRemoveRecent(uri))
+            advanceUntilIdle()
+            assertTrue(dao.observeAll().first().isEmpty())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun deletedTemplate_goesOnlyWhenTheSheetCloses() = runTest(testDispatcher) {
+        lateinit var file: File
+        val viewModel = buildViewModel(
+            InMemoryRecentDocumentDao(),
+            prepareStorage = { files ->
+                file = File(File(files, "templates_vault").apply { mkdirs() }, "Mine.ott").apply { writeText("t") }
+            },
+        )
+        advanceUntilIdle()
+        viewModel.onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.TEMPLATES))
+        viewModel.onIntent(HomeIntent.DeleteTemplate("Mine.ott"))
+        viewModel.onIntent(HomeIntent.UndoVaultRemoval("Mine.ott"))
+        viewModel.onIntent(HomeIntent.OpenVaultSheet(null))
+        advanceUntilIdle()
+        assertTrue("undone", file.exists())
+
+        viewModel.onIntent(HomeIntent.DeleteTemplate("Mine.ott"))
+        advanceUntilIdle()
+        assertTrue("the sheet is still open", file.exists())
+        viewModel.onIntent(HomeIntent.OpenVaultSheet(null))
+        advanceUntilIdle()
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun documentInTheApp_canBeRenamed_butNotToATakenName() = runTest(testDispatcher) {
+        val dao = InMemoryRecentDocumentDao()
+        val viewModel = buildViewModel(dao)
+        advanceUntilIdle()
+        viewModel.sideEffects.test {
+            viewModel.onIntent(HomeIntent.CreateNewDocument(DocumentFamily.WRITER, titleBase = "One"))
+            advanceUntilIdle()
+            val one = awaitItem() as HomeSideEffect.NavigateToDocument
+            assertTrue("a new document opens for editing", one.isNew)
+            viewModel.onIntent(HomeIntent.CreateNewDocument(DocumentFamily.WRITER, titleBase = "Two"))
+            advanceUntilIdle()
+            awaitItem()
+
+            viewModel.onIntent(HomeIntent.RenameAppDocument(one.uri, "Two"))
+            advanceUntilIdle()
+            assertEquals(HomeSideEffect.ShowErrorMessage(HomeFailure.NAME_TAKEN), awaitItem())
+            viewModel.onIntent(HomeIntent.RenameAppDocument(one.uri, "Three"))
+            advanceUntilIdle()
+            assertEquals(HomeSideEffect.AppDocumentRenamed("Three.docx"), awaitItem())
+            assertTrue(dao.observeAll().first().any { it.displayName == "Three.docx" })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun settings_showStorageUse_andClearOldVersions() = runTest(testDispatcher) {
+        val viewModel = buildViewModel(
+            InMemoryRecentDocumentDao(),
+            prepareStorage = { files ->
+                File(File(files, "working_sessions/versions/x").apply { mkdirs() }, "v").writeBytes(ByteArray(100))
+            },
+        )
+        viewModel.uiState.test {
+            viewModel.onIntent(HomeIntent.OpenVaultSheet(HomeVaultSheet.SETTINGS))
+            advanceUntilIdle()
+            assertEquals(100L, expectMostRecentItem().storage!!.versionsBytes)
+            viewModel.onIntent(HomeIntent.ClearVersionHistory)
+            advanceUntilIdle()
+            assertEquals(0L, expectMostRecentItem().storage!!.versionsBytes)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private fun buildViewModel(
         recentDao: RecentDocumentDao,
         credentials: WebDavCredentialStore = InMemoryWebDavCredentialStore(),
         uploads: WebDavUploadQueue = RecordingUploadQueue(),
         server: InMemoryWebDavServer = InMemoryWebDavServer(),
         releasedUris: MutableList<DocumentUri> = mutableListOf(),
+        journalDao: InMemorySessionJournalDao = InMemorySessionJournalDao(),
         prepareStorage: (appFilesDir: File) -> Unit = {},
     ): HomeViewModel {
         val root = tempFolder.newFolder("home_work_${System.nanoTime()}", "working_sessions")
@@ -581,14 +741,15 @@ class HomeViewModelTest {
                 releasedUris += uri
             }
         }
-        val recentStore = RecentDocumentsStore(recentDao, InMemorySessionJournalDao(), connector, testDispatcher)
+        val recentStore = RecentDocumentsStore(recentDao, journalDao, connector, testDispatcher)
         val creator = SampleDocumentCreator(connector, testDispatcher)
         val prefsStore = UserPreferencesStore(InMemoryDataStore(UserPreferences()))
         val vault = TemplateAndFontVault(connector, prefsStore, testDispatcher)
-        val webDav = WebDavDocuments(server, credentials, connector, recentDao, InMemorySessionJournalDao(), testDispatcher)
+        val webDav = WebDavDocuments(server, credentials, connector, recentDao, journalDao, testDispatcher)
         val syncScheduler = WebDavSyncScheduler(recentStore, webDav, uploads, testDispatcher)
-        val keptStore = KeptDocumentsStore(connector, recentDao, InMemorySessionJournalDao(), testDispatcher)
-        val outbox = ShareOutbox(connector, InMemorySessionJournalDao(), DocumentSecurityInspector(testDispatcher), testDispatcher)
-        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, webDav, keptStore, outbox)
+        val keptStore = KeptDocumentsStore(connector, recentDao, journalDao, testDispatcher)
+        val outbox = ShareOutbox(connector, journalDao, DocumentSecurityInspector(testDispatcher), testDispatcher)
+        val storage = StorageMaintenanceStore(connector, testDispatcher)
+        return HomeViewModel(recentStore, creator, vault, prefsStore, credentials, syncScheduler, webDav, keptStore, outbox, storage)
     }
 }

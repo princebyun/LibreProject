@@ -24,7 +24,7 @@ internal data class LokSessionRecord(
     @Volatile var slideViewMode: SlideViewMode = SlideViewMode.NORMAL,
     /** Column widths and row heights of the current sheet. */
     @Volatile var sheetGeometry: CalcSheetGeometry? = null,
-    val isReadOnly: Boolean = false,
+    @Volatile var isReadOnly: Boolean = false,
     /** How a CSV/TSV document's file is written; `null` for every other format. */
     val delimitedText: DelimitedTextFormat? = null,
     /** The document itself when it is an `.odf`: [docHandle] is then only a view of it. */

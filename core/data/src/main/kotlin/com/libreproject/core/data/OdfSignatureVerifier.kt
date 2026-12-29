@@ -110,6 +110,11 @@ internal object OdfSignatureVerifier {
         val signedInfoEl = firstDirectChild(sigEl, "SignedInfo")
         val references = signedInfoEl?.let(::parseDomReferences).orEmpty()
         val checks = references.map { checkReference(it, context) }
+        val usesWeakDigest = references.any { resolveDigestAlgorithm(it.digestMethodAlgorithm) == "SHA-1" }
+        val covered = references.zip(checks)
+            .filter { (reference, check) -> reference.isPackageEntry && check == ReferenceCheck.MATCH }
+            .mapTo(HashSet()) { (reference, _) -> decodeUriPath(reference.rawUri) }
+        val isPartial = !covered.containsAll(context.requiredEntries)
         val certs = readCertificates(sigEl)
         if (certs.isEmpty()) {
             // This app's own integrity record, or a kind of signature (OpenPGP) not supported here.
@@ -121,26 +126,49 @@ internal object OdfSignatureVerifier {
                 findElementsByLocalName(sigEl, "PGPData").isNotEmpty() -> SignatureState.UNVERIFIABLE
                 else -> SignatureState.INVALID
             }
-            return Verdict(state, localSigners)
+            return Verdict(
+                state = state,
+                signers = localSigners.map {
+                    it.copy(
+                        isPartialCoverage = isPartial,
+                        isWeakAlgorithm = usesWeakDigest,
+                        verdictState = state,
+                    )
+                },
+            )
         }
 
         val value = checkSignatureValue(sigEl, signedInfoEl, certs)
         val signer = value.signer ?: findLeaf(certs)
-        val trusted = value.check == ReferenceCheck.MATCH && !value.usesSha1 &&
+        val usesWeakAlgorithm = value.usesSha1 || usesWeakDigest
+        val signingPurposeValid = isValidSigningCertificate(signer)
+        val trusted = value.check == ReferenceCheck.MATCH &&
+            !usesWeakAlgorithm &&
+            signingPurposeValid &&
             verifyCertificateChain(orderChain(signer, certs), context.trustAnchors)
-        val covered = references.zip(checks)
-            .filter { (reference, check) -> reference.isPackageEntry && check == ReferenceCheck.MATCH }
-            .mapTo(HashSet()) { (reference, _) -> decodeUriPath(reference.rawUri) }
         val state = when {
             references.isEmpty() || ReferenceCheck.MISMATCH in checks || value.check == ReferenceCheck.MISMATCH ->
                 SignatureState.INVALID
             ReferenceCheck.UNVERIFIABLE in checks || value.check == ReferenceCheck.UNVERIFIABLE ->
                 SignatureState.UNVERIFIABLE
+            // Before the signer: "the content is unchanged" must not be said of parts nobody signed.
+            isPartial -> SignatureState.PARTIAL
             !trusted -> SignatureState.UNTRUSTED_CERT
-            !covered.containsAll(context.requiredEntries) -> SignatureState.PARTIAL
             else -> SignatureState.VALID
         }
-        return Verdict(state, listOf(summaryOf(signer, trusted)))
+        return Verdict(
+            state = state,
+            signers = listOf(
+                summaryOf(
+                    cert = signer,
+                    trusted = trusted,
+                    isPartialCoverage = isPartial,
+                    isWeakAlgorithm = usesWeakAlgorithm,
+                    isSigningPurposeValid = signingPurposeValid,
+                    verdictState = state,
+                ),
+            ),
+        )
     }
 
     /**
@@ -265,7 +293,14 @@ internal object OdfSignatureVerifier {
         return ValueCheck(ReferenceCheck.MATCH, signer, usesSha1 = algorithm.startsWith("SHA1"))
     }
 
-    private fun summaryOf(cert: X509Certificate, trusted: Boolean): X509CertificateSummary {
+    private fun summaryOf(
+        cert: X509Certificate,
+        trusted: Boolean,
+        isPartialCoverage: Boolean,
+        isWeakAlgorithm: Boolean,
+        isSigningPurposeValid: Boolean,
+        verdictState: SignatureState,
+    ): X509CertificateSummary {
         val iso = DateTimeFormatter.ISO_INSTANT
         return X509CertificateSummary(
             subjectDn = cert.subjectX500Principal.name,
@@ -275,7 +310,30 @@ internal object OdfSignatureVerifier {
             validUntilIso = iso.format(cert.notAfter.toInstant().atOffset(ZoneOffset.UTC)),
             sha256Fingerprint = digest(cert.encoded, "SHA-256").joinToString(":") { "%02X".format(it) },
             isTrusted = trusted,
+            isPartialCoverage = isPartialCoverage,
+            isWeakAlgorithm = isWeakAlgorithm,
+            isLocalIntegrityRecord = false,
+            isSigningPurposeValid = isSigningPurposeValid,
+            verdictState = verdictState,
         )
+    }
+
+    /**
+     * Checks that [cert]'s KeyUsage / ExtendedKeyUsage extensions (when present) actually authorize
+     * digital/document signing instead of restricting the certificate to TLS server authentication.
+     */
+    private fun isValidSigningCertificate(cert: X509Certificate): Boolean {
+        val keyUsage = runCatching { cert.keyUsage }.getOrNull()
+        if (keyUsage != null) {
+            val digitalSignature = keyUsage.getOrNull(0) == true
+            val nonRepudiation = keyUsage.getOrNull(1) == true
+            if (!digitalSignature && !nonRepudiation) return false
+        }
+        val eku = runCatching { cert.extendedKeyUsage }.getOrNull()
+        if (!eku.isNullOrEmpty()) {
+            if (eku.none { it in ALLOWED_SIGNING_EKU_OIDS }) return false
+        }
+        return true
     }
 
     /** The certificate that issued none of the others. */
@@ -401,6 +459,8 @@ internal object OdfSignatureVerifier {
                 validUntilIso = el.getAttribute("validUntil"),
                 sha256Fingerprint = el.getAttribute("sha256"),
                 isTrusted = false,
+                isLocalIntegrityRecord = true,
+                verdictState = SignatureState.UNTRUSTED_CERT,
             )
         }
 
@@ -542,6 +602,14 @@ internal object OdfSignatureVerifier {
 
     private val SIGNATURE_METHOD_REGEX = Regex("#(rsa|ecdsa)-sha(1|256|384|512)$", RegexOption.IGNORE_CASE)
     private const val MAX_CERTIFICATES = 32
+    private val ALLOWED_SIGNING_EKU_OIDS = setOf(
+        "1.3.6.1.5.5.7.3.4", // emailProtection (S/MIME)
+        "1.3.6.1.5.5.7.3.3", // codeSigning
+        "1.3.6.1.5.5.7.3.36", // id-kp-documentSigning (RFC 9336)
+        "1.3.6.1.4.1.311.10.3.12", // Microsoft Document Signing
+        "1.2.840.113583.1.1.5", // Adobe Authentic Documents Trust
+        "2.5.29.37.0", // anyExtendedKeyUsage
+    )
 
     private fun trimLeadingXmlPrologWhitespace(bytes: ByteArray): ByteArray {
         var start = 0

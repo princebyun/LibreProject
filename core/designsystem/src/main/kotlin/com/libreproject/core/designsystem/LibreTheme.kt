@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -45,6 +46,25 @@ object DocumentFamilyTokens {
         DocumentFamily.MATH -> MathAccent
         DocumentFamily.BASE -> BaseAccent
     }
+
+    /** [accentColor], made lighter or darker as far as small text of it on [background] needs. */
+    fun readableAccent(family: DocumentFamily, background: Color): Color {
+        val accent = accentColor(family)
+        val target = if (background.luminance() < 0.18f) Color.White else Color.Black
+        return (0..MAX_ACCENT_STEPS).asSequence()
+            .map { lerp(accent, target, it / MAX_ACCENT_STEPS.toFloat()) }
+            .firstOrNull { contrast(it, background) >= MIN_TEXT_CONTRAST } ?: target
+    }
+
+    /** The contrast ratio of WCAG. */
+    internal fun contrast(one: Color, other: Color): Float {
+        val lighter = maxOf(one.luminance(), other.luminance())
+        val darker = minOf(one.luminance(), other.luminance())
+        return (lighter + 0.05f) / (darker + 0.05f)
+    }
+
+    internal const val MIN_TEXT_CONTRAST = 4.5f
+    private const val MAX_ACCENT_STEPS = 20
 }
 
 /** Colours of the document canvas around and under the rendered tiles (the pages stay as the engine draws them). */

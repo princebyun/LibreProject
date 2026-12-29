@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Original layered workspace emblem: four clean suite bars inside a rounded frame -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26h40c4.4,0 8,3.6 8,8v40c0,4.4 -3.6,8 -8,8H34c-4.4,0 -8,-3.6 -8,-8V34c0,-4.4 3.6,-8 8,-8z" />
+    <path
+        android:fillColor="#1E6091"
+        android:pathData="M35,36h24v6H35z" />
+    <path
+        android:fillColor="#2A9D8F"
+        android:pathData="M35,47h38v6H35z" />
+    <path
+        android:fillColor="#E76F51"
+        android:pathData="M35,58h30v6H35z" />
+    <path
+        android:fillColor="#3A86FF"
+        android:pathData="M65,35h8v8h-8z" />
+    <path
+        android:fillColor="#16324F"
+        android:pathData="M35,69h18v4H35z" />
+</vector>

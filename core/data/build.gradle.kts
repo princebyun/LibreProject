@@ -2,6 +2,11 @@ plugins {
     alias(libs.plugins.libre.android.library)
     alias(libs.plugins.libre.android.hilt)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.room)
+}
+
+room {
+    schemaDirectory("$projectDir/schemas")
 }
 
 android {
@@ -32,6 +37,7 @@ dependencies {
     testFixturesImplementation(libs.kotlinx.coroutines.test)
 
     testImplementation(testFixtures(project))
+    testImplementation(testFixtures(projects.core.lokEngine))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

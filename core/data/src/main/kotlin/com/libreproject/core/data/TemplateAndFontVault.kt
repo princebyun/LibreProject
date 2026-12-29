@@ -5,6 +5,7 @@ import com.libreproject.core.common.BoundedZipReader
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.OdfFormats
 import com.libreproject.core.common.OdfPackage
+import com.libreproject.core.common.OfficeFormats
 import com.libreproject.core.common.ZipReadLimits
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.data.prefs.UserPreferencesStore
@@ -75,13 +76,16 @@ class TemplateAndFontVault @Inject constructor(
 
     private fun templateItemOf(file: File): DocumentTemplateItem {
         val ext = file.extension.lowercase()
+        val isBuiltIn = file.name.startsWith(BUILTIN_PREFIX)
+        // Strip internal "builtin_" storage prefix from user-visible display names (#56).
+        val rawTitle = if (isBuiltIn) file.nameWithoutExtension.removePrefix(BUILTIN_PREFIX) else file.nameWithoutExtension
         return DocumentTemplateItem(
             id = file.name,
-            displayName = file.nameWithoutExtension.replace('_', ' '),
+            displayName = rawTitle.replace('_', ' '),
             family = templateExtensionToFamily(ext),
             extension = ext,
             localFilePath = file.absolutePath,
-            isBuiltIn = file.name.startsWith(BUILTIN_PREFIX),
+            isBuiltIn = isBuiltIn,
         )
     }
 
@@ -116,11 +120,21 @@ class TemplateAndFontVault @Inject constructor(
             require(ext in SUPPORTED_TEMPLATE_EXTENSIONS) {
                 "Unsupported template format .$ext (expected .ott, .ots, or .otp)"
             }
-            val safeBase = vaultSafeName(meta.displayName.substringBeforeLast('.'))
-                .ifBlank { "Template_${System.currentTimeMillis()}" }
-            templateItemOf(
-                importIntoVault(originUri, File(templatesDirectory(), "${safeBase}.$ext"), ::requireTemplateArchive),
+            val safeBase = vaultSafeName(OfficeFormats.stripKnownOfficeExtension(meta.displayName))
+                .ifBlank { "Template" }
+            // Auto-number duplicate imported template names instead of silently overwriting (#35).
+            val target = putIntoVault(
+                wanted = File(templatesDirectory(), "$safeBase.$ext"),
+                write = { staged -> originConnector.copyToWorkingFile(originUri, staged).getOrThrow() },
+                validate = ::requireTemplateArchive,
+                place = { wanted ->
+                    generateSequence(2) { it + 1 }
+                        .map { n -> File(wanted.parentFile, "${safeBase}_$n.$ext") }
+                        .let { numbered -> sequenceOf(wanted) + numbered }
+                        .first { !it.exists() }
+                },
             )
+            templateItemOf(target)
         }
     }
 
@@ -144,8 +158,14 @@ class TemplateAndFontVault @Inject constructor(
                         else -> DocumentFamily.WRITER
                     },
                 )
-                val cleanTitle = template.displayName.removePrefix("builtin ").replace(' ', '_')
-                val dest = File(docsDir, "${cleanTitle}_${System.currentTimeMillis()}.$targetExt")
+                val cleanTitle = OfficeFormats.sanitizeDocumentBaseName(
+                    template.displayName.removePrefix("builtin "),
+                    fallback = "Document",
+                )
+                val dest = generateSequence(2) { it + 1 }
+                    .map { n -> File(docsDir, "$cleanTitle ($n).$targetExt") }
+                    .let { numbered -> sequenceOf(File(docsDir, "$cleanTitle.$targetExt")) + numbered }
+                    .first { !it.exists() }
 
                 val sourceEntries = OdfPackage.readEntries(src, ZipReadLimits.PACKAGE_LIMITS)
                     .filterNot { it.name == OdfPackage.MIMETYPE_ENTRY }

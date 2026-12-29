@@ -203,7 +203,7 @@ private fun CalcNavigatorDeck(
         }
 
         inspectorEngineModeItem(session.runtimeMode)
-        inspectorPartsSection(session.parts, onSelectPart)
+        inspectorPartsSection(session.parts.filter { it.isVisible }, onSelectPart)
     }
 }
 

@@ -90,7 +90,9 @@ for raw_abi in "${TARGET_ABIS[@]}"; do
 
     jni_abi_dir="$OUT_DIR/jniLibs/$abi"
     already_present=1
-    if (( FORCE == 1 )) || [[ ! -f "$ASSETS_DIR/program/fundamentalrc" ]]; then
+    if (( FORCE == 1 )) || [[ ! -f "$ASSETS_DIR/program/fundamentalrc" ]] || [[ ! -f "$ASSETS_DIR/program/versionrc" ]]; then
+        already_present=0
+    elif ! grep -Fqi "buildid=$LOK_BUILD_ID" "$ASSETS_DIR/program/versionrc" 2>/dev/null; then
         already_present=0
     else
         for so in "${REQUIRED_SO_NAMES[@]}"; do

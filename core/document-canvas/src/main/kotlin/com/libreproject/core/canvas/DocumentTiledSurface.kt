@@ -13,10 +13,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -35,6 +37,7 @@ import com.libreproject.core.common.TwipConverter
 import com.libreproject.core.designsystem.DocumentCanvasColors
 import com.libreproject.core.lok.LokCallbackEvent
 import com.libreproject.core.lok.LokEngineGateway
+import com.libreproject.core.model.CalcCell
 import com.libreproject.core.model.CalcHeaderAxis
 import com.libreproject.core.model.CalcSpreadsheetState
 import com.libreproject.core.model.DocumentComment
@@ -44,6 +47,7 @@ import com.libreproject.core.model.EngineRuntimeMode
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.SessionId
 import com.libreproject.core.model.Twip
+import com.libreproject.core.model.TwipRect
 import com.libreproject.core.model.UnoCommand
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -72,6 +76,8 @@ fun DocumentTiledSurface(
     onCalcHeaderTap: (CalcHeaderAxis, Int) -> Unit = { _, _ -> },
     onCalcRevealHidden: (CalcHeaderAxis, IntRange) -> Unit = { _, _ -> },
     onCalcSelectAll: () -> Unit = {},
+    /** Set while a formula waits for the address of a cell: a tap then only picks the cell. */
+    onCalcCellPick: ((CalcCell) -> Unit)? = null,
     onDocumentDoubleTap: (Twip, Twip) -> Unit = { _, _ -> },
     onDocumentLongPressDrag: (LongPressDragPhase, Twip, Twip) -> Unit = { _, _, _ -> },
     /** The primary button of a mouse or trackpad: press, moves of a drag, release. */
@@ -87,6 +93,12 @@ fun DocumentTiledSurface(
     onDocumentEdited: () -> Unit = {},
     onSecondaryContextClick: (screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _, _ -> },
     onDroppedText: (text: String, xTwip: Twip, yTwip: Twip) -> Unit = { _, _, _ -> },
+    /**
+     * A text file URI was dropped (#26). The receiver must read off the main thread and always
+     * invoke [onSourceReleased] once finished.
+     */
+    onDroppedTextUri: (uriRaw: String, xTwip: Twip, yTwip: Twip, onSourceReleased: () -> Unit) -> Unit =
+        { _, _, _, onSourceReleased -> onSourceReleased() },
     /**
      * An image was dropped. The drop's URI read grant stays valid until [onSourceReleased] is called,
      * which the receiver must do once it finished reading the image (or decided not to).
@@ -107,6 +119,9 @@ fun DocumentTiledSurface(
     val viewportRevision = remember(session.sessionId) { mutableLongStateOf(0L) }
     val tileRevision = remember(session.sessionId) { mutableLongStateOf(0L) }
     var lastViewportHeight by remember(session.sessionId) { mutableIntStateOf(0) }
+    /** While `System.nanoTime() <= followCaretUntilNanos`, caret/cell updates auto-scroll into view (#25). */
+    val followCaretUntilNanos = remember(session.sessionId) { mutableLongStateOf(0L) }
+    var writerPageRects by remember(session.sessionId) { mutableStateOf<List<TwipRect>>(emptyList()) }
 
     val latestSession by rememberUpdatedState(session)
     val latestViewportController by rememberUpdatedState(viewportController)
@@ -123,9 +138,11 @@ fun DocumentTiledSurface(
     val latestOnCalcHeaderTap by rememberUpdatedState(onCalcHeaderTap)
     val latestOnCalcRevealHidden by rememberUpdatedState(onCalcRevealHidden)
     val latestOnCalcSelectAll by rememberUpdatedState(onCalcSelectAll)
+    val latestOnCalcCellPick by rememberUpdatedState(onCalcCellPick)
     val hapticFeedback = LocalHapticFeedback.current
     val latestOnSecondaryContextClick by rememberUpdatedState(onSecondaryContextClick)
     val latestOnDroppedText by rememberUpdatedState(onDroppedText)
+    val latestOnDroppedTextUri by rememberUpdatedState(onDroppedTextUri)
     val latestOnDroppedImageUri by rememberUpdatedState(onDroppedImageUri)
 
     val tileScheduler = remember(session.sessionId) {
@@ -171,6 +188,11 @@ fun DocumentTiledSurface(
             onHardwareShortcut = { cmd -> if (target.isCurrent) latestOnHardwareShortcut(cmd) },
             onDocumentEdited = { if (target.isCurrent) latestOnDocumentEdited() },
             onCompositionStateChanged = { _, _ -> inputHostViewHolder[0]?.onImeCompositionChanged() },
+            onInputActivity = {
+                if (target.isCurrent) {
+                    followCaretUntilNanos.longValue = System.nanoTime() + CARET_FOLLOW_WINDOW_NANOS
+                }
+            },
         )
     }
 
@@ -205,6 +227,14 @@ fun DocumentTiledSurface(
                     inputSequencer.submitPress { latestOnDroppedText(text, x, y) }
                 }
             },
+            onDroppedTextUri = { uriRaw, tx, ty, onSourceReleased ->
+                val point = pressPoint(tx, ty)
+                if (point == null) {
+                    onSourceReleased()
+                } else {
+                    inputSequencer.submitPress { latestOnDroppedTextUri(uriRaw, point.first, point.second, onSourceReleased) }
+                }
+            },
             onDroppedImageUri = { uriRaw, tx, ty, onSourceReleased ->
                 val point = pressPoint(tx, ty)
                 if (point == null) {
@@ -229,12 +259,34 @@ fun DocumentTiledSurface(
         inputHostView.updateSelectionOverlay(selectionOverlay)
     }
 
+    val density = LocalDensity.current
+
+    // Minimal auto-scroll keeping the caret or active Calc cell visible during typing & arrow navigation (#25).
+    val activeFocusRect = selectionOverlay.caretRect?.takeIf { selectionOverlay.isCaretVisible }
+        ?: selectionOverlay.cellCursor?.bounds
+    LaunchedEffect(activeFocusRect) {
+        val focus = activeFocusRect ?: return@LaunchedEffect
+        if (System.nanoTime() <= followCaretUntilNanos.longValue) {
+            latestViewportController.ensureVisible(focus, marginPx = FOCUS_MARGIN_DP * density.density)
+        }
+    }
+
+    // Fetch Writer page rectangles for the draggable fast scrollbar's page badge (G14).
+    LaunchedEffect(session.sessionId, session.documentSizeTwips, session.family, session.runtimeMode) {
+        writerPageRects = if (session.family == DocumentFamily.WRITER &&
+            session.runtimeMode == EngineRuntimeMode.FULL_LIBREOFFICE_KIT
+        ) {
+            lokEngineGateway.getPartPageRectangles(session.sessionId)
+        } else {
+            emptyList()
+        }
+    }
+
     DisposableEffect(canvasInputBridge, inputSequencer) {
         canvasInputBridge?.attach(inputSequencer, focusCanvas = inputHostView::restoreFocusWithoutIme)
         onDispose { canvasInputBridge?.detach(inputSequencer) }
     }
 
-    val density = LocalDensity.current
     val showCalcHeaders = session.family == DocumentFamily.CALC && calcState != null
     val contentInsetLeftPx = if (showCalcHeaders) with(density) { CALC_ROW_HEADER_WIDTH_DP.dp.toPx() } else 0f
     val contentInsetTopPx = if (showCalcHeaders) with(density) { CALC_COLUMN_HEADER_HEIGHT_DP.dp.toPx() } else 0f
@@ -396,7 +448,13 @@ fun DocumentTiledSurface(
                 ) = latestOnDocumentMouse(action, xTwip, yTwip, clickCount, modifiers)
                 override fun onSecondaryContextClick(screenXPx: Float, screenYPx: Float, xTwip: Twip, yTwip: Twip) =
                     latestOnSecondaryContextClick(screenXPx, screenYPx, xTwip, yTwip)
+                override fun onPickCell(xTwip: Twip, yTwip: Twip): Boolean {
+                    val pick = latestOnCalcCellPick ?: return false
+                    latestCalcSheetLayout.cellAt(xTwip, yTwip, latestViewportController)?.let(pick)
+                    return true
+                }
             },
+            onUserViewportInteraction = { followCaretUntilNanos.longValue = 0L },
         )
     }
     val scratchExactPlacements = remember(session.sessionId) { ArrayList<TilePlacement>(64) }
@@ -515,6 +573,16 @@ fun DocumentTiledSurface(
                 cellRectOf = { calcSheetLayout.cellRect(it, viewportController) },
             )
         }
+        DocumentFastScrollbar(
+            viewportController = viewportController,
+            viewportRevisionProvider = { viewportRevision.longValue },
+            pageRects = writerPageRects,
+            onStartDrag = {
+                followCaretUntilNanos.longValue = 0L
+                flingState.cancel()
+            },
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -544,3 +612,6 @@ internal fun canvasPartIndex(session: DocumentSession, partIndex: Int): Int {
 
 /** Space kept between the kept-in-view caret/cell and the canvas edge. */
 internal const val FOCUS_MARGIN_DP = 24f
+
+/** How long after keyboard/IME input the canvas auto-scrolls to follow caret/cell updates (#25). */
+private const val CARET_FOLLOW_WINDOW_NANOS = 1_500_000_000L

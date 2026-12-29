@@ -17,5 +17,6 @@ class UnsavedEditsPendingException(displayName: String) :
     IllegalStateException("$displayName has edits that were not saved to the file yet")
 
 internal suspend fun SessionJournalDao.requireNoUnsavedEdits(uri: DocumentUri) {
-    if (uri.raw in observePendingRecoveryUris().first()) throw UnsavedEditsPendingException(uri.raw.substringAfterLast('/'))
+    val isBeingWritten = findRecoverableByOrigin(uri.raw)?.state == WorkingCopyCoordinator.STATE_CLOSED_WRITING
+    if (isBeingWritten || uri.raw in observePendingRecoveryUris().first()) throw UnsavedEditsPendingException(uri.raw.substringAfterLast('/'))
 }

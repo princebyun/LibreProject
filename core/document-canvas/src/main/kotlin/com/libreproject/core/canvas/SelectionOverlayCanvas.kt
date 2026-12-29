@@ -13,7 +13,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,7 +40,9 @@ import com.libreproject.core.model.CellCursorState
 import com.libreproject.core.model.SelectionOverlayState
 import com.libreproject.core.model.Twip
 import com.libreproject.core.model.TwipRect
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -66,11 +70,14 @@ fun SelectionOverlayCanvas(
     val surfaceColor = MaterialTheme.colorScheme.surface
 
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val handleRadiusPx = with(density) { 10.dp.toPx() }
     val handleHitPaddingPx = with(density) { 18.dp.toPx() }
     val calcHandleHitRadiusPx = with(density) { CALC_HANDLE_HIT_RADIUS_DP.dp.toPx() }
     val calcHandleMouseRadiusPx = with(density) { MouseSelection.HANDLE_HIT_RADIUS_DP.dp.toPx() }
     val mouseSlopPx = with(density) { MouseSelection.DRAG_SLOP_DP.dp.toPx() }
+    val edgeScrollZonePx = with(density) { HANDLE_EDGE_SCROLL_DP.dp.toPx() }
+    val edgeScrollPxPerS = with(density) { MouseSelection.SCROLL_DP_PER_S.dp.toPx() }
     val caretStrokePx = with(density) { 2.dp.toPx() }
     val minCaretHeightPx = with(density) { 16.dp.toPx() }
 
@@ -223,6 +230,41 @@ fun SelectionOverlayCanvas(
                             downPosition = down.position,
                             currentPosition = claimingChange.position,
                         )
+                        var handleEdgeScrollJob: Job? = null
+                        var handleDragging = true
+                        fun updateCalcHandleEdgeScroll() {
+                            fun velocity(): Offset {
+                                if (!handleDragging) return Offset.Zero
+                                return MouseSelection.scrollVelocity(
+                                    viewport = viewportController.currentSnapshot(),
+                                    press = knobAnchor,
+                                    point = lastEnginePos,
+                                    edgePx = edgeScrollZonePx,
+                                    slopPx = touchSlop,
+                                    pxPerS = edgeScrollPxPerS,
+                                )
+                            }
+                            if (velocity() == Offset.Zero || handleEdgeScrollJob?.isActive == true) return
+                            handleEdgeScrollJob = scope.launch {
+                                var lastFrameNanos = withFrameNanos { it }
+                                while (handleDragging) {
+                                    val frameNanos = withFrameNanos { it }
+                                    val seconds = ((frameNanos - lastFrameNanos) / 1e9f).coerceAtMost(MAX_HANDLE_SCROLL_STEP_S)
+                                    lastFrameNanos = frameNanos
+                                    val step = velocity() * seconds
+                                    if (step == Offset.Zero) break
+                                    val before = viewportController.currentSnapshot()
+                                    if (viewportController.panBy(step.x, step.y) == before) break
+                                    dispatchDragPoint(
+                                        hitKind,
+                                        LokEngineGateway.TouchAction.MOVE,
+                                        lastEnginePos,
+                                        verticalLiftPx = 0f,
+                                        showMagnifier = !isMouse,
+                                    )
+                                }
+                            }
+                        }
                         dispatchDragPoint(
                             hitKind,
                             LokEngineGateway.TouchAction.DOWN,
@@ -252,8 +294,11 @@ fun SelectionOverlayCanvas(
                                     verticalLiftPx = 0f,
                                     showMagnifier = !isMouse,
                                 )
+                                updateCalcHandleEdgeScroll()
                             }
                         } finally {
+                            handleDragging = false
+                            handleEdgeScrollJob?.cancel()
                             dispatchDragPoint(
                                 hitKind,
                                 LokEngineGateway.TouchAction.UP,
@@ -275,6 +320,43 @@ fun SelectionOverlayCanvas(
                         y = rawAnchor.y.coerceAtLeast(0f),
                     )
                     var lastEnginePos = dragAnchor
+                    val enableEdgeScroll = waterdropHit != null
+                    var waterdropEdgeScrollJob: Job? = null
+                    var waterdropDragging = true
+                    fun updateWaterdropEdgeScroll() {
+                        if (!enableEdgeScroll) return
+                        fun velocity(): Offset {
+                            if (!waterdropDragging) return Offset.Zero
+                            return MouseSelection.scrollVelocity(
+                                viewport = viewportController.currentSnapshot(),
+                                press = dragAnchor,
+                                point = lastEnginePos,
+                                edgePx = edgeScrollZonePx,
+                                slopPx = viewConfiguration.touchSlop,
+                                pxPerS = edgeScrollPxPerS,
+                            )
+                        }
+                        if (velocity() == Offset.Zero || waterdropEdgeScrollJob?.isActive == true) return
+                        waterdropEdgeScrollJob = scope.launch {
+                            var lastFrameNanos = withFrameNanos { it }
+                            while (waterdropDragging) {
+                                val frameNanos = withFrameNanos { it }
+                                val seconds = ((frameNanos - lastFrameNanos) / 1e9f).coerceAtMost(MAX_HANDLE_SCROLL_STEP_S)
+                                lastFrameNanos = frameNanos
+                                val step = velocity() * seconds
+                                if (step == Offset.Zero) break
+                                val before = viewportController.currentSnapshot()
+                                if (viewportController.panBy(step.x, step.y) == before) break
+                                dispatchDragPoint(
+                                    hitKind,
+                                    LokEngineGateway.TouchAction.MOVE,
+                                    lastEnginePos,
+                                    verticalLiftPx = 0f,
+                                    showMagnifier = !isMouse,
+                                )
+                            }
+                        }
+                    }
                     dispatchDragPoint(
                         hitKind,
                         LokEngineGateway.TouchAction.DOWN,
@@ -297,11 +379,14 @@ fun SelectionOverlayCanvas(
                                 verticalLiftPx = 0f,
                                 showMagnifier = !isMouse,
                             )
+                            updateWaterdropEdgeScroll()
                         }
                     } finally {
                         // Lifted, cancelled by the system, or the gesture scope itself was cancelled
                         // (recomposition with new keys, canvas leaving): the engine must always see the
                         // UP, or it keeps the handle grabbed, and the magnifier must not stay on screen.
+                        waterdropDragging = false
+                        waterdropEdgeScrollJob?.cancel()
                         dispatchDragPoint(
                             hitKind,
                             LokEngineGateway.TouchAction.UP,
@@ -594,6 +679,9 @@ private const val CARET_BLINK_INTERVAL_MS = 530L
 
 /** Long enough for any press of a mouse button (12 days), short enough not to overflow a clock. */
 private const val NO_LONG_PRESS_TIMEOUT_MS = 1_000_000_000L
+
+private const val HANDLE_EDGE_SCROLL_DP = 36f
+private const val MAX_HANDLE_SCROLL_STEP_S = 0.05f
 
 @Preview(showBackground = true, widthDp = 360, heightDp = 240)
 @Composable

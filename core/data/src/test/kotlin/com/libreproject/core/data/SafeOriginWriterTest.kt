@@ -44,12 +44,41 @@ class SafeOriginWriterTest {
     }
 
     @Test
-    fun isWritable_honoursDocumentFlagsAndAssumesWritableWhenUnknown() {
+    fun isWritable_honoursDocumentFlagsAndWriteGrantFallback() {
         assertEquals(DocumentsContract.Document.FLAG_SUPPORTS_WRITE, SafMetadataRules.FLAG_SUPPORTS_WRITE)
         assertTrue(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = null)))
+        assertTrue(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = null, hasWriteGrant = true)))
+        assertFalse(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = null, hasWriteGrant = false)))
         assertTrue(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = SafMetadataRules.FLAG_SUPPORTS_WRITE or 0x4)))
         assertFalse(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = 0)))
         assertFalse(SafMetadataRules.isWritable(SafDocumentRow(documentFlags = 0x4 or 0x1)))
+    }
+
+    @Test
+    fun write_whenTargetCannotBeOpenedForWrite_doesNotAttemptRestoreOrKeepBackup() {
+        val origin = tempFolder.newFile("readonly_messenger.odt").apply { writeText("intact original") }
+        val source = tempFolder.newFile("working_ro.odt").apply { writeText("edited") }
+        val backupDir = tempFolder.newFolder("backups_ro")
+        val keptDir = tempFolder.newFolder("kept_ro")
+        var openAttempts = 0
+        val deniedTarget = object : OriginWriteTarget {
+            override fun openCurrentContent(): InputStream = FileInputStream(origin)
+            override fun openSeekableChannel(): FileChannel? = null
+            override fun openTruncatingStream(): OutputStream {
+                openAttempts++
+                throw SecurityException("Permission Denial: writing read-only URI")
+            }
+        }
+
+        try {
+            SafeOriginWriter.write(source, deniedTarget, backupDir, "readonly_messenger.odt", keptDir)
+            fail("Must throw original SecurityException")
+        } catch (e: SecurityException) {
+            assertTrue(e.message.orEmpty().contains("Permission Denial"))
+        }
+        assertEquals("Must not retry write for restore when target never opened", 1, openAttempts)
+        assertTrue("No unnecessary backup copy should be left in keptDir", keptDir.listFiles().isNullOrEmpty())
+        assertTrue("Temp backup should be cleaned up", backupDir.listFiles().isNullOrEmpty())
     }
 
     // endregion

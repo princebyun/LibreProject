@@ -2,9 +2,11 @@ package com.libreproject.core.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -19,6 +21,10 @@ import java.io.OutputStream
 import java.nio.channels.FileChannel
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Thrown when a dropped text file exceeds the bounded read limit (#26). */
+class DroppedTextTooLargeException(val maxBytes: Int) :
+    IllegalArgumentException("Dropped text exceeds $maxBytes bytes")
 
 data class OriginFileMetadata(
     val displayName: String,
@@ -48,10 +54,68 @@ interface DocumentOriginConnector {
     fun workingSessionsRootDir(): File
 
     /**
+     * Whether this app currently holds readable access to [uri]. Used before launching an external
+     * `content://` recent entry when no pending recovery copy exists.
+     */
+    fun hasReadAccess(uri: DocumentUri): Boolean = resolveMetadata(uri).isSuccess
+
+    /**
+     * Whether [uri] is a document of another app that this one may still write to when no window of
+     * it is open any more, even in a new process.
+     */
+    fun keepsWriteAccess(uri: DocumentUri): Boolean = false
+
+    /** `true` when [writeFromWorkingFileWithBackupHook] invokes the backup hook on a single origin read (#52). */
+    val supportsPreSaveBackupHook: Boolean get() = false
+
+    fun writeFromWorkingFileWithBackupHook(
+        sourceFile: File,
+        targetUri: DocumentUri,
+        onExistingContentBackup: (backupFile: File, lastModifiedMillis: Long) -> Unit,
+    ): Result<Unit> = writeFromWorkingFile(sourceFile, targetUri)
+
+    /**
      * Releases any persisted SAF URI read/write grant for [uri] when the document is removed
      * from Recents so the app stays within Android's per-app persistable URI grant quota.
      */
     fun releasePersistableUriPermission(uri: DocumentUri) = Unit
+
+    /**
+     * Creates a new document inside a user-picked SAF directory tree ([treeUri]) and copies
+     * [sourceFile] into it (used for bulk backup export before uninstall, G7).
+     */
+    fun exportFileToTree(
+        treeUri: DocumentUri,
+        displayName: String,
+        mimeType: String,
+        sourceFile: File,
+    ): Result<DocumentUri> = Result.failure(UnsupportedOperationException("Tree export is unavailable"))
+
+    /**
+     * Reads UTF-8 text from [uri] bounded strictly to [maxBytes] so a multi-megabyte dropped file
+     * never causes OOM or copies unbounded bytes (#26).
+     */
+    fun readBoundedUtf8Text(uri: DocumentUri, maxBytes: Int = 256 * 1024): Result<String> = runCatching {
+        val temp = File(workingSessionsRootDir(), ".drop_text_${System.nanoTime()}.tmp")
+        try {
+            val copied = copyToWorkingFile(uri, temp).getOrThrow()
+            if (copied > maxBytes.toLong()) throw DroppedTextTooLargeException(maxBytes)
+            temp.readText(Charsets.UTF_8)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    /** Writes plain UTF-8 text (e.g. a privacy-sanitized diagnostics report) to [targetUri] (G1). */
+    fun writeTextToUri(targetUri: DocumentUri, text: String): Result<Unit> = runCatching {
+        val temp = File(workingSessionsRootDir(), ".text_export_${System.nanoTime()}.txt")
+        try {
+            temp.writeText(text, Charsets.UTF_8)
+            writeFromWorkingFile(temp, targetUri).getOrThrow()
+        } finally {
+            temp.delete()
+        }
+    }
 }
 
 @Singleton
@@ -61,6 +125,31 @@ class AndroidDocumentOriginConnector @Inject constructor(
 
     override fun workingSessionsRootDir(): File {
         return File(context.filesDir, "working_sessions").apply { mkdirs() }
+    }
+
+    override fun hasReadAccess(uri: DocumentUri): Boolean {
+        val parsed = Uri.parse(uri.raw)
+        if (parsed.isLocalFile()) {
+            val file = File(parsed.path ?: uri.raw)
+            return file.isFile && file.canRead()
+        }
+        val granted = context.checkUriPermission(
+            parsed,
+            Process.myPid(),
+            Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return true
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
+        }.getOrDefault(false)
+    }
+
+    override fun keepsWriteAccess(uri: DocumentUri): Boolean {
+        val parsed = Uri.parse(uri.raw)
+        return parsed.scheme == "content" && runCatching {
+            context.contentResolver.persistedUriPermissions.any { it.uri == parsed && it.isWritePermission }
+        }.getOrDefault(false)
     }
 
     override fun releasePersistableUriPermission(uri: DocumentUri) {
@@ -113,8 +202,29 @@ class AndroidDocumentOriginConnector @Inject constructor(
                 } else {
                     null
                 },
+                hasWriteGrant = if (!isDocumentUri) {
+                    context.checkUriPermission(
+                        parsed,
+                        Process.myPid(),
+                        Process.myUid(),
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    ) == PackageManager.PERMISSION_GRANTED
+                } else {
+                    null
+                },
             )
-        } ?: SafDocumentRow()
+        } ?: SafDocumentRow(
+            hasWriteGrant = if (!isDocumentUri) {
+                context.checkUriPermission(
+                    parsed,
+                    Process.myPid(),
+                    Process.myUid(),
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                null
+            },
+        )
 
         val providerMime = context.contentResolver.getType(parsed)
         val fallbackExt = OfficeFormats.extensionForMimeType(providerMime) ?: "odt"
@@ -152,10 +262,55 @@ class AndroidDocumentOriginConnector @Inject constructor(
         }
     }
 
-    override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+    override fun readBoundedUtf8Text(uri: DocumentUri, maxBytes: Int): Result<String> = runCatching {
+        val parsed = Uri.parse(uri.raw)
+        val stream = if (parsed.isLocalFile()) {
+            val source = File(parsed.path ?: uri.raw)
+            if (!source.exists()) throw FileNotFoundException("Source file not found: ${source.absolutePath}")
+            if (source.length() > maxBytes.toLong()) throw DroppedTextTooLargeException(maxBytes)
+            source.inputStream()
+        } else {
+            context.contentResolver.openInputStream(parsed)
+                ?: throw FileNotFoundException("Unable to open SAF input stream: ${uri.raw}")
+        }
+        stream.buffered().use { input ->
+            val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 8192))
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw DroppedTextTooLargeException(maxBytes)
+                out.write(buf, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    override val supportsPreSaveBackupHook: Boolean = true
+
+    override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> =
+        writeFromWorkingFileInternal(sourceFile, targetUri, onExistingContentBackup = null)
+
+    override fun writeFromWorkingFileWithBackupHook(
+        sourceFile: File,
+        targetUri: DocumentUri,
+        onExistingContentBackup: (backupFile: File, lastModifiedMillis: Long) -> Unit,
+    ): Result<Unit> = writeFromWorkingFileInternal(sourceFile, targetUri, onExistingContentBackup)
+
+    private fun writeFromWorkingFileInternal(
+        sourceFile: File,
+        targetUri: DocumentUri,
+        onExistingContentBackup: ((backupFile: File, lastModifiedMillis: Long) -> Unit)?,
+    ): Result<Unit> = runCatching {
         val parsed = Uri.parse(targetUri.raw)
         if (parsed.isLocalFile()) {
-            SafeOriginWriter.writeLocalFileAtomically(sourceFile, File(parsed.path ?: targetUri.raw))
+            val target = File(parsed.path ?: targetUri.raw)
+            if (target.isFile && onExistingContentBackup != null) {
+                runCatching { onExistingContentBackup(target, target.lastModified()) }
+            }
+            SafeOriginWriter.writeLocalFileAtomically(sourceFile, target)
             return@runCatching
         }
 
@@ -168,7 +323,50 @@ class AndroidDocumentOriginConnector @Inject constructor(
             backupDir = File(workingSessionsRootDir(), WorkingCopyCoordinator.ORIGIN_BACKUP_DIR),
             displayName = metadata?.displayName.orEmpty(),
             keptCopiesDir = KeptCopyFiles.directory(this),
+            onBackupCreated = onExistingContentBackup?.let { hook ->
+                { backup -> hook(backup, metadata?.lastModifiedMillis ?: 0L) }
+            },
         )
+    }
+
+    override fun exportFileToTree(
+        treeUri: DocumentUri,
+        displayName: String,
+        mimeType: String,
+        sourceFile: File,
+    ): Result<DocumentUri> = runCatching {
+        val parsedTree = Uri.parse(treeUri.raw)
+        if (parsedTree.isLocalFile()) {
+            val dir = File(parsedTree.path ?: treeUri.raw).apply { mkdirs() }
+            val safeName = OfficeFormats.safeLeafName(displayName) ?: sourceFile.name
+            val target = uniqueFileIn(dir, safeName)
+            SafeOriginWriter.writeLocalFileAtomically(sourceFile, target)
+            return@runCatching DocumentUri(target.toURI().toString())
+        }
+        val parentDocId = DocumentsContract.getTreeDocumentId(parsedTree)
+        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(parsedTree, parentDocId)
+        val safeName = OfficeFormats.safeLeafName(displayName) ?: sourceFile.name
+        val createdUri = DocumentsContract.createDocument(context.contentResolver, parentDocUri, mimeType, safeName)
+            ?: throw FileNotFoundException("Unable to create document '$safeName' in folder")
+        val output = context.contentResolver.openOutputStream(createdUri, "wt")
+            ?: throw FileNotFoundException("Unable to write created document '$safeName'")
+        output.use { out ->
+            sourceFile.inputStream().buffered().use { input -> input.copyTo(out) }
+            out.flush()
+        }
+        DocumentUri(createdUri.toString())
+    }
+
+    private fun uniqueFileIn(dir: File, fileName: String): File {
+        val base = fileName.substringBeforeLast('.', fileName)
+        val ext = fileName.substringAfterLast('.', "").takeIf { it.isNotEmpty() && '.' in fileName }
+        var candidate = File(dir, fileName)
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, if (ext != null) "$base ($counter).$ext" else "$base ($counter)")
+            counter++
+        }
+        return candidate
     }
 
     private class ContentResolverWriteTarget(

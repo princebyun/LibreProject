@@ -24,6 +24,16 @@ internal object CellTextEntry {
 
     /** The "Text" format would apply to every selected cell, not only to the one being edited. */
     fun isSingleCell(addressLabel: String): Boolean = ':' !in addressLabel
+
+    private val CELL = Regex("\\$?([A-Z]{1,3})\\$?([0-9]{1,7})")
+
+    /** A cell or a range of cells that every sheet has (up to `XFD1048576`); names and other sheets are not. */
+    fun isCellReference(input: String): Boolean = input.uppercase().split(':').let { ends ->
+        ends.size <= 2 && ends.all { end ->
+            val (letters, digits) = CELL.matchEntire(end)?.destructured ?: return@all false
+            letters.fold(0) { column, letter -> column * 26 + (letter - 'A' + 1) } <= 16_384 && digits.toInt() in 1..1_048_576
+        }
+    }
 }
 
 /**

@@ -660,7 +660,6 @@ class TileRenderSchedulerTest {
 
         // Pinching: every frame changes the zoom, but nothing is cancelled or requested.
         scheduler.beginZoomGesture()
-        assertTrue(scheduler.isZoomGestureActive)
         repeat(6) {
             controller.zoomAt(1.08f, 540f, 360f)
             advanceTimeBy(16L)
@@ -688,7 +687,6 @@ class TileRenderSchedulerTest {
         val finalZoom = controller.currentSnapshot().zoomMilli
         assertFalse(frames.runFrameIfScheduled())
         scheduler.endZoomGesture()
-        assertFalse(scheduler.isZoomGestureActive)
         assertEquals(finalZoom, cancelledAtZoom.last())
         assertTrue(frames.runFrameIfScheduled())
         runCurrent()

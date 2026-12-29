@@ -303,6 +303,8 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
     Write-Output "==> [2/5] Compiling liblok_bridge.so (16KB ELF aligned) and staging native engine..."
     $cppDir = Join-Path $repoRoot "core\lok-engine\src\main\cpp"
     $jniLibsDir = Join-Path $repoRoot "core\lok-engine\src\main\jniLibs"
+    $unstrippedSymDir = Join-Path $env:TEMP ("libre_sym_" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $unstrippedSymDir -Force | Out-Null
 
     foreach ($abi in $targetAbis) {
         switch ($abi) {
@@ -327,7 +329,7 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
         $outSo = Join-Path $abiOut "liblok_bridge.so"
 
         $clangArgs = @(
-            "-shared", "-fPIC", "-std=c++20", "-fvisibility=hidden", "-O2",
+            "-shared", "-fPIC", "-std=c++20", "-fvisibility=hidden", "-O2", "-g",
             "-Wall", "-Wextra", "-Wno-unused-parameter",
             "-Wl,-soname,liblok_bridge.so",
             "-Wl,-z,max-page-size=16384",
@@ -340,6 +342,9 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
         )
         & $clangCmd @clangArgs
         if ($LASTEXITCODE -ne 0) { throw "NDK clang++ compilation failed for $abi (exit $LASTEXITCODE)" }
+        $symAbiDir = Join-Path $unstrippedSymDir $abi
+        New-Item -ItemType Directory -Path $symAbiDir -Force | Out-Null
+        Copy-Item -Path $outSo -Destination (Join-Path $symAbiDir "liblok_bridge.so") -Force
         & $stripExe --strip-unneeded $outSo
         if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed for $abi (exit $LASTEXITCODE)" }
         Copy-Item -Path $sysrootCpp -Destination (Join-Path $abiOut "libc++_shared.so") -Force
@@ -364,12 +369,20 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
     }
 
     Write-Output "==> [3/5] Running quiet Gradle packaging (log redirected to temp file)..."
+    $gitVersionCode = "1"
+    $gitShortCommit = "local"
+    try {
+        $vcOut = & git -C $repoRoot rev-list --count HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $vcOut) { $gitVersionCode = ($vcOut | Select-Object -First 1).Trim() }
+        $ghOut = & git -C $repoRoot rev-parse --short HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $ghOut) { $gitShortCommit = ($ghOut | Select-Object -First 1).Trim() }
+    } catch {}
     $tasks = @($(if ($mode -eq "release") { ":app:assembleRelease" } else { ":app:assembleDebug" }))
     if ($Aab) { $tasks += ":app:bundleRelease" }
     $taskArgStr = ($tasks -join " ")
     # Call the wrapper as .\gradlew.bat: cmd.exe skips the current directory for bare names when
     # NoDefaultCurrentDirectoryInExePath is set, so a bare "gradlew.bat" would not resolve.
-    $gradleCmd = ".\gradlew.bat $taskArgStr -PskipExternalNativeBuild=true -PabiList=$($targetAbis -join ',') -Dkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain > `"$buildLog`" 2>&1"
+    $gradleCmd = ".\gradlew.bat $taskArgStr -PskipExternalNativeBuild=true -PabiList=$($targetAbis -join ',') -PappVersionCode=$gitVersionCode -PappGitCommit=$gitShortCommit -Dkotlin.compiler.execution.strategy=in-process --no-daemon --console=plain > `"$buildLog`" 2>&1"
 
     Push-Location $repoRoot
     try {
@@ -450,9 +463,26 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
 
     $finalAab = $null
     if ($Aab) {
-        $aabVariantRegex = [Regex]::Escape("LibreProject-") + "[^/\\]+" + [Regex]::Escape("-android$abiTag-release$previewTag")
-        $finalAab = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-release$previewTag-$buildTag.aab"
+        $aabSignSuffix = if ($isUnsigned) { "-unsigned" } else { "" }
+        $aabVariantRegex = [Regex]::Escape("LibreProject-") + "[^/\\]+" + [Regex]::Escape("-android$abiTag-release$previewTag$aabSignSuffix")
+        $finalAab = Join-Path $distDir "LibreProject-$appVersion-android$abiTag-release$previewTag$aabSignSuffix-$buildTag.aab"
         Publish-DistArtifact -SourcePath $builtAab -DistDir $distDir -VariantBaseRegex $aabVariantRegex -Extension "aab" -FinalPath $finalAab
+    }
+
+    # Preserve R8 mapping.txt and unstripped native symbols before wiping build caches (G3).
+    $symbolsOutDir = $null
+    if ($mode -eq "release") {
+        $symbolsOutDir = Join-Path $distDir "symbols\$appVersion-$buildTag"
+        New-Item -ItemType Directory -Path $symbolsOutDir -Force | Out-Null
+        $r8Mapping = Join-Path $repoRoot "app\build\outputs\mapping\release\mapping.txt"
+        if (Test-Path $r8Mapping) {
+            Copy-Item -Path $r8Mapping -Destination (Join-Path $symbolsOutDir "mapping.txt") -Force
+        }
+        if ($unstrippedSymDir -and (Test-Path $unstrippedSymDir)) {
+            Copy-Item -Path (Join-Path $unstrippedSymDir "*") -Destination $symbolsOutDir -Recurse -Force
+        }
+        $buildInfo = "versionName=$appVersion`nversionCode=$gitVersionCode`ngitCommit=$gitShortCommit`nabis=$($targetAbis -join ',')`n"
+        [System.IO.File]::WriteAllText((Join-Path $symbolsOutDir "build-info.properties"), $buildInfo, [System.Text.UTF8Encoding]::new($false))
     }
 
     $apkItem = Get-Item $finalApk
@@ -489,11 +519,15 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
         $aabMb = [Math]::Round($aabItem.Length / 1MB, 2)
         Write-Output "  AAB        : $finalAab ($aabMb MB / $($aabItem.Length) bytes)"
     }
+    if ($symbolsOutDir) {
+        Write-Output "  Symbols    : $symbolsOutDir"
+    }
     $cleanMsg = if (-not $KeepCache) { "freed $freedMb MB (workspace now $afterMb MB)" } else { "skipped (-KeepCache)" }
     Write-Output "  Cache Clean: $cleanMsg"
     Write-Output "  Disk Space : $diskFree"
 } finally {
     if (Test-Path $buildLog) { Remove-Item -Path $buildLog -Force -ErrorAction SilentlyContinue }
+    if ($unstrippedSymDir -and (Test-Path $unstrippedSymDir)) { Remove-Item -Path $unstrippedSymDir -Recurse -Force -ErrorAction SilentlyContinue }
     if (-not $cleanupDone) {
         Push-Location $repoRoot
         try { & cmd.exe /d /c ".\gradlew.bat --stop >nul 2>&1" } catch {} finally { Pop-Location }

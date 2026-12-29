@@ -19,12 +19,16 @@ import com.libreproject.core.model.OdbSqlQueryResult
 import com.libreproject.core.model.OdbTableData
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import javax.inject.Inject
@@ -37,13 +41,18 @@ class OdbOriginChangedException : IOException("The original database changed out
  * Interactive `.odb` database repository reading/persisting tables, saved SQL queries,
  * embedded forms, and reports directly inside standards-compliant OpenDocument Database archives.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Singleton
 class OdbDatabaseRepository @Inject constructor(
     private val originConnector: DocumentOriginConnector,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+    /** Compact JSON without pretty-printing reduces file size and heap allocation on large tables (#39). */
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     private val versions = DocumentVersionFiles(originConnector)
+
+    /** Session id -> SHA-256 of the `.odb` that session last wrote, to suppress false cloud re-stamp conflicts (#40). */
+    private val lastWrittenHashes = ConcurrentHashMap<String, String>()
 
     suspend fun openDatabase(originUri: DocumentUri): Result<OdbDatabaseDocument> = withContext(ioDispatcher) {
         runCatching {
@@ -55,27 +64,29 @@ class OdbDatabaseRepository @Inject constructor(
                 // the names and the few small entries the studio shows are read.
                 val entryNames = BoundedZipReader.listEntryNames(tempFile, ZipReadLimits.PACKAGE_LIMITS.maxEntries)
                 val entries = BoundedZipReader.readFilteredEntries(tempFile, ZipReadLimits.PACKAGE_LIMITS) { name ->
-                    name == CONTENT_XML_ENTRY || name == TABLES_JSON_ENTRY || isComponentContent(name)
+                    name == CONTENT_XML_ENTRY || isComponentContent(name)
                 }
 
                 val contentXml = entries[CONTENT_XML_ENTRY]?.toString(Charsets.UTF_8).orEmpty()
-                val engine = when {
-                    entryNames.any { it.contains("firebird", ignoreCase = true) } ||
-                        contentXml.contains("firebird", ignoreCase = true) -> "Embedded Firebird"
-                    entryNames.any { it.contains("hsqldb", ignoreCase = true) || it.startsWith("database/script") } ->
-                        "Legacy HSQLDB (Firebird Migration Ready)"
-                    else -> "Embedded Firebird / ODB"
+                val hasFirebird = entryNames.any {
+                    it.equals(FIREBIRD_DB_ENTRY, ignoreCase = true) ||
+                        it.contains("firebird.fbk", ignoreCase = true)
                 }
+                val hasHsqldb = entryNames.any {
+                    it.startsWith("database/script", ignoreCase = true) ||
+                        it.startsWith("database/data", ignoreCase = true) ||
+                        it.startsWith("database/properties", ignoreCase = true)
+                }
+                val hasRealDesktopEmbedded = hasHsqldb || (hasFirebird && !isLegacyPlaceholderFirebird(tempFile))
 
-                // Only archives written by this app carry editable table data. A desktop .odb keeps its rows
-                // inside the embedded engine, which is not readable here: show no tables rather than samples.
-                val tablesJson = entries[TABLES_JSON_ENTRY]?.toString(Charsets.UTF_8)
-                val isAppManagedArchive = !tablesJson.isNullOrBlank()
-                val tables = if (isAppManagedArchive) {
-                    val decoded = json.decodeFromString(SerializedOdbPayload.serializer(), tablesJson!!)
-                    decoded.tables.map { it.toDomain() }
-                } else {
-                    emptyList()
+                // Stream tables_data.json directly from ZipFile without buffering a full UTF-8 String copy (#39).
+                val decodedPayload = readTablesStream(tempFile)
+                val isAppManagedArchive = decodedPayload != null
+                val tables = decodedPayload?.tables?.map { it.toDomain() }.orEmpty().withUniqueNames()
+                val engine = when {
+                    hasRealDesktopEmbedded && hasHsqldb -> "Kotlin SQL (Desktop HSQLDB preserved)"
+                    hasRealDesktopEmbedded -> "Kotlin SQL (Desktop Firebird preserved)"
+                    else -> "Kotlin SQL (.odb)"
                 }
 
                 val savedQueries = OdbContentXml.savedQueries(contentXml).ifEmpty {
@@ -155,6 +166,8 @@ class OdbDatabaseRepository @Inject constructor(
                     forms = forms,
                     reports = reports,
                     originModifiedMillis = meta.lastModifiedMillis,
+                    isReadOnly = !meta.isWritable,
+                    hasDesktopEmbeddedDatabase = hasRealDesktopEmbedded,
                 )
             } finally {
                 tempFile.delete()
@@ -175,31 +188,70 @@ class OdbDatabaseRepository @Inject constructor(
     suspend fun saveDatabase(
         document: OdbDatabaseDocument,
         baselineOriginModifiedMillis: Long = 0L,
+        sessionKey: String? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
-            requireOriginUnchanged(document.uri, baselineOriginModifiedMillis)
+            requireOriginUnchanged(document.uri, baselineOriginModifiedMillis, sessionKey)
             val root = originConnector.workingSessionsRootDir()
             val baseFile = File(root, "odb_base_${System.nanoTime()}.odb")
             val outFile = File(root, "odb_save_${System.nanoTime()}.odb")
+            val tablesFile = File(root, "odb_tables_${System.nanoTime()}.json")
             try {
                 originConnector.copyToWorkingFile(document.uri, baseFile).getOrThrow()
+                writeTablesToFile(document, tablesFile)
                 // A non-ZIP origin throws here, before anything is written. An empty one is a new package.
                 val baseZip = if (baseFile.length() > 0L) ZipFile(baseFile) else null
                 try {
-                    val merged = mergeIntoArchive(BaseArchive(baseZip), document)
+                    val merged = mergeIntoArchive(BaseArchive(baseZip), document, tablesFile)
                     writeMergedArchive(outFile, baseZip, merged)
                 } finally {
                     baseZip?.close()
                 }
                 // Copying and merging a large archive takes a while: look again right before writing.
-                requireOriginUnchanged(document.uri, baselineOriginModifiedMillis)
+                requireOriginUnchanged(document.uri, baselineOriginModifiedMillis, sessionKey)
                 versions.keepCurrent(document.uri)
+                val writtenHash = LocalFileState.of(outFile).contentHash
                 originConnector.writeFromWorkingFile(outFile, document.uri).getOrThrow()
+                if (sessionKey != null) lastWrittenHashes[sessionKey] = writtenHash
             } finally {
                 baseFile.delete()
                 outFile.delete()
+                tablesFile.delete()
             }
         }
+    }
+
+    /** Saves [document] to a new target [targetUri] (Save As, #40). */
+    suspend fun saveDatabaseAs(
+        document: OdbDatabaseDocument,
+        targetUri: DocumentUri,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val root = originConnector.workingSessionsRootDir()
+            val baseFile = File(root, "odb_base_${System.nanoTime()}.odb")
+            val outFile = File(root, "odb_saveas_${System.nanoTime()}.odb")
+            val tablesFile = File(root, "odb_tables_${System.nanoTime()}.json")
+            try {
+                originConnector.copyToWorkingFile(document.uri, baseFile).getOrThrow()
+                writeTablesToFile(document, tablesFile)
+                val baseZip = if (baseFile.length() > 0L) ZipFile(baseFile) else null
+                try {
+                    val merged = mergeIntoArchive(BaseArchive(baseZip), document, tablesFile)
+                    writeMergedArchive(outFile, baseZip, merged)
+                } finally {
+                    baseZip?.close()
+                }
+                originConnector.writeFromWorkingFile(outFile, targetUri).getOrThrow()
+            } finally {
+                baseFile.delete()
+                outFile.delete()
+                tablesFile.delete()
+            }
+        }
+    }
+
+    fun forgetSessionWriteHash(sessionKey: String) {
+        lastWrittenHashes.remove(sessionKey)
     }
 
     /** Reads the CSV/TSV file at [source]; its separator and encoding are detected. */
@@ -245,9 +297,91 @@ class OdbDatabaseRepository @Inject constructor(
         }
     }
 
-    private fun requireOriginUnchanged(uri: DocumentUri, baselineModifiedMillis: Long) {
+    private fun requireOriginUnchanged(uri: DocumentUri, baselineModifiedMillis: Long, sessionKey: String?) {
         val current = originConnector.resolveMetadata(uri).getOrNull() ?: return
-        if (current.isModifiedSince(baselineModifiedMillis)) throw OdbOriginChangedException()
+        if (!current.isModifiedSince(baselineModifiedMillis)) return
+        if (sessionKey != null && holdsOurLastWrite(uri, sessionKey)) return
+        throw OdbOriginChangedException()
+    }
+
+    /** Suppresses false conflicts when a cloud provider re-stamps our own written bytes (#40). */
+    private fun holdsOurLastWrite(uri: DocumentUri, sessionKey: String): Boolean {
+        val expectedHash = lastWrittenHashes[sessionKey] ?: return false
+        val checkFile = File(originConnector.workingSessionsRootDir(), ".odb_origin_check_${System.nanoTime()}")
+        return try {
+            originConnector.copyToWorkingFile(uri, checkFile).isSuccess &&
+                LocalFileState.of(checkFile).contentHash == expectedHash
+        } finally {
+            checkFile.delete()
+        }
+    }
+
+    private fun isLegacyPlaceholderFirebird(zipFile: File): Boolean = runCatching {
+        ZipFile(zipFile).use { zip ->
+            val entry = zip.getEntry(FIREBIRD_DB_ENTRY) ?: return@use false
+            if (entry.size != LEGACY_FIREBIRD_PLACEHOLDER.size.toLong()) return@use false
+            zip.getInputStream(entry).use { it.readBytes().contentEquals(LEGACY_FIREBIRD_PLACEHOLDER) }
+        }
+    }.getOrDefault(false)
+
+    /** Tables are told apart by name; the later of two with the same one gets a number. */
+    private fun List<OdbTableData>.withUniqueNames(): List<OdbTableData> {
+        val taken = map { it.name.lowercase() }.toMutableSet()
+        val seen = mutableSetOf<String>()
+        return map { table ->
+            if (seen.add(table.name.lowercase())) return@map table
+            val name = generateSequence(2) { it + 1 }.map { "${table.name}_$it" }.first { taken.add(it.lowercase()) }
+            table.copy(name = name)
+        }
+    }
+
+    private fun readTablesStream(zipFile: File): SerializedOdbPayload? = ZipFile(zipFile).use { zip ->
+        val entry = zip.getEntry(TABLES_JSON_ENTRY) ?: return@use null
+        if (entry.size > MAX_TABLES_JSON_BYTES) {
+            throw ZipLimitExceededException("Tables entry exceeds ${MAX_TABLES_JSON_BYTES / (1024 * 1024)} MiB limit")
+        }
+        zip.getInputStream(entry).buffered().use { input ->
+            val bounded = BoundedInputStream(input, MAX_TABLES_JSON_BYTES, TABLES_JSON_ENTRY)
+            json.decodeFromStream(SerializedOdbPayload.serializer(), bounded)
+        }
+    }
+
+    private fun writeTablesToFile(document: OdbDatabaseDocument, targetFile: File) {
+        FileOutputStream(targetFile).buffered().use { out ->
+            json.encodeToStream(
+                SerializedOdbPayload.serializer(),
+                SerializedOdbPayload(tables = document.tables.map { it.toSerialized() }),
+                out,
+            )
+            out.flush()
+        }
+        if (targetFile.length() > MAX_TABLES_JSON_BYTES) {
+            throw ZipLimitExceededException("Tables too large to save")
+        }
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private val limit: Long,
+        private val entryName: String,
+    ) : InputStream() {
+        private var seen = 0L
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b >= 0 && ++seen > limit) throw ZipLimitExceededException("Entry '$entryName' exceeded $limit bytes")
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) {
+                seen += n
+                if (seen > limit) throw ZipLimitExceededException("Entry '$entryName' exceeded $limit bytes")
+            }
+            return n
+        }
+
+        override fun close() = delegate.close()
     }
 
     /**
@@ -270,13 +404,14 @@ class OdbDatabaseRepository @Inject constructor(
     /** One entry of the saved archive: new bytes, or an entry of the origin copied through as is. */
     private sealed interface MergedEntry {
         val name: String
+        class StreamedFile(override val name: String, val file: File, val method: Int = ZipEntry.DEFLATED) : MergedEntry
         class Fresh(val entry: OdfPackage.Entry) : MergedEntry { override val name get() = entry.name }
         class CopiedFromBase(val source: ZipEntry) : MergedEntry { override val name: String get() = source.name }
     }
 
     private class MergedArchive(val mimeType: String, val entries: List<MergedEntry>)
 
-    private fun mergeIntoArchive(base: BaseArchive, document: OdbDatabaseDocument): MergedArchive {
+    private fun mergeIntoArchive(base: BaseArchive, document: OdbDatabaseDocument, tablesFile: File): MergedArchive {
         val mimeType = base.read(OdfPackage.MIMETYPE_ENTRY)?.toString(Charsets.US_ASCII)?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: ODB_MIME_TYPE
@@ -288,11 +423,6 @@ class OdbDatabaseRepository @Inject constructor(
                     ?.toByteArray(Charsets.UTF_8) ?: bytes
             }
             ?: OdbContentXml.fresh(document.savedQueries).toByteArray(Charsets.UTF_8)
-        val tablesPayload = serializeTables(document).toByteArray(Charsets.UTF_8)
-        // Opening refuses a larger entry: saving it would lock the user out of the tables.
-        if (tablesPayload.size > ZipReadLimits.PACKAGE_LIMITS.maxEntryBytes) {
-            throw ZipLimitExceededException("Tables too large to save")
-        }
 
         // Desktop form/report sub-documents are never rewritten; only studio-created ones get a stub.
         val stubs = document.forms
@@ -322,7 +452,8 @@ class OdbDatabaseRepository @Inject constructor(
             when {
                 entry.name == OdfPackage.MIMETYPE_ENTRY -> Unit // rewritten first, STORED
                 entry.name == CONTENT_XML_ENTRY -> fresh(entry.name, contentXml, BoundedZipReader.writableMethod(entry))
-                entry.name == TABLES_JSON_ENTRY -> fresh(entry.name, tablesPayload, BoundedZipReader.writableMethod(entry))
+                entry.name == TABLES_JSON_ENTRY ->
+                    out += MergedEntry.StreamedFile(entry.name, tablesFile, BoundedZipReader.writableMethod(entry))
                 entry.name == OdfPackage.MANIFEST_ENTRY -> {
                     val patched = OdfPackage.withManifestEntries(base.read(entry.name)!!.toString(Charsets.UTF_8), studioOwnedPaths)
                     fresh(entry.name, patched.toByteArray(Charsets.UTF_8), BoundedZipReader.writableMethod(entry))
@@ -335,7 +466,7 @@ class OdbDatabaseRepository @Inject constructor(
             }
         }
         if (CONTENT_XML_ENTRY !in base) fresh(CONTENT_XML_ENTRY, contentXml)
-        if (TABLES_JSON_ENTRY !in base) fresh(TABLES_JSON_ENTRY, tablesPayload)
+        if (TABLES_JSON_ENTRY !in base) out += MergedEntry.StreamedFile(TABLES_JSON_ENTRY, tablesFile)
         stubs.forEach { out += MergedEntry.Fresh(it) }
         if (!hasManifest) {
             val manifest = OdfPackage.buildManifest(mimeType, out.map { it.name })
@@ -356,6 +487,9 @@ class OdbDatabaseRepository @Inject constructor(
                 for (item in merged.entries) {
                     when (item) {
                         is MergedEntry.Fresh -> out.put(item.entry)
+                        is MergedEntry.StreamedFile -> out.putStream(item.name, item.method) { sink ->
+                            item.file.inputStream().buffered().use { input -> input.copyTo(sink) }
+                        }
                         is MergedEntry.CopiedFromBase -> out.putCopy(item.source) { sink ->
                             baseZip!!.getInputStream(item.source).use { input ->
                                 copiedBytes += copyBounded(input, sink, MAX_COPIED_ARCHIVE_BYTES - copiedBytes, item.name)
@@ -389,11 +523,6 @@ class OdbDatabaseRepository @Inject constructor(
     private fun isComponentContent(name: String): Boolean =
         (name.startsWith("forms/") || name.startsWith("reports/")) && name.endsWith("/content.xml")
 
-    private fun serializeTables(document: OdbDatabaseDocument): String = json.encodeToString(
-        SerializedOdbPayload.serializer(),
-        SerializedOdbPayload(tables = document.tables.map { it.toSerialized() }),
-    )
-
     fun executeSql(
         document: OdbDatabaseDocument,
         sql: String,
@@ -416,6 +545,9 @@ class OdbDatabaseRepository @Inject constructor(
         private const val CONTENT_XML_ENTRY = "content.xml"
         private val TAB_SEPARATED_EXTENSIONS = setOf("tsv", "tab")
         private const val FIREBIRD_DB_ENTRY = "database/firebird.fdb"
+
+        /** Upper bound for streamed `database/tables_data.json` (#39). */
+        private const val MAX_TABLES_JSON_BYTES = 64L * 1024L * 1024L
 
         /** Decompressed bytes one save may carry across from the origin (embedded database included). */
         private const val MAX_COPIED_ARCHIVE_BYTES = 2L * 1024L * 1024L * 1024L

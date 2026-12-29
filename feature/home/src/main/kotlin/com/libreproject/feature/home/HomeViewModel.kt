@@ -5,16 +5,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.libreproject.core.common.launchReporting
 import com.libreproject.core.common.suspendRunCatching
+import com.libreproject.core.data.AppStorageBreakdown
 import com.libreproject.core.data.KeptDocumentsStore
 import com.libreproject.core.data.RecentDocumentsStore
 import com.libreproject.core.data.SampleDocumentCreator
 import com.libreproject.core.data.ShareOutbox
+import com.libreproject.core.data.StorageMaintenanceStore
 import com.libreproject.core.data.TemplateAndFontVault
 import com.libreproject.core.data.UnsavedEditsPendingException
 import com.libreproject.core.data.WebDavCredentialStore
+import com.libreproject.core.data.WebDavDocumentSyncItem
 import com.libreproject.core.data.WebDavDocuments
 import com.libreproject.core.data.WebDavFolderEntry
 import com.libreproject.core.data.WebDavHttpException
+import com.libreproject.core.data.WebDavLinkedDocument
+import com.libreproject.core.data.WebDavSyncPreview
 import com.libreproject.core.data.WebDavSyncRequest
 import com.libreproject.core.data.WebDavSyncScheduler
 import com.libreproject.core.data.WebDavUploadStatus
@@ -29,6 +34,7 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.DocumentVersion
 import com.libreproject.core.model.ExportFormat
 import com.libreproject.core.model.KeptCopy
+import com.libreproject.core.model.PendingRecoveryItem
 import com.libreproject.core.model.RecentDocument
 import com.libreproject.core.model.WebDavAccount
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -77,21 +83,39 @@ data class HomeUiState(
     val webDavAccountsWithSecret: Set<String> = emptySet(),
     /** How the last sync with each account (by id) went, while the system remembers it. */
     val webDavUploads: Map<String, WebDavUploadStatus> = emptyMap(),
+    /** Per-document sync items grouped by account id (G12). */
+    val webDavDocumentStatuses: Map<String, List<WebDavDocumentSyncItem>> = emptyMap(),
+    /** Local documents linked to each WebDAV account id (G12). */
+    val webDavLinkedDocuments: Map<String, List<WebDavLinkedDocument>> = emptyMap(),
+    /** Confirmation prompt naming an unlinked local document before uploading it to a server (#16). */
+    val pendingWebDavSyncConfirm: Pair<WebDavAccount, WebDavSyncPreview>? = null,
     /** The server folder shown instead of the account list. */
     val webDavBrowser: WebDavBrowser? = null,
     val activeVaultSheet: HomeVaultSheet? = null,
     /** Copies put aside after conflicts and failures; the user decides what becomes of them. */
     val keptCopies: List<KeptCopy> = emptyList(),
+    /** Unsaved edits still waiting in crash-recovery journals (recovery inbox). */
+    val pendingRecoveries: List<PendingRecoveryItem> = emptyList(),
     val openHistory: DocumentHistory? = null,
     val defaultFormatPreference: DocumentFormatPreference = DocumentFormatPreference.OFFICE_OPEN_XML,
     val settings: AppSettings = AppSettings(),
+    /** Ids of templates and fonts that go once their sheet is closed; until then that can be undone. */
+    val pendingVaultRemovals: Set<String> = emptySet(),
+    /** `null` until it was measured. */
+    val storage: AppStorageBreakdown? = null,
 )
 
 sealed interface HomeIntent {
     data class UpdateSearchQuery(val query: String) : HomeIntent
     data class SelectFamilyFilter(val family: DocumentFamily?) : HomeIntent
     data object RequestOpenDeviceFile : HomeIntent
-    data class OpenDocument(val uri: DocumentUri, val family: DocumentFamily? = null) : HomeIntent
+    data class OpenDocument(
+        val uri: DocumentUri,
+        val family: DocumentFamily? = null,
+        val displayName: String? = null,
+        /** Checks read access (or an existing recovery copy) before opening an external `content://` URI. */
+        val checkAccess: Boolean = false,
+    ) : HomeIntent
     data class CreateNewDocument(
         val family: DocumentFamily,
         val format: ExportFormat? = null,
@@ -105,13 +129,22 @@ sealed interface HomeIntent {
     data class SetDefaultFormatPreference(val preference: DocumentFormatPreference) : HomeIntent
     data class UpdateSettings(val settings: AppSettings) : HomeIntent
     data class TogglePin(val uri: DocumentUri, val pinned: Boolean) : HomeIntent
-    data class RemoveRecent(val uri: DocumentUri) : HomeIntent
+    /** Takes the document off the list, which [UndoRemoveRecent] reverts until [ConfirmRemoveRecent]. */
+    data class RemoveRecent(val uri: DocumentUri, val displayName: String = "") : HomeIntent
+    data class UndoRemoveRecent(val uri: DocumentUri) : HomeIntent
+    data class ConfirmRemoveRecent(val uri: DocumentUri) : HomeIntent
+    /** Renames a document stored inside the app; its file extension stays. */
+    data class RenameAppDocument(val uri: DocumentUri, val newBaseName: String) : HomeIntent
     /** Deletes a document or kept copy that exists only inside the app. */
     data class DeleteAppDocument(val uri: DocumentUri) : HomeIntent
     /** Moves a document or kept copy that exists only inside the app to [targetUri] on the device. */
     data class MoveAppDocument(val uri: DocumentUri, val targetUri: DocumentUri) : HomeIntent
-    /** Looks again for kept copies: an editor window may have left one. */
+    /** Looks again for kept copies and pending recoveries: an editor window may have left one. */
     data object RefreshKeptCopies : HomeIntent
+    /** Saves a pending recovery working copy to [targetUri] on the device and clears its journal. */
+    data class ExportPendingRecovery(val sessionId: String, val targetUri: DocumentUri) : HomeIntent
+    /** Permanently deletes a pending recovery working copy and its journal. */
+    data class DiscardPendingRecovery(val sessionId: String) : HomeIntent
     data class OpenHistory(val document: RecentDocument) : HomeIntent
     data object CloseHistory : HomeIntent
     data class ShareDocument(val document: RecentDocument) : HomeIntent
@@ -120,9 +153,13 @@ sealed interface HomeIntent {
     data class OpenVaultSheet(val sheet: HomeVaultSheet?) : HomeIntent
     data class CreateFromTemplate(val template: DocumentTemplateItem) : HomeIntent
     data class ImportTemplate(val uri: DocumentUri) : HomeIntent
+    /** Deletes the template, or with [RemoveCustomFont] the font, once the sheet is closed. */
     data class DeleteTemplate(val templateId: String) : HomeIntent
     data class ImportCustomFont(val uri: DocumentUri) : HomeIntent
     data class RemoveCustomFont(val fontId: String) : HomeIntent
+    data class UndoVaultRemoval(val id: String) : HomeIntent
+    data object ClearVersionHistory : HomeIntent
+    data object ClearTempFiles : HomeIntent
     data class AddWebDavAccount(
         val displayName: String,
         val serverBaseUrl: String,
@@ -133,7 +170,12 @@ sealed interface HomeIntent {
     ) : HomeIntent
     data class SetWebDavSecret(val accountId: String, val secret: String) : HomeIntent
     data class RemoveWebDavAccount(val accountId: String) : HomeIntent
-    data class TriggerWebDavSync(val account: WebDavAccount) : HomeIntent
+    /** Previews what will upload and asks confirmation if an unlinked recent document would be uploaded (#16). */
+    data class RequestWebDavSync(val account: WebDavAccount) : HomeIntent
+    data class TriggerWebDavSync(val account: WebDavAccount, val includeUnlinkedRecent: Boolean = true) : HomeIntent
+    data object DismissWebDavSyncConfirm : HomeIntent
+    data class CancelWebDavSync(val accountId: String, val remoteUrl: String) : HomeIntent
+    data class UnlinkWebDavDocument(val accountId: String, val remoteUrl: String) : HomeIntent
     /** Shows the folder [account] starts in. */
     data class BrowseWebDav(val account: WebDavAccount) : HomeIntent
     /** Goes into a folder, or downloads a file and opens it. */
@@ -141,11 +183,24 @@ sealed interface HomeIntent {
     data object WebDavFolderUp : HomeIntent
     data object ReloadWebDavFolder : HomeIntent
     data object CloseWebDavBrowser : HomeIntent
+    /** Bulk-exports every document stored inside the app into a user-chosen folder tree (G7). */
+    data class ExportAllAppDocuments(val treeUri: DocumentUri) : HomeIntent
+    /** Exports the privacy-sanitized diagnostics ring log to [targetUri] (G1). */
+    data class ExportDiagnostics(val targetUri: DocumentUri, val reportText: String) : HomeIntent
 }
 
 sealed interface HomeSideEffect {
     data object LaunchSystemFilePicker : HomeSideEffect
-    data class NavigateToDocument(val uri: DocumentUri, val family: DocumentFamily?) : HomeSideEffect
+    data class NavigateToDocument(
+        val uri: DocumentUri,
+        val family: DocumentFamily?,
+        /** Just made to be written in: never opened in view mode. */
+        val isNew: Boolean = false,
+    ) : HomeSideEffect
+    /** External `content://` permission expired and no recovery copy exists: prompt the user to re-pick. */
+    data class DocumentAccessLost(val displayName: String) : HomeSideEffect
+    data object PendingRecoveryExported : HomeSideEffect
+    data object PendingRecoveryDiscarded : HomeSideEffect
     /** A background sync of [documentCount] documents with [account] was queued, [documentName] among them. */
     data class WebDavSyncScheduled(
         val account: WebDavAccount,
@@ -156,15 +211,20 @@ sealed interface HomeSideEffect {
     /** Nothing can be synced to [account]: no recent document is a local file the worker can read. */
     data class WebDavNothingToSync(val account: WebDavAccount) : HomeSideEffect
     data object AppDocumentDeleted : HomeSideEffect
+    data class AppDocumentRenamed(val displayName: String) : HomeSideEffect
+    /** Off the list for now: offer to undo it, then send [HomeIntent.UndoRemoveRecent] or [HomeIntent.ConfirmRemoveRecent]. */
+    data class RecentRemoved(val uri: DocumentUri, val displayName: String) : HomeSideEffect
     data object AppDocumentMoved : HomeSideEffect
     /** The document inside the app was kept: it is open or still has unsaved edits. */
     data object AppDocumentInUse : HomeSideEffect
-    data class AppDocumentRemovalFailed(val detail: String) : HomeSideEffect
+    data class AppDocumentRemovalFailed(val reason: HomeFailure) : HomeSideEffect
     data class ShareFile(val path: String, val needsPassword: Boolean) : HomeSideEffect
     data class VersionRestored(val documentName: String) : HomeSideEffect
     data class ShowInfoMessage(val label: String) : HomeSideEffect
-    data class DocumentCreationFailed(val detail: String) : HomeSideEffect
-    data class ShowErrorMessage(val detail: String) : HomeSideEffect
+    data class DocumentCreationFailed(val reason: HomeFailure) : HomeSideEffect
+    data class ShowErrorMessage(val reason: HomeFailure) : HomeSideEffect
+    data class BulkExportFinished(val exportedCount: Int, val failedCount: Int) : HomeSideEffect
+    data object DiagnosticsExported : HomeSideEffect
 }
 
 @HiltViewModel
@@ -178,6 +238,7 @@ class HomeViewModel @Inject constructor(
     private val webDavDocuments: WebDavDocuments,
     private val keptDocumentsStore: KeptDocumentsStore,
     private val shareOutbox: ShareOutbox,
+    private val storageMaintenance: StorageMaintenanceStore,
 ) : ViewModel() {
 
     private val searchQueryFlow = MutableStateFlow("")
@@ -187,17 +248,26 @@ class HomeViewModel @Inject constructor(
     private val customFontsFlow = MutableStateFlow<List<CustomFontEntry>>(emptyList())
     private val activeVaultSheetFlow = MutableStateFlow<HomeVaultSheet?>(null)
     private val accountsWithSecretFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val webDavLinkedDocsFlow = MutableStateFlow<Map<String, List<WebDavLinkedDocument>>>(emptyMap())
+    private val pendingWebDavSyncConfirmFlow = MutableStateFlow<Pair<WebDavAccount, WebDavSyncPreview>?>(null)
     private val webDavBrowserFlow = MutableStateFlow<WebDavBrowser?>(null)
     private var webDavBrowserJob: Job? = null
 
     private val keptCopiesFlow = MutableStateFlow<List<KeptCopy>>(emptyList())
+    private val pendingRecoveriesFlow = MutableStateFlow<List<PendingRecoveryItem>>(emptyList())
     private val historyFlow = MutableStateFlow<DocumentHistory?>(null)
+
+    /** Taken off the list, but not forgotten yet: that would delete their versions. */
+    private val hiddenRecentsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val pendingVaultRemovalsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val storageFlow = MutableStateFlow<AppStorageBreakdown?>(null)
 
     private val _sideEffects = Channel<HomeSideEffect>(Channel.BUFFERED)
     val sideEffects: Flow<HomeSideEffect> = _sideEffects.receiveAsFlow()
 
     init {
         refreshVaults()
+        refreshKeptCopies()
         launchReporting { recentDocumentsStore.restoreAppDocuments() }
         launchReporting { queueSavedWebDavDocuments() }
     }
@@ -208,23 +278,65 @@ class HomeViewModel @Inject constructor(
         val webDavAccounts: List<WebDavAccount>,
         val accountsWithSecret: Set<String>,
         val webDavUploads: Map<String, WebDavUploadStatus>,
+        val webDavDocumentStatuses: Map<String, List<WebDavDocumentSyncItem>>,
+        val webDavLinkedDocuments: Map<String, List<WebDavLinkedDocument>>,
+        val pendingWebDavSyncConfirm: Pair<WebDavAccount, WebDavSyncPreview>?,
         val webDavBrowser: WebDavBrowser?,
         val activeSheet: HomeVaultSheet?,
         val keptCopies: List<KeptCopy>,
+        val pendingRecoveries: List<PendingRecoveryItem>,
         val openHistory: DocumentHistory?,
         val defaultFormatPreference: DocumentFormatPreference,
         val settings: AppSettings,
+        val pendingVaultRemovals: Set<String>,
+        val storage: AppStorageBreakdown?,
+    )
+
+    private data class AccountStatusSnapshot(
+        val withSecret: Set<String>,
+        val uploads: Map<String, WebDavUploadStatus>,
+        val docStatuses: Map<String, List<WebDavDocumentSyncItem>>,
+        val linkedDocs: Map<String, List<WebDavLinkedDocument>>,
+        val pendingConfirm: Pair<WebDavAccount, WebDavSyncPreview>?,
+        val browser: WebDavBrowser?,
     )
 
     private val accountStatusFlow = combine(
-        accountsWithSecretFlow,
-        // Only an extra on the account cards: never a reason for the whole screen to fail.
-        webDavSyncScheduler.observeStatus().catch { emit(emptyMap()) },
-        webDavBrowserFlow,
-        ::Triple,
+        combine(
+            accountsWithSecretFlow,
+            // Only an extra on the account cards: never a reason for the whole screen to fail.
+            webDavSyncScheduler.observeStatus().catch { emit(emptyMap()) },
+            webDavSyncScheduler.observeDocumentStatuses().catch { emit(emptyMap()) },
+            ::Triple,
+        ),
+        combine(
+            webDavLinkedDocsFlow,
+            pendingWebDavSyncConfirmFlow,
+            webDavBrowserFlow,
+            ::Triple,
+        ),
+    ) { (withSecret, uploads, docStatuses), (linkedDocs, pendingConfirm, browser) ->
+        AccountStatusSnapshot(withSecret, uploads, docStatuses, linkedDocs, pendingConfirm, browser)
+    }
+
+    private data class SheetSnapshot(
+        val activeSheet: HomeVaultSheet?,
+        val keptCopies: List<KeptCopy>,
+        val pendingRecoveries: List<PendingRecoveryItem>,
+        val openHistory: DocumentHistory?,
+        val pendingVaultRemovals: Set<String>,
+        val storage: AppStorageBreakdown?,
     )
 
-    private val sheetFlow = combine(activeVaultSheetFlow, keptCopiesFlow, historyFlow, ::Triple)
+    private val sheetFlow = combine(
+        activeVaultSheetFlow,
+        keptCopiesFlow,
+        pendingRecoveriesFlow,
+        historyFlow,
+        combine(pendingVaultRemovalsFlow, storageFlow, ::Pair),
+    ) { activeSheet, keptCopies, recoveries, history, (removals, storage) ->
+        SheetSnapshot(activeSheet, keptCopies, recoveries, history, removals, storage)
+    }
 
     private val vaultSnapshotFlow: Flow<VaultSnapshot> = combine(
         templatesFlow,
@@ -232,26 +344,34 @@ class HomeViewModel @Inject constructor(
         preferencesStore.preferences,
         accountStatusFlow,
         sheetFlow,
-    ) { templates, fonts, prefs, (withSecret, uploads, browser), (sheet, keptCopies, history) ->
+    ) { templates, fonts, prefs, accountStatus, sheet ->
         VaultSnapshot(
             templates = templates,
             customFonts = fonts,
             webDavAccounts = prefs.webDavAccounts.map { it.toModel() },
-            accountsWithSecret = withSecret,
-            webDavUploads = uploads,
-            webDavBrowser = browser,
-            activeSheet = sheet,
-            keptCopies = keptCopies,
-            openHistory = history,
+            accountsWithSecret = accountStatus.withSecret,
+            webDavUploads = accountStatus.uploads,
+            webDavDocumentStatuses = accountStatus.docStatuses,
+            webDavLinkedDocuments = accountStatus.linkedDocs,
+            pendingWebDavSyncConfirm = accountStatus.pendingConfirm,
+            webDavBrowser = accountStatus.browser,
+            activeSheet = sheet.activeSheet,
+            keptCopies = sheet.keptCopies,
+            pendingRecoveries = sheet.pendingRecoveries,
+            openHistory = sheet.openHistory,
             defaultFormatPreference = prefs.resolvedDefaultFormatPreference(),
             settings = prefs.settings(),
+            pendingVaultRemovals = sheet.pendingVaultRemovals,
+            storage = sheet.storage,
         )
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
         searchQueryFlow,
         familyFilterFlow,
-        recentDocumentsStore.observeRecentDocuments(),
+        combine(recentDocumentsStore.observeRecentDocuments(), hiddenRecentsFlow) { recents, hidden ->
+            recents.filter { it.uri.raw !in hidden }
+        },
         creatingFlow,
         vaultSnapshotFlow,
     ) { query, familyFilter, recents, isCreating, vault ->
@@ -270,12 +390,18 @@ class HomeViewModel @Inject constructor(
             webDavAccounts = vault.webDavAccounts,
             webDavAccountsWithSecret = vault.accountsWithSecret,
             webDavUploads = vault.webDavUploads,
+            webDavDocumentStatuses = vault.webDavDocumentStatuses,
+            webDavLinkedDocuments = vault.webDavLinkedDocuments,
+            pendingWebDavSyncConfirm = vault.pendingWebDavSyncConfirm,
             webDavBrowser = vault.webDavBrowser,
             activeVaultSheet = vault.activeSheet,
             keptCopies = vault.keptCopies,
+            pendingRecoveries = vault.pendingRecoveries,
             openHistory = vault.openHistory,
             defaultFormatPreference = vault.defaultFormatPreference,
             settings = vault.settings,
+            pendingVaultRemovals = vault.pendingVaultRemovals,
+            storage = vault.storage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -293,7 +419,19 @@ class HomeViewModel @Inject constructor(
                 _sideEffects.trySend(HomeSideEffect.LaunchSystemFilePicker)
             }
             is HomeIntent.OpenDocument -> {
-                _sideEffects.trySend(HomeSideEffect.NavigateToDocument(intent.uri, intent.family))
+                hiddenRecentsFlow.update { it - intent.uri.raw }
+                if (intent.checkAccess && intent.uri.raw.startsWith("content://", ignoreCase = true)) {
+                    launchReporting {
+                        if (recentDocumentsStore.canOpenOrRecover(intent.uri)) {
+                            _sideEffects.trySend(HomeSideEffect.NavigateToDocument(intent.uri, intent.family))
+                        } else {
+                            _sideEffects.trySend(HomeSideEffect.DocumentAccessLost(intent.displayName.orEmpty()))
+                            _sideEffects.trySend(HomeSideEffect.LaunchSystemFilePicker)
+                        }
+                    }
+                } else {
+                    _sideEffects.trySend(HomeSideEffect.NavigateToDocument(intent.uri, intent.family))
+                }
             }
             is HomeIntent.CreateNewDocument -> launchCreate(intent.family) {
                 sampleDocumentCreator.createNewDocument(
@@ -318,9 +456,17 @@ class HomeViewModel @Inject constructor(
             is HomeIntent.TogglePin -> launchReporting {
                 recentDocumentsStore.togglePin(intent.uri, intent.pinned)
             }
-            is HomeIntent.RemoveRecent -> launchReporting {
-                recentDocumentsStore.remove(intent.uri)
+            is HomeIntent.RemoveRecent -> {
+                hiddenRecentsFlow.update { it + intent.uri.raw }
+                _sideEffects.trySend(HomeSideEffect.RecentRemoved(intent.uri, intent.displayName))
             }
+            is HomeIntent.UndoRemoveRecent -> hiddenRecentsFlow.update { it - intent.uri.raw }
+            is HomeIntent.ConfirmRemoveRecent -> if (intent.uri.raw in hiddenRecentsFlow.value) {
+                launchReporting(onFinally = { hiddenRecentsFlow.update { it - intent.uri.raw } }) {
+                    recentDocumentsStore.remove(intent.uri)
+                }
+            }
+            is HomeIntent.RenameAppDocument -> renameAppDocument(intent.uri, intent.newBaseName)
             is HomeIntent.DeleteAppDocument -> removeAppDocument(HomeSideEffect.AppDocumentDeleted) {
                 recentDocumentsStore.deleteAppDocument(intent.uri)
             }
@@ -328,6 +474,14 @@ class HomeViewModel @Inject constructor(
                 recentDocumentsStore.moveAppDocumentTo(intent.uri, intent.targetUri)
             }
             HomeIntent.RefreshKeptCopies -> refreshKeptCopies()
+            is HomeIntent.ExportPendingRecovery -> launchReporting(onFinally = ::refreshKeptCopies) {
+                keptDocumentsStore.exportPendingRecovery(intent.sessionId, intent.targetUri).getOrThrow()
+                _sideEffects.trySend(HomeSideEffect.PendingRecoveryExported)
+            }
+            is HomeIntent.DiscardPendingRecovery -> launchReporting(onFinally = ::refreshKeptCopies) {
+                keptDocumentsStore.discardPendingRecovery(intent.sessionId).getOrThrow()
+                _sideEffects.trySend(HomeSideEffect.PendingRecoveryDiscarded)
+            }
             is HomeIntent.OpenHistory -> openHistory(intent.document)
             HomeIntent.CloseHistory -> historyFlow.value = null
             is HomeIntent.ShareDocument -> shareDocument(intent.document)
@@ -340,28 +494,31 @@ class HomeViewModel @Inject constructor(
             }
             is HomeIntent.OpenVaultSheet -> {
                 closeWebDavBrowser()
+                commitVaultRemovals()
                 activeVaultSheetFlow.value = intent.sheet
+                if (intent.sheet == HomeVaultSheet.SETTINGS) measureStorage()
                 if (intent.sheet != null) refreshVaults()
             }
             is HomeIntent.CreateFromTemplate -> launchCreate(intent.template.family) {
                 templateAndFontVault.createDocumentFromTemplate(intent.template)
             }
-            is HomeIntent.ImportTemplate -> launchImport {
-                templateAndFontVault.importTemplate(intent.uri).map { it.displayName }
+            is HomeIntent.ImportTemplate -> launchImport(HomeFailure.NOT_A_TEMPLATE) {
+                templateAndFontVault.importTemplate(intent.uri).map { it.id to it.displayName }
             }
-            is HomeIntent.DeleteTemplate -> launchReporting {
-                templateAndFontVault.deleteTemplate(intent.templateId)
-                refreshVaults()
+            is HomeIntent.DeleteTemplate -> pendingVaultRemovalsFlow.update { it + intent.templateId }
+            is HomeIntent.ImportCustomFont -> launchImport(HomeFailure.NOT_A_FONT) {
+                templateAndFontVault.importFont(intent.uri).map { it.id to it.familyName }
             }
-            is HomeIntent.ImportCustomFont -> launchImport {
-                templateAndFontVault.importFont(intent.uri).map { it.familyName }
+            is HomeIntent.RemoveCustomFont -> pendingVaultRemovalsFlow.update { it + intent.fontId }
+            is HomeIntent.UndoVaultRemoval -> pendingVaultRemovalsFlow.update { it - intent.id }
+            HomeIntent.ClearVersionHistory -> launchReporting(onFinally = ::measureStorage) {
+                storageMaintenance.clearVersionHistory()
             }
-            is HomeIntent.RemoveCustomFont -> launchReporting {
-                templateAndFontVault.removeFont(intent.fontId)
-                refreshVaults()
+            HomeIntent.ClearTempFiles -> launchReporting(onFinally = ::measureStorage) {
+                storageMaintenance.clearTempCaches()
             }
             is HomeIntent.AddWebDavAccount -> addWebDavAccount(intent)
-            is HomeIntent.SetWebDavSecret -> launchReporting(onFinally = ::refreshCredentials) {
+            is HomeIntent.SetWebDavSecret -> launchReporting(onFinally = ::refreshCredentials, failed = ::credentialsFailed) {
                 if (intent.secret.isEmpty()) {
                     credentialStore.remove(intent.accountId)
                 } else {
@@ -369,11 +526,30 @@ class HomeViewModel @Inject constructor(
                 }
             }
             is HomeIntent.RemoveWebDavAccount -> launchReporting(onFinally = ::refreshCredentials) {
+                webDavSyncScheduler.cancelAccountSyncs(intent.accountId)
                 preferencesStore.removeWebDavAccount(intent.accountId)
                 webDavDocuments.forgetAccount(intent.accountId)
                 credentialStore.remove(intent.accountId)
             }
-            is HomeIntent.TriggerWebDavSync -> launchReporting { scheduleWebDavSync(intent.account) }
+            is HomeIntent.RequestWebDavSync -> launchReporting {
+                val preview = webDavSyncScheduler.previewSyncAccount(intent.account)
+                if (preview.unlinkedRecentName != null) {
+                    pendingWebDavSyncConfirmFlow.value = intent.account to preview
+                } else {
+                    scheduleWebDavSync(intent.account, includeUnlinkedRecent = false)
+                }
+            }
+            is HomeIntent.TriggerWebDavSync -> {
+                pendingWebDavSyncConfirmFlow.value = null
+                launchReporting { scheduleWebDavSync(intent.account, intent.includeUnlinkedRecent) }
+            }
+            HomeIntent.DismissWebDavSyncConfirm -> pendingWebDavSyncConfirmFlow.value = null
+            is HomeIntent.CancelWebDavSync -> {
+                webDavSyncScheduler.cancelSync(intent.accountId, intent.remoteUrl)
+            }
+            is HomeIntent.UnlinkWebDavDocument -> launchReporting(onFinally = ::refreshWebDavLinks) {
+                webDavSyncScheduler.unlinkDocument(intent.accountId, intent.remoteUrl)
+            }
             is HomeIntent.BrowseWebDav ->
                 loadWebDavFolder(WebDavBrowser(intent.account, listOf(webDavDocuments.rootFolder(intent.account))))
             is HomeIntent.OpenWebDavEntry -> webDavBrowserFlow.value?.let { browser ->
@@ -388,12 +564,20 @@ class HomeViewModel @Inject constructor(
             }
             HomeIntent.ReloadWebDavFolder -> webDavBrowserFlow.value?.let(::loadWebDavFolder)
             HomeIntent.CloseWebDavBrowser -> closeWebDavBrowser()
+            is HomeIntent.ExportAllAppDocuments -> launchReporting {
+                val res = recentDocumentsStore.exportAllAppDocumentsToTree(intent.treeUri).getOrThrow()
+                _sideEffects.trySend(HomeSideEffect.BulkExportFinished(res.exportedCount, res.failedCount))
+            }
+            is HomeIntent.ExportDiagnostics -> launchReporting {
+                recentDocumentsStore.exportDiagnosticsText(intent.targetUri, intent.reportText).getOrThrow()
+                _sideEffects.trySend(HomeSideEffect.DiagnosticsExported)
+            }
         }
     }
 
     private fun addWebDavAccount(intent: HomeIntent.AddWebDavAccount) {
         if (!isWebDavServerUrl(intent.serverBaseUrl)) return
-        launchReporting(onFinally = ::refreshCredentials) {
+        launchReporting(onFinally = ::refreshCredentials, failed = ::credentialsFailed) {
             val account = WebDavAccount(
                 id = UUID.randomUUID().toString(),
                 displayName = intent.displayName,
@@ -407,8 +591,48 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    private fun credentialsFailed(failure: Throwable) =
+        HomeSideEffect.ShowErrorMessage(homeFailureOf(failure, otherwise = HomeFailure.CREDENTIALS))
+
+    private fun renameAppDocument(uri: DocumentUri, newBaseName: String) = launchReporting {
+        val renamed = recentDocumentsStore.renameAppDocument(uri, newBaseName)
+        _sideEffects.trySend(
+            when (val failure = renamed.exceptionOrNull()) {
+                null -> HomeSideEffect.AppDocumentRenamed(renamed.getOrThrow().displayName)
+                is UnsavedEditsPendingException -> HomeSideEffect.AppDocumentInUse
+                else -> throw failure
+            },
+        )
+        refreshWebDavLinks()
+    }
+
+    /** Deletes the templates and fonts whose removal was not undone while their sheet was open. */
+    private fun commitVaultRemovals() {
+        val ids = pendingVaultRemovalsFlow.value
+        if (ids.isEmpty()) return
+        launchReporting(
+            onFinally = {
+                pendingVaultRemovalsFlow.update { it - ids }
+                refreshVaults()
+            },
+        ) {
+            ids.forEach { id ->
+                if (customFontsFlow.value.any { it.id == id }) {
+                    templateAndFontVault.removeFont(id)
+                } else {
+                    templateAndFontVault.deleteTemplate(id)
+                }
+            }
+        }
+    }
+
+    private fun measureStorage() = launchReporting { storageFlow.value = storageMaintenance.measureUsage() }
+
     private fun refreshKeptCopies() {
-        launchReporting { keptCopiesFlow.value = keptDocumentsStore.listKeptCopies() }
+        launchReporting {
+            keptCopiesFlow.value = keptDocumentsStore.listKeptCopies()
+            pendingRecoveriesFlow.value = keptDocumentsStore.listPendingRecoveries()
+        }
     }
 
     private fun openHistory(document: RecentDocument) {
@@ -448,19 +672,20 @@ class HomeViewModel @Inject constructor(
                 when (failure) {
                     null -> done
                     is UnsavedEditsPendingException -> HomeSideEffect.AppDocumentInUse
-                    else -> HomeSideEffect.AppDocumentRemovalFailed(failure.message.orEmpty())
+                    else -> HomeSideEffect.AppDocumentRemovalFailed(homeFailureOf(failure))
                 },
             )
         }
     }
 
-    private suspend fun scheduleWebDavSync(account: WebDavAccount) {
-        val effect = when (val request = webDavSyncScheduler.syncAccount(account)) {
+    private suspend fun scheduleWebDavSync(account: WebDavAccount, includeUnlinkedRecent: Boolean = true) {
+        val effect = when (val request = webDavSyncScheduler.syncAccount(account, includeUnlinkedRecent)) {
             is WebDavSyncRequest.Scheduled ->
                 HomeSideEffect.WebDavSyncScheduled(account, request.displayName, request.documentCount)
             WebDavSyncRequest.NothingToSync -> HomeSideEffect.WebDavNothingToSync(account)
         }
         _sideEffects.trySend(effect)
+        refreshWebDavLinks()
     }
 
     /** Sends documents that came from a server back there once they are saved: every save changes the recents. */
@@ -517,6 +742,17 @@ class HomeViewModel @Inject constructor(
             accountsWithSecretFlow.value = suspendRunCatching { credentialStore.accountsWithSecret() }
                 .getOrDefault(emptySet())
         }
+        refreshWebDavLinks()
+    }
+
+    private fun refreshWebDavLinks() {
+        launchReporting {
+            val accounts = preferencesStore.preferences.first().webDavAccounts
+            val byAccount = accounts.associate { acc ->
+                acc.id to suspendRunCatching { webDavSyncScheduler.linkedDocumentsOf(acc.id) }.getOrDefault(emptyList())
+            }
+            webDavLinkedDocsFlow.value = byAccount
+        }
     }
 
     private fun refreshVaults() {
@@ -529,14 +765,14 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /** Runs [block]; a failure becomes the message [failed] makes of its detail. */
+    /** Runs [block]; a failure becomes the message [failed] makes of it. */
     private fun launchReporting(
         onFinally: () -> Unit = {},
-        failed: (String) -> HomeSideEffect = HomeSideEffect::ShowErrorMessage,
+        failed: (Throwable) -> HomeSideEffect = { HomeSideEffect.ShowErrorMessage(homeFailureOf(it)) },
         block: suspend () -> Unit,
     ) {
         viewModelScope.launchReporting(
-            onFailure = { _sideEffects.trySend(failed(it.message.orEmpty())) },
+            onFailure = { _sideEffects.trySend(failed(it)) },
             onFinally = onFinally,
         ) { block() }
     }
@@ -545,15 +781,23 @@ class HomeViewModel @Inject constructor(
     private fun launchCreate(family: DocumentFamily, create: suspend () -> Result<DocumentUri>) {
         if (creatingFlow.value) return
         creatingFlow.value = true
-        launchReporting(onFinally = { creatingFlow.value = false }, failed = HomeSideEffect::DocumentCreationFailed) {
+        launchReporting(
+            onFinally = { creatingFlow.value = false },
+            failed = { HomeSideEffect.DocumentCreationFailed(homeFailureOf(it)) },
+        ) {
             val uri = create().getOrThrow()
-            _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family))
+            _sideEffects.trySend(HomeSideEffect.NavigateToDocument(uri, family, isNew = true))
         }
     }
 
-    /** [import] adds a file to one of the vaults and returns the name to announce. */
-    private fun launchImport(import: suspend () -> Result<String>) = launchReporting {
-        val importedName = import().getOrThrow()
+    /** [import] adds a file to one of the vaults and returns its id and the name to announce. */
+    private fun launchImport(
+        otherwise: HomeFailure,
+        import: suspend () -> Result<Pair<String, String>>,
+    ) = launchReporting(failed = { HomeSideEffect.ShowErrorMessage(homeFailureOf(it, otherwise)) }) {
+        val (id, importedName) = import().getOrThrow()
+        // It may have replaced a file of the same name that was about to be deleted.
+        pendingVaultRemovalsFlow.update { it - id }
         refreshVaults()
         _sideEffects.trySend(HomeSideEffect.ShowInfoMessage(importedName))
     }

@@ -2,6 +2,7 @@ package com.libreproject.feature.suite.calc
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.tooling.preview.Preview
@@ -128,11 +130,7 @@ fun CalcSortDialog(
 @Composable
 private fun SortKeyRow(@StringRes labelRes: Int, key: CalcSortKey, columns: IntRange?, onChange: (CalcSortKey) -> Unit) {
     val index = CalcSortCommands.columnIndex(key.column)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
-    ) {
+    val field: @Composable (Modifier) -> Unit = { modifier ->
         OutlinedTextField(
             value = key.column,
             onValueChange = { onChange(key.copy(column = it.trim().take(3).uppercase())) },
@@ -140,8 +138,10 @@ private fun SortKeyRow(@StringRes labelRes: Int, key: CalcSortKey, columns: IntR
             isError = key.column.isNotBlank() && (index == null || (columns != null && index !in columns)),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
             singleLine = true,
-            modifier = Modifier.weight(1f),
+            modifier = modifier,
         )
+    }
+    val directions: @Composable () -> Unit = {
         FilterChip(
             selected = key.ascending,
             onClick = { onChange(key.copy(ascending = true)) },
@@ -153,7 +153,25 @@ private fun SortKeyRow(@StringRes labelRes: Int, key: CalcSortKey, columns: IntR
             label = { Text(stringResource(R.string.suite_calc_sort_descending_short)) },
         )
     }
+    if (LocalDensity.current.fontScale >= LARGE_TEXT_SCALE) {
+        // Beside the field, chips this large would leave it no room.
+        Column(modifier = Modifier.fillMaxWidth()) {
+            field(Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs)) { directions() }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LibreSpacing.xs),
+        ) {
+            field(Modifier.weight(1f))
+            directions()
+        }
+    }
 }
+
+private const val LARGE_TEXT_SCALE = 1.3f
 
 private val SORT_KEY_LABELS =
     listOf(R.string.suite_calc_sort_key_first, R.string.suite_calc_sort_key_second, R.string.suite_calc_sort_key_third)

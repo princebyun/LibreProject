@@ -7,19 +7,44 @@ plugins {
 }
 
 val keystoreProperties = Properties().apply {
-    val propFile = rootProject.file("keystore.properties")
-    if (propFile.exists()) {
+    val userHome = System.getProperty("user.home")
+    val candidates = buildList {
+        add(rootProject.file("keystore.properties"))
+        System.getenv("LIBRE_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        if (!userHome.isNullOrBlank()) add(File(userHome, ".libre-signing/keystore.properties"))
+        add(File("/home/droid/.libre-signing/keystore.properties"))
+    }
+    val propFile = candidates.firstOrNull { it.isFile }
+    if (propFile != null) {
         propFile.inputStream().use { load(it) }
     }
 }
+
+fun resolveGitOutput(vararg args: String): String? = runCatching {
+    val process = ProcessBuilder(listOf("git") + args)
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val out = process.inputStream.bufferedReader().readText().trim()
+    if (process.waitFor() == 0 && out.isNotBlank()) out else null
+}.getOrNull()
+
+val resolvedVersionCode: Int = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()
+    ?: resolveGitOutput("rev-list", "--count", "HEAD")?.toIntOrNull()?.coerceAtLeast(1)
+    ?: 1
+
+val resolvedGitCommit: String = providers.gradleProperty("appGitCommit").orNull?.takeIf { it.isNotBlank() }
+    ?: resolveGitOutput("rev-parse", "--short", "HEAD")
+    ?: "local"
 
 android {
     namespace = "com.libreproject.app"
 
     defaultConfig {
         applicationId = "com.libreproject.app"
-        versionCode = 1
+        versionCode = resolvedVersionCode
         versionName = "1.0.0"
+        resValue("string", "app_build_git_commit", resolvedGitCommit)
     }
 
     androidResources {
@@ -99,17 +124,13 @@ dependencies {
     implementation(projects.core.common)
     implementation(projects.core.designsystem)
     implementation(projects.core.lokEngine)
-    implementation(projects.core.documentCanvas)
-    implementation(projects.core.jsdialogCompose)
     implementation(projects.core.data)
     implementation(projects.feature.home)
-    implementation(projects.feature.suiteEditors)
     implementation(projects.feature.editorShell)
     implementation(projects.feature.baseStudio)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)
     implementation(libs.androidx.profileinstaller)

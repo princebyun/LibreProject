@@ -74,14 +74,15 @@ internal object EditorLayout {
     fun isRibbonVisible(condensed: Boolean, collapsedByUser: Boolean, revealedWhileCondensed: Boolean): Boolean =
         if (condensed) revealedWhileCondensed else !collapsedByUser
 
-    enum class ReadOnlyReason { PREVIEW_ENGINE, ORIGIN_NOT_WRITABLE, DOCUMENT_PROTECTED }
+    enum class ReadOnlyReason { VIEW_MODE, PREVIEW_ENGINE, ORIGIN_NOT_WRITABLE, DOCUMENT_PROTECTED }
 
     /**
      * Null for an editable session. The preview engine cannot edit at all, and the origin can refuse
      * writes; otherwise it is the document: opened without its editing password, or marked read-only.
      */
-    fun readOnlyReason(session: DocumentSession, isOriginWritable: Boolean): ReadOnlyReason? = when {
+    fun readOnlyReason(session: DocumentSession, isOriginWritable: Boolean, isViewMode: Boolean = false): ReadOnlyReason? = when {
         !session.isReadOnly -> null
+        isViewMode -> ReadOnlyReason.VIEW_MODE
         session.runtimeMode == EngineRuntimeMode.EMBEDDED_PREVIEW_ENGINE -> ReadOnlyReason.PREVIEW_ENGINE
         !isOriginWritable -> ReadOnlyReason.ORIGIN_NOT_WRITABLE
         else -> ReadOnlyReason.DOCUMENT_PROTECTED

@@ -87,11 +87,11 @@
     <string name="suite_track_kind_paragraph">문단 서식 변경</string>
     <string name="suite_track_kind_table">표 변경</string>
     <string name="suite_track_kind_other">변경</string>
-    <string name="suite_compare_section_title">문서 비교 (.uno:CompareDocuments)</string>
+    <string name="suite_compare_section_title">문서 비교</string>
     <string name="suite_compare_pick_button">비교할 문서 선택…</string>
     <string name="suite_compare_active_label">최근 비교: %1$s</string>
-    <string name="suite_engine_full">LibreOfficeKit Full Core</string>
-    <string name="suite_engine_embedded">Embedded C++20 Tile Preview (liblo-native-code.so 대기)</string>
+    <string name="suite_engine_full">편집 엔진: LibreOffice</string>
+    <string name="suite_engine_embedded">미리보기 전용 (편집 엔진 없음)</string>
     <string name="suite_parts_header">페이지 · 시트 · 슬라이드 목록</string>
     <string name="suite_zoom_percent">%1$d%%</string>
     <string name="suite_zoom_in">확대</string>
@@ -145,6 +145,8 @@
     <string name="suite_calc_sort_desc">내림차순 정렬 (Z→A)</string>
     <string name="suite_calc_sort_custom">사용자 지정 정렬…</string>
     <string name="suite_calc_go_to_item">주소 입력…</string>
+    <string name="suite_calc_formula_expand_item">수식 입력줄 펼치기</string>
+    <string name="suite_calc_formula_collapse_item">수식 입력줄 접기</string>
     <string name="suite_calc_go_to_title">셀로 이동</string>
     <string name="suite_calc_go_to_confirm">이동</string>
     <string name="suite_calc_go_to_hint">셀 주소, 범위 또는 이름 (예: B12)</string>
@@ -224,6 +226,9 @@
     <string name="suite_slideshow_exit">발표 종료</string>
     <string name="suite_slideshow_external_connected">외부 모니터 출력 중: %1$s</string>
     <string name="suite_slideshow_local_mode">전체 화면 발표 모드 (외부 모니터 대기)</string>
+    <string name="suite_slideshow_slide_only">슬라이드만 보기</string>
+    <string name="suite_slideshow_presenter_view">발표자 화면 보기</string>
+    <string name="suite_slideshow_show_controls">조작 단추 표시</string>
     <string name="suite_slideshow_timer_toggle">타이머 시작/일시정지</string>
     <string name="suite_slideshow_timer_reset">타이머 초기화</string>
     <string name="suite_slideshow_laser">레이저 포인터</string>
@@ -420,4 +425,12 @@
     <string name="suite_calc_num_percent_desc">백분율 형식</string>
     <string name="suite_calc_num_more_decimals_desc">소수 자릿수 늘리기</string>
     <string name="suite_calc_num_fewer_decimals_desc">소수 자릿수 줄이기</string>
+    <string name="suite_fmt_font_size_custom">직접 입력…</string>
+    <string name="suite_fmt_font_size_hint">글자 크기(pt), 예: 10.5</string>
+    <string name="suite_calc_sheet_hide">시트 숨기기</string>
+    <string name="suite_calc_sheet_show">‘%1$s’ 다시 표시</string>
+    <string name="suite_calc_hidden_sheets">숨긴 시트 %1$d개</string>
+    <string name="suite_draw_layer_layout">레이아웃</string>
+    <string name="suite_draw_layer_controls">컨트롤</string>
+    <string name="suite_draw_layer_dimension_lines">치수선</string>
 </resources>

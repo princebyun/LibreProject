@@ -51,10 +51,15 @@ class InMemorySessionJournalDao : SessionJournalDao {
         .maxByOrNull { it.lastCheckpointMillis }
 
     override fun observePendingRecoveryUris(): Flow<List<String>> =
-        rows.map { current -> current.values.filter(::isPendingRecovery).map { it.originUriRaw } }
+        rows.map { current -> current.values.filter(::isShownRecovery).map { it.originUriRaw } }
 
     override suspend fun findRecoverableSessionIds(): List<String> =
         entries.values.filter(::isPendingRecovery).map { it.sessionId }
+
+    override suspend fun listPendingRecoveries(): List<SessionJournalEntity> =
+        entries.values.filter(::isShownRecovery).sortedByDescending { it.lastCheckpointMillis }
+
+    override suspend fun findBySessionId(sessionId: String): SessionJournalEntity? = entries[sessionId]
 
     override suspend fun upsert(entity: SessionJournalEntity) {
         rows.value = rows.value + (entity.sessionId to entity)
@@ -79,6 +84,9 @@ class InMemorySessionJournalDao : SessionJournalDao {
 
     private fun isPendingRecovery(row: SessionJournalEntity): Boolean =
         row.state != WorkingCopyCoordinator.STATE_CLOSED_CLEAN && row.hasUnflushedChanges
+
+    private fun isShownRecovery(row: SessionJournalEntity): Boolean =
+        isPendingRecovery(row) && row.state != WorkingCopyCoordinator.STATE_CLOSED_WRITING
 
     private fun updateRow(sessionId: String, transform: (SessionJournalEntity) -> SessionJournalEntity) {
         val current = rows.value[sessionId] ?: return

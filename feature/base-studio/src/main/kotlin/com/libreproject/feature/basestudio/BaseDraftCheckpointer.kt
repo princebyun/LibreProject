@@ -19,10 +19,13 @@ internal class BaseDraftCheckpointer(
     private val store: OdbWorkingCopyStore,
     private val scope: CoroutineScope,
     private val currentState: () -> BaseStudioUiState,
+    private val onCheckpointStatusChanged: (failed: Boolean) -> Unit = {},
 ) {
     private class Session(val id: SessionId, val originUri: DocumentUri)
 
     private var session: Session? = null
+
+    val sessionIdValue: String? get() = session?.id?.value
 
     /** The origin version the open edits are based on; a newer origin is a conflict. */
     var originBaselineModifiedMillis: Long = 0L
@@ -102,7 +105,12 @@ internal class BaseDraftCheckpointer(
                 displayName = current.document.summary.displayName,
                 originBaselineModifiedMillis = originBaselineModifiedMillis,
                 draft = draft,
-            ).onSuccess { writeSucceeded(write, draft) }
+            ).onSuccess {
+                writeSucceeded(write, draft)
+                onCheckpointStatusChanged(false)
+            }.onFailure {
+                onCheckpointStatusChanged(true)
+            }
         }
     }
 
@@ -123,7 +131,14 @@ internal class BaseDraftCheckpointer(
             originBaselineModifiedMillis = originBaselineModifiedMillis,
             draft = draft,
         )
-        launchQuietly { if (stored.await()) writeSucceeded(write, draft) }
+        launchQuietly {
+            if (stored.await()) {
+                writeSucceeded(write, draft)
+                onCheckpointStatusChanged(false)
+            } else {
+                onCheckpointStatusChanged(true)
+            }
+        }
     }
 
     /** [savedDocument] was written to the origin; [remainingDraft] holds edits made during the write. */
@@ -139,9 +154,15 @@ internal class BaseDraftCheckpointer(
         )
         originBaselineModifiedMillis = saved.originModifiedMillis
         when {
-            write == null || remainingDraft == null -> Unit
-            saved.remainingDraftStored -> writeSucceeded(write, remainingDraft)
-            else -> syncSchedule()
+            write == null || remainingDraft == null -> onCheckpointStatusChanged(false)
+            saved.remainingDraftStored -> {
+                writeSucceeded(write, remainingDraft)
+                onCheckpointStatusChanged(false)
+            }
+            else -> {
+                onCheckpointStatusChanged(true)
+                syncSchedule()
+            }
         }
     }
 
