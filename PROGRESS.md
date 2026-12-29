@@ -16,7 +16,35 @@
 
 ## [최근 인계 메모 (Current Handoff)]
 
-- **★ [현재 상태] 2026-12-29 — 점검 1~61번과 고도화 G1~G25 구현 (Windows PC)**
+- **★ [현재 상태] 2026-12-29 — 점검 일부 잔여(46·61번) 및 고도화 일부 잔여(G2·G8·G10·G12·G20) 전체 완료 (Windows PC)**
+  - **시작 지점**: 직전 커밋 `5138ad5`(앱 코드 `980fd5f`)에서 남아 있던 일부 잔여 7개 항목을 모두 구현·검증해 마무리함. 미완성 코드와 보류한 패치 없음.
+    - 이 아래에 적힌 "다음 작업", "잔여", "미검증"은 그 항목을 쓴 날짜의 기록임. 현재 상태는 이 항목만 기준으로 볼 것.
+  - **기준 검증**:
+    - `.\gradlew.bat verifyModuleDependencies verify16KbPageAlignment :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug :benchmark:compileBenchmarkKotlin` → **109개 스위트 · 840건 / 실패 0**(+4 스위트, +24건).
+    - `.\gradlew.bat :app:lintDebug :app:minifyReleaseWithR8 -PskipExternalNativeBuild=true` 통과.
+    - `.\gradlew.bat :core:designsystem:verifyRoborazziDebug :feature:suite-editors:verifyRoborazziDebug :core:document-canvas:verifyRoborazziDebug` (기준 스냅샷 10장) 통과.
+    - `java scripts/Verify16KbElfAlignment.java --root .`(루스 `.so` 130개) 및 기존 APK(패키지 `.so` 17개) 단독 검증 통과, `scripts/verify_16kb_elf_alignment.sh`·`scripts/build-android-apk.sh` bash 문법(`bash -n`)과 `scripts/build-android-apk.ps1` PowerShell AST 구문 검증 통과.
+  - **추가된 테스트 의존성 (`gradle/libs.versions.toml`, 사용자 사전 승인)**:
+    - `androidx.room:room-testing`, `org.robolectric:robolectric:4.15.1`, `androidx.test:core:1.7.0`, `io.github.takahirom.roborazzi:1.50.0` (`roborazzi`, `roborazzi-compose`, `roborazzi-junit-rule`), Compose BOM `ui-test-junit4`·`ui-test-manifest`.
+    - 로컬과 GitHub Actions(`.github/workflows/verify.yml`) 모두 JDK 17을 쓰므로 Robolectric `4.15.1` + `@Config(sdk = [35])` 조합을 유지할 것(Robolectric `4.16+`는 SDK 36과 JDK 21 필요).
+  - **완료한 잔여 항목 및 유지보수 주의사항**:
+    - **점검 46번 (LOK 외부 참조 경로 축소)**: `LokExternalPathPolicy`를 추가해 `LOK_ALLOWED_EXTREF_PATHS`를 앱 데이터 루트가 아닌 필수 하위 경로(`working_sessions`, `no_backup/lok_tmp`, `cache/fontconfig`, `program`/`share`/`etc`/`user`, `userProfileDir`)로만 제한(`NativeLokBridge`, `lok_bridge_jni.cpp`). `databases/`, `shared_prefs/`, `datastore/`, `local_documents/`, `templates_vault/` 제외. Windows JVM 테스트에서 드라이브 문자 콜론(`C:/...`)이 분리되지 않도록 `splitAllowedPaths`로 처리함. 엔진 내부의 실제 외부 참조 차단 동작은 추정.
+    - **점검 61번 (16KB 정렬 검증 단일화)**: `scripts/Verify16KbElfAlignment.java`(JDK 11+ 무의존 단일 파일)를 단일 진실 공급원으로 두고 `build.gradle.kts` (`verify16KbPageAlignment`), `scripts/verify_16kb_elf_alignment.sh`, `scripts/build-android-apk.sh`, `scripts/build-android-apk.ps1`의 중복 검증 로직을 모두 위임 호출로 통합. 전체 엔진 APK 검사는 `--expect-full-lok` 옵션 지원.
+    - **G2 (저장 공간 부족 방어·회귀 테스트)**: `DocumentOriginConnector.availableStorageBytes()`를 추가하고 `WorkingCopyCoordinator.checkpointWorkingCopy` 및 `WorkingCopyOriginSync.writeOrigin`에서 쓰기 전 공간 부족 시 `InsufficientStorageException`을 반환하도록 보강. 자동 저장·원본 쓰기·편집 화면(`EditorViewModel`) 공간 부족 회귀 테스트 추가(`DataLossRegressionTest`, `DataLossEditorRegressionTest`).
+    - **G8 (Room 스키마·마이그레이션 검증 하네스)**: `LibreDatabase.CURRENT_VERSION`과 `LibreDatabaseMigrations.ALL`을 명시 등록(`DataModule`)하고 `LibreDatabaseMigrationTest`에서 내보낸 `1.json` 스키마·실제 SQLite DAO·`1..CURRENT_VERSION` 이전 체인을 검증. 향후 DB 스키마 버전을 올릴 때 `LibreDatabaseMigrations.ALL`에 `Migration(n, n+1)`을 추가하면 테스트가 자동 검증함. `SessionJournalDao.updateOrigin`은 쿼리 추가라 스키마 버전 1을 유지함.
+    - **G10 (편집 화면 및 외부 문서 이름 바꾸기)**: `DocumentOriginConnector.renameOrigin`(`file://` 및 SAF `FLAG_SUPPORTS_RENAME` 기반 `DocumentsContract.renameDocument`), `RecentDocumentsStore.renameDocument`(내부·외부 공용, 고정 상태·`DocumentVersionFiles`·`WebDavLinkFiles` 일괄 이전), `WorkingCopyCoordinator.renameOpenSessionOrigin`(세션 락 하에 열려 있는 문서 원본 변경 + `SessionJournalDao.updateOrigin` 및 관련 메타데이터 이전), 편집 화면 파일/더보기 메뉴·`RenameOpenDocumentDialog` 추가. SAF 제공자별 실제 `renameDocument` 지원 여부는 추정.
+    - **G12 (WebDAV 진행률 및 전송 중 취소)**: `WebDavTransferProgress`·청크 복사 루프(`ensureActive` + `onProgress`) 및 코루틴 취소 시 `conn.disconnect()` 즉시 중단 구현(`WebDavSyncEngine`, `WebDavDocuments`에서 HTTP PUT 구간 `NonCancellable` 제거), `WebDavSyncWorker` `setProgress`·`WebDavUploadStatus.Running` 상태 반영 및 홈 계정 시트 `LinearProgressIndicator`·진행 중 취소 버튼 추가(`HomeVaultSheets`). 로컬 루프백 소켓 진행률·중단 테스트 추가(`WebDavDocumentsTest`). WorkManager 진행률 전달과 UI 표시는 추정.
+    - **G20 (스크린샷 회귀 및 Compose 터치 재생 테스트)**: `DesignSystemScreenshotTest`, `SuiteEditorsScreenshotAndRecompositionTest`(폰/태블릿 폭, 라이트/다크, 글자 200%, 리컴포지션 스킵 횟수), `CanvasGestureReplayTest`(Compose `performTouchInput` 단일 탭·두 손가락 핀치줌+길게 누르기 취소·한 손가락 패닝 재생 + 선택 오버레이 스냅샷) 추가 및 기준 PNG 10장(`src/test/snapshots/`) 기록. UI 변경 시 `recordRoborazziDebug`로 갱신 후 `verifyRoborazziDebug`로 검증할 것. Windows 기준 스냅샷의 Linux CI 픽셀 일치 여부는 추정(`verify.yml`의 `testDebugUnitTest`는 테스트 실행·어설션 검증만 수행).
+  - **전체 현황 및 남은 작업**:
+    - 점검 1~61번 중 59건 수정 완료(52·53번은 의도된 동작 유지로 추가 작업 없음).
+    - 고도화 G1~G25 중 24건 완료(G21은 사용자 결정으로 하지 않음).
+    - **점검·고도화 로드맵의 잔여 항목은 모두 종료됨.**
+  - **보류 중 / 알아 둘 것**:
+    - `LibreFormDialog`는 `DialogProperties(usePlatformDefaultWidth = false)`와 `widthIn(min = 280.dp, max = 560.dp)`를 사용해 글자 200% 폭 확보 및 Robolectric 측정 루프를 방지함.
+    - 보류 중: TalkBack 문단 탐색(N 항목 표 참고), Baseline Profile 파일(생성 코드만 있음, E5 참고), 타일 묶음 렌더(G19 측정 후 결정), 영어 번역(배포 지역 결정 후 결정).
+    - 서명 키: 현재 PC에 서명 키가 없으며 `dist-apk`의 APK는 미서명본임(이전 키로 서명된 설치본과 업데이트 호환 주의).
+
+- **2026-12-29 — 점검 1~61번과 고도화 G1~G25 구현 (Windows PC)**
   - **시작 지점**: 앱 코드의 최신 커밋은 `980fd5f`이고, 점검과 고도화 작업 전체가 이 커밋 하나에 있음. 작업 전 상태는 `11d7391`. 미완성 코드와 보류한 패치 없음.
     - 기준 명령: `.\gradlew.bat verifyModuleDependencies :core:model:test testDebugUnitTest :app:hiltJavaCompileDebug :core:lok-engine:externalNativeBuildDebug :benchmark:compileBenchmarkKotlin`. **105개 스위트 · 816건 / 실패 0**이면 정상. `:app:lintDebug :app:minifyReleaseWithR8 -PskipExternalNativeBuild=true`도 통과함.
     - 서명한 배포본은 만들지 않음. `scripts/build-android-apk.sh`는 문법과 빌드 폴더 확인 부분만 시험함.
@@ -1072,7 +1100,7 @@
 |---|---|---|---|---|
 | 44 | 보안 | **서명 확인이 느슨함.** 본문 해시가 오래된 SHA-1이거나(`OdfSignatureVerifier.kt:525`) 웹사이트용 인증서로 서명해도(`OdfSignatureVerifier.kt:302`) '유효함'으로 나옴. 일부만 서명된 파일도 '내용은 그대로'라고 나옴(`OdfSignatureVerifier.kt:139`). 서명이 여러 개면 어느 서명이 문제인지 보이지 않음(`EditorSecurityDialogs.kt:181`). 암호 문서에 섞인 암호 없는 항목을 경고하지 않음(`OdfArchiveSealer.kt:216`) | 서명 범위, 신뢰 여부, 유효 기간을 나누어 표시 | ✅ 수정 완료 (2026-12-29) |
 | 45 | 보안 | **암호 없는 파일이 남음.** 내보내는 중 앱이 종료되면 임시 파일이 복구 폴더에 남을 수 있음(`WorkingSandboxCleaner.kt:124`, `WorkingCopyAuxiliaryExporter.kt:68`). 암호를 걸기 전에 만든 충돌 사본과 이전 버전 사본도 남는데 알리지 않음(`WorkingCopyOriginSync.kt:55`) | 시작할 때 작업본만 남기고 정리하고, 암호를 걸 때 남은 사본을 알림 | ✅ 수정 완료 (2026-12-29) |
-| 46 | 보안 | **방어 보강.** 최근 앱 화면에 암호 문서 내용이 보임(`DocumentActivity.kt:33`). 문서가 앱 폴더의 다른 파일을 끌어오지 못하게 막는 엔진 설정이 없음, 영향은 추정(`lok_bridge_jni.cpp:404`). 빌드 도구를 해시로 고정하지 않음(`gradle-wrapper.properties:3`) | 암호 문서는 미리보기를 숨기고, 설정과 해시를 추가 | 🔶 일부 수정 (2026-12-29): 엔진이 읽을 수 있는 외부 파일 경로가 아직 앱 데이터 폴더 전체임 |
+| 46 | 보안 | **방어 보강.** 최근 앱 화면에 암호 문서 내용이 보임(`DocumentActivity.kt:33`). 문서가 앱 폴더의 다른 파일을 끌어오지 못하게 막는 엔진 설정이 없음, 영향은 추정(`lok_bridge_jni.cpp:404`). 빌드 도구를 해시로 고정하지 않음(`gradle-wrapper.properties:3`) | 암호 문서는 미리보기를 숨기고, 설정과 해시를 추가 | ✅ 수정 완료 (2026-12-29) |
 | 47 | 안정성 | **실패 이유를 알 수 없음.** 엔진이 알려 준 이유가 로그에만 남아(`lok_bridge_jni.cpp:1141`), 엔진이 공간 부족으로 저장에 실패해도 이유 없이 실패로만 나옴(`EditorFailureReason.kt:19`). 엔진 오류를 화면에 보여 주는 코드는 실행되지 않음(`EditorSessionController.kt:267`) | 실패 이유를 화면까지 전달 | ✅ 수정 완료 (2026-12-29) |
 | 48 | 안정성 | **엔진 파일 준비.** 압축을 다 풀지 못해도 그대로 시작함(`NativeLokBridge.kt:225`). 임시 폴더가 캐시에 있어 캐시를 지우면 저장이 실패할 수 있음, 추정(`NativeLokBridge.kt:216`). 업데이트 뒤 옛 글꼴과 엔진 파일이 남음(`LokRuntimeAssetUnpacker.kt:161`) | 압축 풀기에 실패하면 이유를 알리고, 임시 폴더를 앱 전용 폴더로 옮김 | ✅ 수정 완료 (2026-12-29) |
 | 49 | 안정성 | **서버 계정.** 비밀번호가 키 저장소의 일시 오류(`WebDavCredentialStore.kt:51`)나 빈 칸 저장(`HomeVaultSheets.kt:377`)으로 지워짐. 문서를 지워도 예약된 업로드가 남아 실패로 표시됨(`RecentDocumentsStore.kt:125`). 고장 난 서버가 응답 크기 제한을 넘길 수 있음(`WebDavPropfind.kt:147`) | 일시 오류는 재시도하고, 문서를 지울 때 업로드도 취소 | ✅ 수정 완료 (2026-12-29) |
@@ -1087,7 +1115,7 @@
 | 58 | 품질 | **쓰지 않는 코드.** 부르는 곳이 없는 함수(`LokEngineGateway.kt:195`), 실행되지 않는 분기나 조건(`LokNativeCallbackRouter.kt:85`, `SuiteContextualBottomBar.kt:67`), 테스트만 쓰는 함수(`SelectionHandleGeometry.kt:154`, `SessionSealingStore.kt:31`), 읽지 않는 필드(`OdbDatabaseRepository.kt:144`), app 모듈이 직접 쓰지 않는 의존성 4개(`build.gradle.kts:102`(app)) | 삭제하고, 자동 검사로 다시 쌓이는 것을 막음 | ✅ 수정 완료 (2026-12-29) |
 | 59 | 품질 | **큰 파일.** 500줄이 넘는 Kotlin 파일이 18개임. `DefaultLokEngineGateway.kt`는 파일을 유지하기로 한 2026-12-22(F7)에 883줄이었는데 지금 1,283줄이고, `EditorPersistence.kt`도 552줄에서 805줄로 늘어남 | 다음에 고칠 때 저장·내보내기 부분(`DefaultLokEngineGateway.kt:1101`, `EditorPersistence.kt:652`)부터 나눔 | ✅ 수정 완료 (2026-12-29) |
 | 60 | 품질 | **문서와 코드가 다름.** 코드에 없는 타일 구조(`AHardwareBuffer`)와 클래스 이름이 적혀 있음(`ARCHITECTURE.md:719`, `README.md:12`). 코드 주석의 엔진 프로필 위치가 실제와 다름(`LokUserProfile.kt:6`) | 현재 구조로 고쳐 씀 | ✅ 수정 완료 (2026-12-29) |
-| 61 | 품질 | **빌드 스크립트.** 배포본 오류를 해석할 `mapping.txt`가 지워짐(`build-android-apk.sh:681`, `build-android-apk.ps1:471`). 버전 번호가 항상 1(`build.gradle.kts:21`(app)). 서명 안 된 AAB가 정상 이름으로 나옴(`build-android-apk.ps1:454`). Windows에서는 서명 설정을 직접 복사해야 함(`build-android-apk.ps1:426`). 모듈 검사가 12개만 보고 13개라고 알림(`build.gradle.kts:62`(루트)). 16KB 정렬 검사가 여러 파일에 중복됨(`build.gradle.kts:90`(루트)). 받아 둔 엔진의 버전을 확인하지 않음(`fetch-lok-prebuilt.ps1:128`) | 버전 번호를 자동으로 올리고 `mapping.txt`를 보관하며, 검사는 한곳으로 모음(G3) | 🔶 일부 수정 (2026-12-29): 16KB 정렬 검사가 여러 스크립트에 중복됨 |
+| 61 | 품질 | **빌드 스크립트.** 배포본 오류를 해석할 `mapping.txt`가 지워짐(`build-android-apk.sh:681`, `build-android-apk.ps1:471`). 버전 번호가 항상 1(`build.gradle.kts:21`(app)). 서명 안 된 AAB가 정상 이름으로 나옴(`build-android-apk.ps1:454`). Windows에서는 서명 설정을 직접 복사해야 함(`build-android-apk.ps1:426`). 모듈 검사가 12개만 보고 13개라고 알림(`build.gradle.kts:62`(루트)). 16KB 정렬 검사가 여러 파일에 중복됨(`build.gradle.kts:90`(루트)). 받아 둔 엔진의 버전을 확인하지 않음(`fetch-lok-prebuilt.ps1:128`) | 버전 번호를 자동으로 올리고 `mapping.txt`를 보관하며, 검사는 한곳으로 모음(G3) | ✅ 수정 완료 (2026-12-29) |
 
 ### 수정 메모 (점검 번호 순)
 
@@ -1195,22 +1223,22 @@
 | # | 관점 | 제안 | 기대 효과 | 난이도 | 기존 코드 수정 범위 | 상태 |
 |---|---|---|---|---|---|---|
 | G1 | 운영 | **앱 안 오류 기록.** 주요 실패와 지난 종료 이유를 기기 안에 남기고, 설정에서 직접 내보냄. 문서 이름과 내용은 기록하지 않음 | 지금은 Kotlin 로그가 3곳뿐임. 재현되지 않는 종료와 저장 실패의 원인을 좁힘(종료 이유는 Android 11 이상) | 중 | core/common에 새 파일, LibreApplication, 저장·동기화·엔진의 실패 지점, 홈 설정 | ✅ 완료 (2026-12-29) |
-| G2 | 운영 | **유실 경로 자동 테스트.** 권한 상실, 공간 부족, 저장 중 종료, 암호와 서명이 겹친 경우, 확정하지 않은 입력을 자동으로 검사 | 점검에서 찾은 유실이 다시 생기면 CI에서 드러남 | 중 | core/data와 editor-shell의 테스트, 공용 가짜 엔진. 운영 코드는 거의 그대로 | 🔶 일부 완료 (2026-12-29): 저장 공간 부족 테스트가 자동 저장과 원본 쓰기에는 없음 |
+| G2 | 운영 | **유실 경로 자동 테스트.** 권한 상실, 공간 부족, 저장 중 종료, 암호와 서명이 겹친 경우, 확정하지 않은 입력을 자동으로 검사 | 점검에서 찾은 유실이 다시 생기면 CI에서 드러남 | 중 | core/data와 editor-shell의 테스트, 공용 가짜 엔진. 운영 코드는 거의 그대로 | ✅ 완료 (2026-12-29) |
 | G3 | 운영 | **배포본 식별과 CI 보강.** 버전 번호 자동 증가, mapping.txt 보관, 앱 정보 화면(버전, 커밋, 라이선스), CI에 lint와 코드 축소(R8) 단계 추가. APK는 지금처럼 CI에서 만들지 않음 | 어느 빌드에서 난 오류인지 바로 알고, 축소 빌드가 깨지는 변경을 push 때 찾음 | 중 | 빌드 스크립트 2개, app/build.gradle.kts, verify.yml, 홈 설정 | ✅ 완료 (2026-12-29) |
 | G4 | UX | **진행 표시 통일.** 열기, 저장, 내보내기, 공유, 인쇄, 가져오기에 같은 진행 막대를 씀. 취소는 앱이 파일을 복사하는 동안만 가능함(엔진 작업은 중간에 멈출 수 없음) | 멈춘 것인지 진행 중인지 알 수 있고, 두 번 누르는 일이 줄어듦(점검 30번 해결) | 중 | lok_bridge_jni.cpp, LokNativeCallbackRouter, EditorPersistence, EditorScreen, HomeViewModel | ✅ 완료 (2026-12-29) |
 | G5 | UX | **복구함.** 홈의 '보관된 사본'에서 저장하지 못한 편집을 열기, 다른 이름으로 저장, 버리기 | 원본이 지워지거나 권한이 없어져도 편집을 되찾음(점검 9번 해결) | 중 | LibreDatabase(복구 기록), KeptDocumentsStore, RecentDocumentsStore, WorkingCopyCoordinator, 홈 화면 | ✅ 완료 (2026-12-29) |
 | G6 | UX | **CSV·TXT 저장 창.** 인코딩과 구분자를 고르고, 담기지 않는 내용(다른 시트, 서식, 그림)을 저장 전에 안내 | 한글 깨짐(점검 15번)을 막고 무엇이 빠지는지 미리 앎. 점검 2, 3번을 먼저 고쳐야 함 | 중 | LibreMenuChrome, EditorPersistence, DelimitedTextFormat, DefaultLokEngineGateway | ✅ 완료 (2026-12-29) |
 | G7 | UX | **앱 안 문서 모두 내보내기.** 앱 안에만 있는 문서를 고른 폴더로 한꺼번에 저장. 앱을 지울 때 데이터를 남길지 묻는 설정(Android 10 이상)도 추가 | 앱 백업이 꺼져 있어, 지금은 앱을 지우거나 폰을 바꾸면 서버에 올리지 않은 문서가 모두 사라짐 | 중 | RecentDocumentsStore, DocumentOriginConnector, 홈 설정, 매니페스트 | ✅ 완료 (2026-12-29) |
-| G8 | 성능 | **DB 구조 변경 준비.** Room 1번 구조를 파일로 남기고 구조 이전 테스트를 추가. 최근 문서 수에 상한을 두되 고정, 복구 대기, 앱 안 문서는 제외 | 지금 느린 쿼리는 없고, 행이 적어 색인도 필요 없음. 나중에 구조를 바꿀 때 앱이 시작하지 못하거나 복구 기록이 사라지는 사고를 막음 | 하 | LibreDatabase, core/data 빌드 설정, RecentDocumentsStore | 🔶 일부 완료 (2026-12-29): 구조 버전이 아직 1뿐이라 이전 테스트는 없음 |
+| G8 | 성능 | **DB 구조 변경 준비.** Room 1번 구조를 파일로 남기고 구조 이전 테스트를 추가. 최근 문서 수에 상한을 두되 고정, 복구 대기, 앱 안 문서는 제외 | 지금 느린 쿼리는 없고, 행이 적어 색인도 필요 없음. 나중에 구조를 바꿀 때 앱이 시작하지 못하거나 복구 기록이 사라지는 사고를 막음 | 하 | LibreDatabase, core/data 빌드 설정, RecentDocumentsStore | ✅ 완료 (2026-12-29) |
 
 ### 2단계: 자주 쓰는 기능의 완성도를 높일 것
 
 | # | 관점 | 제안 | 기대 효과 | 난이도 | 기존 코드 수정 범위 | 상태 |
 |---|---|---|---|---|---|---|
 | G9 | UX | **보기 모드로 열기.** 문서를 보기 전용으로 열고, '편집'을 눌러야 고칠 수 있게 함(설정에서 끌 수 있음) | 폰에서 읽다가 잘못 눌러 고친 내용이 자동 저장되는 일을 막음 | 중 | lok_bridge_jni.cpp, NativeLokBridge, DefaultLokEngineGateway, EditorSessionController, 편집 화면 | ✅ 완료 (2026-12-29) |
-| G10 | UX | **문서 이름 바꾸기.** 홈과 편집 화면에서 이름을 바꿈 | 지금은 다른 이름으로 저장한 뒤 옛 문서를 지워야 함. 점검 36번처럼 잘린 이름도 바로 고침 | 중 | RecentDocumentsStore, DocumentVersionFiles, WebDavLinkFiles, HomeScreen | 🔶 일부 완료 (2026-12-29): 홈에서 앱 안 문서만 됨. 편집 화면과 외부 문서는 안 됨 |
+| G10 | UX | **문서 이름 바꾸기.** 홈과 편집 화면에서 이름을 바꿈 | 지금은 다른 이름으로 저장한 뒤 옛 문서를 지워야 함. 점검 36번처럼 잘린 이름도 바로 고침 | 중 | RecentDocumentsStore, DocumentVersionFiles, WebDavLinkFiles, HomeScreen | ✅ 완료 (2026-12-29) |
 | G11 | UX | **삭제 실행 취소.** 템플릿, 글꼴, 목록 제거를 되돌릴 수 있게 함. 서버 계정 삭제는 확인 창을 씀 | 잘못 눌러 잃는 일이 없어짐(점검 35번) | 중 | HomeScreen, HomeVaultSheets, HomeViewModel, TemplateAndFontVault, RecentDocumentsStore | ✅ 완료 (2026-12-29) |
-| G12 | UX | **서버 동기화 상태와 알림.** 문서별 상태, 진행률, 취소를 더하고, 끝내 실패했거나 충돌했을 때만 알림 | 지금은 계정마다 마지막 결과 하나만 나옴. 서버에 올라간 줄 알았던 문서가 빠진 것을 바로 앎 | 중 | WebDavSyncWorker, 홈의 계정 화면, 매니페스트(알림 권한) | 🔶 일부 완료 (2026-12-29): 진행률 표시가 없고, 이미 보내는 중인 파일은 취소되지 않음 |
+| G12 | UX | **서버 동기화 상태와 알림.** 문서별 상태, 진행률, 취소를 더하고, 끝내 실패했거나 충돌했을 때만 알림 | 지금은 계정마다 마지막 결과 하나만 나옴. 서버에 올라간 줄 알았던 문서가 빠진 것을 바로 앎 | 중 | WebDavSyncWorker, 홈의 계정 화면, 매니페스트(알림 권한) | ✅ 완료 (2026-12-29) |
 | G13 | UX | **수식 입력 중 셀을 눌러 주소 넣기**와 폰에서 입력줄 펼치기 | 수식을 손가락으로 빠르게 만들고, 폰에서도 긴 셀 내용을 모두 봄 | 상 (입력줄 펼치기만 하면 하) | EditorCanvasInputHandler, EditorCalcHandler, CalcFormulaBar | ✅ 완료 (2026-12-29) |
 | G14 | UX | **긴 문서 이동.** 끌 수 있는 이동 막대, 손가락으로 선택할 때 가장자리 자동 스크롤(마우스에는 이미 있음) | 원하는 곳으로 빨리 가고, 한 화면보다 긴 글을 한 번에 선택함 | 중 | core/document-canvas의 4~5개 파일. 쪽 번호까지 보이려면 엔진 연결 파일 3개 추가 | ✅ 완료 (2026-12-29) |
 | G15 | UX | **글꼴 안내와 크기 직접 입력.** 없는 글꼴이 바뀌어 표시됐음을 알리고, 10.5pt처럼 목록에 없는 크기를 입력. 엔진이 없는 글꼴 신호를 보내는지는 추정 | 원본과 줄이나 쪽이 다르게 보이는 이유를 알고, 한국 문서 서식을 맞출 수 있음 | 하 | LokCallbackType, LokNativeCallbackRouter, EditorLokEventReducer, WriterFormattingBar | ✅ 완료 (2026-12-29) |
@@ -1218,7 +1246,7 @@
 | G17 | UX | **발표 화면 개선.** 슬라이드만 꽉 채워 보기, 이전 장 그림도 보관(다음 장은 이미 준비함) | 폰을 보여 줄 때 노트가 보이지 않고, 뒤로 가기가 바로 됨(점검 33번의 앞부분 해결) | 중 | ImpressSlideshowOverlay, SlideshowControls, SlideImages | ✅ 완료 (2026-12-29) |
 | G18 | 성능 | **저장 공간 확인과 사용량 화면.** 저장 전에 앱 저장 공간을 확인하고, 버전 기록·보관 사본·글꼴이 쓰는 크기를 보고 비움 | 공간 부족을 저장하기 전에 알림(클라우드 쪽 공간은 확인할 수 없음) | 중 | core/data에 용량 계산 추가, WorkingCopyCoordinator, 홈 설정 | ✅ 완료 (2026-12-29) |
 | G19 | 성능 | **입력 지연 측정과 단축.** 키를 누른 뒤 반영까지의 시간을 기록하고, 누름과 뗌을 한 작업으로 묶음 | 느린 원인이 엔진인지 화면인지 구분하고, 보류한 '타일 묶음 렌더'를 수치로 결정함 | 하 | LibreTrace, LokCommandDispatcher, LokInputController | ✅ 완료 (2026-12-29) |
-| G20 | 운영 | **화면과 제스처 자동 테스트.** 폰·태블릿 폭, 글자 200%, 어두운 화면을 PC에서 그려 비교하고, 두 손가락 같은 터치 순서를 재생 | 지금은 화면 테스트가 0개임. 한 화면을 고치다 다른 화면이 깨지는 것을 CI에서 찾음 | 중 | 테스트 라이브러리 추가, designsystem·suite-editors·document-canvas의 테스트 | 🔶 일부 완료 (2026-12-29): 제스처 규칙 테스트만 있음. 화면 그림 비교와 터치 재생은 새 라이브러리 승인이 필요함 |
+| G20 | 운영 | **화면과 제스처 자동 테스트.** 폰·태블릿 폭, 글자 200%, 어두운 화면을 PC에서 그려 비교하고, 두 손가락 같은 터치 순서를 재생 | 지금은 화면 테스트가 0개임. 한 화면을 고치다 다른 화면이 깨지는 것을 CI에서 찾음 | 중 | 테스트 라이브러리 추가, designsystem·suite-editors·document-canvas의 테스트 | ✅ 완료 (2026-12-29) |
 
 ### 3단계: 구조를 바꾸는 큰 작업
 

@@ -616,26 +616,12 @@ if (( BUILD_AAB == 1 )); then
     VERIFY_TARGETS+=("$BUILT_AAB")
 fi
 
-LIBRE_ALLOWED_ABIS="$ABI_LIST" bash "$WORK_DIR/scripts/verify_16kb_elf_alignment.sh" "${VERIFY_TARGETS[@]}" | grep -E '^(PASS:|FAIL:)'
-
+declare -a VERIFY_FLAGS=()
 if (( USE_FULL_LOK == 1 )); then
-    for vt in "${VERIFY_TARGETS[@]}"; do
-        vt_entries="$(unzip -l "$vt")"
-        for raw_abi in "${TARGET_ABIS[@]}"; do
-            abi="${raw_abi//[[:space:]]/}"
-            [[ -n "$abi" ]] || continue
-            if ! grep -Fq "lib/$abi/liblo-native-code.so" <<< "$vt_entries"; then
-                echo "FAIL: Missing lib/$abi/liblo-native-code.so in $vt" >&2
-                exit 1
-            fi
-        done
-        if ! grep -Fq "assets/program/fundamentalrc" <<< "$vt_entries" || ! grep -Fq "assets/unpack/program/sofficerc" <<< "$vt_entries"; then
-            echo "FAIL: Missing LibreOffice runtime assets in $vt" >&2
-            exit 1
-        fi
-    done
-    echo "    PASS: Verified Full LibreOfficeKit $LOK_PINNED_VERSION engine + runtime assets packaged"
+    VERIFY_FLAGS+=("--expect-full-lok")
 fi
+
+LIBRE_ALLOWED_ABIS="$ABI_LIST" bash "$WORK_DIR/scripts/verify_16kb_elf_alignment.sh" "${VERIFY_FLAGS[@]}" "${VERIFY_TARGETS[@]}" | grep -E '^(PASS:|FAIL:)'
 
 if (( APK_UNSIGNED == 0 )); then
     APKSIGNER_JAR="$(find "$ANDROID_HOME/build-tools" -name 'apksigner.jar' -type f 2>/dev/null | sort -V | tail -n 1 || true)"

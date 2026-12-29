@@ -138,6 +138,7 @@ fun EditorScreen(
             is LibreMenuAction.Uno -> onIntent(EditorIntent.ExecuteUno(action.command, action.args))
             LibreMenuAction.Save -> onIntent(EditorIntent.SaveToOrigin)
             LibreMenuAction.OpenSaveAsSheet -> dialogs.showSaveAsSheet = true
+            LibreMenuAction.OpenRenameDialog -> dialogs.showRenameDialog = true
             LibreMenuAction.OpenSaveAsTemplateDialog -> dialogs.showSaveAsTemplateDialog = true
             is LibreMenuAction.QuickExport -> requestExport(action.format)
             LibreMenuAction.ShareDocument -> onIntent(EditorIntent.ShareDocument)
@@ -264,6 +265,7 @@ fun EditorScreen(
                                 isPrinting = uiState.isPrinting,
                                 onAction = dispatchMenuAction,
                                 isPasswordEncrypted = uiState.securityState.isPasswordEncrypted,
+                                isOriginRenameable = uiState.isOriginRenameable,
                                 isRibbonVisible = showRibbon,
                                 onToggleRibbon = {
                                     if (condensed) {

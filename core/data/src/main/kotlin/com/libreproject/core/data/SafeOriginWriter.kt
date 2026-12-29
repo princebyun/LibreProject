@@ -32,6 +32,10 @@ class OriginNotWritableException(uriRaw: String) :
 class InsufficientStorageException(requiredBytes: Long, availableBytes: Long) :
     IOException("No space left on device (need ~$requiredBytes bytes, have $availableBytes bytes)")
 
+/** Thrown when the backing storage provider does not support renaming the document in place (G10). */
+class DocumentRenameUnsupportedException(uriRaw: String) :
+    IOException("The storage provider does not support renaming: $uriRaw")
+
 /**
  * Raw cursor values of a single SAF/ContentProvider row. Columns the provider does not
  * expose are `null`, so the resolution rules below can run as plain JVM code in unit tests.
@@ -53,6 +57,9 @@ internal object SafMetadataRules {
     /** Mirrors `DocumentsContract.Document.FLAG_SUPPORTS_WRITE`. */
     const val FLAG_SUPPORTS_WRITE = 0x00000002
 
+    /** Mirrors `DocumentsContract.Document.FLAG_SUPPORTS_RENAME`. */
+    const val FLAG_SUPPORTS_RENAME = 0x00000040
+
     /**
      * Real provider modification time. Returns `0L` when the provider exposes none, which
      * disables timestamp conflict detection instead of reporting a false conflict on every save.
@@ -72,6 +79,10 @@ internal object SafMetadataRules {
         if (flags != null) return flags and FLAG_SUPPORTS_WRITE != 0
         return row.hasWriteGrant ?: true
     }
+
+    /** Only DocumentsProvider URIs that explicitly advertise `FLAG_SUPPORTS_RENAME` support in-place rename (G10). */
+    fun canRename(row: SafDocumentRow): Boolean =
+        row.documentFlags != null && (row.documentFlags and FLAG_SUPPORTS_RENAME) != 0
 }
 
 /** Destination bytes of an origin document (a SAF `content://` URI in production). */

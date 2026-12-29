@@ -1,5 +1,7 @@
 package com.libreproject.feature.editorshell
 
+import com.libreproject.core.data.DocumentNameTakenException
+import com.libreproject.core.data.DocumentRenameUnsupportedException
 import com.libreproject.core.data.InsufficientStorageException
 import com.libreproject.core.lok.LokEngineOperationException
 import com.libreproject.core.data.OriginNotWritableException
@@ -18,6 +20,8 @@ class EditorFailureReasonTest {
     fun knownReasons_areGivenInTheUsersWordsWithoutPathsOrAddresses() {
         val diskFull = IOException("write failed", IOException("ENOSPC (No space left on device)"))
         for ((failure, reason) in listOf(
+            DocumentNameTakenException("a.odt") to R.string.editor_error_reason_name_taken,
+            DocumentRenameUnsupportedException("content://provider/1") to R.string.editor_error_reason_rename_unsupported,
             OriginRestoreFailedException(diskFull, "/data/kept/a.odt") to R.string.editor_error_reason_restore_failed,
             OriginNotWritableException("content://provider/1") to R.string.editor_error_reason_read_only,
             diskFull to R.string.editor_error_reason_no_space,

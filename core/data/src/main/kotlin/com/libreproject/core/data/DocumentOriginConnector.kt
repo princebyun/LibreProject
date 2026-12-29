@@ -34,6 +34,8 @@ data class OriginFileMetadata(
     val lastModifiedMillis: Long,
     /** `false` when the origin is known to reject writes (e.g. SAF document without `FLAG_SUPPORTS_WRITE`). */
     val isWritable: Boolean = true,
+    /** `true` when the backing storage supports renaming this document in place (G10). */
+    val isRenameable: Boolean = isWritable,
 )
 
 /**
@@ -52,6 +54,16 @@ interface DocumentOriginConnector {
     fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long>
     fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit>
     fun workingSessionsRootDir(): File
+
+    /** Available internal storage bytes for pre-save headroom checks (G18, G2). */
+    fun availableStorageBytes(): Long = workingSessionsRootDir().usableSpace
+
+    /**
+     * Renames the origin document to [newDisplayName] (preserving extension) and returns the
+     * resulting URI, which may differ from [uri] on SAF providers that encode names in document IDs (G10).
+     */
+    fun renameOrigin(uri: DocumentUri, newDisplayName: String): Result<DocumentUri> =
+        Result.failure(DocumentRenameUnsupportedException(uri.raw))
 
     /**
      * Whether this app currently holds readable access to [uri]. Used before launching an external
@@ -180,6 +192,7 @@ class AndroidDocumentOriginConnector @Inject constructor(
                 sizeBytes = file.length(),
                 lastModifiedMillis = file.lastModified(),
                 isWritable = file.canWrite(),
+                isRenameable = file.canWrite() && (file.parentFile?.canWrite() == true),
             )
         }
 
@@ -241,7 +254,36 @@ class AndroidDocumentOriginConnector @Inject constructor(
             sizeBytes = row.sizeBytes?.takeIf { it > 0L } ?: 0L,
             lastModifiedMillis = SafMetadataRules.lastModifiedMillis(row),
             isWritable = SafMetadataRules.isWritable(row),
+            isRenameable = SafMetadataRules.canRename(row),
         )
+    }
+
+    override fun renameOrigin(uri: DocumentUri, newDisplayName: String): Result<DocumentUri> = runCatching {
+        val safeName = OfficeFormats.safeLeafName(newDisplayName)
+            ?: throw IllegalArgumentException("Invalid document name: $newDisplayName")
+        val parsed = Uri.parse(uri.raw)
+        if (parsed.isLocalFile()) {
+            val oldFile = File(parsed.path ?: uri.raw)
+            if (!oldFile.isFile) throw FileNotFoundException("Local file not found: ${oldFile.absolutePath}")
+            val newFile = File(oldFile.parentFile, safeName)
+            if (newFile.canonicalFile != oldFile.canonicalFile) {
+                if (newFile.exists()) throw DocumentNameTakenException(safeName)
+                if (!oldFile.renameTo(newFile)) {
+                    throw java.io.IOException("Could not rename ${oldFile.name} to $safeName")
+                }
+            }
+            return@runCatching DocumentUri(newFile.toURI().toString())
+        }
+        if (!DocumentsContract.isDocumentUri(context, parsed)) {
+            throw DocumentRenameUnsupportedException(uri.raw)
+        }
+        val meta = resolveMetadata(uri).getOrNull()
+        if (meta != null && !meta.isRenameable) {
+            throw DocumentRenameUnsupportedException(uri.raw)
+        }
+        val renamedUri = DocumentsContract.renameDocument(context.contentResolver, parsed, safeName)
+            ?: throw java.io.IOException("Storage provider failed to rename document to $safeName")
+        DocumentUri(renamedUri.toString())
     }
 
     override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {

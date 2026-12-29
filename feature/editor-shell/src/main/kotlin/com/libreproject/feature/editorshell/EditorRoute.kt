@@ -138,6 +138,9 @@ fun EditorRoute(
             EditorSideEffect.ShowSavedToast -> {
                 show(context.getString(R.string.editor_saved_notice))
             }
+            is EditorSideEffect.ShowRenamedToast -> {
+                show(context.getString(R.string.editor_renamed_notice, effect.displayName))
+            }
             EditorSideEffect.ShowEncryptedToast -> {
                 show(context.getString(R.string.editor_encrypted_notice))
             }

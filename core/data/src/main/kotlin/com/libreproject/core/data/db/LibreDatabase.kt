@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "recent_documents")
@@ -91,6 +92,10 @@ interface SessionJournalDao {
     @Query("UPDATE session_journals SET originLastModifiedMillis = :originModifiedMillis WHERE sessionId = :sessionId")
     suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long)
 
+    /** Updates the origin URI and display name when an open session is renamed in place (G10). */
+    @Query("UPDATE session_journals SET originUriRaw = :originUriRaw, displayName = :displayName WHERE sessionId = :sessionId")
+    suspend fun updateOrigin(sessionId: String, originUriRaw: String, displayName: String)
+
     @Query("DELETE FROM session_journals WHERE sessionId = :sessionId")
     suspend fun delete(sessionId: String)
 
@@ -107,10 +112,23 @@ interface SessionJournalDao {
 
 @Database(
     entities = [RecentDocumentEntity::class, SessionJournalEntity::class],
-    version = 1,
+    version = LibreDatabase.CURRENT_VERSION,
     exportSchema = true,
 )
 abstract class LibreDatabase : RoomDatabase() {
     abstract fun recentDocumentDao(): RecentDocumentDao
     abstract fun sessionJournalDao(): SessionJournalDao
+
+    companion object {
+        const val CURRENT_VERSION = 1
+    }
+}
+
+/**
+ * Registered Room migrations for [LibreDatabase] (G8).
+ * Every future version bump must append its `Migration(n, n + 1)` here and add a matching
+ * migration verification case in `LibreDatabaseMigrationTest`.
+ */
+object LibreDatabaseMigrations {
+    val ALL: Array<Migration> = emptyArray()
 }

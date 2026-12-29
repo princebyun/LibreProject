@@ -2,8 +2,10 @@ package com.libreproject.feature.editorshell
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -11,9 +13,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.libreproject.core.common.OdfFormats
+import com.libreproject.core.common.OfficeFormats
+import com.libreproject.core.designsystem.LibreFormDialog
 import com.libreproject.core.designsystem.LibrePasswordField
 import com.libreproject.core.designsystem.LibreSpacing
 import com.libreproject.core.jsdialog.JsDialogModalHost
@@ -47,6 +53,7 @@ internal class EditorDialogState {
     var pendingPkcs12Uri by mutableStateOf<DocumentUri?>(null)
     var pendingUnencryptedExport by mutableStateOf<Pair<ExportFormat, Boolean>?>(null)
     var showSaveAsSheet by mutableStateOf(false)
+    var showRenameDialog by mutableStateOf(false)
     var showSaveAsTemplateDialog by mutableStateOf(false)
 
     /** What the PDF is for whose options are being chosen; `null` = the dialog is closed. */
@@ -345,6 +352,17 @@ internal fun EditorSheetsAndDialogs(
         )
     }
 
+    if (dialogs.showRenameDialog && activeSession != null) {
+        RenameOpenDocumentDialog(
+            displayName = activeSession.displayName,
+            onRename = { newBaseName ->
+                dialogs.showRenameDialog = false
+                onIntent(EditorIntent.RenameDocument(newBaseName))
+            },
+            onDismiss = { dialogs.showRenameDialog = false },
+        )
+    }
+
     if (dialogs.showSaveAsTemplateDialog && activeSession != null) {
         SaveAsTemplateDialog(
             documentName = activeSession.displayName,
@@ -382,6 +400,33 @@ internal fun EditorSheetsAndDialogs(
             onAction = onMenuAction,
             onDismiss = { dialogs.showLibreMenuSheet = false },
             isPasswordEncrypted = uiState.securityState.isPasswordEncrypted,
+            isOriginRenameable = uiState.isOriginRenameable,
+        )
+    }
+}
+
+@Composable
+private fun RenameOpenDocumentDialog(
+    displayName: String,
+    onRename: (newBaseName: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val currentBaseName = OfficeFormats.stripKnownOfficeExtension(displayName)
+        .ifBlank { displayName.substringBeforeLast('.', displayName) }
+    var baseName by rememberSaveable(displayName) { mutableStateOf(currentBaseName) }
+    LibreFormDialog(
+        title = stringResource(R.string.editor_rename_title),
+        confirmLabel = stringResource(R.string.editor_rename_confirm),
+        dismissLabel = stringResource(R.string.editor_dialog_cancel),
+        confirmEnabled = baseName.isNotBlank() && baseName.trim() != currentBaseName,
+        onConfirm = { onRename(baseName.trim()) },
+        onDismiss = onDismiss,
+    ) {
+        OutlinedTextField(
+            value = baseName,
+            onValueChange = { baseName = it },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

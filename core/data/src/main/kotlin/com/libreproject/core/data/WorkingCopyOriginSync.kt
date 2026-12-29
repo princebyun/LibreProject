@@ -32,8 +32,7 @@ internal class WorkingCopyOriginSync(
     fun writeOrigin(session: DocumentSession) {
         val workingFile = File(session.workingFilePath)
         // Check available internal storage before writing backup + version + atomic copy (G18, #47).
-        val sessionsDir = originConnector.workingSessionsRootDir()
-        val usable = sessionsDir.usableSpace
+        val usable = originConnector.availableStorageBytes()
         val required = workingFile.length() + MIN_SAVE_HEADROOM_BYTES
         if (usable in 1L until required) {
             throw InsufficientStorageException(required, usable)

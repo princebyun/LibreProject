@@ -28,6 +28,7 @@ internal sealed interface LibreMenuAction {
 
     data object Save : LibreMenuAction
     data object OpenSaveAsSheet : LibreMenuAction
+    data object OpenRenameDialog : LibreMenuAction
     data object OpenSaveAsTemplateDialog : LibreMenuAction
     data class QuickExport(val format: ExportFormat) : LibreMenuAction
     data object ShareDocument : LibreMenuAction
@@ -111,6 +112,7 @@ internal object LibreMenuCatalog {
         items = listOfNotNull(
             LibreMenuItem(R.string.editor_menu_item_save, LibreMenuAction.Save, requiresWritable = true),
             LibreMenuItem(R.string.editor_menu_item_save_as, LibreMenuAction.OpenSaveAsSheet),
+            LibreMenuItem(R.string.editor_menu_item_rename, LibreMenuAction.OpenRenameDialog),
             LibreMenuItem(R.string.editor_menu_item_save_as_template, LibreMenuAction.OpenSaveAsTemplateDialog)
                 .takeIf { family.templateExtension != null },
             LibreMenuItem(R.string.editor_menu_item_export_pdf, LibreMenuAction.QuickExport(ExportFormat.PDF)),

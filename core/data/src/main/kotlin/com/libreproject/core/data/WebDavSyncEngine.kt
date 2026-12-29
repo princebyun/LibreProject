@@ -3,7 +3,9 @@ package com.libreproject.core.data
 import com.libreproject.core.common.IoDispatcher
 import com.libreproject.core.common.suspendRunCatching
 import com.libreproject.core.model.KeptCopyKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.EOFException
@@ -17,6 +19,18 @@ import java.net.URLDecoder
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Direction of an active WebDAV file transfer (G12). */
+enum class WebDavTransferDirection {
+    UPLOAD,
+    DOWNLOAD,
+}
+
+/** Progress snapshot emitted during a WebDAV upload or download (`percent` is `null` when size is unknown, G12). */
+data class WebDavTransferProgress(
+    val direction: WebDavTransferDirection,
+    val percent: Int?,
+)
 
 /** HTTP status failure returned by a WebDAV endpoint so callers can distinguish permanent 4xx from transient 5xx. */
 class WebDavHttpException(
@@ -43,13 +57,20 @@ interface WebDavHttpClient {
         password: String,
         sourceFile: File,
         ifMatchEtag: String? = null,
+        onProgress: (suspend (transferredBytes: Long, totalBytes: Long) -> Unit)? = null,
     ): Result<String?>
 
     /** What is directly in the folder at [url]. */
     suspend fun listFolder(url: String, username: String, password: String): Result<List<WebDavFolderEntry>>
 
     /** Writes the file at [url] to [target], replacing it, and returns its ETag. */
-    suspend fun downloadFile(url: String, username: String, password: String, target: File): Result<String?>
+    suspend fun downloadFile(
+        url: String,
+        username: String,
+        password: String,
+        target: File,
+        onProgress: (suspend (transferredBytes: Long, totalBytes: Long) -> Unit)? = null,
+    ): Result<String?>
 }
 
 @Singleton
@@ -62,7 +83,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
         username: String,
         password: String,
     ): Result<RemoteWebDavMetadata> = withContext(ioDispatcher) {
-        runCatching {
+        suspendRunCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
                 instanceFollowRedirects = false
@@ -71,7 +92,11 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                 applyBasicAuth(username, password)
                 requestUncompressed()
             }
+            val cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) runCatching { conn.disconnect() }
+            }
             try {
+                ensureActive()
                 val code = conn.responseCode
                 when {
                     code == HttpURLConnection.HTTP_NOT_FOUND -> {
@@ -88,6 +113,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                     else -> throw WebDavHttpException(code, "WebDAV HEAD failed with HTTP $code")
                 }
             } finally {
+                cancelHook?.dispose()
                 conn.disconnect()
             }
         }
@@ -99,8 +125,9 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
         password: String,
         sourceFile: File,
         ifMatchEtag: String?,
+        onProgress: (suspend (transferredBytes: Long, totalBytes: Long) -> Unit)?,
     ): Result<String?> = withContext(ioDispatcher) {
-        runCatching {
+        suspendRunCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "PUT"
                 // Following one would repeat the request elsewhere, as a GET after a 301/302.
@@ -114,21 +141,48 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                     setRequestProperty("If-Match", ifMatchEtag)
                 }
             }
+            // Disconnect immediately on coroutine cancellation so an in-flight transfer stops promptly (G12).
+            val cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) runCatching { conn.disconnect() }
+            }
             try {
                 sourceFile.inputStream().use { input ->
+                    val totalBytes = input.channel.size()
                     // Sent as it is read; without a known length the whole document is buffered in memory.
-                    conn.setFixedLengthStreamingMode(input.channel.size())
-                    conn.outputStream.use { output -> input.copyTo(output, TRANSFER_BUFFER_BYTES) }
+                    conn.setFixedLengthStreamingMode(totalBytes)
+                    onProgress?.invoke(0L, totalBytes)
+                    var sent = 0L
+                    conn.outputStream.use { output ->
+                        val buffer = ByteArray(TRANSFER_BUFFER_BYTES)
+                        while (true) {
+                            ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            sent += read
+                            onProgress?.invoke(sent, totalBytes)
+                        }
+                        ensureActive()
+                        output.flush()
+                    }
                 }
+                ensureActive()
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     throw WebDavHttpException(code, "WebDAV PUT failed with HTTP $code")
                 }
                 conn.getHeaderField("ETag")?.trim()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (rejected: HttpRetryException) {
                 // A streamed body cannot be sent twice: how a 401 surfaces here.
                 throw WebDavHttpException(rejected.responseCode(), "WebDAV PUT failed with HTTP ${rejected.responseCode()}")
+            } catch (io: IOException) {
+                // Disconnecting the socket on cancel unblocks read/write with an IOException; rethrow as cancellation.
+                ensureActive()
+                throw io
             } finally {
+                cancelHook?.dispose()
                 conn.disconnect()
             }
         }
@@ -147,6 +201,7 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
         username: String,
         password: String,
         target: File,
+        onProgress: (suspend (transferredBytes: Long, totalBytes: Long) -> Unit)?,
     ): Result<String?> = withContext(ioDispatcher) {
         suspendRunCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -156,13 +211,18 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                 applyBasicAuth(username, password)
                 requestUncompressed()
             }
+            val cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) runCatching { conn.disconnect() }
+            }
             try {
+                ensureActive()
                 val code = conn.responseCode
                 if (code != HttpURLConnection.HTTP_OK) throw WebDavHttpException(code, "WebDAV GET failed with HTTP $code")
                 val expected = conn.contentLengthLong
                 if (expected > 0 && target.absoluteFile.parentFile?.let { it.usableSpace < expected * SPACE_FACTOR } == true) {
                     throw DeviceStorageFullException()
                 }
+                onProgress?.invoke(0L, expected)
                 var received = 0L
                 FileOutputStream(target).use { output ->
                     conn.inputStream.use { input ->
@@ -173,13 +233,22 @@ class HttpUrlConnectionWebDavClient @Inject constructor(
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             received += read
+                            onProgress?.invoke(received, expected)
                         }
                     }
+                    ensureActive()
                     output.fd.sync()
                 }
                 if (expected >= 0 && received != expected) throw EOFException("The connection closed early")
                 conn.getHeaderField("ETag")?.trim()
+            } catch (cancelled: CancellationException) {
+                target.delete()
+                throw cancelled
+            } catch (io: IOException) {
+                ensureActive()
+                throw io
             } finally {
+                cancelHook?.dispose()
                 conn.disconnect()
             }
         }

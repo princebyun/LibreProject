@@ -22,6 +22,7 @@ import com.libreproject.core.model.Twip
 import com.libreproject.core.model.UnoCommand
 import com.libreproject.core.model.ViewId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -196,5 +197,135 @@ class DataLossEditorRegressionTest {
 
         // Additional edits were preserved as another conflict snapshot before reloading.
         assertEquals(2, conflictsDir.listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun autosaveAndOriginSave_whenStorageFull_reportNoSpaceErrorAndKeepModifiedState() = runTest(testDispatcher) {
+        val sessionsDir = tempFolder.newFolder("sessions_editor_nospace")
+        val origin = tempFolder.newFile("draft.odt").apply { writeText("v1") }
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = sessionsDir
+            override fun availableStorageBytes(): Long = 2048L // Below 1 MiB save headroom
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.success(
+                OriginFileMetadata(origin.name, "application/vnd.oasis.opendocument.text", origin.length(), origin.lastModified()),
+            )
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                destinationFile.parentFile?.mkdirs()
+                origin.copyTo(destinationFile, overwrite = true)
+                destinationFile.length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+                sourceFile.copyTo(origin, overwrite = true)
+            }
+        }
+        val lok = FakeLokEngineGateway(family = DocumentFamily.WRITER)
+        val coordinator = WorkingCopyCoordinator(
+            connector,
+            InMemoryRecentDocumentDao(),
+            InMemorySessionJournalDao(),
+            lok,
+            testDispatcher,
+        )
+        val viewModel = EditorViewModel(coordinator, lok, DocumentSecurityInspector(testDispatcher))
+        val effects = mutableListOf<EditorSideEffect>()
+        val collectJob = launch { viewModel.sideEffects.collect { effects += it } }
+        try {
+            viewModel.onIntent(EditorIntent.OpenDocument(DocumentUri(origin.toURI().toString())))
+            runCurrent()
+
+            // Autosave hits storage-full guard -> emits autosave error with no-space detail and stays modified.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            advanceTimeBy(EditorViewModel.AUTO_CHECKPOINT_IDLE_DELAY_MS + 1)
+            runCurrent()
+            assertEquals(com.libreproject.core.model.SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+            assertTrue(
+                effects.any {
+                    it is EditorSideEffect.ShowError &&
+                        it.messageRes == R.string.editor_error_autosave &&
+                        it.detailRes == R.string.editor_error_reason_no_space
+                },
+            )
+
+            // Explicit SaveToOrigin hits storage-full guard -> emits save error with no-space detail, origin intact.
+            effects.clear()
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals("v1", origin.readText())
+            assertEquals(com.libreproject.core.model.SyncBadgeState.MODIFIED_LOCAL, viewModel.uiState.value.syncStatus)
+            assertTrue(
+                effects.any {
+                    it is EditorSideEffect.ShowError &&
+                        it.messageRes == R.string.editor_error_save &&
+                        it.detailRes == R.string.editor_error_reason_no_space
+                },
+            )
+        } finally {
+            collectJob.cancel()
+        }
+    }
+
+    @Test
+    fun editorRenameDocument_updatesSessionJournalRecentsAndSavesToNewOrigin() = runTest(testDispatcher) {
+        val sessionsDir = tempFolder.newFolder("sessions_editor_rename")
+        val docsDir = File(sessionsDir.parentFile, "local_documents").apply { mkdirs() }
+        val original = File(docsDir, "Meeting.odt").apply { writeText("v1") }
+        val originalUri = DocumentUri(original.toURI().toString())
+        val recentDao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
+        val connector = FileOriginConnector(sessionsDir)
+        val lok = FakeLokEngineGateway(family = DocumentFamily.WRITER).apply {
+            onWriteWorkingCopy = { it.writeText("v2 edited before rename") }
+        }
+        val coordinator = WorkingCopyCoordinator(connector, recentDao, journalDao, lok, testDispatcher)
+        val viewModel = EditorViewModel(coordinator, lok, DocumentSecurityInspector(testDispatcher))
+
+        val effects = mutableListOf<EditorSideEffect>()
+        val collectJob = launch { viewModel.sideEffects.collect { effects += it } }
+        try {
+            viewModel.onIntent(EditorIntent.OpenDocument(originalUri))
+            runCurrent()
+            recentDao.setPinned(originalUri.raw, true)
+            assertTrue(viewModel.uiState.value.isOriginRenameable)
+
+            // Type an edit, then rename while open without saving first.
+            viewModel.onIntent(EditorIntent.MarkDocumentModified)
+            viewModel.onIntent(EditorIntent.RenameDocument("Quarterly Review"))
+            runCurrent()
+
+            val expectedFile = File(docsDir, "Quarterly Review.odt")
+            val expectedUri = DocumentUri(expectedFile.toURI().toString())
+            assertFalse(original.exists())
+            assertTrue(expectedFile.exists())
+            assertEquals("Quarterly Review.odt", viewModel.uiState.value.session?.displayName)
+            assertEquals(expectedUri, viewModel.uiState.value.session?.originUri)
+            assertTrue(effects.any { it == EditorSideEffect.ShowRenamedToast("Quarterly Review.odt") })
+
+            // Active journal row and pinned recent entry migrated to the new URI.
+            val sid = viewModel.uiState.value.session!!.sessionId.value
+            assertEquals(expectedUri.raw, journalDao.findBySessionId(sid)?.originUriRaw)
+            assertEquals("Quarterly Review.odt", journalDao.findBySessionId(sid)?.displayName)
+            assertEquals(true, recentDao.findPinned(expectedUri.raw))
+
+            // Subsequent save writes the unsaved edit to the renamed file.
+            viewModel.onIntent(EditorIntent.SaveToOrigin)
+            runCurrent()
+            assertEquals("v2 edited before rename", expectedFile.readText())
+
+            // Duplicate target name reports name-taken error without disturbing session.
+            File(docsDir, "Existing.odt").writeText("other")
+            effects.clear()
+            viewModel.onIntent(EditorIntent.RenameDocument("Existing"))
+            runCurrent()
+            assertEquals("Quarterly Review.odt", viewModel.uiState.value.session?.displayName)
+            assertTrue(
+                effects.any {
+                    it is EditorSideEffect.ShowError &&
+                        it.messageRes == R.string.editor_error_rename &&
+                        it.detailRes == R.string.editor_error_reason_name_taken
+                },
+            )
+        } finally {
+            collectJob.cancel()
+        }
     }
 }

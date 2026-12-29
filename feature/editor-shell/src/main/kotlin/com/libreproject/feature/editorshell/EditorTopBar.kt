@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
@@ -258,6 +259,17 @@ private fun EditorOverflowMenu(
                     dialogs.showSaveAsSheet = true
                 },
             )
+            if (uiState.isOriginRenameable) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
+                    text = { Text(stringResource(R.string.editor_menu_item_rename)) },
+                    enabled = !uiState.isExporting,
+                    onClick = {
+                        showMoreMenu = false
+                        dialogs.showRenameDialog = true
+                    },
+                )
+            }
             DropdownMenuItem(
                 leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
                 text = { Text(stringResource(R.string.editor_menu_item_export_pdf)) },

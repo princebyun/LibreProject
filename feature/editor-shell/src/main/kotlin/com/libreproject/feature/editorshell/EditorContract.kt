@@ -110,6 +110,8 @@ data class EditorUiState(
     val recoveredFromCrash: Boolean = false,
     /** `false` when the place the document came from refuses writes. */
     val isOriginWritable: Boolean = true,
+    /** `true` when the backing storage supports renaming this document in place (G10). */
+    val isOriginRenameable: Boolean = false,
     /** Why the engine could not start (technical, untranslated); `null` when it runs or is not included. */
     val engineFailure: String? = null,
     val securityState: DocumentSecurityState = DocumentSecurityState(),
@@ -203,6 +205,7 @@ sealed interface EditorIntent {
     ) : Canvas
     data object MarkDocumentModified : EditorIntent
     data object SaveToOrigin : EditorIntent
+    data class RenameDocument(val newBaseName: String) : EditorIntent
     data class SaveAsDocument(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
     data class ExportDocument(val format: ExportFormat, val targetUri: DocumentUri) : PickerResult
 
@@ -373,6 +376,7 @@ sealed interface EditorSideEffect {
     /** Moving a broken recovery copy failed (e.g. disk full), so it was left untouched in place. */
     data object ShowRecoveryQuarantineFailed : EditorSideEffect
     data object ShowSavedToast : EditorSideEffect
+    data class ShowRenamedToast(val displayName: String) : EditorSideEffect
     data object ShowEncryptedToast : EditorSideEffect
     data object ShowEncryptedWithExistingCopiesNotice : EditorSideEffect
     data object ShowPasswordRemovedToast : EditorSideEffect

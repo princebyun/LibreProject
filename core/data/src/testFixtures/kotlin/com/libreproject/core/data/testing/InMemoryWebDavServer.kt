@@ -5,6 +5,8 @@ import com.libreproject.core.data.WebDavCredentialStore
 import com.libreproject.core.data.WebDavFolderEntry
 import com.libreproject.core.data.WebDavHttpClient
 import com.libreproject.core.data.WebDavHttpException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 
@@ -60,11 +62,23 @@ class InMemoryWebDavServer : WebDavHttpClient {
         RemoteWebDavMetadata(file != null, file?.etag, lastModifiedMillis = 0L, contentLength = file?.content?.length?.toLong() ?: 0L)
     }
 
-    override suspend fun uploadFile(url: String, username: String, password: String, sourceFile: File, ifMatchEtag: String?) =
+    override suspend fun uploadFile(
+        url: String,
+        username: String,
+        password: String,
+        sourceFile: File,
+        ifMatchEtag: String?,
+        onProgress: (suspend (transferredBytes: Long, totalBytes: Long) -> Unit)?,
+    ) =
         answer("PUT", url) {
+            val total = sourceFile.length()
+            onProgress?.invoke(0L, total)
             beforeUpload(url)
+            currentCoroutineContext().ensureActive()
             if (ifMatchEtag != null && (files[url]?.etag != ifMatchEtag || ifMatchEtag.startsWith("W/"))) throw WebDavHttpException(412, "Precondition Failed")
+            if (total > 0L) onProgress?.invoke(total / 2L, total)
             put(url, sourceFile.readText())
+            onProgress?.invoke(total, total)
             afterUpload(url)
             afterUploadFailure?.let { throw it }
             files.getValue(url).etag
@@ -76,9 +90,19 @@ class InMemoryWebDavServer : WebDavHttpClient {
         }
     }
 
-    override suspend fun downloadFile(url: String, username: String, password: String, target: File) = answer("GET", url) {
+    override suspend fun downloadFile(
+        url: String,
+        username: String,
+        password: String,
+        target: File,
+        onProgress: (suspend (transferredBytes: Long, totalBytes: Long) -> Unit)?,
+    ) = answer("GET", url) {
         val file = files[url] ?: throw WebDavHttpException(404, "Not Found")
-        target.writeText(file.content)
+        val bytes = file.content.toByteArray()
+        onProgress?.invoke(0L, bytes.size.toLong())
+        currentCoroutineContext().ensureActive()
+        target.writeBytes(bytes)
+        onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong())
         afterDownload(url)
         file.etag
     }

@@ -91,6 +91,11 @@ internal class EditorSessionController(
         currentUri?.let { open(it, password = null, readOnly = true) }
     }
 
+    /** Keeps [currentUri] aligned after an in-place rename so recompositions do not reload the session (G10). */
+    fun onOriginRenamed(newUri: DocumentUri) {
+        currentUri = newUri
+    }
+
     /** Stops any in-flight open and event collection when the user backs out before Ready. */
     fun cancelPendingOpen() {
         if (openJob?.isActive == true) {
@@ -195,6 +200,7 @@ internal class EditorSessionController(
                 engineProgress = null,
                 recoveredFromCrash = acquired.recoveredFromCrash,
                 isOriginWritable = acquired.isOriginWritable,
+                isOriginRenameable = acquired.isOriginRenameable,
                 engineFailure = gateway.lastInitDiagnostic,
                 securityState = security,
                 starMathState = StarMathState(markupText = formula, cursorPosition = formula.length),

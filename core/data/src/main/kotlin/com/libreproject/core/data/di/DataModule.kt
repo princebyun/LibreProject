@@ -23,6 +23,7 @@ import com.libreproject.core.data.WebDavUploadQueue
 import com.libreproject.core.data.WorkManagerOriginWriteQueue
 import com.libreproject.core.data.WorkManagerWebDavUploadQueue
 import com.libreproject.core.data.db.LibreDatabase
+import com.libreproject.core.data.db.LibreDatabaseMigrations
 import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.data.prefs.AppSettingsSource
@@ -90,7 +91,10 @@ object DataProvidesModule {
             context,
             LibreDatabase::class.java,
             "libre_project.db",
-        ).fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true).build()
+        )
+            .addMigrations(*LibreDatabaseMigrations.ALL)
+            .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+            .build()
     }
 
     @Provides

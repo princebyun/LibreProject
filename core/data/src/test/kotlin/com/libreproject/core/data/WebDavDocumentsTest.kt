@@ -11,6 +11,7 @@ import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.WebDavAccount
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -379,6 +380,139 @@ class WebDavDocumentsTest {
         assertFalse(KeystoreErrorPolicy.isPermanentCiphertextFailure(javax.crypto.IllegalBlockSizeException("TEE busy")))
         assertFalse(isPermanentWebDavFailure(WebDavSecretTransientException(RuntimeException("TEE busy")), runAttemptCount = 0))
         assertTrue(isPermanentWebDavFailure(WebDavSecretUnreadableException(RuntimeException("corrupt")), runAttemptCount = 0))
+    }
+
+    @Test
+    fun sync_reportsUploadAndDownloadProgress_andCancelsInFlightTransfer() = runTest {
+        server.put(url, "initial remote content")
+        val document = open()
+
+        // Upload progress reports 0 -> 50 -> 100 in UPLOAD direction (G12).
+        document.writeText("updated local payload")
+        val uploadProgress = mutableListOf<WebDavTransferProgress>()
+        assertEquals(
+            WebDavSyncResult.UPLOADED,
+            documents().sync("acc", "alice", url, document) { uploadProgress += it }.getOrThrow(),
+        )
+        assertTrue(uploadProgress.isNotEmpty())
+        assertTrue(uploadProgress.all { it.direction == WebDavTransferDirection.UPLOAD })
+        assertEquals(0, uploadProgress.first().percent)
+        assertEquals(100, uploadProgress.last().percent)
+
+        // Download progress reports DOWNLOAD direction when server changes (G12).
+        server.put(url, "newer server payload")
+        val downloadProgress = mutableListOf<WebDavTransferProgress>()
+        assertEquals(
+            WebDavSyncResult.DOWNLOADED,
+            documents().sync("acc", "alice", url, document) { downloadProgress += it }.getOrThrow(),
+        )
+        assertTrue(downloadProgress.isNotEmpty())
+        assertTrue(downloadProgress.all { it.direction == WebDavTransferDirection.DOWNLOAD })
+        assertEquals(100, downloadProgress.last().percent)
+
+        // Cancelling an in-flight upload aborts cleanly with CancellationException instead of ignoring cancel (G12).
+        document.writeText("cancel me mid-flight")
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        server.beforeUpload = {
+            started.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        val syncJob = launch {
+            documents().syncUntilSettled("acc", "alice", url, document)
+        }
+        started.await()
+        syncJob.cancel()
+        syncJob.join()
+        assertTrue(syncJob.isCancelled)
+        assertEquals("newer server payload", server.content(url))
+    }
+
+    @Test
+    fun httpClient_streamsProgressAndCancelsInFlightUploadOverLoopback() = kotlinx.coroutines.runBlocking {
+        val payload = ByteArray(192 * 1024) { (it % 251).toByte() }
+        val file = File(documentsDir, "streamed.bin").apply { writeBytes(payload) }
+        val client = HttpUrlConnectionWebDavClient(kotlinx.coroutines.Dispatchers.IO)
+
+        // 1. Real loopback PUT receives streamed progress callbacks up to 100%.
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { serverSocket ->
+            val serverThread = Thread {
+                serverSocket.accept().use { sock ->
+                    val input = sock.getInputStream().buffered()
+                    val headerLines = mutableListOf<String>()
+                    val lineBuf = StringBuilder()
+                    while (true) {
+                        val b = input.read()
+                        if (b < 0) break
+                        if (b == '\n'.code) {
+                            val line = lineBuf.toString().trimEnd('\r')
+                            lineBuf.setLength(0)
+                            if (line.isEmpty()) break
+                            headerLines += line
+                        } else {
+                            lineBuf.append(b.toChar())
+                        }
+                    }
+                    val contentLen = headerLines
+                        .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                        ?.substringAfter(':')?.trim()?.toInt() ?: 0
+                    val received = ByteArray(contentLen)
+                    var offset = 0
+                    while (offset < contentLen) {
+                        val n = input.read(received, offset, contentLen - offset)
+                        if (n < 0) break
+                        offset += n
+                    }
+                    val response = "HTTP/1.1 201 Created\r\nETag: \"v9\"\r\nContent-Length: 0\r\n\r\n"
+                    sock.getOutputStream().write(response.toByteArray(Charsets.US_ASCII))
+                    sock.getOutputStream().flush()
+                }
+            }.apply { isDaemon = true; start() }
+
+            val progressBytes = mutableListOf<Long>()
+            val etag = client.uploadFile(
+                url = "http://127.0.0.1:${serverSocket.localPort}/streamed.bin",
+                username = "alice",
+                password = "pw",
+                sourceFile = file,
+                onProgress = { sent, _ -> progressBytes += sent },
+            ).getOrThrow()
+            serverThread.join(3_000L)
+            assertEquals("\"v9\"", etag)
+            assertEquals(0L, progressBytes.first())
+            assertEquals(payload.size.toLong(), progressBytes.last())
+            assertTrue("Expected multi-chunk progress updates", progressBytes.size >= 3)
+        }
+
+        // 2. Cancelling a stalled loopback upload immediately disconnects and cancels the job (G12).
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { stalledSocket ->
+            val accepted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseServer = java.util.concurrent.CountDownLatch(1)
+            val serverThread = Thread {
+                runCatching {
+                    stalledSocket.accept().use { sock ->
+                        accepted.complete(Unit)
+                        // Stall without sending an HTTP response until client cancels and disconnects.
+                        releaseServer.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        sock.close()
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+
+            val uploadJob = launch(kotlinx.coroutines.Dispatchers.IO) {
+                client.uploadFile(
+                    url = "http://127.0.0.1:${stalledSocket.localPort}/stalled.bin",
+                    username = "alice",
+                    password = "pw",
+                    sourceFile = file,
+                )
+            }
+            kotlinx.coroutines.withTimeout(3_000L) { accepted.await() }
+            uploadJob.cancel()
+            kotlinx.coroutines.withTimeout(3_000L) { uploadJob.join() }
+            releaseServer.countDown()
+            serverThread.join(2_000L)
+            assertTrue(uploadJob.isCancelled)
+        }
     }
 
     private class RecordingQueue : WebDavUploadQueue {

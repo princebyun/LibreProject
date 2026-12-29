@@ -13,6 +13,13 @@ android {
     namespace = "com.libreproject.core.data"
     // Shared test fakes (src/testFixtures), also used by the feature modules' unit tests.
     testFixtures.enable = true
+    sourceSets {
+        // Expose Room exported schema JSONs to local Robolectric MigrationTestHelper tests (G8).
+        getByName("test").assets.srcDirs("$projectDir/schemas")
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -40,4 +47,8 @@ dependencies {
     testImplementation(testFixtures(projects.core.lokEngine))
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.room.testing)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.ext.junit)
 }

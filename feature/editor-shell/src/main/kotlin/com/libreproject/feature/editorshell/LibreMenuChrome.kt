@@ -69,6 +69,7 @@ internal fun LibreMenuBar(
     onAction: (LibreMenuAction) -> Unit,
     modifier: Modifier = Modifier,
     isPasswordEncrypted: Boolean = false,
+    isOriginRenameable: Boolean = false,
     isRibbonVisible: Boolean = true,
     onToggleRibbon: (() -> Unit)? = null,
 ) {
@@ -100,6 +101,7 @@ internal fun LibreMenuBar(
                         isReadOnly = isReadOnly,
                         isExporting = isExporting,
                         isPrinting = isPrinting,
+                        isOriginRenameable = isOriginRenameable,
                         onToggle = { expandedCategory = if (isOpen) null else section.category },
                         onDismiss = { expandedCategory = null },
                         onAction = onAction,
@@ -121,6 +123,7 @@ private fun LibreMenuBarCategory(
     isReadOnly: Boolean,
     isExporting: Boolean,
     isPrinting: Boolean,
+    isOriginRenameable: Boolean,
     onToggle: () -> Unit,
     onDismiss: () -> Unit,
     onAction: (LibreMenuAction) -> Unit,
@@ -157,7 +160,7 @@ private fun LibreMenuBarCategory(
                 }
                 DropdownMenuItem(
                     text = { Text(text = stringResource(item.labelRes)) },
-                    enabled = isMenuItemEnabled(item, isReadOnly, isExporting, isPrinting),
+                    enabled = isMenuItemEnabled(item, isReadOnly, isExporting, isPrinting, isOriginRenameable),
                     onClick = {
                         onDismiss()
                         onAction(item.action)
@@ -205,6 +208,7 @@ internal fun LibreMenuBottomSheet(
     onAction: (LibreMenuAction) -> Unit,
     onDismiss: () -> Unit,
     isPasswordEncrypted: Boolean = false,
+    isOriginRenameable: Boolean = false,
 ) {
     val sections = remember(family, isPasswordEncrypted) {
         LibreMenuCatalog.sectionsFor(family, isPasswordEncrypted = isPasswordEncrypted)
@@ -245,7 +249,7 @@ internal fun LibreMenuBottomSheet(
                     if (item.dividerBefore) {
                         HorizontalDivider()
                     }
-                    val enabled = isMenuItemEnabled(item, isReadOnly, isExporting, isPrinting)
+                    val enabled = isMenuItemEnabled(item, isReadOnly, isExporting, isPrinting, isOriginRenameable)
                     ListItem(
                         headlineContent = {
                             Text(
@@ -393,11 +397,14 @@ private fun isMenuItemEnabled(
     isReadOnly: Boolean,
     isExporting: Boolean,
     isPrinting: Boolean,
+    isOriginRenameable: Boolean = false,
 ): Boolean {
     if (isReadOnly && item.requiresWritable) return false
+    if (item.action == LibreMenuAction.OpenRenameDialog && !isOriginRenameable) return false
     if (isExporting) {
         when (item.action) {
             LibreMenuAction.OpenSaveAsSheet,
+            LibreMenuAction.OpenRenameDialog,
             LibreMenuAction.OpenSaveAsTemplateDialog,
             is LibreMenuAction.QuickExport,
             LibreMenuAction.ShareDocument,

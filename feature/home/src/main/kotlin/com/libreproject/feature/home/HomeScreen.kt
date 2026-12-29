@@ -687,7 +687,7 @@ fun HomeScreen(
                                 onTogglePin = { onIntent(HomeIntent.TogglePin(doc.uri, !doc.isPinned)) },
                                 onShowHistory = { onIntent(HomeIntent.OpenHistory(doc)) },
                                 onShare = { onIntent(HomeIntent.ShareDocument(doc)) },
-                                onRename = if (doc.isStoredInApp) ({ pendingRename = doc }) else null,
+                                onRename = if (!doc.hasPendingRecovery) ({ pendingRename = doc }) else null,
                                 onRemove = {
                                     when {
                                         doc.isStoredInApp -> pendingRemoval = doc
@@ -859,7 +859,8 @@ private fun RenameDocumentDialog(
     onRename: (newBaseName: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val currentBaseName = displayName.substringBeforeLast('.')
+    val currentBaseName = com.libreproject.core.common.OfficeFormats.stripKnownOfficeExtension(displayName)
+        .ifBlank { displayName.substringBeforeLast('.', displayName) }
     var baseName by rememberSaveable(displayName) { mutableStateOf(currentBaseName) }
     LibreFormDialog(
         title = stringResource(R.string.home_rename_title),

@@ -343,7 +343,8 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
     jstring jApkFile,
     jobject jAssetManager,
     jstring jUserProfileDir,
-    jstring jTempDir) {
+    jstring jTempDir,
+    jstring jAllowedExtRefPaths) {
     std::lock_guard<std::mutex> lock(gRuntimeMutex);
 
     if (!gBridgeGlobalRef) {
@@ -367,6 +368,7 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
     const std::string apkFile = jstringToStdString(env, jApkFile);
     const std::string profileDir = jstringToStdString(env, jUserProfileDir);
     const std::string tempDir = jstringToStdString(env, jTempDir);
+    const std::string allowedExtRefPaths = jstringToStdString(env, jAllowedExtRefPaths);
     const std::string candidatePath = libDir.empty()
         ? "liblo-native-code.so"
         : (libDir + "/liblo-native-code.so");
@@ -405,17 +407,13 @@ Java_com_libreproject_core_lok_NativeLokBridge_nativeInitialize(
                     gAssetManagerGlobalRef = env->NewGlobalRef(jAssetManager);
                 }
                 setenv("SAL_LOK_OPTIONS", "compact_fonts", 0);
-                // Restrict LOK external document/image references to the app's working/cache directories
-                // and block unsolicited remote host fetches triggered by document content.
-                const std::string cacheDir = jstringToStdString(env, jCacheDir);
-                std::string allowedPaths = dataDir;
-                if (!cacheDir.empty()) {
-                    allowedPaths += ":" + cacheDir;
-                }
-                if (!tempDir.empty()) {
-                    allowedPaths += ":" + tempDir;
-                }
-                setenv("LOK_ALLOWED_EXTREF_PATHS", allowedPaths.c_str(), 1);
+                // Restrict LOK external document/image references strictly to the working/runtime
+                // subdirectories chosen by LokExternalPathPolicy (excluding dataDir root,
+                // databases/, shared_prefs/, datastore/, local_documents/, #46) and block
+                // unsolicited remote host fetches triggered by document content.
+                const std::string effectiveAllowedPaths =
+                    !allowedExtRefPaths.empty() ? allowedExtRefPaths : tempDir;
+                setenv("LOK_ALLOWED_EXTREF_PATHS", effectiveAllowedPaths.c_str(), 1);
                 setenv("LOK_HOST_ALLOWLIST", "", 1);
                 // Keep engine temp files under noBackupFilesDir instead of cacheDir (#48).
                 if (!tempDir.empty()) {

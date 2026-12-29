@@ -1577,6 +1577,7 @@ class EditorViewModelTest {
                 journalUpdates += state to unflushed
             }
             override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) = Unit
+            override suspend fun updateOrigin(sessionId: String, originUriRaw: String, displayName: String) = Unit
             override suspend fun delete(sessionId: String) {
                 journalUpdates += "DELETED" to false
             }

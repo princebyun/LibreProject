@@ -71,6 +71,9 @@ class InMemorySessionJournalDao : SessionJournalDao {
     override suspend fun updateOriginBaseline(sessionId: String, originModifiedMillis: Long) =
         updateRow(sessionId) { it.copy(originLastModifiedMillis = originModifiedMillis) }
 
+    override suspend fun updateOrigin(sessionId: String, originUriRaw: String, displayName: String) =
+        updateRow(sessionId) { it.copy(originUriRaw = originUriRaw, displayName = displayName) }
+
     override suspend fun delete(sessionId: String) {
         rows.value = rows.value - sessionId
     }

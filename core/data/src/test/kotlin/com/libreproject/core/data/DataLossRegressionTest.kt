@@ -153,4 +153,97 @@ class DataLossRegressionTest {
         lok.closeSession(sid)
         assertTrue(lok.saveWorkingCopy(sid).isFailure)
     }
+
+    @Test
+    fun checkpointWorkingCopy_whenStorageFull_preservesExistingWorkingCopyAndFailsWithInsufficientStorage() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_autosave_nospace")
+        val origin = tempFolder.newFile("notes.odt").apply { writeText("v1 original") }
+        val uri = DocumentUri(origin.toURI().toString())
+        val journalDao = InMemorySessionJournalDao()
+        var availableBytes = 100L * 1024L * 1024L
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = sessionsDir
+            override fun availableStorageBytes(): Long = availableBytes
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.success(
+                OriginFileMetadata(origin.name, "application/vnd.oasis.opendocument.text", origin.length(), origin.lastModified()),
+            )
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                destinationFile.parentFile?.mkdirs()
+                origin.copyTo(destinationFile, overwrite = true)
+                destinationFile.length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+                sourceFile.copyTo(origin, overwrite = true)
+            }
+        }
+        val lok = FakeLokEngineGateway().apply {
+            onWriteWorkingCopy = { it.writeText("v2 checkpointed") }
+        }
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
+        val session = coordinator.acquireAndOpenSession(uri).getOrThrow().session
+
+        // First checkpoint succeeds while disk has room.
+        assertTrue(coordinator.checkpointWorkingCopy(session).isSuccess)
+        assertEquals("v2 checkpointed", File(session.workingFilePath).readText())
+
+        // Disk fills up before next autosave: checkpoint fails cleanly and v2 stays intact.
+        availableBytes = 1024L
+        lok.onWriteWorkingCopy = { it.writeText("v3 should not overwrite") }
+        val failed = coordinator.checkpointWorkingCopy(session)
+        assertTrue(failed.exceptionOrNull() is InsufficientStorageException)
+        assertEquals("v2 checkpointed", File(session.workingFilePath).readText())
+        assertTrue(journalDao.findBySessionId(session.sessionId.value)?.hasUnflushedChanges == true)
+    }
+
+    @Test
+    fun saveToOriginAndFlushOnClose_whenStorageFull_leavesOriginUntouchedAndKeepsRecoveryCopy() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sessionsDir = tempFolder.newFolder("sessions_origin_nospace")
+        val origin = tempFolder.newFile("report.odt").apply { writeText("v1 on disk") }
+        val uri = DocumentUri(origin.toURI().toString())
+        val journalDao = InMemorySessionJournalDao()
+        var availableBytes = 512L // Below MIN_SAVE_HEADROOM_BYTES
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = sessionsDir
+            override fun availableStorageBytes(): Long = availableBytes
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.success(
+                OriginFileMetadata(origin.name, "application/vnd.oasis.opendocument.text", origin.length(), origin.lastModified()),
+            )
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                destinationFile.parentFile?.mkdirs()
+                origin.copyTo(destinationFile, overwrite = true)
+                destinationFile.length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+                sourceFile.copyTo(origin, overwrite = true)
+            }
+        }
+        val lok = FakeLokEngineGateway().apply {
+            onWriteWorkingCopy = { it.writeText("v2 local edit") }
+        }
+        val coordinator = WorkingCopyCoordinator(connector, InMemoryRecentDocumentDao(), journalDao, lok, dispatcher)
+        val session = coordinator.acquireAndOpenSession(uri).getOrThrow().session
+
+        val saveResult = coordinator.saveToOriginWithConflictCheck(session, origin.lastModified())
+        assertTrue(saveResult.exceptionOrNull() is InsufficientStorageException)
+        assertEquals("v1 on disk", origin.readText())
+        assertEquals("v2 local edit", File(session.workingFilePath).readText())
+        assertTrue(journalDao.findBySessionId(session.sessionId.value)?.hasUnflushedChanges == true)
+
+        val closeResult = coordinator.flushAndCloseSession(
+            session = session,
+            flushToOrigin = true,
+            hasUnsavedChanges = true,
+            baselineOriginModifiedMillis = origin.lastModified(),
+        )
+        assertTrue(closeResult.exceptionOrNull() is InsufficientStorageException)
+        assertEquals("v1 on disk", origin.readText())
+        assertTrue("Session must stay open after failed flush", session.sessionId !in lok.closedSessions)
+
+        // Once space is freed, saving succeeds.
+        availableBytes = 100L * 1024L * 1024L
+        assertTrue(coordinator.saveToOriginWithConflictCheck(session, origin.lastModified()).isSuccess)
+        assertEquals("v2 local edit", origin.readText())
+    }
 }

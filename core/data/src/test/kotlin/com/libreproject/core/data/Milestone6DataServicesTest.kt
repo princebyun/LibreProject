@@ -365,6 +365,8 @@ End Sub</script:module>""".toByteArray(),
         val failed = WebDavUploadStatus.Failed(finishedAtMillis = 20L, failure = WebDavUploadFailure.REJECTED, httpStatus = 409)
         assertEquals(failed, latestUploadStatus(listOf(done, failed)))
         assertEquals(WebDavUploadStatus.Pending, latestUploadStatus(listOf(done, WebDavUploadStatus.Pending, failed)))
+        val running = WebDavUploadStatus.Running(progressPercent = 42, direction = WebDavTransferDirection.UPLOAD, documentName = "a.odt")
+        assertEquals(running, latestUploadStatus(listOf(done, WebDavUploadStatus.Pending, running, failed)))
         assertEquals(null, latestUploadStatus(emptyList()))
         // A conflict is not hidden by the documents synced after it.
         val conflict = WebDavUploadStatus.Done(finishedAtMillis = 5L, result = WebDavSyncResult.CONFLICT_COPY, documentName = "a.odt")

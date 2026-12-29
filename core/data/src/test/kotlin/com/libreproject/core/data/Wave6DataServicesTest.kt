@@ -246,4 +246,76 @@ class Wave6DataServicesTest {
         val rejected = connector.readBoundedUtf8Text(DocumentUri(large.toURI().toString()), maxBytes = 64)
         assertTrue(rejected.exceptionOrNull() is DroppedTextTooLargeException)
     }
+
+    @Test
+    fun safMetadataRulesAndRecentDocumentsStoreRenameExternalDocuments() = runTest {
+        assertTrue(SafMetadataRules.canRename(SafDocumentRow(documentFlags = SafMetadataRules.FLAG_SUPPORTS_RENAME)))
+        assertFalse(SafMetadataRules.canRename(SafDocumentRow(documentFlags = SafMetadataRules.FLAG_SUPPORTS_WRITE)))
+        assertFalse(SafMetadataRules.canRename(SafDocumentRow(documentFlags = null, hasWriteGrant = true)))
+
+        val sessionsRoot = tempFolder.newFolder("sessions_ext_rename")
+        val backing = tempFolder.newFile("External.docx").apply { writeText("v1") }
+        val oldUri = DocumentUri("content://provider/document/External.docx")
+        val newUri = DocumentUri("content://provider/document/Renamed%20Doc.docx")
+        var currentUri = oldUri
+        var currentName = "External.docx"
+
+        val connector = object : DocumentOriginConnector {
+            override fun workingSessionsRootDir(): File = sessionsRoot
+            override fun resolveMetadata(uri: DocumentUri): Result<OriginFileMetadata> = Result.success(
+                OriginFileMetadata(
+                    displayName = if (uri == currentUri) currentName else "External.docx",
+                    mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    sizeBytes = backing.length(),
+                    lastModifiedMillis = backing.lastModified(),
+                    isWritable = true,
+                    isRenameable = true,
+                ),
+            )
+            override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {
+                destinationFile.parentFile?.mkdirs()
+                backing.copyTo(destinationFile, overwrite = true).length()
+            }
+            override fun writeFromWorkingFile(sourceFile: File, targetUri: DocumentUri): Result<Unit> = runCatching {
+                sourceFile.copyTo(backing, overwrite = true)
+            }
+            override fun renameOrigin(uri: DocumentUri, newDisplayName: String): Result<DocumentUri> {
+                assertEquals(oldUri, uri)
+                assertEquals("Renamed Doc.docx", newDisplayName)
+                currentUri = newUri
+                currentName = newDisplayName
+                return Result.success(newUri)
+            }
+        }
+        val dao = InMemoryRecentDocumentDao()
+        val journalDao = InMemorySessionJournalDao()
+        val versions = DocumentVersionFiles(connector)
+        versions.keepCurrent(oldUri)
+        dao.upsert(
+            RecentDocumentEntity(
+                uriRaw = oldUri.raw,
+                displayName = "External.docx",
+                mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                familyName = DocumentFamily.WRITER.name,
+                lastOpenedEpochMillis = 500L,
+                fileSizeBytes = backing.length(),
+                isPinned = true,
+            ),
+        )
+
+        val store = RecentDocumentsStore(dao, journalDao, connector, Dispatchers.Unconfined)
+        val renamed = store.renameDocument(oldUri, "Renamed Doc").getOrThrow()
+        assertEquals(newUri, renamed.uri)
+        assertEquals("Renamed Doc.docx", renamed.displayName)
+        assertTrue(renamed.isPinned)
+        assertFalse(renamed.isStoredInApp)
+        assertTrue(versions.list(oldUri).isEmpty())
+        assertEquals(1, versions.list(newUri).size)
+
+        // Unsupported external connector fails with DocumentRenameUnsupportedException.
+        val readonlyConnector = FileOriginConnector(sessionsRoot, fixedSource = backing, isRenameable = false)
+        val readonlyStore = RecentDocumentsStore(dao, journalDao, readonlyConnector, Dispatchers.Unconfined)
+        val unsupported = readonlyStore.renameDocument(newUri, "Other")
+        assertTrue(unsupported.exceptionOrNull() is DocumentRenameUnsupportedException)
+    }
 }

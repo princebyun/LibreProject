@@ -121,61 +121,140 @@ class RecentDocumentsStore @Inject constructor(
      * and migrating its recent entry (including pin state), version history, and WebDAV links (G10).
      */
     suspend fun renameAppDocument(uri: DocumentUri, newBaseName: String): Result<RecentDocument> =
+        renameDocument(uri, newBaseName, requireStoredInApp = true)
+
+    /**
+     * Renames either an in-app document (`local_documents/`) or an external document whose storage
+     * provider supports in-place rename (SAF `FLAG_SUPPORTS_RENAME` or writable local `file://`),
+     * preserving the file extension and migrating recents (including pin), version history, and
+     * WebDAV links (G10).
+     */
+    suspend fun renameDocument(
+        uri: DocumentUri,
+        newBaseName: String,
+        requireStoredInApp: Boolean = false,
+    ): Result<RecentDocument> =
         withContext(ioDispatcher) {
             suspendRunCatching {
-                val oldFile = savedAppDocument(uri)
-                if (!oldFile.isFile) throw FileNotFoundException(oldFile.name)
-                val ext = oldFile.extension
-                val safeBase = OfficeFormats.sanitizeDocumentBaseName(
-                    newBaseName,
-                    fallback = oldFile.nameWithoutExtension.ifBlank { "document" },
-                )
-                val newFileName = if (ext.isNotEmpty()) "$safeBase.$ext" else safeBase
-                val newFile = File(oldFile.parentFile, newFileName)
-                if (newFile.canonicalFile != oldFile.canonicalFile) {
-                    if (newFile.exists()) throw DocumentNameTakenException(newFileName)
-                    if (!oldFile.renameTo(newFile)) {
-                        throw IOException("Could not rename ${oldFile.name} to $newFileName")
+                val isStoredInApp = uri.raw.startsWith(appDocumentsUriPrefix) ||
+                    isInsideKeptCopiesDir(uri)
+                if (requireStoredInApp || isStoredInApp) {
+                    val oldFile = savedAppDocument(uri)
+                    if (!oldFile.isFile) throw FileNotFoundException(oldFile.name)
+                    val ext = oldFile.extension
+                    val safeBase = OfficeFormats.sanitizeDocumentBaseName(
+                        newBaseName,
+                        fallback = oldFile.nameWithoutExtension.ifBlank { "document" },
+                    )
+                    val newFileName = if (ext.isNotEmpty()) "$safeBase.$ext" else safeBase
+                    val newFile = File(oldFile.parentFile, newFileName)
+                    if (newFile.canonicalFile != oldFile.canonicalFile) {
+                        if (newFile.exists()) throw DocumentNameTakenException(newFileName)
+                        if (!oldFile.renameTo(newFile)) {
+                            throw IOException("Could not rename ${oldFile.name} to $newFileName")
+                        }
                     }
-                }
-                val newUri = DocumentUri(newFile.toURI().toString())
-                val listed = recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == uri.raw }
-                val pinned = listed?.isPinned ?: false
-                if (newUri != uri) {
-                    // A queued upload would look for the old file; the changed list queues it again.
-                    webDavLinks.linksForDocument(oldFile)
-                        .forEach { link -> uploadQueue.cancel(link.accountId, link.remoteUrl) }
-                    versions.move(from = uri, to = newUri)
-                    webDavLinks.updateLocalPath(oldFile, newFile)
-                    recentDocumentDao.deleteByUri(uri.raw)
-                }
-                val mimeType = OfficeFormats.mimeTypeForExtension(newFile.extension)
-                val family = TwipConverter.inferDocumentFamily(newFile.name, mimeType)
-                val lastOpened = listed?.lastOpenedEpochMillis ?: newFile.lastModified()
-                recentDocumentDao.upsert(
-                    RecentDocumentEntity(
-                        uriRaw = newUri.raw,
+                    val newUri = DocumentUri(newFile.toURI().toString())
+                    val listed = recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == uri.raw }
+                    val pinned = listed?.isPinned ?: false
+                    if (newUri != uri) {
+                        // A queued upload would look for the old file; the changed list queues it again.
+                        webDavLinks.linksForDocument(oldFile)
+                            .forEach { link -> uploadQueue.cancel(link.accountId, link.remoteUrl) }
+                        versions.move(from = uri, to = newUri)
+                        webDavLinks.updateLocalPath(oldFile, newFile)
+                        recentDocumentDao.deleteByUri(uri.raw)
+                    }
+                    val mimeType = OfficeFormats.mimeTypeForExtension(newFile.extension)
+                    val family = TwipConverter.inferDocumentFamily(newFile.name, mimeType)
+                    val lastOpened = listed?.lastOpenedEpochMillis ?: newFile.lastModified()
+                    recentDocumentDao.upsert(
+                        RecentDocumentEntity(
+                            uriRaw = newUri.raw,
+                            displayName = newFile.name,
+                            mimeType = mimeType,
+                            familyName = family.name,
+                            lastOpenedEpochMillis = lastOpened,
+                            fileSizeBytes = newFile.length(),
+                            isPinned = pinned,
+                        ),
+                    )
+                    RecentDocument(
+                        uri = newUri,
                         displayName = newFile.name,
                         mimeType = mimeType,
-                        familyName = family.name,
+                        family = family,
                         lastOpenedEpochMillis = lastOpened,
                         fileSizeBytes = newFile.length(),
                         isPinned = pinned,
-                    ),
-                )
-                RecentDocument(
-                    uri = newUri,
-                    displayName = newFile.name,
-                    mimeType = mimeType,
-                    family = family,
-                    lastOpenedEpochMillis = lastOpened,
-                    fileSizeBytes = newFile.length(),
-                    isPinned = pinned,
-                    hasPendingRecovery = false,
-                    isStoredInApp = newUri.raw.startsWith(appDocumentsUriPrefix),
-                )
+                        hasPendingRecovery = false,
+                        isStoredInApp = newUri.raw.startsWith(appDocumentsUriPrefix),
+                    )
+                } else {
+                    sessionJournalDao.requireNoUnsavedEdits(uri)
+                    val listed = recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == uri.raw }
+                    val meta = originConnector.resolveMetadata(uri).getOrNull()
+                    val currentName = meta?.displayName ?: listed?.displayName ?: "document"
+                    val ext = currentName.substringAfterLast('.', "").takeIf { '.' in currentName }.orEmpty()
+                    val currentBase = OfficeFormats.stripKnownOfficeExtension(currentName)
+                        .ifBlank { currentName.substringBeforeLast('.', currentName) }
+                        .ifBlank { "document" }
+                    val safeBase = OfficeFormats.sanitizeDocumentBaseName(newBaseName, fallback = currentBase)
+                    val newFileName = if (ext.isNotEmpty()) "$safeBase.$ext" else safeBase
+                    val newUri = originConnector.renameOrigin(uri, newFileName).getOrThrow()
+                    val pinned = listed?.isPinned ?: false
+                    if (newUri != uri) {
+                        versions.move(from = uri, to = newUri)
+                        if (uri.raw.startsWith("file:") && newUri.raw.startsWith("file:")) {
+                            runCatching {
+                                val oldFile = File(URI(uri.raw))
+                                val newFile = File(URI(newUri.raw))
+                                webDavLinks.linksForDocument(oldFile)
+                                    .forEach { link -> uploadQueue.cancel(link.accountId, link.remoteUrl) }
+                                webDavLinks.updateLocalPath(oldFile, newFile)
+                            }
+                        }
+                        recentDocumentDao.deleteByUri(uri.raw)
+                    }
+                    val updatedMeta = originConnector.resolveMetadata(newUri).getOrNull()
+                    val finalName = updatedMeta?.displayName ?: newFileName
+                    val mimeType = updatedMeta?.mimeType
+                        ?: listed?.mimeType
+                        ?: OfficeFormats.mimeTypeForExtension(ext)
+                    val family = TwipConverter.inferDocumentFamily(finalName, mimeType)
+                    val lastOpened = listed?.lastOpenedEpochMillis ?: System.currentTimeMillis()
+                    val fileSize = updatedMeta?.sizeBytes?.takeIf { it > 0L } ?: listed?.fileSizeBytes ?: 0L
+                    recentDocumentDao.upsert(
+                        RecentDocumentEntity(
+                            uriRaw = newUri.raw,
+                            displayName = finalName,
+                            mimeType = mimeType,
+                            familyName = family.name,
+                            lastOpenedEpochMillis = lastOpened,
+                            fileSizeBytes = fileSize,
+                            isPinned = pinned,
+                        ),
+                    )
+                    RecentDocument(
+                        uri = newUri,
+                        displayName = finalName,
+                        mimeType = mimeType,
+                        family = family,
+                        lastOpenedEpochMillis = lastOpened,
+                        fileSizeBytes = fileSize,
+                        isPinned = pinned,
+                        hasPendingRecovery = false,
+                        isStoredInApp = false,
+                    )
+                }
             }
         }
+
+    private fun isInsideKeptCopiesDir(uri: DocumentUri): Boolean = runCatching {
+        if (!uri.raw.startsWith("file:")) return false
+        val file = File(URI(uri.raw)).canonicalFile
+        KeptCopyFiles.directory(originConnector).canonicalFile == file.parentFile
+    }.getOrDefault(false)
 
     /** Copies a document or kept copy stored inside the app to [targetUri], then deletes the one in the app. */
     suspend fun moveAppDocumentTo(uri: DocumentUri, targetUri: DocumentUri): Result<Unit> = withContext(ioDispatcher) {

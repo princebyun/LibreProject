@@ -215,6 +215,7 @@ class EditorViewModel @Inject constructor(
                 persistence.markModifiedAndScheduleCheckpoint()
             }
             EditorIntent.SaveToOrigin -> persistence.saveToOrigin()
+            is EditorIntent.RenameDocument -> persistence.renameDocument(intent.newBaseName, sessionController::onOriginRenamed)
             is EditorIntent.SaveAsDocument -> {
                 persistence.saveAs(intent.format, intent.targetUri, sessionController::reloadDocument)
             }

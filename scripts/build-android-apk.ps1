@@ -190,73 +190,21 @@ function Resolve-LokPrebuilt([string]$ExplicitDir, [string[]]$RequiredAbis) {
     return @{ Found = $false; Path = $candidates[0]; Missing = @("prebuilt directory not found") }
 }
 
-function Verify-Archive16Kb([string]$ArchivePath, [string]$ReadelfExe, [string[]]$AllowedAbis, [bool]$ExpectFullLok) {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $isApk = $ArchivePath.EndsWith(".apk", [System.StringComparison]::OrdinalIgnoreCase)
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
-    $tempDir = Join-Path $env:TEMP ("libre_elf16k_" + [System.Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-    try {
-        $soEntries = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith("/") -and $_.FullName.EndsWith(".so") })
-        if ($soEntries.Count -eq 0) {
-            throw "No .so libraries found inside $ArchivePath"
-        }
-        $lokBridgeAbis = New-Object System.Collections.Generic.HashSet[string]
-        $lokCoreAbis = New-Object System.Collections.Generic.HashSet[string]
-        foreach ($entry in $soEntries) {
-            if ($entry.FullName -notmatch "(?:^|/)lib/([^/]+)/([^/]+\.so)$") {
-                throw "Unexpected .so layout in ${ArchivePath}: $($entry.FullName)"
-            }
-            $abi = $Matches[1]
-            $soName = $Matches[2]
-            if ($AllowedAbis -notcontains $abi) {
-                throw "Disallowed ABI '$abi' in ${ArchivePath}: $($entry.FullName) (allowed: $($AllowedAbis -join ','))"
-            }
-            if ($soName -eq "liblok_bridge.so") {
-                [void]$lokBridgeAbis.Add($abi)
-            }
-            if ($soName -eq "liblo-native-code.so") {
-                [void]$lokCoreAbis.Add($abi)
-            }
-            if ($isApk -and $entry.Length -ne $entry.CompressedLength) {
-                throw "Compressed .so inside APK (must be STORED): ${ArchivePath}!$($entry.FullName)"
-            }
-            $tmpSo = Join-Path $tempDir ([System.Guid]::NewGuid().ToString("N") + ".so")
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $tmpSo, $true)
-            $loadLines = @(& $ReadelfExe -lW $tmpSo | Select-String "^\s*LOAD\s+")
-            if ($loadLines.Count -eq 0) {
-                throw "No PT_LOAD segments readable in ${ArchivePath}!$($entry.FullName)"
-            }
-            foreach ($line in $loadLines) {
-                $tokens = ($line.Line.Trim() -split "\s+")
-                $alignHex = $tokens[$tokens.Length - 1]
-                $alignVal = [Convert]::ToInt64($alignHex.Replace("0x", ""), 16)
-                if ($alignVal -lt 16384) {
-                    throw "PT_LOAD alignment $alignHex (< 16KB) in ${ArchivePath}!$($entry.FullName)"
-                }
-            }
-        }
-        foreach ($reqAbi in $AllowedAbis) {
-            if (-not $lokBridgeAbis.Contains($reqAbi)) {
-                throw "Missing liblok_bridge.so for ABI $reqAbi in $ArchivePath"
-            }
-            if ($ExpectFullLok -and -not $lokCoreAbis.Contains($reqAbi)) {
-                throw "Missing liblo-native-code.so for ABI $reqAbi in $ArchivePath"
-            }
-        }
-        if ($ExpectFullLok) {
-            $hasFundamental = ($zip.Entries | Where-Object { $_.FullName -match "(?:^|/)assets/program/fundamentalrc$" }).Count -gt 0
-            $hasSofficeRc = ($zip.Entries | Where-Object { $_.FullName -match "(?:^|/)assets/unpack/program/sofficerc$" }).Count -gt 0
-            if (-not $hasFundamental -or -not $hasSofficeRc) {
-                throw "Missing LibreOffice runtime assets (fundamentalrc / sofficerc) inside $ArchivePath"
-            }
-        }
-        $engineTag = if ($ExpectFullLok) { " + Full LOK $LOK_PINNED_VERSION" } else { " + Preview-Only" }
-        Write-Output "    PASS: Verified $($soEntries.Count) .so binary(ies) in $(Split-Path -Leaf $ArchivePath) (16KB PT_LOAD + 64-bit ABIs$(if ($isApk) { ' + STORED' })$engineTag)"
-    } finally {
-        $zip.Dispose()
-        if (Test-Path $tempDir) { Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
+function Verify-Archive16Kb([string]$ArchivePath, [string]$JavaExe, [string]$RepoRoot, [string]$ReadelfExe, [string[]]$AllowedAbis, [bool]$ExpectFullLok) {
+    $verifierJava = Join-Path $RepoRoot "scripts\Verify16KbElfAlignment.java"
+    $javaArgs = @(
+        $verifierJava,
+        "--root", $RepoRoot,
+        "--readelf", $ReadelfExe,
+        "--allowed-abis", ($AllowedAbis -join ",")
+    )
+    if ($ExpectFullLok) { $javaArgs += "--expect-full-lok" }
+    $javaArgs += $ArchivePath
+    $output = & $JavaExe @javaArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw ($output -join "`n")
     }
+    foreach ($line in $output) { Write-Output "    $line" }
 }
 
 $cleanupDone = $false
@@ -419,12 +367,13 @@ Full LibreOfficeKit $LOK_PINNED_VERSION prebuilt not ready for ABIs [$($targetAb
     }
     if (-not $builtApk) { throw "Expected APK not found under $apkOutDir" }
 
-    Verify-Archive16Kb -ArchivePath $builtApk -ReadelfExe $readelfExe -AllowedAbis $targetAbis -ExpectFullLok $useFullLok
+    $javaExe = Join-Path $javaHome "bin\java.exe"
+    Verify-Archive16Kb -ArchivePath $builtApk -JavaExe $javaExe -RepoRoot $repoRoot -ReadelfExe $readelfExe -AllowedAbis $targetAbis -ExpectFullLok $useFullLok
 
     $builtAab = Join-Path $repoRoot "app\build\outputs\bundle\release\app-release.aab"
     if ($Aab) {
         if (-not (Test-Path $builtAab)) { throw "Expected AAB not found: $builtAab" }
-        Verify-Archive16Kb -ArchivePath $builtAab -ReadelfExe $readelfExe -AllowedAbis $targetAbis -ExpectFullLok $useFullLok
+        Verify-Archive16Kb -ArchivePath $builtAab -JavaExe $javaExe -RepoRoot $repoRoot -ReadelfExe $readelfExe -AllowedAbis $targetAbis -ExpectFullLok $useFullLok
     }
 
     if (-not $isUnsigned) {

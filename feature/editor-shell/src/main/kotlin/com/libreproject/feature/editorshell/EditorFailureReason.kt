@@ -2,6 +2,8 @@ package com.libreproject.feature.editorshell
 
 import android.database.sqlite.SQLiteFullException
 import androidx.annotation.StringRes
+import com.libreproject.core.data.DocumentNameTakenException
+import com.libreproject.core.data.DocumentRenameUnsupportedException
 import com.libreproject.core.data.InsufficientStorageException
 import com.libreproject.core.data.OriginNotWritableException
 import com.libreproject.core.data.OriginRestoreFailedException
@@ -15,6 +17,8 @@ internal fun errorFor(@StringRes messageRes: Int, failure: Throwable): EditorSid
     val causes = generateSequence(failure) { it.cause }.take(MAX_CAUSES).toList()
     val reasonRes = when {
         failure is DelimitedTextMultipleSheetsException -> R.string.editor_error_reason_csv_multi_sheet
+        failure is DocumentNameTakenException -> R.string.editor_error_reason_name_taken
+        failure is DocumentRenameUnsupportedException -> R.string.editor_error_reason_rename_unsupported
         failure is OriginRestoreFailedException -> R.string.editor_error_reason_restore_failed
         failure is OriginNotWritableException -> R.string.editor_error_reason_read_only
         causes.any(::isStorageFull) -> R.string.editor_error_reason_no_space

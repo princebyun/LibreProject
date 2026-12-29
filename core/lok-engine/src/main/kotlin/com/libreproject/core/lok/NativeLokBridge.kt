@@ -258,6 +258,18 @@ internal class NativeLokBridge @Inject constructor(
         }
         tryPreloadFullLibreOfficeLibraries()
 
+        val allowedExtRefPaths = if (dataDir.isNotEmpty()) {
+            LokExternalPathPolicy.buildAllowedExtRefPaths(
+                dataDir = File(dataDir),
+                filesDir = context.filesDir,
+                cacheDir = context.cacheDir,
+                tempDir = tempFolder,
+                userProfileDir = profileDir,
+            )
+        } else {
+            tempDir
+        }
+
         val modeCode = nativeInitialize(
             resolvedLibDir,
             dataDir,
@@ -266,6 +278,7 @@ internal class NativeLokBridge @Inject constructor(
             context.assets,
             LokUserProfile.profileUrl(profileDir),
             tempDir,
+            allowedExtRefPaths,
         )
         val mode = if (modeCode == 0) {
             lastInitDiagnosticMessage = null
@@ -521,6 +534,7 @@ internal class NativeLokBridge @Inject constructor(
         assetManager: AssetManager,
         userProfileDir: String,
         tempDir: String,
+        allowedExtRefPaths: String,
     ): Int
 
     private external fun nativeGetLastInitError(): String?

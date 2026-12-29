@@ -78,6 +78,11 @@
     <string name="home_cloud_url_https_only">https:// 주소만 사용할 수 있습니다.</string>
     <string name="home_cloud_last_sync">마지막 동기화: %1$s</string>
     <string name="home_cloud_upload_pending">동기화 대기 중 또는 진행 중</string>
+    <string name="home_cloud_doc_status_running">동기화 중…</string>
+    <string name="home_cloud_doc_status_uploading">올리는 중…</string>
+    <string name="home_cloud_doc_status_uploading_percent">올리는 중 %1$d%%</string>
+    <string name="home_cloud_doc_status_downloading">내려받는 중…</string>
+    <string name="home_cloud_doc_status_downloading_percent">내려받는 중 %1$d%%</string>
     <string name="home_cloud_upload_conflict">서버 파일도 바뀌어 충돌 사본으로 올렸습니다. 이 문서는 이제 그 사본과 동기화됩니다: %1$s</string>
     <string name="home_cloud_upload_failed">동기화 실패: %1$s</string>
     <string name="home_cloud_failure_authentication">사용자 이름이나 암호를 확인해 주세요.</string>
@@ -208,6 +213,7 @@
     <string name="home_failure_file_missing">파일을 찾을 수 없습니다.</string>
     <string name="home_failure_no_access">이 파일이나 폴더에 쓸 권한이 없습니다.</string>
     <string name="home_failure_name_taken">같은 이름의 문서가 이미 있습니다.</string>
+    <string name="home_failure_rename_unsupported">이 저장소는 이름 바꾸기를 지원하지 않습니다.</string>
     <string name="home_failure_not_a_template">.ott, .ots, .otp 템플릿 파일만 등록할 수 있습니다.</string>
     <string name="home_failure_not_a_font">.ttf, .otf, .ttc 글꼴 파일만 등록할 수 있습니다.</string>
     <string name="home_failure_credentials">기기의 키 저장소에 암호를 저장하지 못했습니다.</string>

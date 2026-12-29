@@ -167,4 +167,42 @@ class Wave6EngineHardeningTest {
             dispatcher.shutdown()
         }
     }
+
+    @Test
+    fun externalPathPolicyExcludesAppSecretsDatabasesAndLocalDocuments() {
+        val dataDir = tempFolder.newFolder("app_data")
+        val filesDir = File(dataDir, "files").apply { mkdirs() }
+        val cacheDir = File(dataDir, "cache").apply { mkdirs() }
+        val noBackupDir = File(dataDir, "no_backup").apply { mkdirs() }
+        val tempDir = File(noBackupDir, "lok_tmp").apply { mkdirs() }
+        val profileDir = LokUserProfile.profileDir(filesDir).apply { mkdirs() }
+
+        val allowlist = LokExternalPathPolicy.buildAllowedExtRefPaths(
+            dataDir = dataDir,
+            filesDir = filesDir,
+            cacheDir = cacheDir,
+            tempDir = tempDir,
+            userProfileDir = profileDir,
+        )
+
+        // Required engine paths are allowed.
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(filesDir, "working_sessions/s1/doc.odt"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(filesDir, "working_sessions/compare_cache/img.png"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(tempDir, "tmp123.bin"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(cacheDir, "fontconfig/cache.bin"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(dataDir, "program/sofficerc"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(dataDir, "etc/fonts/fonts.conf"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(dataDir, "user/fonts/Carlito.ttf"), allowlist))
+        assertTrue(LokExternalPathPolicy.isPathAllowed(File(profileDir, "user/fonts/Custom.ttf"), allowlist))
+
+        // App root and sensitive private directories are strictly excluded (#46).
+        assertFalse(LokExternalPathPolicy.isPathAllowed(dataDir, allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(filesDir, allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(File(dataDir, "databases/libre_project.db"), allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(File(dataDir, "shared_prefs/webdav_credentials.xml"), allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(File(filesDir, "datastore/libre_user_preferences.json"), allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(File(filesDir, "local_documents/secret.odt"), allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(File(filesDir, "templates_vault/t.ott"), allowlist))
+        assertFalse(LokExternalPathPolicy.isPathAllowed(File(filesDir, "working_sessions_evil/x.odt"), allowlist))
+    }
 }

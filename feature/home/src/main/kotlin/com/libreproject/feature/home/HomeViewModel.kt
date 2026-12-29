@@ -595,7 +595,7 @@ class HomeViewModel @Inject constructor(
         HomeSideEffect.ShowErrorMessage(homeFailureOf(failure, otherwise = HomeFailure.CREDENTIALS))
 
     private fun renameAppDocument(uri: DocumentUri, newBaseName: String) = launchReporting {
-        val renamed = recentDocumentsStore.renameAppDocument(uri, newBaseName)
+        val renamed = recentDocumentsStore.renameDocument(uri, newBaseName)
         _sideEffects.trySend(
             when (val failure = renamed.exceptionOrNull()) {
                 null -> HomeSideEffect.AppDocumentRenamed(renamed.getOrThrow().displayName)

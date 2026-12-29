@@ -23,6 +23,7 @@ import com.libreproject.core.model.WebDavAccount
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -56,27 +57,62 @@ class WebDavSyncWorker @AssistedInject constructor(
         val localFile = File(localPath)
         if (remoteUrl.isBlank() || !localFile.exists()) return failed(WebDavUploadFailure.FILE_MISSING)
 
-        return documents.syncUntilSettled(accountId, username, remoteUrl, localFile).fold(
-            onSuccess = { result ->
-                val now = System.currentTimeMillis()
-                suspendRunCatching { preferencesStore.setWebDavLastSync(accountId, now) }
-                if (result == WebDavSyncResult.CONFLICT_COPY) {
-                    WebDavSyncNotifier.notifyConflict(applicationContext, localFile.name)
-                }
-                Result.success(
-                    workDataOf(KEY_FINISHED_AT to now, KEY_RESULT to result.name, KEY_DOCUMENT_NAME to localFile.name),
-                )
-            },
-            onFailure = { err ->
-                AppDiagnosticsLog.recordFailure("WEBDAV", "sync attempt=$runAttemptCount", err)
-                if (isPermanentWebDavFailure(err, runAttemptCount)) {
-                    WebDavSyncNotifier.notifyFailed(applicationContext, localFile.name)
-                    failed(webDavUploadFailureOf(err), (err as? WebDavHttpException)?.statusCode)
-                } else {
-                    Result.retry()
-                }
-            },
+        var lastReportedPercent = -2
+        var lastReportedDirection: WebDavTransferDirection? = null
+        setProgress(
+            workDataOf(
+                KEY_PROGRESS_PERCENT to -1,
+                KEY_DOCUMENT_NAME to localFile.name,
+            ),
         )
+        return try {
+            documents.syncUntilSettled(
+                accountId = accountId,
+                username = username,
+                remoteUrl = remoteUrl,
+                localFile = localFile,
+                onProgress = { progress ->
+                    val pct = progress.percent ?: -1
+                    val changed = progress.direction != lastReportedDirection ||
+                        pct == 100 ||
+                        lastReportedPercent < 0 ||
+                        kotlin.math.abs(pct - lastReportedPercent) >= 2
+                    if (changed) {
+                        lastReportedPercent = pct
+                        lastReportedDirection = progress.direction
+                        setProgress(
+                            workDataOf(
+                                KEY_PROGRESS_PERCENT to pct,
+                                KEY_TRANSFER_DIRECTION to progress.direction.name,
+                                KEY_DOCUMENT_NAME to localFile.name,
+                            ),
+                        )
+                    }
+                },
+            ).fold(
+                onSuccess = { result ->
+                    val now = System.currentTimeMillis()
+                    suspendRunCatching { preferencesStore.setWebDavLastSync(accountId, now) }
+                    if (result == WebDavSyncResult.CONFLICT_COPY) {
+                        WebDavSyncNotifier.notifyConflict(applicationContext, localFile.name)
+                    }
+                    Result.success(
+                        workDataOf(KEY_FINISHED_AT to now, KEY_RESULT to result.name, KEY_DOCUMENT_NAME to localFile.name),
+                    )
+                },
+                onFailure = { err ->
+                    AppDiagnosticsLog.recordFailure("WEBDAV", "sync attempt=$runAttemptCount", err)
+                    if (isPermanentWebDavFailure(err, runAttemptCount)) {
+                        WebDavSyncNotifier.notifyFailed(applicationContext, localFile.name)
+                        failed(webDavUploadFailureOf(err), (err as? WebDavHttpException)?.statusCode)
+                    } else {
+                        Result.retry()
+                    }
+                },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
     }
 
     /** Ends the upload with a reason the account list can show. */
@@ -99,6 +135,8 @@ class WebDavSyncWorker @AssistedInject constructor(
         const val KEY_DOCUMENT_NAME = "document_name"
         const val KEY_FAILURE = "failure"
         const val KEY_HTTP_STATUS = "http_status"
+        const val KEY_PROGRESS_PERCENT = "progress_percent"
+        const val KEY_TRANSFER_DIRECTION = "transfer_direction"
         const val MAX_RETRY_ATTEMPTS = 5
     }
 }
@@ -154,8 +192,14 @@ fun webDavUploadFailureOf(error: Throwable): WebDavUploadFailure = when {
 
 /** Where the last sync with an account stands. */
 sealed interface WebDavUploadStatus {
-    /** Queued, running or waiting for the next try. */
+    /** Queued or waiting for network / retry. */
     data object Pending : WebDavUploadStatus
+    /** Actively transferring with optional percentage progress (0..100) and direction (G12). */
+    data class Running(
+        val progressPercent: Int? = null,
+        val direction: WebDavTransferDirection? = null,
+        val documentName: String? = null,
+    ) : WebDavUploadStatus
     data class Done(
         val finishedAtMillis: Long,
         val result: WebDavSyncResult,
@@ -167,6 +211,10 @@ sealed interface WebDavUploadStatus {
         val httpStatus: Int?,
         val documentName: String? = null,
     ) : WebDavUploadStatus
+
+    /** Whether a sync is queued or actively running and can be cancelled (G12). */
+    val isActive: Boolean
+        get() = this is Pending || this is Running
 
     /** Whether the user should hear of it even when other documents were synced later. */
     val needsAttention: Boolean
@@ -182,12 +230,14 @@ data class WebDavDocumentSyncItem(
     val status: WebDavUploadStatus,
 )
 
-/** One status out of the last one of each document: a pending one, else one that needs attention, else the one that ended last. */
+/** One status out of the last one of each document: a running one, then pending, else one that needs attention, else the one that ended last. */
 internal fun latestUploadStatus(uploads: List<WebDavUploadStatus>): WebDavUploadStatus? =
-    uploads.firstOrNull { it is WebDavUploadStatus.Pending }
+    uploads.firstOrNull { it is WebDavUploadStatus.Running }
+        ?: uploads.firstOrNull { it is WebDavUploadStatus.Pending }
         ?: uploads.filter { it.needsAttention }.ifEmpty { uploads }.maxByOrNull {
             when (it) {
-                WebDavUploadStatus.Pending -> Long.MAX_VALUE
+                is WebDavUploadStatus.Running -> Long.MAX_VALUE
+                WebDavUploadStatus.Pending -> Long.MAX_VALUE - 1L
                 is WebDavUploadStatus.Done -> it.finishedAtMillis
                 is WebDavUploadStatus.Failed -> it.finishedAtMillis
             }
@@ -294,7 +344,22 @@ class WorkManagerWebDavUploadQueue @Inject constructor(
         val output = work.outputData
         val finishedAt = output.getLong(WebDavSyncWorker.KEY_FINISHED_AT, 0L)
         return when (work.state) {
-            WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> WebDavUploadStatus.Pending
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> WebDavUploadStatus.Pending
+            WorkInfo.State.RUNNING -> {
+                val progress = work.progress
+                val percent = progress.getInt(WebDavSyncWorker.KEY_PROGRESS_PERCENT, -1)
+                    .takeIf { it in 0..100 }
+                val direction = WebDavTransferDirection.entries.firstOrNull {
+                    it.name == progress.getString(WebDavSyncWorker.KEY_TRANSFER_DIRECTION)
+                }
+                val docName = progress.getString(WebDavSyncWorker.KEY_DOCUMENT_NAME)?.ifEmpty { null }
+                    ?: work.tags.firstOrNull { it.startsWith(NAME_TAG_PREFIX) }?.removePrefix(NAME_TAG_PREFIX)
+                WebDavUploadStatus.Running(
+                    progressPercent = percent,
+                    direction = direction,
+                    documentName = docName,
+                )
+            }
             WorkInfo.State.SUCCEEDED -> WebDavUploadStatus.Done(
                 finishedAtMillis = finishedAt,
                 result = WebDavSyncResult.entries.firstOrNull { it.name == output.getString(WebDavSyncWorker.KEY_RESULT) }

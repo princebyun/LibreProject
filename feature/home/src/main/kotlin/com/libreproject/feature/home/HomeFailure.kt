@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteFullException
 import androidx.annotation.StringRes
 import com.libreproject.core.data.DeviceStorageFullException
 import com.libreproject.core.data.DocumentNameTakenException
+import com.libreproject.core.data.DocumentRenameUnsupportedException
 import com.libreproject.core.data.InsufficientStorageException
 import com.libreproject.core.data.OriginNotWritableException
 import java.io.FileNotFoundException
@@ -15,6 +16,7 @@ enum class HomeFailure(@StringRes internal val reasonRes: Int?) {
     FILE_MISSING(R.string.home_failure_file_missing),
     NO_ACCESS(R.string.home_failure_no_access),
     NAME_TAKEN(R.string.home_failure_name_taken),
+    RENAME_UNSUPPORTED(R.string.home_failure_rename_unsupported),
     NOT_A_TEMPLATE(R.string.home_failure_not_a_template),
     NOT_A_FONT(R.string.home_failure_not_a_font),
     CREDENTIALS(R.string.home_failure_credentials),
@@ -27,6 +29,7 @@ internal fun homeFailureOf(failure: Throwable, otherwise: HomeFailure = HomeFail
     return when {
         causes.any(::isStorageFull) -> HomeFailure.NO_SPACE
         failure is DocumentNameTakenException -> HomeFailure.NAME_TAKEN
+        failure is DocumentRenameUnsupportedException -> HomeFailure.RENAME_UNSUPPORTED
         failure is FileNotFoundException -> HomeFailure.FILE_MISSING
         failure is OriginNotWritableException || failure is SecurityException -> HomeFailure.NO_ACCESS
         else -> otherwise

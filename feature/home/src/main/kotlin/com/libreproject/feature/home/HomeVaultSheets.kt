@@ -24,6 +24,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -45,6 +46,7 @@ import com.libreproject.core.data.WebDavDocumentSyncItem
 import com.libreproject.core.data.WebDavLinkedDocument
 import com.libreproject.core.data.WebDavSyncPreview
 import com.libreproject.core.data.WebDavSyncResult
+import com.libreproject.core.data.WebDavTransferDirection
 import com.libreproject.core.data.WebDavUploadStatus
 import com.libreproject.core.designsystem.DocumentFamilyBadge
 import com.libreproject.core.designsystem.LibreFormDialog
@@ -431,6 +433,7 @@ fun WebDavAccountsSheet(
                                                 Text(
                                                     text = when (st) {
                                                         WebDavUploadStatus.Pending -> stringResource(R.string.home_cloud_doc_status_pending)
+                                                        is WebDavUploadStatus.Running -> runningTransferLabel(st)
                                                         is WebDavUploadStatus.Failed -> stringResource(R.string.home_cloud_doc_status_failed)
                                                         is WebDavUploadStatus.Done -> if (st.result == WebDavSyncResult.CONFLICT_COPY) {
                                                             stringResource(R.string.home_cloud_doc_status_conflict)
@@ -445,9 +448,26 @@ fun WebDavAccountsSheet(
                                                         MaterialTheme.colorScheme.onSurfaceVariant
                                                     },
                                                 )
+                                                if (st is WebDavUploadStatus.Running) {
+                                                    val pct = st.progressPercent
+                                                    if (pct != null) {
+                                                        LinearProgressIndicator(
+                                                            progress = { pct / 100f },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(top = 2.dp, end = LibreSpacing.xs),
+                                                        )
+                                                    } else {
+                                                        LinearProgressIndicator(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(top = 2.dp, end = LibreSpacing.xs),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
-                                        if (docStatus is WebDavUploadStatus.Pending) {
+                                        if (docStatus?.isActive == true) {
                                             IconButton(onClick = { onCancelSync(account.id, remoteUrl) }) {
                                                 Icon(
                                                     Icons.Outlined.Cancel,
@@ -555,6 +575,7 @@ private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?
 
     val text = when (status) {
         WebDavUploadStatus.Pending -> stringResource(R.string.home_cloud_upload_pending)
+        is WebDavUploadStatus.Running -> withDocumentName(status.documentName, runningTransferLabel(status))
         is WebDavUploadStatus.Failed -> stringResource(
             R.string.home_cloud_upload_failed,
             withDocumentName(status.documentName, webDavFailureText(status.failure, status.httpStatus)),
@@ -587,6 +608,22 @@ private fun UploadStatusText(account: WebDavAccount, status: WebDavUploadStatus?
 }
 
 private fun withDocumentName(name: String?, text: String) = if (name == null) text else "$name — $text"
+
+@Composable
+private fun runningTransferLabel(status: WebDavUploadStatus.Running): String {
+    val pct = status.progressPercent
+    return when {
+        status.direction == WebDavTransferDirection.UPLOAD && pct != null ->
+            stringResource(R.string.home_cloud_doc_status_uploading_percent, pct)
+        status.direction == WebDavTransferDirection.DOWNLOAD && pct != null ->
+            stringResource(R.string.home_cloud_doc_status_downloading_percent, pct)
+        status.direction == WebDavTransferDirection.UPLOAD ->
+            stringResource(R.string.home_cloud_doc_status_uploading)
+        status.direction == WebDavTransferDirection.DOWNLOAD ->
+            stringResource(R.string.home_cloud_doc_status_downloading)
+        else -> stringResource(R.string.home_cloud_doc_status_running)
+    }
+}
 
 /** Password / app-token input: masked, password keyboard, visibility toggle, never autocorrected. */
 @Composable

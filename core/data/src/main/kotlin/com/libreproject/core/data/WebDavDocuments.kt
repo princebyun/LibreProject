@@ -8,6 +8,7 @@ import com.libreproject.core.data.db.RecentDocumentDao
 import com.libreproject.core.data.db.SessionJournalDao
 import com.libreproject.core.model.DocumentUri
 import com.libreproject.core.model.WebDavAccount
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -132,11 +133,12 @@ class WebDavDocuments @Inject constructor(
         username: String,
         remoteUrl: String,
         localFile: File,
+        onProgress: (suspend (WebDavTransferProgress) -> Unit)? = null,
     ): Result<WebDavSyncResult> {
         var madeConflictCopy = false
         repeat(MAX_SYNC_PASSES) { pass ->
             val before = contentHashOf(localFile)
-            val result = sync(accountId, username, remoteUrl, localFile).getOrElse { return Result.failure(it) }
+            val result = sync(accountId, username, remoteUrl, localFile, onProgress).getOrElse { return Result.failure(it) }
             if (result == WebDavSyncResult.CONFLICT_COPY) madeConflictCopy = true
             val sentLocalContent = result == WebDavSyncResult.UPLOADED || result == WebDavSyncResult.UP_TO_DATE ||
                 result == WebDavSyncResult.CONFLICT_COPY
@@ -157,6 +159,7 @@ class WebDavDocuments @Inject constructor(
         username: String,
         remoteUrl: String,
         localFile: File,
+        onProgress: (suspend (WebDavTransferProgress) -> Unit)? = null,
     ): Result<WebDavSyncResult> = withContext(ioDispatcher) {
         suspendRunCatching {
             withLock(accountId, remoteUrl) {
@@ -165,20 +168,26 @@ class WebDavDocuments @Inject constructor(
                 val current = links.list()
                     .firstOrNull { it.accountId == accountId && it.localPath == localFile.absolutePath }?.remoteUrl
                 if (current == null || current == remoteUrl) {
-                    syncLocked(accountId, login, remoteUrl, localFile)
+                    syncLocked(accountId, login, remoteUrl, localFile, onProgress)
                 } else {
-                    withLock(accountId, current) { syncLocked(accountId, login, current, localFile) }
+                    withLock(accountId, current) { syncLocked(accountId, login, current, localFile, onProgress) }
                 }
             }
         }
     }
 
-    private suspend fun syncLocked(accountId: String, login: Login, remoteUrl: String, localFile: File): WebDavSyncResult {
+    private suspend fun syncLocked(
+        accountId: String,
+        login: Login,
+        remoteUrl: String,
+        localFile: File,
+        onProgress: (suspend (WebDavTransferProgress) -> Unit)? = null,
+    ): WebDavSyncResult {
         if (!localFile.isFile) throw FileNotFoundException(localFile.name)
         val known = links.find(accountId, remoteUrl)
         val link = known?.takeIf { it.localPath == localFile.absolutePath }
         val local = LocalFileState.of(localFile)
-        val target = UploadTarget(accountId, login, remoteUrl, localFile, local)
+        val target = UploadTarget(accountId, login, remoteUrl, localFile, local, onProgress)
         // The server file belongs to another document in the app.
         if (known != null && link == null && File(known.localPath).isFile) return uploadCopy(target)
 
@@ -190,7 +199,7 @@ class WebDavDocuments @Inject constructor(
         }
 
         // Another version, or none to compare (no link yet, a server without ETags): the content decides.
-        return withDownload(remoteUrl, login) { remote ->
+        return withDownload(remoteUrl, login, onProgress) { remote ->
             when {
                 remote.contentHash == local.contentHash -> {
                     remember(accountId, remoteUrl, localFile, remote.etag ?: head.etag, local)
@@ -211,6 +220,7 @@ class WebDavDocuments @Inject constructor(
         val remoteUrl: String,
         val localFile: File,
         val local: LocalFileState,
+        val onProgress: (suspend (WebDavTransferProgress) -> Unit)? = null,
     )
 
     /** Replaces the server file if it still is version [ifMatch]; a changed one gets a copy beside it. */
@@ -227,7 +237,15 @@ class WebDavDocuments @Inject constructor(
         // Named after the save it holds: when the answer got lost, the next try writes the same copy again.
         val savedAt = target.local.lastModifiedMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         val url = WebDavSyncEngine.buildConflictRemoteUrl(target.remoteUrl, savedAt)
-        upload(target, url, null).onFailure {
+        val result = try {
+            upload(target, url, null)
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                if (links.find(target.accountId, url)?.contentHash == "") links.remove(target.accountId, url)
+            }
+            throw cancelled
+        }
+        result.onFailure {
             // The document still belongs to the file it had. A second link would leave it with two.
             if (links.find(target.accountId, url)?.contentHash == "") links.remove(target.accountId, url)
         }.getOrThrow()
@@ -239,39 +257,55 @@ class WebDavDocuments @Inject constructor(
 
     /**
      * Records the content in [WebDavLink.pendingUploadHashes] BEFORE sending PUT so a dropped response does not mistake our own
-     * upload for someone else's on retry (#24), and checks that the local file still exists before
-     * re-saving the link (#49).
+     * upload for someone else's on retry (#24), runs the HTTP PUT cancellably so an in-flight transfer can be stopped (G12),
+     * and checks that the local file still exists before re-saving the link (#49).
      */
-    private suspend fun upload(target: UploadTarget, url: String, ifMatch: String?): Result<Unit> = withContext(NonCancellable) {
+    private suspend fun upload(target: UploadTarget, url: String, ifMatch: String?): Result<Unit> {
         val login = target.login
-        val existing = links.find(target.accountId, url)
-        if (existing != null && existing.localPath == target.localFile.absolutePath) {
-            val pending = (existing.pendingUploadHashes - target.local.contentHash + target.local.contentHash)
-                .takeLast(MAX_PENDING_HASHES)
-            links.save(existing.copy(pendingUploadHashes = pending))
-        } else if (existing == null) {
-            links.save(
-                WebDavLink(
-                    accountId = target.accountId,
-                    remoteUrl = url,
-                    localPath = target.localFile.absolutePath,
-                    etag = null,
-                    contentHash = "",
-                    sizeBytes = 0L,
-                    lastModifiedMillis = 0L,
-                    pendingUploadHashes = listOf(target.local.contentHash),
-                ),
-            )
-        }
-        httpClient.uploadFile(url, login.username, login.password, target.localFile, ifMatch).map { newEtag ->
-            // If the document was deleted while the PUT was in flight, do not recreate a stale link (#49).
-            if (!target.localFile.isFile) {
-                links.remove(target.accountId, url)
-                return@map
+        withContext(NonCancellable) {
+            val existing = links.find(target.accountId, url)
+            if (existing != null && existing.localPath == target.localFile.absolutePath) {
+                val pending = (existing.pendingUploadHashes - target.local.contentHash + target.local.contentHash)
+                    .takeLast(MAX_PENDING_HASHES)
+                links.save(existing.copy(pendingUploadHashes = pending))
+            } else if (existing == null) {
+                links.save(
+                    WebDavLink(
+                        accountId = target.accountId,
+                        remoteUrl = url,
+                        localPath = target.localFile.absolutePath,
+                        etag = null,
+                        contentHash = "",
+                        sizeBytes = 0L,
+                        lastModifiedMillis = 0L,
+                        pendingUploadHashes = listOf(target.local.contentHash),
+                    ),
+                )
             }
-            // Servers may omit the ETag on PUT.
-            val etag = newEtag ?: httpClient.headMetadata(url, login.username, login.password).getOrNull()?.etag
-            remember(target.accountId, url, target.localFile, etag, target.local)
+        }
+        val uploadResult = httpClient.uploadFile(
+            url = url,
+            username = login.username,
+            password = login.password,
+            sourceFile = target.localFile,
+            ifMatchEtag = ifMatch,
+            onProgress = target.onProgress?.let { callback ->
+                { sent, total ->
+                    callback(WebDavTransferProgress(WebDavTransferDirection.UPLOAD, percentOf(sent, total)))
+                }
+            },
+        )
+        return uploadResult.map { newEtag ->
+            withContext(NonCancellable) {
+                // If the document was deleted while the PUT was in flight, do not recreate a stale link (#49).
+                if (!target.localFile.isFile) {
+                    links.remove(target.accountId, url)
+                    return@withContext
+                }
+                // Servers may omit the ETag on PUT.
+                val etag = newEtag ?: httpClient.headMetadata(url, login.username, login.password).getOrNull()?.etag
+                remember(target.accountId, url, target.localFile, etag, target.local)
+            }
         }
     }
 
@@ -348,17 +382,35 @@ class WebDavDocuments @Inject constructor(
         return Login(username, password.orEmpty())
     }
 
-    private suspend fun <T> withDownload(url: String, login: Login, action: suspend (Downloaded) -> T): T {
+    private suspend fun <T> withDownload(
+        url: String,
+        login: Login,
+        onProgress: (suspend (WebDavTransferProgress) -> Unit)? = null,
+        action: suspend (Downloaded) -> T,
+    ): T {
         val stagingDir = File(originConnector.workingSessionsRootDir(), WorkingCopyCoordinator.NEW_DOC_STAGING_DIR)
         stagingDir.mkdirs()
         val file = File(stagingDir, "webdav_${System.nanoTime()}")
         try {
-            val etag = httpClient.downloadFile(url, login.username, login.password, file).getOrThrow()
+            val etag = httpClient.downloadFile(
+                url = url,
+                username = login.username,
+                password = login.password,
+                target = file,
+                onProgress = onProgress?.let { callback ->
+                    { received, total ->
+                        callback(WebDavTransferProgress(WebDavTransferDirection.DOWNLOAD, percentOf(received, total)))
+                    }
+                },
+            ).getOrThrow()
             return action(Downloaded(file, etag, LocalFileState.of(file).contentHash))
         } finally {
             file.delete()
         }
     }
+
+    private fun percentOf(transferred: Long, total: Long): Int? =
+        if (total > 0L) ((transferred * 100L) / total).toInt().coerceIn(0, 100) else null
 
     private fun remember(accountId: String, remoteUrl: String, document: File, etag: String?, state: LocalFileState) = links.save(
         WebDavLink(

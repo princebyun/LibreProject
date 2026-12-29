@@ -17,6 +17,8 @@ class FileOriginConnector(
     private val rootDir: File,
     private val fixedSource: File? = null,
     private val mimeTypeOf: (File) -> String = { OfficeFormats.mimeTypeForExtension(it.extension) },
+    private val isRenameable: Boolean = true,
+    private val onRenameOrigin: ((DocumentUri, String) -> Result<DocumentUri>)? = null,
 ) : DocumentOriginConnector {
 
     /** URIs whose persisted permission was released, in call order. */
@@ -31,7 +33,22 @@ class FileOriginConnector(
             mimeType = mimeTypeOf(file),
             sizeBytes = file.length(),
             lastModifiedMillis = file.lastModified(),
+            isRenameable = isRenameable,
         )
+    }
+
+    override fun renameOrigin(uri: DocumentUri, newDisplayName: String): Result<DocumentUri> {
+        onRenameOrigin?.let { return it(uri, newDisplayName) }
+        if (!isRenameable) return Result.failure(com.libreproject.core.data.DocumentRenameUnsupportedException(uri.raw))
+        return runCatching {
+            val oldFile = fileFor(uri)
+            val target = File(oldFile.parentFile, newDisplayName)
+            if (target.canonicalFile != oldFile.canonicalFile) {
+                if (target.exists()) throw com.libreproject.core.data.DocumentNameTakenException(newDisplayName)
+                if (!oldFile.renameTo(target)) throw java.io.IOException("Could not rename ${oldFile.name} to $newDisplayName")
+            }
+            DocumentUri(target.toURI().toString())
+        }
     }
 
     override fun copyToWorkingFile(uri: DocumentUri, destinationFile: File): Result<Long> = runCatching {

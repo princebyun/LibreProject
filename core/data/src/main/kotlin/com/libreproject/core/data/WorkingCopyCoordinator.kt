@@ -53,6 +53,8 @@ data class AcquiredDocumentSession(
     val recoveryQuarantineFailed: Boolean = false,
     /** `false` when the origin rejects writes, which is why [session] is read-only then. */
     val isOriginWritable: Boolean = true,
+    /** `true` when the origin supports in-place renaming while open (G10). */
+    val isOriginRenameable: Boolean = isOriginWritable,
     /** Security state verified over plaintext during sealed open so encrypted+signed docs verify cleanly (#22). */
     val initialSecurityState: DocumentSecurityState? = null,
 )
@@ -91,13 +93,14 @@ data class StagedAuxiliaryFile(
 @Singleton
 class WorkingCopyCoordinator @Inject constructor(
     private val originConnector: DocumentOriginConnector,
-    recentDocumentDao: RecentDocumentDao,
+    private val recentDocumentDao: RecentDocumentDao,
     private val sessionJournalDao: SessionJournalDao,
     private val lokEngineGateway: LokEngineGateway,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val securityInspector: DocumentSecurityInspector = DocumentSecurityInspector(ioDispatcher),
     private val webDavSaveNotifier: WebDavSaveNotifier = WebDavSaveNotifier.NONE,
     private val originWriteQueue: OriginWriteQueue = OriginWriteQueue.NONE,
+    private val webDavUploadQueue: WebDavUploadQueue = WebDavUploadQueue.NONE,
 ) {
     /**
      * Process-lifetime scope (this class is a @Singleton) for teardown work that must outlive a
@@ -309,6 +312,7 @@ class WorkingCopyCoordinator @Inject constructor(
                         sizeBytes = recoverableFile.length(),
                         lastModifiedMillis = recoverable.originLastModifiedMillis,
                         isWritable = false,
+                        isRenameable = false,
                     )
                     val recoveredResult = suspendRunCatching {
                         openPreparedSession(
@@ -479,6 +483,7 @@ class WorkingCopyCoordinator @Inject constructor(
                 recoveredFromCrash = recovered,
                 originBaselineModifiedMillis = originBaseline,
                 isOriginWritable = metadata.isWritable,
+                isOriginRenameable = metadata.isRenameable,
                 initialSecurityState = initialSecurity,
             )
         } catch (failure: Throwable) {
@@ -578,6 +583,12 @@ class WorkingCopyCoordinator @Inject constructor(
         // Also the journal write: this runs on a timer, where a database error would end the app.
         suspendRunCatching {
             withSessionLock(session.sessionId) {
+                val workingFile = File(session.workingFilePath)
+                val usable = originConnector.availableStorageBytes()
+                val required = workingFile.length() + CHECKPOINT_MIN_HEADROOM_BYTES
+                if (usable in 1L until required) {
+                    throw InsufficientStorageException(required, usable)
+                }
                 sealingStore.saveEngineCopyAndSeal(session).getOrThrow()
                 sessionJournalDao.updateState(
                     sessionId = session.sessionId.value,
@@ -656,6 +667,69 @@ class WorkingCopyCoordinator @Inject constructor(
                 originSync.writeOriginUnlessChangedExternally(session, baselineOriginModifiedMillis).also { outcome ->
                     if (outcome is SaveOriginOutcome.Saved) webDavSaveNotifier.onOriginSaved(session.originUri)
                 }
+            }
+        }
+    }
+
+    /**
+     * Renames the origin document of an actively open [session] without closing or restarting the
+     * native engine, migrating the active journal row, recent-documents entry (preserving pin),
+     * version history, and WebDAV links atomically under the session lock (G10).
+     */
+    suspend fun renameOpenSessionOrigin(
+        session: DocumentSession,
+        newBaseName: String,
+    ): Result<DocumentSession> = withContext(ioDispatcher) {
+        suspendRunCatching {
+            withSessionLock(session.sessionId) {
+                val currentName = session.displayName
+                val ext = currentName.substringAfterLast('.', "").takeIf { '.' in currentName }.orEmpty()
+                val currentBase = OfficeFormats.stripKnownOfficeExtension(currentName)
+                    .ifBlank { currentName.substringBeforeLast('.', currentName) }
+                    .ifBlank { "document" }
+                val safeBase = OfficeFormats.sanitizeDocumentBaseName(newBaseName, fallback = currentBase)
+                val newFileName = if (ext.isNotEmpty()) "$safeBase.$ext" else safeBase
+                if (newFileName == currentName) return@withSessionLock session
+
+                val newUri = originConnector.renameOrigin(session.originUri, newFileName).getOrThrow()
+                val updatedMeta = originConnector.resolveMetadata(newUri).getOrNull()
+                val finalName = updatedMeta?.displayName ?: newFileName
+
+                if (newUri != session.originUri) {
+                    DocumentVersionFiles(originConnector).move(from = session.originUri, to = newUri)
+                    if (session.originUri.raw.startsWith("file:") && newUri.raw.startsWith("file:")) {
+                        runCatching {
+                            val oldFile = File(java.net.URI(session.originUri.raw))
+                            val newFile = File(java.net.URI(newUri.raw))
+                            val links = WebDavLinkFiles(originConnector)
+                            links.linksForDocument(oldFile)
+                                .forEach { link -> webDavUploadQueue.cancel(link.accountId, link.remoteUrl) }
+                            links.updateLocalPath(oldFile, newFile)
+                        }
+                    }
+                }
+
+                sessionJournalDao.updateOrigin(session.sessionId.value, newUri.raw, finalName)
+                val listed = recentDocumentDao.observeAll().first().firstOrNull { it.uriRaw == session.originUri.raw }
+                val pinned = listed?.isPinned ?: false
+                if (newUri != session.originUri) {
+                    recentDocumentDao.deleteByUri(session.originUri.raw)
+                }
+                val sizeBytes = updatedMeta?.sizeBytes?.takeIf { it > 0L }
+                    ?: listed?.fileSizeBytes
+                    ?: File(session.workingFilePath).length()
+                recentDocumentDao.upsert(
+                    com.libreproject.core.data.db.RecentDocumentEntity(
+                        uriRaw = newUri.raw,
+                        displayName = finalName,
+                        mimeType = updatedMeta?.mimeType ?: session.mimeType,
+                        familyName = session.family.name,
+                        lastOpenedEpochMillis = listed?.lastOpenedEpochMillis ?: System.currentTimeMillis(),
+                        fileSizeBytes = sizeBytes,
+                        isPinned = pinned,
+                    ),
+                )
+                session.copy(originUri = newUri, displayName = finalName)
             }
         }
     }
@@ -970,5 +1044,7 @@ class WorkingCopyCoordinator @Inject constructor(
 
         /** Plaintext copy the headings are read from. */
         internal const val OUTLINE_PREFIX = ".outline_"
+
+        private const val CHECKPOINT_MIN_HEADROOM_BYTES = 1L * 1024L * 1024L
     }
 }

@@ -415,4 +415,11 @@
     <string name="editor_error_view_mode">보기 모드를 바꾸지 못했습니다.</string>
     <string name="editor_missing_fonts_notice">이 기기에 없는 글꼴이 다른 글꼴로 표시됩니다: %1$s. 줄이나 쪽이 원본과 다르게 나뉠 수 있습니다.</string>
     <string name="editor_error_go_to_name">이동할 곳을 찾지 못했거나 이미 그 위치에 있습니다. 셀 주소나 이름을 확인해 주세요.</string>
+    <string name="editor_menu_item_rename">이름 바꾸기…</string>
+    <string name="editor_rename_title">문서 이름 바꾸기</string>
+    <string name="editor_rename_confirm">바꾸기</string>
+    <string name="editor_renamed_notice">이름을 ‘%1$s’(으)로 바꿨습니다.</string>
+    <string name="editor_error_rename">문서 이름을 바꾸지 못했습니다.</string>
+    <string name="editor_error_reason_name_taken">같은 이름의 문서가 이미 있습니다.</string>
+    <string name="editor_error_reason_rename_unsupported">이 저장소는 이름 바꾸기를 지원하지 않습니다.</string>
 </resources>

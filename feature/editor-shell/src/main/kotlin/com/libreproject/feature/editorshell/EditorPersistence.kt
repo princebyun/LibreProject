@@ -507,6 +507,39 @@ internal class EditorPersistence(
     }
 
     /**
+     * Renames the active document's origin file in place (in-app or external SAF with rename
+     * support) without closing the editing session, preserving unsaved edits and migrating
+     * recents, versions, WebDAV links, and window claims (G10).
+     */
+    fun renameDocument(newBaseName: String, onRenamed: (DocumentUri) -> Unit) {
+        runExclusiveWrite(cancelCheckpoint = false, requireWritable = false) { activeSession ->
+            if (!uiState.value.isOriginRenameable) {
+                host.emitError(
+                    R.string.editor_error_rename,
+                    com.libreproject.core.data.DocumentRenameUnsupportedException(activeSession.originUri.raw),
+                )
+                return@runExclusiveWrite
+            }
+            workingCopyCoordinator.renameOpenSessionOrigin(activeSession, newBaseName)
+                .onSuccess { renamed ->
+                    onRenamed(renamed.originUri)
+                    uiState.update { current ->
+                        current.copy(
+                            session = current.session?.copy(
+                                originUri = renamed.originUri,
+                                displayName = renamed.displayName,
+                            ),
+                        )
+                    }
+                    sideEffects.trySend(EditorSideEffect.ShowRenamedToast(renamed.displayName))
+                }
+                .onFailure { err ->
+                    host.emitError(R.string.editor_error_rename, err)
+                }
+        }
+    }
+
+    /**
      * Resolves an active sync conflict by keeping the user's local edits and overwriting the origin
      * (the conflict copy preserved earlier remains untouched in `conflicts/` as an extra safety net).
      */
